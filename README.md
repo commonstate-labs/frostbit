@@ -8,7 +8,97 @@ FrostBit is a fully decentralized blockchain and on-chain trading system. It fea
 
 ## Run a node
 
-[v0.8.4](https://github.com/commonstate-labs/frostbit/releases/tag/v0.8.4) provides a native Linux amd64 bundle. For Docker quick start, obtain the image digest and runtime configuration separately from the target network.
+[v1.0.0](https://github.com/commonstate-labs/frostbit/releases/tag/v1.0.0) provides a native Linux `amd64` bundle (`dex-v1.0.0-linux-amd64.zip`). For Docker quick start, obtain the image digest and runtime configuration separately from the target network.
+
+### Native Linux node (verified workflow)
+
+1. **Download and extract the release archive**
+
+```bash
+unzip dex-v1.0.0-linux-amd64.zip
+# Or without unzip installed:
+# python3 -m zipfile -e dex-v1.0.0-linux-amd64.zip .
+cd dex
+chmod +x dex explorer frost-ceremony miner-register node-key start-dex-node frostbit-node
+```
+
+2. **Install and validate the target network configuration**
+
+If the bundle contains `CONFIGURATION_REQUIRED`, replace the five template files under `config/runtime/` (`config.json`, `genesis.json`, `frost_default.json`, `witness_default.json`, and `peers.json`) with the target network's complete public configuration, then remove `CONFIGURATION_REQUIRED` and run the offline preflight checks:
+
+```bash
+cp /path/to/network-config/{config.json,genesis.json,frost_default.json,witness_default.json,peers.json} ./config/runtime/
+rm -f ./CONFIGURATION_REQUIRED
+./dex --check-config --config-dir ./config/runtime
+./dex --upgrade-info --config-dir ./config/runtime
+```
+
+3. **Prepare an encrypted node keystore**
+
+Prepare a `0600` file containing a single 64-character hex private key (or generate a fresh one), import it into an encrypted Geth V3 keystore (minimum 12-byte passphrase), and verify the derived `0x` address:
+
+```bash
+# Optional: generate a fresh 64-hex key file with 0600 permissions
+umask 077 && python3 -c 'import secrets; print(secrets.token_hex(32))' > miner.key
+
+./node-key import --private-key-file miner.key --out miner.keystore
+./node-key address --keystore miner.keystore
+```
+
+For non-interactive / service startup, pass the passphrase via a dedicated file descriptor (`--password-fd 3 3< passphrase.txt`), or start `./dex` directly with `--private-key-fd=3 3< miner.key`. Remove plaintext key files once your encrypted keystore is safely backed up.
+
+4. **Start the node in `latejoin` mode and verify sync**
+
+Allow inbound TCP and UDP on the node port configured in `config/runtime/config.json` (`BasePort`, e.g. `19000`; to listen on another port, also pass `--base-port=<PORT>`). Advertise a directly reachable public IPv4 endpoint, and run at most one public service peer per public IP:
+
+```bash
+DEX_LOG_FILE=./logs/node.log \
+./dex \
+  --env=prod \
+  --config-dir=./config/runtime \
+  --peers=./config/runtime/peers.json \
+  --data-dir=./data \
+  --bootstrap-mode=latejoin \
+  --resume=false \
+  --listen-addr=0.0.0.0:19000 \
+  --advertise-addr=<PUBLIC_IPV4>:19000 \
+  --keystore=./miner.keystore \
+  --no-simulator \
+  --auto-register-witness=false
+```
+
+- For non-interactive keystore unlock, append `--keystore-password-fd=3 3< passphrase.txt` (or replace `--keystore` with `--private-key-fd=3 3< miner.key`).
+- Confirm local health with `curl -sk https://127.0.0.1:19000/status`, and check `./logs/node.log` for `StateDB checkpoint sync complete` followed by `LastAccepted` advancing in lockstep with the network tip.
+
+5. **Restart an existing synced node**
+
+After stopping cleanly (`SIGTERM`), restart with `--resume=true` while keeping the same `--data-dir` and `--keystore`:
+
+```bash
+DEX_LOG_FILE=./logs/node.log \
+./dex \
+  --env=prod \
+  --config-dir=./config/runtime \
+  --peers=./config/runtime/peers.json \
+  --data-dir=./data \
+  --bootstrap-mode=latejoin \
+  --resume=true \
+  --listen-addr=0.0.0.0:19000 \
+  --advertise-addr=<PUBLIC_IPV4>:19000 \
+  --keystore=./miner.keystore \
+  --no-simulator \
+  --auto-register-witness=false
+```
+
+| Common flags | Purpose |
+| --- | --- |
+| `--bootstrap-mode=latejoin`, `--resume=false\|true` | Join an existing network on first boot (`false`), or reuse persisted finalized data on subsequent restarts (`true`). |
+| `--base-port`, `--listen-addr`, `--advertise-addr` | Set the node port (must match `--listen-addr` when overriding `config.json`), bind address, and public endpoint advertised to peers. |
+| `--keystore`, `--keystore-password-fd`, `--private-key-fd` | Unlock an encrypted Geth V3 keystore interactively or via inherited FD, or supply the raw key via inherited FD. |
+| `--keystore-import-from`, `--delete-keystore-import-source` | Import an existing key file on first boot and optionally delete the plaintext source after startup verification. |
+| `--auto-update` | Enabled by default to check for compatible official releases. Set `--auto-update=false` to disable automatic update checks. |
+
+[Miner Keystore and Manual Unlock](https://frostbit.io/#docs_center/node-mining-keystore) · [Upgrades, Backup, and Recovery](https://frostbit.io/#docs_center/node-mining-maintenance) · [Auto-update flags](https://github.com/commonstate-labs/frostbit/blob/main/deploy/updater/README.md)
 
 ### Docker quick start
 
@@ -23,7 +113,7 @@ sudo ./frostbit-node up \
   --explorer-url "$EXPLORER_URL"
 ```
 
-Allow inbound TCP and UDP on the node port, usually 6000. On a host behind NAT or with multiple public IPs, set the reachable public endpoint with `--advertise-endpoint`. When FROST is enabled, add `--frost-wrap-key-file` and keep the original wrap key for existing nodes.
+Allow inbound TCP and UDP on the node port. On a host behind NAT or with multiple public IPs, set the reachable public endpoint with `--advertise-endpoint`. When FROST is enabled, add `--frost-wrap-key-file` and keep the original wrap key for existing nodes.
 
 After syncing, verify the block ID at a common height and confirm public TCP and UDP reachability before registering for the first time. The current default minimum total stake is 32 FB. You also need enough balance for the transaction fee.
 
@@ -32,19 +122,6 @@ sudo ./frostbit-node register --confirm-ready
 ```
 
 [See the quick deployment and registration checks](https://frostbit.io/#docs_center/node-mining-deploy-join)
-
-### Native Linux node
-
-Download the Linux bundle for your architecture, extract it, and run `./dex --help` for that version's full flag list. If the bundle contains `CONFIGURATION_REQUIRED`, replace the templates in `config/runtime/` with the target network's complete public configuration, then run `./dex --check-config --config-dir "$NETWORK_DIR"`.
-
-| Common flags | Purpose |
-| --- | --- |
-| `--bootstrap-mode=latejoin`, `--resume=true` | Join an existing network and reuse existing node data. |
-| `--advertise-addr`, `--listen-addr` | Set the endpoint peers see and the address the node binds to, respectively. |
-| `--keystore`, `--keystore-import-from` | Import an existing miner key and start the node. Unlock at the terminal on subsequent starts. The plaintext source is kept by default. Use `--delete-keystore-import-source` to remove it after startup checks. Use `--private-key-fd` for FD-based startup. |
-| `--auto-update` | Enabled by default to check for compatible official releases. Set `--auto-update=false` to stop checking for new releases. |
-
-[Miner Keystore and Manual Unlock](https://frostbit.io/#docs_center/node-mining-keystore) · [Upgrades, Backup, and Recovery](https://frostbit.io/#docs_center/node-mining-maintenance) · [Auto-update flags](https://github.com/commonstate-labs/frostbit/blob/main/deploy/updater/README.md)
 
 ## Explorer and wallet
 

@@ -83,15 +83,18 @@ func TestStageFrontendBuildInputsCopiesOnlyRequiredPublicFiles(t *testing.T) {
 		"config/genesis.json",
 		"shared/assetMetadata.mjs",
 		"shared/assetMetadata.d.mts",
+		"shared/tokenMetadataUriCases.json",
 		"shared/top200TokenIcons.mjs",
 		"shared/top200TokenIcons.d.mts",
 		"shared/assets/top200-token-icons/example.png",
+		"txverify/local20_wallet_actions.json",
 	}
 	excluded := []string{
 		"config/operator.json",
 		"shared/private.mjs",
 		"shared/assets/other.png",
 		"shared/assets/top200-token-icons/README.md",
+		"txverify/private.json",
 	}
 	for _, name := range append(inputs, excluded...) {
 		writeTestFile(t, filepath.Join(root, name), name)

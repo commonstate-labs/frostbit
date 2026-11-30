@@ -687,7 +687,7 @@ func validatePublicReleaseJSON(name string, data []byte) error {
 
 func stageFrontendBuildInputs(root, buildWorkspace string) error {
 	iconDir := filepath.Join("shared", "assets", "top200-token-icons")
-	for _, directory := range []string{"config", "shared", filepath.Dir(iconDir), iconDir} {
+	for _, directory := range []string{"config", "shared", "txverify", filepath.Dir(iconDir), iconDir} {
 		if err := requireRegularDirectory(filepath.Join(root, directory)); err != nil {
 			return err
 		}
@@ -697,8 +697,10 @@ func stageFrontendBuildInputs(root, buildWorkspace string) error {
 		"config/genesis.json",
 		"shared/assetMetadata.mjs",
 		"shared/assetMetadata.d.mts",
+		"shared/tokenMetadataUriCases.json",
 		"shared/top200TokenIcons.mjs",
 		"shared/top200TokenIcons.d.mts",
+		"txverify/local20_wallet_actions.json",
 	}
 	icons, err := os.ReadDir(filepath.Join(root, iconDir))
 	if err != nil {
@@ -722,7 +724,7 @@ func buildFrontend(root, buildWorkspace string) string {
 		filepath.Join(root, "explorer"),
 		filepath.Join(buildWorkspace, "explorer"),
 		[]string{"package.json", "package-lock.json", "index.html", "style.css", "tsconfig.json", "vite.config.ts"},
-		[]string{"public", "src"},
+		[]string{"patches", "public", "src"},
 	)
 	must(err, "prepare clean Explorer build workspace")
 	npm := "npm"
