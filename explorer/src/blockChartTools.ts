@@ -13,7 +13,7 @@ export function localTimeZoneLabel(timeZone?: string, refMs = Date.now()): strin
     const part = new Intl.DateTimeFormat('en-US', {
       ...(timeZone ? { timeZone } : {}), timeZoneName: 'shortOffset',
     }).formatToParts(new Date(refMs)).find(p => p.type === 'timeZoneName')?.value
-    if (part && /^GMT([+-]\d{1,2}(:\d{2})?)?$/.test(part)) return part.replace(/^GMT/, 'UTC')
+    if (part && /^GMT([+-]\d{1,2}(:\d{2})?)?$/.test(part)) return /^GMT([+-]0{1,2}(:00)?)?$/.test(part) ? 'UTC' : part.replace(/^GMT/, 'UTC')
   } catch {                      }
   const offsetMin = -new Date(refMs).getTimezoneOffset()
   if (offsetMin === 0) return 'UTC'

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createBlockTimeFormatter, filterXAxisTicks, localTimeZoneLabel, measureLabels } from './blockChartTools'
 
 describe('block chart ruler', () => {
@@ -35,6 +35,13 @@ describe('block chart time axis formatting and overlap guard', () => {
     expect(localTimeZoneLabel('Asia/Shanghai', sampleMs)).toBe('UTC+8')
     expect(localTimeZoneLabel('America/New_York', sampleMs)).toBe('UTC-5')
     expect(localTimeZoneLabel('UTC', sampleMs)).toBe('UTC')
+    for (const zeroOffset of ['GMT', 'GMT+0', 'GMT-0', 'GMT+00:00']) {
+      const spy = vi.spyOn(Intl, 'DateTimeFormat').mockImplementationOnce(function () {
+        return { formatToParts: () => [{ type: 'timeZoneName', value: zeroOffset }] }
+      } as unknown as typeof Intl.DateTimeFormat)
+      expect(localTimeZoneLabel('UTC', sampleMs)).toBe('UTC')
+      spy.mockRestore()
+    }
   })
 
   it('degrades strictly to block height when timestamp is missing or invalid', () => {
