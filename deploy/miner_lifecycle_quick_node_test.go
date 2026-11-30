@@ -59,6 +59,7 @@ func newLifecycleQuickFixture(t *testing.T) lifecycleQuickFixture {
 		t.Fatal(err)
 	}
 	writeExecutableFixture(t, bin, "id", "#!/bin/sh\n[ \"$1\" = -u ] || exit 97\nprintf '0\\n'\n")
+	writeExecutableFixture(t, bin, "chown", "#!/bin/sh\n[ \"$#\" -eq 2 ] && [ \"$1\" = 65532:65532 ] && [ -f \"$2\" ] || exit 97\n")
 	writeExecutableFixture(t, bin, "docker", `#!/bin/sh
 printf '<%s>' "$@" >> "$QUICK_TEST_TRACE"
 printf '\n' >> "$QUICK_TEST_TRACE"
