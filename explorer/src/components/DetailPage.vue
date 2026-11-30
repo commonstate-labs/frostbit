@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { DetailRoute } from '../detailRoutes'
 import { detailRouteHref, navigateToDetail } from '../detailRoutes'
+import { openTxModal } from '../txModal'
 import type { AccountInfo, BlockInfo } from '../types'
 import { fetchAddress, fetchBlock } from '../api'
 
@@ -13,20 +14,23 @@ const WitnessFlow = defineAsyncComponent(() => import('./frost/WitnessFlow.vue')
 const WithdrawDetail = defineAsyncComponent(() => import('./frost/WithdrawDetailModal.vue'))
 const MigrationDetail = defineAsyncComponent(() => import('./frost/MigrationTransactionDialog.vue'))
 const BTCWithdrawPart = defineAsyncComponent(() => import('./frost/WithdrawClaimPanel.vue'))
-const props = defineProps<{ route: DetailRoute; node: string; nodes: string[] }>()
+const AssetDetail = defineAsyncComponent(() => import('./AssetDetail.vue'))
+const props = defineProps<{ route: DetailRoute; node: string; nodes: string[]; backHash?: string }>()
 const { locale } = useI18n()
 const zh = computed(() => locale.value !== 'en')
 const labels = computed(() => zh.value
-  ? { tx: '交易详情', block: '区块详情', address: '账户详情', recharge: '充值详情', withdraw: '提现详情', migration: '迁移详情', 'withdraw-part': 'BTC 付款子任务' }
-  : { tx: 'Transaction', block: 'Block', address: 'Account', recharge: 'Recharge', withdraw: 'Withdrawal', migration: 'Migration', 'withdraw-part': 'BTC payment part' })
-const parentHash = computed(() => ({ tx: '#search', block: '#search', address: '#search', recharge: '#recharges', withdraw: '#withdrawals', migration: '#dkg', 'withdraw-part': '#withdrawals' })[props.route.kind])
+  ? { tx: '交易详情', block: '区块详情', address: '账户详情', recharge: '充值详情', withdraw: '提现详情', migration: '迁移详情', 'withdraw-part': 'BTC 付款子任务', holders: '资产详情', asset: '资产详情' }
+  : { tx: 'Transaction', block: 'Block', address: 'Account', recharge: 'Recharge', withdraw: 'Withdrawal', migration: 'Migration', 'withdraw-part': 'BTC payment part', holders: 'Asset details', asset: 'Asset details' })
+const parentHash = computed(() => ({ tx: '#search', block: '#search', address: '#search', recharge: '#recharges', withdraw: '#withdrawals', migration: '#dkg', 'withdraw-part': '#withdrawals', holders: '#assets', asset: '#assets' })[props.route.kind])
+const resolvedBackHash = computed(() => props.backHash || parentHash.value)
+const backLabel = computed(() => props.backHash ? (zh.value ? '返回' : 'Back') : (zh.value ? '返回列表' : 'Back to list'))
 const block = ref<BlockInfo>()
 const account = ref<AccountInfo>()
 const loading = ref(false)
 const error = ref('')
 const routeError = computed(() => !props.route.valid
   ? (zh.value ? '详情 URL 无效' : 'Invalid detail URL')
-  : props.route.node && !props.nodes.includes(props.route.node)
+  : props.route.node && !(props.route.node === 'auto' && props.nodes.length > 0) && !props.nodes.includes(props.route.node)
     ? (zh.value ? '此节点不在当前 Explorer 节点列表中' : 'Node is unavailable in this Explorer') : '')
 
 watch(() => [props.route.kind, props.route.id, props.route.valid, props.node] as const, async (_next, _old, onCleanup) => {
@@ -58,23 +62,17 @@ watch(() => [props.route.kind, props.route.id, props.route.valid, props.node] as
   }
 }, { immediate: true })
 
-function selectNode(event: Event) {
-  navigateToDetail(props.route.kind, props.route.id, (event.target as HTMLSelectElement).value)
-}
-function goParent() { window.location.hash = parentHash.value }
-function openTx(id: string) { navigateToDetail('tx', id, props.node) }
+function goParent() { window.location.hash = resolvedBackHash.value }
+function openTx(id: string) { openTxModal(id, props.node) }
 function openAddress(id: string) { navigateToDetail('address', id, props.node) }
 </script>
 
 <template>
   <main class="detail-page" :data-detail-kind="route.kind">
     <header class="detail-toolbar">
-      <a :href="parentHash">← {{ zh ? '返回列表' : 'Back to list' }}</a>
+      <a :href="resolvedBackHash">← {{ backLabel }}</a>
       <strong>{{ labels[route.kind] }}</strong>
-      <select v-if="nodes.length > 1" :value="node" :aria-label="zh ? '查询节点' : 'Query node'" @change="selectNode">
-        <option v-for="n in nodes" :key="n" :value="n">{{ n }}</option>
-      </select>
-      <a :href="detailRouteHref(route.kind, route.id, node)" :title="zh ? '本页链接' : 'Permalink'">↗</a>
+      <a :href="detailRouteHref(route.kind, route.id, node)" data-tx-standalone :title="zh ? '本页链接' : 'Permalink'">↗</a>
     </header>
     <p v-if="routeError || error" class="detail-error" role="alert">{{ routeError || error }}</p>
     <p v-else-if="!node || loading" class="detail-loading">{{ zh ? '正在加载…' : 'Loading…' }}</p>
@@ -86,6 +84,7 @@ function openAddress(id: string) { navigateToDetail('address', id, props.node) }
       <WithdrawDetail v-else-if="route.kind === 'withdraw'" :show="true" :node="node" :withdraw-id="route.id" presentation="page" />
       <BTCWithdrawPart v-else-if="route.kind === 'withdraw-part'" :node="node" :job-id="route.id" />
       <MigrationDetail v-else-if="route.kind === 'migration'" :show="true" :node="node" :migration-id="route.id" presentation="page" />
+      <AssetDetail v-else-if="route.kind === 'holders' || route.kind === 'asset'" :node="node" :asset-id="route.id" />
     </template>
   </main>
 </template>
@@ -95,7 +94,6 @@ function openAddress(id: string) { navigateToDetail('address', id, props.node) }
 .detail-toolbar { display: flex; gap: 20px; align-items: center; margin-bottom: 20px; flex-wrap: wrap; }
 .detail-toolbar a { color: #a5b4fc; text-decoration: none; }
 .detail-toolbar strong { flex: 1; }
-.detail-toolbar select { max-width: 300px; padding: 8px; background: #0f172a; color: #cbd5e1; border: 1px solid #334155; border-radius: 8px; }
 .detail-error, .detail-loading { padding: 24px; background: #0f172a; border-radius: 12px; color: #94a3b8; }
 .detail-error { color: #fca5a5; }
 .detail-page :deep(.action-header .back-btn), .detail-page :deep(.header-actions .back-btn) { display: none; }

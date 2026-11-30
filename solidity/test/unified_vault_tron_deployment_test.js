@@ -6,7 +6,7 @@ const { execFileSync } = require("child_process");
 const hre = require("hardhat");
 const {G,guardianEnvironment}=require("./helpers/guardian-deployment");
 const { TronWeb } = require("tronweb");
-const { loadVaultArtifact, expectedVaultRuntime, vaultIdentity, loadVaultJournal } = require("../scripts/vault_deployment");
+const { loadVaultArtifact, expectedVaultRuntime, vaultIdentity, loadVaultJournal, captureArtifacts } = require("../scripts/vault_deployment");
 const {
   parseOptions, run, deployTronVault, previewTronEnergyPlan,
   ZERO_TRON_ADDRESS, TRON_MAINNET_CHAIN_ID, TRON_MAINNET_USDT,
@@ -154,7 +154,7 @@ describe("Unified TRON Vault deployment (offline)", function () {
   it("recovers V3 TRON using its frozen artifact pair without reading private keys or sending", async function () {
     const f=fixture(), deployed=await run(f.options,f.deps);
     const frozen=path.join(path.dirname(f.options.output),"old frozen artifacts");
-    require('../../dev/server5/prepare-unified-vaults').captureArtifacts(path.join(__dirname,'../artifacts'),frozen,['SchnorrExampleTronV3']);
+    captureArtifacts(path.join(__dirname,'../artifacts'),frozen,['SchnorrExampleTronV3']);
     f.options.artifactsDir=frozen;denyKey(f.options);
     const deps={...f.deps};delete deps.artifact;
     expect(await run(f.options,deps)).to.deep.equal(deployed);

@@ -117,6 +117,7 @@ type Manager struct {
 	blockArchiveCoverageFrom            uint64
 	blockArchiveCoverageObservedThrough uint64
 	blockArchiveCoverageBootstrapLatest uint64
+	historyPendingMu                    sync.Mutex
 }
 
                                                  
@@ -195,16 +196,20 @@ func NewManagerWithConfig(path string, logger logs.Logger, cfg *config.Config) (
 	queryDir := resolveDBSubdir(path, cfg.Database.QueryDBDir, "query")
 	archiveDir := resolveDBSubdir(path, cfg.Database.ArchiveDBDir, "archive")
 
-	runtimeDB, err := openPebbleStore(runtimeDir, cfg, false, 500)
+	maxOpenFiles := cfg.Database.MaxOpenFiles
+	if maxOpenFiles <= 0 {
+		maxOpenFiles = 500
+	}
+	runtimeDB, err := openPebbleStore(runtimeDir, cfg, false, maxOpenFiles)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open runtime pebble db: %w", err)
 	}
-	queryDB, err := openPebbleStore(queryDir, cfg, false, 500)
+	queryDB, err := openPebbleStore(queryDir, cfg, false, maxOpenFiles)
 	if err != nil {
 		_ = runtimeDB.Close()
 		return nil, fmt.Errorf("failed to open query pebble db: %w", err)
 	}
-	archiveDB, err := openPebbleStore(archiveDir, cfg, false, 500)
+	archiveDB, err := openPebbleStore(archiveDir, cfg, false, maxOpenFiles)
 	if err != nil {
 		_ = queryDB.Close()
 		_ = runtimeDB.Close()
@@ -240,6 +245,9 @@ func NewManagerWithConfig(path string, logger logs.Logger, cfg *config.Config) (
 		PageSize:         stateCfg.PageSize,
 		TableCacheShards: tableCacheShards,
 		BlockCacheSize:   cfg.Database.BlockCacheSizeDB,
+		MemTableSize:     cfg.Database.MemTableSize,
+		NumCompactors:    cfg.Database.NumCompactors,
+		MaxOpenFiles:     maxOpenFiles,
 		CheckpointKeep:   stateCfg.CheckpointKeep,
 		CheckpointEvery:  stateCfg.CheckpointEvery,
 	})
@@ -1119,3 +1127,5 @@ func (manager *Manager) CompactStateOrderStates() error {
 	}
 	return stateStore.CompactBusinessPrefix(keys.KeyOrderStatePrefix())
 }
+
+func (manager *Manager) DataDirectory() string { return manager.dataDir }

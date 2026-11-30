@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"dex/keys"
 	"dex/pb"
 	"fmt"
@@ -13,8 +14,18 @@ func (x *Executor) IsBlockCommitted(height uint64) (bool, string) {
 	                                                                           
 	                                                                            
 	                                                                     
+	if reader, ok := x.DB.(finalizedStateHeightReader); ok {
+		stateHeight, exists, err := reader.GetFinalizedStateHeight()
+		if err != nil || (exists && height > stateHeight) {
+			return false, ""
+		}
+	}
 	if reader, ok := x.DB.(finalizedStateBlockReader); ok {
-		if blockID, exists, err := reader.FinalizedStateBlockID(height); err == nil && exists {
+		blockID, exists, err := reader.FinalizedStateBlockID(height)
+		if err != nil {
+			return false, ""
+		}
+		if exists {
 			return true, blockID
 		}
 	}
@@ -81,7 +92,7 @@ func (x *Executor) isCachedSpecUsable(b *pb.Block, cached *SpecResult) bool {
 
                                                                            
 func calcStake(sv StateView, addr string) (decimal.Decimal, error) {
-	fbBal := GetBalance(sv, addr, "FB")
+	fbBal := GetBalance(sv, addr, assetid.FB)
 	ml, err := decimal.NewFromString(fbBal.MinerLockedBalance)
 	if err != nil {
 		ml = decimal.Zero

@@ -37,7 +37,7 @@ func cloneMemStore(in memStore) memStore {
 
 func TestProjectRentIsReadOnlyAndReportsSpendableBalance(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qprojectrent"
+	owner := "0xf1b0000000000000000000000000000000000055"
 	writeTestBalance(t, store, owner, FeeToken, "1000")
 	putAccrualState(t, store, RentState{
 		Version: RentStateVersion, Owner: owner, LastSettledHeight: 9, LastAccruedHeight: 10,
@@ -69,7 +69,7 @@ func TestProjectRentIsReadOnlyAndReportsSpendableBalance(t *testing.T) {
 
 func TestProjectRentWithoutStateHasNoPersistedCursor(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qprojectrentnew"
+	owner := "0xf1b0000000000000000000000000000000000056"
 	writeTestBalance(t, store, owner, FeeToken, "1000")
 
 	projection, err := NewService(store).ProjectRent(owner, 15, DefaultPolicy())
@@ -81,9 +81,31 @@ func TestProjectRentWithoutStateHasNoPersistedCursor(t *testing.T) {
 	}
 }
 
+func TestSpendableFBMatchesFullProjection(t *testing.T) {
+	const owner = "0xf1b0000000000000000000000000000000000056"
+	for _, mode := range []string{"", RentModeCharging, RentModeExempt, RentModeExemptDebt, RentModeNeedsFunding, RentModeSweeping} {
+		t.Run(mode, func(t *testing.T) {
+			store := memStore{}
+			writeTestBalance(t, store, owner, FeeToken, "1025")
+			putAccrualState(t, store, RentState{Owner: owner, Mode: mode, LastSettledHeight: 2, UnpaidFB: "25"})
+			service := NewService(store)
+			for _, height := range []uint64{2, 3, 12, 22} {
+				full, err := service.ProjectRent(owner, height, DefaultPolicy())
+				if err != nil {
+					t.Fatal(err)
+				}
+				fast, err := service.SpendableFB(owner, height)
+				if err != nil || fast.String() != full.SpendableFB {
+					t.Fatalf("height=%d spendable=%v full=%s err=%v", height, fast, full.SpendableFB, err)
+				}
+			}
+		})
+	}
+}
+
 func TestProjectRentRejectsMalformedLockedBalance(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qmalformedrentbalance"
+	owner := "0xf1b0000000000000000000000000000000000046"
 	record, err := proto.Marshal(&pb.TokenBalanceRecord{
 		Address: owner, Token: FeeToken,
 		Balance: &pb.TokenBalance{Balance: "100", OrderFrozenBalance: "not-an-amount"},
@@ -103,7 +125,7 @@ func TestProjectRentRejectsMalformedLockedBalance(t *testing.T) {
 
 func TestSettleRentTransfersExactlyOncePerHeight(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qsettlerent"
+	owner := "0xf1b0000000000000000000000000000000000079"
 	writeTestBalance(t, store, owner, FeeToken, "1000")
 	putAccrualState(t, store, RentState{
 		Version: RentStateVersion, Owner: owner, LastAccruedHeight: 10,
@@ -136,7 +158,7 @@ func TestSettleRentTransfersExactlyOncePerHeight(t *testing.T) {
 
 func TestSameHeightCreditPaysDebtWithoutSecondAccrual(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qsameheightcredit"
+	owner := "0xf1b0000000000000000000000000000000000076"
 	putAccrualState(t, store, RentState{
 		Version: RentStateVersion, Owner: owner, LastAccruedHeight: 15,
 		UnpaidFB: "500", Mode: RentModeNeedsFunding, ExpireHeight: 15, NominalFB: "0",
@@ -166,7 +188,7 @@ func TestSameHeightCreditPaysDebtWithoutSecondAccrual(t *testing.T) {
 
 func TestExemptCreditStopsNewAccrualButKeepsOldDebt(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qexemptdebt"
+	owner := "0xf1b000000000000000000000000000000000002b"
 	asset := DefaultPolicy().ExemptAssets[0]
 	writeTestBalance(t, store, owner, asset.Token, asset.Minimum.String())
 	putAccrualState(t, store, RentState{
@@ -202,7 +224,7 @@ func TestExemptCreditStopsNewAccrualButKeepsOldDebt(t *testing.T) {
 func TestExemptDebtConversionCompletesNewLeaseInSameBlock(t *testing.T) {
 	base := memStore{}
 	store := orderedMemStore{memStore: base}
-	owner := "fbc1qexemptdebtrequeue"
+	owner := "0xf1b000000000000000000000000000000000002c"
 	asset := DefaultPolicy().ExemptAssets[0]
 	base[keys.KeyAccount(owner)] = []byte("account")
 	writeTestBalance(t, base, owner, asset.Token, asset.Minimum.String())
@@ -258,8 +280,8 @@ func TestExemptDebtConversionCompletesNewLeaseInSameBlock(t *testing.T) {
 func TestFundingCallbackInvalidatesPrefetchForSkippedMakerSettlement(t *testing.T) {
 	base := memStore{}
 	store := orderedMemStore{memStore: base}
-	ownerA := "fbc1qcachea"
-	ownerB := "fbc1qcacheb"
+	ownerA := "0xf1b000000000000000000000000000000000001b"
+	ownerB := "0xf1b000000000000000000000000000000000001c"
 	for _, owner := range []string{ownerA, ownerB} {
 		base[keys.KeyAccount(owner)] = []byte("account")
 	}
@@ -339,7 +361,7 @@ func (m orderedMemStore) ScanRentOrderedAfter(prefix, startAfter string, limit i
 
 func TestDueQueueDrainsEveryOwnerAcrossPagesInSameBlock(t *testing.T) {
 	base := memStore{}
-	owners := []string{"fbc1qduea", "fbc1qdueb", "fbc1qduec"}
+	owners := []string{"0xf1b0000000000000000000000000000000000026", "0xf1b0000000000000000000000000000000000027", "0xf1b0000000000000000000000000000000000028"}
 	for i, owner := range owners {
 		base[keys.KeyAccount(owner)] = []byte("account")
 		writeTestBalance(t, base, owner, FeeToken, "100")
@@ -377,7 +399,7 @@ func TestDueFundingDrainsMoreThanSixtyFourOwnersInSameBlock(t *testing.T) {
 	const ownerCount = 130
 	owners := make([]string, 0, ownerCount)
 	for i := 0; i < ownerCount; i++ {
-		owner := fmt.Sprintf("fbc1qfairqueue%03d", i)
+		owner := fmt.Sprintf("0x%040x", i)
 		owners = append(owners, owner)
 		base[keys.KeyAccount(owner)] = []byte("account")
 		putAccrualState(t, base, RentState{
@@ -424,8 +446,8 @@ func TestDueOrderingIsIndependentOfOwnerPageSize(t *testing.T) {
 			owner string
 			due   uint64
 		}{
-			{"fbc1qpageordera", 1},
-			{"fbc1qpageorderb", 2},
+			{"0xf1b0000000000000000000000000000000000050", 1},
+			{"0xf1b0000000000000000000000000000000000051", 2},
 		} {
 			base[keys.KeyAccount(item.owner)] = []byte("account")
 			putAccrualState(t, base, RentState{
@@ -445,9 +467,9 @@ func TestDueOrderingIsIndependentOfOwnerPageSize(t *testing.T) {
 			WithRuntimeSweepBudget(pageSize, 10),
 			WithFundingAttempt(func(owner string, _ uint64, _ *big.Int, _ *RentWork) (FundingResult, error) {
 				order = append(order, owner)
-				if owner == "fbc1qpageordera" && !created {
+				if owner == "0xf1b0000000000000000000000000000000000050" && !created {
 					created = true
-					inserted := "fbc1qpageorderc"
+					inserted := "0xf1b0000000000000000000000000000000000052"
 					base[keys.KeyAccount(inserted)] = []byte("account")
 					putAccrualState(t, base, RentState{
 						Version: RentStateVersion, Owner: inserted, LastAccruedHeight: 1,
@@ -467,7 +489,7 @@ func TestDueOrderingIsIndependentOfOwnerPageSize(t *testing.T) {
 
 	oneState, oneOrder := run(1)
 	wideState, wideOrder := run(DefaultSweepOwnerBudget)
-	wantOrder := []string{"fbc1qpageordera", "fbc1qpageorderb", "fbc1qpageorderc"}
+	wantOrder := []string{"0xf1b0000000000000000000000000000000000050", "0xf1b0000000000000000000000000000000000051", "0xf1b0000000000000000000000000000000000052"}
 	if !reflect.DeepEqual(oneOrder, wantOrder) || !reflect.DeepEqual(wideOrder, wantOrder) {
 		t.Fatalf("page-size-dependent due order: one=%v wide=%v", oneOrder, wideOrder)
 	}
@@ -479,9 +501,9 @@ func TestDueOrderingIsIndependentOfOwnerPageSize(t *testing.T) {
 func TestDynamicCanonicalDueWorkKeepsGlobalKeyOrder(t *testing.T) {
 	run := func(pageSize int) []string {
 		base := memStore{}
-		ownerA := "fbc1qdynamicordera"
-		ownerB := "fbc1qzzdynamicorder"
-		ownerC := "fbc1q00dynamicorder"
+		ownerA := "0xf1b0000000000000000000000000000000000029"
+		ownerB := "0xf1b0000000000000000000000000000000000090"
+		ownerC := "0xf1b000000000000000000000000000000000000e"
 		for _, item := range []struct {
 			owner string
 			due   uint64
@@ -521,7 +543,7 @@ func TestDynamicCanonicalDueWorkKeepsGlobalKeyOrder(t *testing.T) {
 		return order
 	}
 
-	want := []string{"fbc1qdynamicordera", "fbc1q00dynamicorder", "fbc1qzzdynamicorder"}
+	want := []string{"0xf1b0000000000000000000000000000000000029", "0xf1b000000000000000000000000000000000000e", "0xf1b0000000000000000000000000000000000090"}
 	if one, wide := run(1), run(DefaultSweepOwnerBudget); !reflect.DeepEqual(one, want) || !reflect.DeepEqual(wide, want) {
 		t.Fatalf("dynamic due order changed with page size: one=%v wide=%v want=%v", one, wide, want)
 	}
@@ -533,7 +555,7 @@ func TestTouchedAndOlderDueOwnersAllCompleteInSameBlock(t *testing.T) {
 	const dueCount = DefaultSweepOwnerBudget + 1
 	dueOwners := make([]string, 0, dueCount)
 	for i := 0; i < dueCount; i++ {
-		owner := fmt.Sprintf("fbc1qoldqueue%03d", i)
+		owner := fmt.Sprintf("0x%040x", i)
 		dueOwners = append(dueOwners, owner)
 		base[keys.KeyAccount(owner)] = []byte("account")
 		putAccrualState(t, base, RentState{
@@ -542,7 +564,7 @@ func TestTouchedAndOlderDueOwnersAllCompleteInSameBlock(t *testing.T) {
 			Work: &RentWork{NextActionHeight: 1, Phase: RentWorkFunding},
 		})
 	}
-	touched := "fbc1q000touched"
+	touched := "0xf1b000000000000000000000000000000000000d"
 	base[keys.KeyAccount(touched)] = []byte("account")
 
 	order := make([]string, 0, dueCount+1)
@@ -578,7 +600,7 @@ func TestTouchedAndOlderDueOwnersAllCompleteInSameBlock(t *testing.T) {
 func TestTouchedSweepingOwnerCompletesCleanupInSameBlock(t *testing.T) {
 	base := memStore{}
 	store := orderedMemStore{memStore: base}
-	owner := "fbc1qtouchedsweeping"
+	owner := "0xf1b0000000000000000000000000000000000086"
 	base[keys.KeyAccount(owner)] = []byte("account")
 	writeTestBalance(t, base, owner, FeeToken, "5000")
 	putAccrualState(t, base, RentState{
@@ -602,7 +624,7 @@ func TestTouchedSweepingOwnerCompletesCleanupInSameBlock(t *testing.T) {
 
 func TestDeferredFundingIsRejectedAsIncomplete(t *testing.T) {
 	base := memStore{}
-	owner := "fbc1qcursor"
+	owner := "0xf1b0000000000000000000000000000000000023"
 	base[keys.KeyAccount(owner)] = []byte("account")
 	putAccrualState(t, base, RentState{
 		Version: RentStateVersion, Owner: owner, LastAccruedHeight: 5,
@@ -632,7 +654,7 @@ func TestDeferredFundingIsRejectedAsIncomplete(t *testing.T) {
 
 func TestImmediateSweepRemovesRescheduledCurrentIndex(t *testing.T) {
 	base := memStore{}
-	owner := "fbc1qstaleexpiry"
+	owner := "0xf1b000000000000000000000000000000000007c"
 	base[keys.KeyAccount(owner)] = []byte("account")
 	putAccrualState(t, base, RentState{
 		Version: RentStateVersion, Owner: owner, LastAccruedHeight: 5,
@@ -658,7 +680,7 @@ func TestImmediateSweepRemovesRescheduledCurrentIndex(t *testing.T) {
 
 func TestSweepingProjectionPaysOldDebtButNeverBecomesSpendable(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qsweepingprojection"
+	owner := "0xf1b0000000000000000000000000000000000083"
 	writeTestBalance(t, store, owner, FeeToken, "500")
 	putAccrualState(t, store, RentState{
 		Version: RentStateVersion, Owner: owner, LastAccruedHeight: 10,
@@ -697,7 +719,7 @@ func TestSweepingProjectionPaysOldDebtButNeverBecomesSpendable(t *testing.T) {
 func TestPagedSweepDrainsEverySourceInSameBlock(t *testing.T) {
 	base := memStore{}
 	store := orderedMemStore{memStore: base}
-	owner := "fbc1qpagedsweep"
+	owner := "0xf1b000000000000000000000000000000000004f"
 	base[keys.KeyAccount(owner)] = []byte("account")
 	putAccrualState(t, base, RentState{
 		Version: RentStateVersion, Owner: owner, LastAccruedHeight: 5,
@@ -753,8 +775,8 @@ func TestSweepOwnerAndKeyLimitsArePageSizesNotBlockCaps(t *testing.T) {
 	base := memStore{}
 	store := orderedMemStore{memStore: base}
 	owners := []string{
-		"fbc1qsweepbudget0", "fbc1qsweepbudget1", "fbc1qsweepbudget2",
-		"fbc1qsweepbudget3", "fbc1qsweepbudget4",
+		"0xf1b000000000000000000000000000000000007d", "0xf1b000000000000000000000000000000000007e", "0xf1b000000000000000000000000000000000007f",
+		"0xf1b0000000000000000000000000000000000080", "0xf1b0000000000000000000000000000000000081",
 	}
 	for _, owner := range owners {
 		base[keys.KeyAccount(owner)] = []byte("account")
@@ -787,7 +809,7 @@ func TestSweepOwnerAndKeyLimitsArePageSizesNotBlockCaps(t *testing.T) {
 func TestStaleOldDueKeyCannotPullFutureSweepForward(t *testing.T) {
 	base := memStore{}
 	store := orderedMemStore{memStore: base}
-	owner := "fbc1qfuturecleanup"
+	owner := "0xf1b000000000000000000000000000000000003f"
 	base[keys.KeyAccount(owner)] = []byte("account")
 	writeTestBalance(t, base, owner, "USDT", "10")
 	putAccrualState(t, base, RentState{
@@ -797,7 +819,7 @@ func TestStaleOldDueKeyCannotPullFutureSweepForward(t *testing.T) {
 	})
 	stateBefore := append([]byte(nil), base[keys.KeyRentState(owner)]...)
 	base[keys.KeyRentExpiry(1, owner)] = []byte(owner)
-	mismatchedKey := keys.KeyRentExpiry(2, "fbc1qwrongindexowner")
+	mismatchedKey := keys.KeyRentExpiry(2, "0xf1b000000000000000000000000000000000008b")
 	base[mismatchedKey] = []byte(owner)
 
 	runtime := NewRuntime(store)

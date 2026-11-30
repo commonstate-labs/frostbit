@@ -38,7 +38,7 @@ func frostConfigForRuntimeProfile(profile runtimeProfile, guardians ...config.Gu
 	case runtimeProfileGeneric, runtimeProfilePhysical20Stress:
 		cfg.Enabled = false
 		return cfg, nil
-	case runtimeProfilePhysical20FrostStress:
+	case runtimeProfilePhysical20FrostStress, runtimeProfileLocalDevnet20:
 		cfg.Enabled = true
 		cfg.Committee.TopN = config.VaultCandidateSnapshotLimit
 		cfg.Committee.ThresholdRatio = 1.0
@@ -54,13 +54,23 @@ func frostConfigForRuntimeProfile(profile runtimeProfile, guardians ...config.Gu
 		cfg.Transition.DkgSharingWindowBlocks = 5
 		cfg.Transition.DkgDisputeWindowBlocks = 5
 
+		if profile == runtimeProfileLocalDevnet20 {
+			btc := cfg.Chains["btc"]
+			btc.BTCNetwork = "regtest"
+			cfg.Chains["btc"] = btc
+		}
 		for name, chain := range cfg.Chains {
 			chain.VaultsPerChain = 1
 			chain.InitialGroupPubkeys = nil
 			                                                                                        
 			                                                                                               
 			chain.VaultRefs = nil
-			if ref := physical20OnlineDKGVaultRefs[name]; ref != "" {
+			ref := physical20OnlineDKGVaultRefs[name]
+			if name == "trx" && profile == runtimeProfileLocalDevnet20 {
+				                                                                    
+				ref = "41000000000000000000000000000000000000F100"
+			}
+			if ref != "" {
 				chain.OnlineDKGVaultRefs = []string{ref}
 			} else {
 				chain.OnlineDKGVaultRefs = nil
@@ -109,6 +119,12 @@ func validateFrostConfigForRuntimeProfile(cfg config.FrostConfig, profile runtim
 		return fmt.Errorf("fixed guardian: %w", err)
 	}
 	expected.Guardian = cfg.Guardian
+	if profile == runtimeProfileLocalDevnet20 {
+		if cfg.Guardian.Endpoint != localDevnetGuardianEndpoint || !reflect.DeepEqual(cfg, expected) {
+			return fmt.Errorf("local-devnet20 requires its loopback guardian and one online-DKG vault for each of BTC regtest, ETH, BNB, Base, Arbitrum and TRON")
+		}
+		return nil
+	}
 	base, hasCeremonyResults := frostConfigWithoutCeremonyResults(cfg)
 	standalone := frostConfigForStandaloneCeremony(expected)
 	if !reflect.DeepEqual(base, expected) && !reflect.DeepEqual(base, standalone) {

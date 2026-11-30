@@ -90,10 +90,7 @@ func BuildViewWithSettleMark(pos *Position, markPrice, settleMarkPrice, cumLong,
 	view.PendingFunding = CalcPendingFunding(pos.Side, pos.Quantity, fundingMark, lastCum, currentCum)
 	view.DisplayFunding = CalcDisplayPendingFunding(pos.Side, pos.Quantity, fundingMark, pos.FirstCumulativeFunding, prevCum, currentCum)
 
-	eff := new(big.Int).Add(pos.Margin, view.PendingFunding) // safe-math-ok: 只读展示叠加有符号待结资金费，负权益随后夹零。
-	if eff.Sign() < 0 {
-		eff = new(big.Int)
-	}
+	eff := ProjectedPositionMargin(pos.Margin, view.PendingFunding)
 	view.EffectiveMargin = eff
 
 	if markPrice == nil || markPrice.Sign() <= 0 {

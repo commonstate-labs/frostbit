@@ -5,6 +5,7 @@ import (
 	"math"
 	"strconv"
 
+	"dex/assetid"
 	"dex/frost/chain"
 	"dex/utils"
 )
@@ -53,7 +54,7 @@ func BuildMigrationTemplate(chainName string, vaultID uint32, oldEpoch, newEpoch
 	migrationID := chain.MigrationID(chainName, vaultID, newEpoch)
 	result, err := NewBTCAdapter(network).BuildWithdrawTemplate(chain.WithdrawTemplateParams{
 		Chain:          chain.NormalizeChain(chainName),
-		Asset:          "BTC",
+		Asset:          assetid.BTC,
 		VaultID:        vaultID,
 		KeyEpoch:       oldEpoch,
 		WithdrawIDs:    []string{migrationID},

@@ -2,6 +2,7 @@ package vm
 
 import (
 	"dex/pb"
+	"dex/queryevents"
 	"errors"
 	"math/big"
 )
@@ -83,17 +84,19 @@ func (w *WriteOp) OldValueIsAuthoritative() bool {
 
                      
 type Receipt struct {
-	TxID           string
-	Status         string                         
-	Error          string
-	BlockHeight    uint64
-	Timestamp      int64
-	GasUsed        uint64
-	Fee            string
-	Logs           []string
-	WriteCount     int
-	FBBalanceAfter string                                                
-	Events         []Event
+	observedFeeCharged string                                                       
+	TxID               string
+	Status             string                         
+	Error              string
+	BlockHeight        uint64
+	Timestamp          int64
+	GasUsed            uint64
+	Fee                string
+	Logs               []string
+	WriteCount         int
+	FBBalanceAfter     string                                                
+	Events             []Event
+	spotTradingFees    *spotOrderFees
 	                                                                                                            
 	skipGlobalPersistence bool
 }
@@ -150,6 +153,13 @@ type SpecResult struct {
 	Reason              string                          
 	Receipts            []*Receipt                      
 	Diff                []WriteOp                       
+	                                                                          
+	                                                                             
+	MinerEarnings *queryevents.MinerEarningsProjection
+	                                                                             
+	                                                                          
+	                                                                      
+	retainedSV *overlayStateView
 }
 
                                                          

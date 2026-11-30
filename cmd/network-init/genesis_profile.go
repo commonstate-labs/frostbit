@@ -1,12 +1,14 @@
 package main
 
 import (
+	"dex/assetid"
 	"fmt"
 	"math/big"
 	"reflect"
 	"strings"
 
 	"dex/config"
+	"dex/protocol"
 	"dex/vm"
 )
 
@@ -19,9 +21,33 @@ const (
 	physical20FrostStressSupplyMultiplier = int64(1_000_000)
 )
 
+func defaultGenesisForNetwork(profile runtimeProfile, chainID uint64) (*config.GenesisConfig, error) {
+	if profile == runtimeProfileGeneric && chainID == protocol.ProductionChainID {
+		return &config.GenesisConfig{
+			ChainID: chainID,
+			Tokens:  config.ProductionGenesisTokens(),
+			Alloc:   make(map[string]config.GenesisAlloc),
+		}, nil
+	}
+	genesis, err := defaultGenesisForRuntimeProfile(profile)
+	if err != nil {
+		return nil, err
+	}
+	genesis.ChainID = chainID
+	return genesis, nil
+}
+
+func validateProductionGenesisTokens(tokens []config.GenesisToken) error {
+	want := config.ProductionGenesisTokens()
+	if !reflect.DeepEqual(tokens, want) {
+		return fmt.Errorf("production mainnet %d genesis tokens must match canonical 16-token production registry (FB=%d raw, bridged=0)", protocol.ProductionChainID, protocol.ProductionGenesisFBSupplyRaw)
+	}
+	return nil
+}
+
 func defaultGenesisForRuntimeProfile(profile runtimeProfile) (*config.GenesisConfig, error) {
 	genesis := config.DefaultGenesisConfig()
-	if profile != runtimeProfilePhysical20FrostStress {
+	if profile != runtimeProfilePhysical20FrostStress && profile != runtimeProfileLocalDevnet20 {
 		return genesis, nil
 	}
 	multiplier := big.NewInt(physical20FrostStressSupplyMultiplier)
@@ -78,9 +104,9 @@ func genesisAllocationForRuntimeProfile(profile runtimeProfile, tokens []config.
 	switch profile {
 	case runtimeProfileGeneric, runtimeProfilePhysical20Stress:
 		return config.GenesisAlloc{Balances: map[string]config.GenesisBalance{
-			"FB": {Balance: stake, MinerLockedBalance: stake},
+			assetid.FB: {Balance: stake, MinerLockedBalance: stake},
 		}}, nil
-	case runtimeProfilePhysical20FrostStress:
+	case runtimeProfilePhysical20FrostStress, runtimeProfileLocalDevnet20:
 		if validatorCount < 1 {
 			return config.GenesisAlloc{}, fmt.Errorf("physical20 FROST stress profile requires at least one genesis validator")
 		}
@@ -100,9 +126,9 @@ func genesisAllocationForRuntimeProfile(profile runtimeProfile, tokens []config.
 			}
 			balances[token.Address] = config.GenesisBalance{Balance: available.String()}
 		}
-		fb := balances["FB"]
+		fb := balances[assetid.FB]
 		fb.MinerLockedBalance = stake
-		balances["FB"] = fb
+		balances[assetid.FB] = fb
 		return config.GenesisAlloc{Balances: balances}, nil
 	default:
 		return config.GenesisAlloc{}, fmt.Errorf("unsupported runtime profile %q", profile)

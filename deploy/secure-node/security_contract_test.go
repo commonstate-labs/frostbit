@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-const publicTestMinerAddress = "fbc1qw508d6qejxtdg4y5r3zarvary0c5xw7kng2fs8"
+const publicTestMinerAddress = "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
 
 func readAsset(t *testing.T, parts ...string) string {
 	t.Helper()
@@ -107,7 +107,7 @@ func TestVPSWrapperSecurityContract(t *testing.T) {
 		"/usr/bin/jq",
 		"DEX_MINER_ADDRESS",
 		`--arg miner "$DEX_MINER_ADDRESS"`,
-		`.reward_address | fbc_address`,
+		`.reward_address | account_address`,
 		`.secp_public_key`,
 		`.bls_public_key`,
 		`.is_miner == true`,
@@ -238,7 +238,7 @@ func TestVPSInstallerPinsExpectedHostAndRejectsPrivateKey(t *testing.T) {
 		`(.bootstrap_endpoints | type == "array" and length > 0)`,
 		`ascii_downcase | gsub("[_ -]"; "")`,
 		`. == "privatekey"`,
-		`.reward_address | fbc_address`,
+		`.reward_address | account_address`,
 		`def only_keys($allowed):`,
 		`([.bootstrap_endpoints[].address] | sort == ($validator_addresses | sort))`,
 		`DEX_MINER_ADDRESS=%s`,
@@ -308,7 +308,7 @@ func TestWrapperManifestModeContractWhenJQIsAvailable(t *testing.T) {
 		}
 	}
 
-	const genesisAddress = "fbc1qxdr4f5mr230u2j6hu2pv4zpvr29ade8vxzvgx3"
+	const genesisAddress = "0x2222222222222222222222222222222222222222"
 	temp := t.TempDir()
 	configDir := filepath.Join(temp, "config")
 	dataDir := filepath.Join(temp, "miners", publicTestMinerAddress)

@@ -75,6 +75,9 @@ func (s *RealBlockStore) ValidateCandidatePreStateRoot(block *types.Block) error
                                                                             
                                                      
 func (s *RealBlockStore) validateCandidatePreStateRootLocked(block *types.Block) error {
+	if s.historyRuntimeRecoveryNeeded {
+		return fmt.Errorf("observer history recovery is pending")
+	}
 	if block == nil {
 		return fmt.Errorf("%w: nil block", ErrInvalidCandidatePreStateRoot)
 	}

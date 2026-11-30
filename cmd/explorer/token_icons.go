@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"dex/assetid"
 	bridgeasset "dex/frost/asset"
 	"dex/pb"
 )
@@ -75,18 +76,6 @@ func trustWalletChain(chain string) string {
 	default:
 		return ""
 	}
-}
-
-func validBridgeAssetID(id string) bool {
-	if len(id) != len(bridgeasset.IDPrefix)+64 || !strings.HasPrefix(id, bridgeasset.IDPrefix) {
-		return false
-	}
-	for _, c := range id[len(bridgeasset.IDPrefix):] {
-		if c < '0' || c > '9' && c < 'a' || c > 'f' {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *server) ensureTokenIconCaches() {
@@ -152,7 +141,7 @@ func (s *server) handleTokenIcon(w http.ResponseWriter, r *http.Request) {
 	}
 	node := s.pickNode(r.URL.Query().Get("node"))
 	assetID := r.URL.Query().Get("addr")
-	if node == "" || !validBridgeAssetID(assetID) {
+	if node == "" || !assetid.Valid(assetID) {
 		http.Error(w, "invalid token icon identity", http.StatusBadRequest)
 		return
 	}

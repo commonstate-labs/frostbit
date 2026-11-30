@@ -5,6 +5,7 @@ import (
 	"dex/future"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"fmt"
 	"math/big"
 	"strings"
@@ -77,14 +78,23 @@ func (s *expiryCountingStateView) Del(key string) {
 	s.StateView.Del(key)
 }
 
-func TestFutureMatchEngine_OpenOrderPropagatesMakerFeeError(t *testing.T) {
+func (s *expiryCountingStateView) NetworkChainID() uint64 { return networkChainIDFromView(s.StateView) }
+
+func (s *expiryCountingStateView) BindNetworkChainID(chainID uint64) {
+	if b, ok := s.StateView.(interface{ BindNetworkChainID(uint64) }); ok {
+		b.BindNetworkChainID(chainID)
+	}
+}
+
+func TestFutureMatchEngine_OpenOrderMakerRebateAndTakerFeeRollback(t *testing.T) {
+	                                                                                                                             
 	sv := newMemStateView()
 	pair := "BTC_USDT"
 	const height uint64 = 100
 	qty := big.NewInt(1e8)
 	price := big.NewInt(50_000 * 1e8)
 
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	makerOrder := &pb.FutureOrderState{
 		OrderId: "maker_sell", Owner: "bob", OwnerAddress: "bob", Pair: pair,
 		Side: int32(future.Short), Price: price.String(), Amount: qty.String(),
@@ -99,14 +109,42 @@ func TestFutureMatchEngine_OpenOrderPropagatesMakerFeeError(t *testing.T) {
 	giveBalance(t, sv, "alice", "USDT", big.NewInt(10_000_000_000))
 
 	eng := NewFutureMatchEngine(sv, height)
-	_, err := eng.OpenOrder("alice", pair, "USDT", future.Long, qty, price, 10, false, 0, future.CalcRequiredMargin(qty, price, 10), &pb.BaseMessage{TxId: "taker_buy", FromAddress: "alice", ExecutedHeight: height})
-	if err == nil || !strings.Contains(err.Error(), "future trading fee failed role=maker") {
-		t.Fatalf("expected maker fee error, got %v", err)
+	res, err := eng.OpenOrder("alice", pair, "USDT", future.Long, qty, price, 10, false, 0, future.CalcRequiredMargin(qty, price, 10), &pb.BaseMessage{TxId: "taker_buy", FromAddress: "alice", ExecutedHeight: height})
+	if err != nil || res == nil {
+		t.Fatalf("expected maker zero-balance fill to succeed, got res=%+v err=%v", res, err)
 	}
-	if data, exists, _ := sv.Get(keys.KeyFuturePosition("alice_BTC_USDT_1_100")); exists || len(data) != 0 {
+	                                                                                                           
+	if got := GetBalance(sv, "bob", "USDT").Balance; got != "1500000000" {
+		t.Fatalf("maker rebate balance = %s, want 1500000000", got)
+	}
+	if got := GetBalance(sv, "alice", "USDT").Balance; got != "7500000000" {
+		t.Fatalf("taker remaining balance = %s, want 7500000000", got)
+	}
+	insBal, _ := (&svInsuranceFund{sv: sv}).GetBalance(pair)
+	if insBal == nil || insBal.Cmp(big.NewInt(1_000_000_000)) != 0 {
+		t.Fatalf("insurance fund = %v, want 1000000000", insBal)
+	}
+
+	                                                                                                                   
+	svFail := newMemStateView()
+	svFail.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
+	writeFutureOrderState(t, svFail, makerOrder)
+	reserveFutureOrderMarginForTest(t, svFail, "bob", "USDT", makerOrder.OrderId, future.CalcRequiredMargin(qty, price, 10))
+	svFail.Set(keys.KeyFutureOrderPriceIndex(pair, pb.OrderSide_SELL, false, priceKey, makerOrder.OrderId), orderData)
+	giveBalance(t, svFail, "alice", "USDT", big.NewInt(1_000_000_000))                             
+
+	engFail := NewFutureMatchEngine(svFail, height)
+	_, err = engFail.OpenOrder("alice", pair, "USDT", future.Long, qty, price, 10, false, 0, future.CalcRequiredMargin(qty, price, 10), &pb.BaseMessage{TxId: "taker_buy_fail", FromAddress: "alice", ExecutedHeight: height})
+	if err == nil || !strings.Contains(err.Error(), "future trading fee failed taker=alice maker=bob") {
+		t.Fatalf("expected taker fee error, got %v", err)
+	}
+	if data, exists, _ := svFail.Get(keys.KeyFuturePosition("alice_BTC_USDT_1_100")); exists || len(data) != 0 {
 		t.Fatal("open order fee failure should roll back taker position")
 	}
-	backData, exists, _ := sv.Get(keys.KeyFutureOrderState(makerOrder.OrderId))
+	if got := GetBalance(svFail, "bob", "USDT").Balance; got != "0" && got != "" {
+		t.Fatalf("failed open order must not credit maker rebate, got %s", got)
+	}
+	backData, exists, _ := svFail.Get(keys.KeyFutureOrderState(makerOrder.OrderId))
 	if !exists {
 		t.Fatal("maker order should still exist after rollback")
 	}
@@ -124,7 +162,7 @@ func TestFutureMatchEngine_CloseOrderPropagatesFeeError(t *testing.T) {
 	qty := big.NewInt(1e8)
 	price := big.NewInt(50_000 * 1e8)
 
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeyFutureMarkPrice(pair), price.Bytes())
 	pos := &pb.FuturePositionState{
 		PositionId: "pos1", Owner: "alice", Pair: pair,
@@ -134,15 +172,19 @@ func TestFutureMatchEngine_CloseOrderPropagatesFeeError(t *testing.T) {
 	}
 	writeFuturePosition(t, sv, pos)
 	seedFutureMakerForCloseTest(t, sv, pair, "close_fee_maker", "bob", future.Long, qty, price, 10, 1)
+	bobBefore := GetBalance(sv, "bob", "USDT").Balance
 
 	eng := NewFutureMatchEngine(sv, height)
 	_, err := eng.CloseOrder("alice", pair, "USDT", future.Short, qty, price, 10, false, 0, "pos1", &pb.BaseMessage{TxId: "close1", FromAddress: "alice", ExecutedHeight: height})
-	if err == nil || !strings.Contains(err.Error(), "future trading fee failed role=taker") {
+	if err == nil || !strings.Contains(err.Error(), "future trading fee failed taker=alice maker=bob") {
 		t.Fatalf("expected close fee error, got %v", err)
 	}
 	back := readFuturePosition(t, sv, "pos1")
 	if back.Status != int32(future.StatusOpen) || back.Quantity != qty.String() {
 		t.Fatalf("close fee failure should roll back position, got %+v", back)
+	}
+	if got := GetBalance(sv, "bob", "USDT").Balance; got != bobBefore {
+		t.Fatalf("close fee failure must not credit maker rebate, got %s want %s", got, bobBefore)
 	}
 }
 
@@ -153,7 +195,7 @@ func TestFutureMatchEngine_CloseOrderRejectsSameSide(t *testing.T) {
 	qty := big.NewInt(1e8)
 	price := big.NewInt(50_000 * 1e8)
 
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeyFutureMarkPrice(pair), price.Bytes())
 	pos := &pb.FuturePositionState{
 		PositionId: "pos1", Owner: "alice", Pair: pair,
@@ -181,7 +223,7 @@ func TestFutureMatchEngine_CloseOrderWritesHistoryOnly(t *testing.T) {
 	price := big.NewInt(50_000 * 1e8)
 	margin := future.CalcRequiredMargin(qty, price, 10)
 
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeyFutureMarkPrice(pair), price.Bytes())
 	giveBalance(t, sv, "alice", "USDT", big.NewInt(1_000_000_000_000_000))
 	pos := &pb.FuturePositionState{
@@ -217,6 +259,7 @@ func TestFutureOrderCancelWritesHistoryOnly(t *testing.T) {
 	price := big.NewInt(50_000 * 1e8)
 
 	sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 	giveBalance(t, sv, "maker", "USDT", big.NewInt(1_000_000_000_000_000))
 
 	openTx := &pb.AnyTx{Content: &pb.AnyTx_FutureOrderTx{FutureOrderTx: &pb.FutureOrderTx{
@@ -295,6 +338,7 @@ func TestFutureOpenOrderUsesExecutionPriceForTakerMargin(t *testing.T) {
 	wantMargin := future.CalcRequiredMargin(qty, highPrice, leverage)
 
 	sv.Set(keys.KeySpotLastPrice(pair), lowPrice.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 	giveBalance(t, sv, "maker", "USDT", big.NewInt(1_000_000_000_000_000))
 	giveBalance(t, sv, "taker", "USDT", big.NewInt(1_000_000_000_000_000))
 	makerOrder := &pb.FutureOrderState{
@@ -334,6 +378,7 @@ func TestFutureLimitOrderReservedMarginMovesFromFrozenToPosition(t *testing.T) {
 	required := future.CalcRequiredMargin(qty, price, leverage)
 
 	sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 	giveBalance(t, sv, "maker", "USDT", big.NewInt(1_000_000_000_000_000))
 	giveBalance(t, sv, "taker", "USDT", big.NewInt(1_000_000_000_000_000))
 	totalBefore := conservationTotalForTest(t, sv, "USDT", pair)
@@ -423,7 +468,7 @@ func TestFutureMatchEngine_SelfTradeCloseThenReincreaseKeepsFinalPosition(t *tes
 	oneMargin := future.CalcRequiredMargin(oneQty, price, leverage)
 	twoMargin := new(big.Int).Mul(big.NewInt(2), oneMargin)
 
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
 	sv.Set(keys.KeyFutureMarkPrice(pair), price.Bytes())
 	giveBalance(t, sv, "alice", "USDT", new(big.Int).Mul(big.NewInt(1_000), scale))
@@ -497,7 +542,7 @@ func TestFutureMatchEngine_BatchCommitFailureRollsBackWholeOrder(t *testing.T) {
 	takerMargin := future.CalcRequiredMargin(qty, tradePrice, leverage)
 	wantProfit := new(big.Int).Mul(big.NewInt(2), scale)
 
-	base.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	base.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	base.Set(keys.KeySpotLastPrice(pair), tradePrice.Bytes())
 	base.Set(keys.KeyFutureMarkPrice(pair), tradePrice.Bytes())
 	base.Set(keys.KeyFutureInsuranceFund(pair), wantProfit.Bytes())
@@ -582,6 +627,7 @@ func TestFutureOrderAutoExpiresNeverMatchedAfterTTL(t *testing.T) {
 	initialBalance := big.NewInt(1_000_000_000_000_000)
 
 	sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 	giveBalance(t, sv, "maker", "USDT", initialBalance)
 
 	tx := &pb.AnyTx{Content: &pb.AnyTx_FutureOrderTx{FutureOrderTx: &pb.FutureOrderTx{
@@ -638,6 +684,7 @@ func TestFutureOrderPartialFillRefreshesExpiryIndex(t *testing.T) {
 	initialBalance := big.NewInt(1_000_000_000_000_000)
 
 	sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 	sv.Set(keys.KeyFutureMarkPrice(pair), price.Bytes())
 	giveBalance(t, sv, "maker", "USDT", initialBalance)
 	giveBalance(t, sv, "taker1", "USDT", initialBalance)
@@ -736,6 +783,7 @@ func TestFutureOrderSameBlockPartialFillsRefreshExpiryOnce(t *testing.T) {
 	initialBalance := big.NewInt(1_000_000_000_000_000)
 
 	sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 	sv.Set(keys.KeyFutureMarkPrice(pair), price.Bytes())
 	giveBalance(t, sv, "maker", "USDT", initialBalance)
 	giveBalance(t, sv, "taker1", "USDT", initialBalance)
@@ -805,6 +853,7 @@ func TestFutureOrderExpirySkipsStaleIndexWhenStateExpiryMoved(t *testing.T) {
 	currentDue := staleDue + 10
 
 	sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 	giveBalance(t, sv, "maker", "USDT", big.NewInt(1_000_000_000_000_000))
 	tx := &pb.AnyTx{Content: &pb.AnyTx_FutureOrderTx{FutureOrderTx: &pb.FutureOrderTx{
 		Base: &pb.BaseMessage{TxId: "partial", FromAddress: "maker", ExecutedHeight: createHeight},
@@ -842,6 +891,136 @@ func TestFutureOrderExpirySkipsStaleIndexWhenStateExpiryMoved(t *testing.T) {
 	processFutureBlockHooks(sv, currentDue, map[string]bool{}, map[string]bool{})
 	if data, exists, _ := sv.Get(keys.KeyFutureOrderState(order.OrderId)); exists || len(data) != 0 {
 		t.Fatalf("current expiry index should cancel open order: exists=%v data=%x", exists, data)
+	}
+}
+
+func TestFutureOrderExpiryMainnetActivationAndCrossBoundary(t *testing.T) {
+	act := protocol.ProductionNoFillOrderTTLActivationHeight
+	sv := newExpiryCountingStateView()
+	sv.BindNetworkChainID(protocol.ProductionChainID)
+	pair := "BTC_USDT"
+	const leverage uint64 = 10
+	qty := big.NewInt(10 * 1e8)
+	fill1 := big.NewInt(3 * 1e8)
+	fill2 := big.NewInt(2 * 1e8)
+	fill3 := big.NewInt(5 * 1e8)
+	price := big.NewInt(50_000 * 1e8)
+	initBal := big.NewInt(1_000_000_000_000_000)
+
+	sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
+	sv.Set(keys.KeyFutureMarkPrice(pair), price.Bytes())
+	giveBalance(t, sv, "maker", "USDT", initBal)
+	giveBalance(t, sv, "taker", "USDT", initBal)
+	handler := &FutureOrderTxHandler{}
+
+	placeAt := func(id, from string, side future.Side, q, p *big.Int, h, txChain uint64) {
+		t.Helper()
+		tx := &pb.AnyTx{Content: &pb.AnyTx_FutureOrderTx{FutureOrderTx: &pb.FutureOrderTx{
+			Base: &pb.BaseMessage{TxId: id, FromAddress: from, ExecutedHeight: h, ChainId: txChain},
+			Pair: pair, Side: int32(side), Quantity: q.String(), Price: p.String(), Leverage: leverage,
+		}}}
+		if _, rc, err := handler.DryRun(tx, sv); err != nil || rc == nil || rc.Status != "SUCCEED" {
+			t.Fatalf("future order %s failed rc=%+v err=%v", id, rc, err)
+		}
+	}
+	place := func(id, from string, side future.Side, q *big.Int, h, txChain uint64) {
+		placeAt(id, from, side, q, price, h, txChain)
+	}
+	lowBid := new(big.Int).Sub(price, big.NewInt(1000*1e8))
+
+	                                                                                                                              
+	placeAt("f_cross_idle", "maker", future.Long, big.NewInt(1e8), lowBid, 7500, protocol.ProductionChainID)
+	place("f_cross_fill", "maker", future.Short, qty, 7500, protocol.ProductionChainID)
+	placeAt("f_edge_before", "maker", future.Long, big.NewInt(1e8), lowBid, act-1, protocol.ProductionChainID)
+	placeAt("f_edge_active", "maker", future.Long, big.NewInt(1e8), lowBid, act, protocol.Local20ChainID)
+
+	oldDue := 7500 + protocol.DefaultNoFillOrderTTLBlocks
+	newDue := act + protocol.ProductionNoFillOrderTTLBlocks
+	if _, exists, _ := sv.Get(keys.KeyFutureOrderExpiry(oldDue, "f_cross_idle")); !exists {
+		t.Fatal("cross idle future order should index at 8500")
+	}
+	if _, exists, _ := sv.Get(keys.KeyFutureOrderExpiry(act-1+protocol.DefaultNoFillOrderTTLBlocks, "f_edge_before")); !exists {
+		t.Fatal("H_activate-1 future order should use 1000 TTL")
+	}
+	if _, exists, _ := sv.Get(keys.KeyFutureOrderExpiry(newDue, "f_edge_active")); !exists {
+		t.Fatal("H_activate future order should use 518400 TTL regardless of tx.Base.ChainId")
+	}
+	if _, exists, _ := sv.Get(keys.KeyFutureOrderExpiry(act+protocol.DefaultNoFillOrderTTLBlocks, "f_edge_active")); exists {
+		t.Fatal("H_activate future order must not write +1000 key")
+	}
+
+	                                                                                 
+	h1 := act + 100
+	place("t_buy_1", "taker", future.Long, fill1, h1, protocol.ProductionChainID)
+	due1 := h1 + protocol.ProductionNoFillOrderTTLBlocks
+	if _, exists, _ := sv.Get(keys.KeyFutureOrderExpiry(oldDue, "f_cross_fill")); exists {
+		t.Fatal("first partial fill must delete legacy 8500 expiry key")
+	}
+	if _, exists, _ := sv.Get(keys.KeyFutureOrderExpiry(due1, "f_cross_fill")); !exists {
+		t.Fatalf("first partial fill must write upgraded expiry key %d", due1)
+	}
+
+	                                                                                                                     
+	h2 := act + 105
+	place("t_buy_2", "taker", future.Long, fill2, h2, protocol.ProductionChainID)
+	due2 := h2 + protocol.ProductionNoFillOrderTTLBlocks
+	if _, exists, _ := sv.Get(keys.KeyFutureOrderExpiry(due1, "f_cross_fill")); exists {
+		t.Fatalf("second partial fill leaked prior expiry key %d", due1)
+	}
+	if _, exists, _ := sv.Get(keys.KeyFutureOrderExpiry(due2, "f_cross_fill")); !exists {
+		t.Fatalf("second partial fill must write refreshed expiry key %d", due2)
+	}
+
+	                                                                          
+	if err := processFutureBlockHooks(sv, oldDue, map[string]bool{}, map[string]bool{}); err != nil {
+		t.Fatalf("expire at 8500 failed: %v", err)
+	}
+	if _, exists, _ := sv.Get(keys.KeyFutureOrderState("f_cross_idle")); exists {
+		t.Fatal("cross-boundary never-matched future order must expire at 8500")
+	}
+	if _, exists, _ := sv.Get(keys.KeyFutureOrderState("f_cross_fill")); !exists {
+		t.Fatal("refreshed future order must stay open at 8500")
+	}
+
+	                                                                                
+	place("t_buy_3", "taker", future.Long, fill3, oldDue+5, protocol.ProductionChainID)
+	if _, exists, _ := sv.Get(keys.KeyFutureOrderExpiry(due2, "f_cross_fill")); exists {
+		t.Fatalf("full fill leaked expiry key %d", due2)
+	}
+
+	                                                                      
+	if err := processFutureBlockHooks(sv, act+protocol.DefaultNoFillOrderTTLBlocks, map[string]bool{}, map[string]bool{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists, _ := sv.Get(keys.KeyFutureOrderState("f_edge_active")); !exists {
+		t.Fatal("upgraded mainnet future order must not expire at +1000")
+	}
+	if err := processFutureBlockHooks(sv, newDue, map[string]bool{}, map[string]bool{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists, _ := sv.Get(keys.KeyFutureOrderState("f_edge_active")); exists {
+		t.Fatal("upgraded mainnet future order should expire at +518400")
+	}
+
+	                                                               
+	l20 := newMemStateView()
+	l20.(*overlayStateView).BindNetworkChainID(protocol.Local20ChainID)
+	l20.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, l20, pair)
+	giveBalance(t, l20, "maker", "USDT", initBal)
+	l20Tx := &pb.AnyTx{Content: &pb.AnyTx_FutureOrderTx{FutureOrderTx: &pb.FutureOrderTx{
+		Base: &pb.BaseMessage{TxId: "l20_future_spoof", FromAddress: "maker", ExecutedHeight: act, ChainId: protocol.ProductionChainID},
+		Pair: pair, Side: int32(future.Long), Quantity: big.NewInt(1e8).String(), Price: price.String(), Leverage: leverage,
+	}}}
+	if _, rc, err := handler.DryRun(l20Tx, l20); err != nil || rc == nil || rc.Status != "SUCCEED" {
+		t.Fatalf("local20 future order failed rc=%+v err=%v", rc, err)
+	}
+	if _, exists, _ := l20.Get(keys.KeyFutureOrderExpiry(act+protocol.DefaultNoFillOrderTTLBlocks, "l20_future_spoof")); !exists {
+		t.Fatal("local20 future order must keep 1000 TTL")
+	}
+	if _, exists, _ := l20.Get(keys.KeyFutureOrderExpiry(act+protocol.ProductionNoFillOrderTTLBlocks, "l20_future_spoof")); exists {
+		t.Fatal("local20 future order must not use mainnet 518400 TTL")
 	}
 }
 

@@ -25,13 +25,13 @@ func formalGuardianNode(t *testing.T, kind string) formalGuardianNodeFixture {
 	t.Helper()
 	if kind == "btc-withdraw" || kind == "account-withdraw" {
 		var reader *signingValidatorCountingReader
-		var jobID, chainName string
+		var canonicalJobID, sessionID, chainName string
 		var vaultID uint32
 		var epoch uint64
 		var messages [][]byte
 		if kind == "btc-withdraw" {
 			f := newBTCSigningValidatorFixture(t)
-			reader, jobID, chainName, vaultID, epoch, messages = f.reader, f.env.SessionID, f.env.Chain, f.env.VaultID, f.env.Epoch, f.messages
+			reader, canonicalJobID, sessionID, chainName, vaultID, epoch, messages = f.reader, f.jobID, f.env.SessionID, f.env.Chain, f.env.VaultID, f.env.Epoch, f.messages
 			                                                                   
 			                                                                          
 			var vault pb.FrostVaultState
@@ -42,11 +42,11 @@ func formalGuardianNode(t *testing.T, kind string) formalGuardianNodeFixture {
 			formalGuardianPut(t, reader.data, keys.KeyFrostVaultState(chainName, vaultID), &vault)
 		} else {
 			f := newEVMSigningValidatorFixture(t)
-			reader, jobID, chainName, vaultID, epoch, messages = f.reader, f.env.SessionID, f.env.Chain, f.env.VaultID, f.env.Epoch, f.messages
+			reader, canonicalJobID, sessionID, chainName, vaultID, epoch, messages = f.reader, f.jobID, f.env.SessionID, f.env.Chain, f.env.VaultID, f.env.Epoch, f.messages
 		}
 		var job pb.FrostWithdrawJobState
 		var cfg pb.FrostVaultConfig
-		if err := proto.Unmarshal(reader.data[keys.KeyFrostWithdrawJob(jobID)], &job); err != nil {
+		if err := proto.Unmarshal(reader.data[keys.KeyFrostWithdrawJob(canonicalJobID)], &job); err != nil {
 			t.Fatal(err)
 		}
 		if err := proto.Unmarshal(reader.data[keys.KeyFrostVaultConfig(chainName, 0)], &cfg); err != nil {
@@ -64,7 +64,7 @@ func formalGuardianNode(t *testing.T, kind string) formalGuardianNodeFixture {
 		cfg.AuthorityProtocol, cfg.VaultCount, cfg.SignAlgo = 3, vaultID+1, vault.SignAlgo
 		formalGuardianPut(t, reader.data, keys.KeyFrostVaultConfig(chainName, 0), &cfg)
 		formalGuardianPut(t, reader.data, keys.KeyFrostVaultState(chainName, vaultID), &vault)
-		return formalGuardianNodeFixture{reader: reader, data: reader.data, request: guardian.Request{Chain: chainName, VaultID: vaultID, Epoch: epoch, JobID: jobID, TemplateHash: append([]byte(nil), job.TemplateHash...)}, messages: messages, guardian: cfg.GuardianPubkey}
+		return formalGuardianNodeFixture{reader: reader, data: reader.data, request: guardian.Request{Chain: chainName, VaultID: vaultID, Epoch: epoch, JobID: sessionID, TemplateHash: append([]byte(nil), job.TemplateHash...)}, messages: messages, guardian: cfg.GuardianPubkey}
 	}
 	name, funded := "btc", false
 	switch kind {
@@ -162,7 +162,11 @@ func TestFormalDualCustodyGuardianNodeRejectsBusinessMutation(t *testing.T) {
 					cfg.GuardianPubkey = nil
 					formalGuardianPut(t, f.data, key, &cfg)
 				} else if kind == "btc-withdraw" || kind == "account-withdraw" {
-					key := keys.KeyFrostWithdrawJob(f.request.JobID)
+					canonicalJobID, err := canonicalWithdrawSessionJob(f.request.JobID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					key := keys.KeyFrostWithdrawJob(canonicalJobID)
 					var job pb.FrostWithdrawJobState
 					if err := proto.Unmarshal(f.data[key], &job); err != nil {
 						t.Fatal(err)

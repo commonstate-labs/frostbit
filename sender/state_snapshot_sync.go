@@ -5,6 +5,7 @@ import (
 	"dex/pb"
 	"dex/types"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -18,12 +19,17 @@ import (
 )
 
 const (
-	checkpointChunkSizeLimit    = int64(10 << 20)
-	checkpointChunkMinSize      = int64(1 << 20)
-	checkpointChunkHTTPTimeout  = 10 * time.Second
-	checkpointChunkMaxAttempts  = 4
-	checkpointChunkRetryBackoff = 300 * time.Millisecond
+	checkpointChunkSizeLimit     = int64(10 << 20)
+	checkpointChunkMinSize       = int64(1 << 20)
+	checkpointChunkHTTPTimeout   = 10 * time.Second
+	checkpointChunkMaxAttempts   = 4
+	checkpointChunkRetryBackoff  = 300 * time.Millisecond
+	certChainDefaultPageLimit    = 100
+	certChainMinPageLimit        = 4
+	certChainRateLimitMaxRetries = 3
 )
+
+var certChainRateLimitBackoff = 500 * time.Millisecond
 
 func (sm *SenderManager) FetchStateSnapshotShards(targetAddress string, targetHeight uint64) (*types.StateSnapshotShardsResponse, error) {
 	ip, err := sm.AddressToIP(targetAddress)
@@ -218,7 +224,7 @@ func (sm *SenderManager) fetchStateCheckpointChunk(targetIP string, targetHeight
 		req.Header.Set("X-Node-Address", sm.address)
 	}
 
-	resp, err := sm.httpClient.Do(req)
+	resp, err := sm.syncReadClient(targetIP, "/statedb/checkpoint/chunk").Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +293,7 @@ func (sm *SenderManager) postJSON(targetIP, path string, reqObj interface{}, res
 		req.Header.Set("X-Node-Address", sm.address)
 	}
 
-	resp, err := sm.httpClient.Do(req)
+	resp, err := sm.syncReadClient(targetIP, path).Do(req)
 	if err != nil {
 		return err
 	}
@@ -325,7 +331,7 @@ func (sm *SenderManager) FetchFinalizedBlock(targetIP string, height uint64) (*p
 		return nil, err
 	}
 	body, err := postProtobufAndReadLimited(&SendTask{Target: targetIP, NodeAddress: sm.address},
-		sm.httpClient, "finalized block", "/getblock", payload, maxBlockResponseBytes)
+		sm.syncReadClient(targetIP, "/getblock"), "finalized block", "/getblock", payload, maxBlockResponseBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -369,10 +375,14 @@ func (sm *SenderManager) FetchCertChain(targetIP string, fromHeight, toHeight, i
 	if interval == 0 {
 		interval = 1000
 	}
-	if certs, err := sm.fetchCertChainBulk(targetIP, fromHeight, toHeight, interval); err == nil && len(certs) > 0 {
+	certs, err := sm.fetchCertChainBulk(targetIP, fromHeight, toHeight, interval)
+	if err == nil && len(certs) > 0 {
 		return certs, nil
 	}
-	var certs [][]byte
+	if isHTTPStatus(err, http.StatusTooManyRequests) {
+		return nil, err
+	}
+	certs = nil
 	for h := fromHeight; h <= toHeight; {
 		if h > 0 {
 			url := fmt.Sprintf("https://%s/cert/get?height=%d", targetIP, h)
@@ -404,15 +414,33 @@ type certChainResponse struct {
 	NextFrom uint64           `json:"next_from"`
 }
 
+func isHTTPStatus(err error, code int) bool {
+	var statusErr *httpStatusError
+	return errors.As(err, &statusErr) && statusErr.statusCode == code
+}
+
 func (sm *SenderManager) fetchCertChainBulk(targetIP string, fromHeight, toHeight, interval uint64) ([][]byte, error) {
 	cursor := fromHeight
+	pageLimit := certChainDefaultPageLimit
 	var entries []certChainEntry
 	for {
-		                                                                         
-		                                                                            
-		url := fmt.Sprintf("https://%s/cert/chain?from=%d&to=%d&limit=4", targetIP, cursor, toHeight)
-		body, err := sm.getResponseBytes(url, maxMetadataResponseBytes)
-		if err != nil {
+		var body []byte
+		var err error
+		for retry := 0; ; {
+			url := fmt.Sprintf("https://%s/cert/chain?from=%d&to=%d&limit=%d", targetIP, cursor, toHeight, pageLimit)
+			body, err = sm.getResponseBytes(url, maxMetadataResponseBytes)
+			if err == nil {
+				break
+			}
+			if errors.Is(err, errResponseBodyLimit) && pageLimit > certChainMinPageLimit {
+				pageLimit = max(pageLimit/2, certChainMinPageLimit)
+				continue
+			}
+			if isHTTPStatus(err, http.StatusTooManyRequests) && retry < certChainRateLimitMaxRetries {
+				retry++
+				time.Sleep(certChainRateLimitBackoff * time.Duration(retry))
+				continue
+			}
 			return nil, err
 		}
 		var chain certChainResponse

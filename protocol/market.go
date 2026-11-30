@@ -11,8 +11,7 @@ const (
 )
 
                                                                          
-                                                                               
-                                                
+                                                           
 type MarketIdentity struct {
 	Pair       string
 	BaseToken  string

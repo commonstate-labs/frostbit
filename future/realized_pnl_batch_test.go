@@ -200,7 +200,9 @@ func TestRealizedPnLBatch_ADLRefreshesPreviouslyTrackedPosition(t *testing.T) {
 	}
 	                                                                    
 	                                                             
-	if _, err := e.ExecuteADL(pair, Short, sc(10)); err != nil {
+	if _, err := e.DeleverageLiquidatedBatch(pair, sc(90), LiquidationDeleverageBatch{
+		LongQty: sc(1), LongShortfall: sc(10),
+	}); err != nil {
 		t.Fatalf("execute ADL: %v", err)
 	}
 	if _, err := e.CommitRealizedPnLBatch(); err != nil {

@@ -311,7 +311,9 @@ func (f *finder) quoteSellThenBuy(
 		return nil, nil
 	}
 	askCost := quoteFromBase(baseAmount, ask.price)
-	bidOutput := quoteFromBase(baseAmount, bid.price)
+	var feeScratch big.Int
+	netBase := f.spotTakerNet(new(big.Int).Set(baseAmount), &feeScratch)
+	bidOutput := f.spotTakerNet(quoteFromBase(netBase, bid.price), &feeScratch)
 	if askCost.Sign() <= 0 || askCost.Cmp(capital) > 0 || bidOutput.Cmp(askCost) <= 0 {
 		return nil, nil
 	}
@@ -329,14 +331,14 @@ func (f *finder) quoteSellThenBuy(
 				baseAmount: new(big.Int).Set(baseAmount),
 				price:      new(big.Int).Set(ask.price),
 				inputSpent: new(big.Int).Set(askCost),
-				output:     new(big.Int).Set(baseAmount),
+				output:     new(big.Int).Set(netBase),
 				makerIDs:   []string{ask.orderID},
 			},
 			{
 				leg:        Leg{BaseToken: bid.leg.BaseToken, QuoteToken: bid.leg.QuoteToken, Side: pb.OrderSide_SELL},
-				baseAmount: new(big.Int).Set(baseAmount),
+				baseAmount: new(big.Int).Set(netBase),
 				price:      new(big.Int).Set(bid.price),
-				inputSpent: new(big.Int).Set(baseAmount),
+				inputSpent: new(big.Int).Set(netBase),
 				output:     new(big.Int).Set(bidOutput),
 				makerIDs:   []string{bid.orderID},
 			},
@@ -344,7 +346,7 @@ func (f *finder) quoteSellThenBuy(
 		[]int{ask.insertAfter, bid.insertAfter},
 	)
 	if candidate != nil {
-		candidate.restoresBook = true
+		candidate.restoresBook = netBase.Cmp(baseAmount) == 0
 	}
 	if !meetsMinimumProfit(candidate, f.config.MinProfitBPS) {
 		return nil, nil
@@ -394,7 +396,7 @@ func (f *finder) quoteBuyThenSell(
 	}
 
 	remainingDelta := new(big.Int).Sub(ask.amount, bid.amount)
-	sizing := bestReverseSizing(maxSell, bid.price, ask.price, remainingDelta)
+	sizing := f.bestReverseSizing(maxSell, bid.price, ask.price, remainingDelta)
 	if sizing == nil {
 		return nil, nil
 	}
@@ -404,7 +406,7 @@ func (f *finder) quoteBuyThenSell(
 		crossRouteName("buy-sell", bid.orderID, ask.orderID),
 		bid.leg.BaseToken,
 		sizing.baseSold,
-		sizing.buyAmount,
+		sizing.buyOutput,
 		totalFees,
 		[]plannedLeg{
 			{
@@ -420,7 +422,7 @@ func (f *finder) quoteBuyThenSell(
 				baseAmount: new(big.Int).Set(sizing.buyAmount),
 				price:      new(big.Int).Set(ask.price),
 				inputSpent: new(big.Int).Set(sizing.askCost),
-				output:     new(big.Int).Set(sizing.buyAmount),
+				output:     new(big.Int).Set(sizing.buyOutput),
 				makerIDs:   []string{ask.orderID},
 			},
 		},
@@ -446,8 +448,14 @@ func (f *finder) quoteTracedReverseSettlement(
 		return nil
 	}
 	bid, ask := opportunity.comparison.first, opportunity.comparison.second
-	bidOutput := quoteFromBase(baseSold, bid.price)
-	restoreCost := quoteFromBase(baseSold, ask.price)
+	var feeScratch, restoreAmount big.Int
+	bidOutput := f.spotTakerNet(quoteFromBase(baseSold, bid.price), &feeScratch)
+	f.spotTakerGross(&restoreAmount, baseSold)
+	availableAsk := new(big.Int).Add(baseSold, opportunity.secondRemainder)
+	if restoreAmount.Cmp(availableAsk) > 0 || !basePriceProductFits(&restoreAmount, ask.price) {
+		return nil
+	}
+	restoreCost := quoteFromBase(&restoreAmount, ask.price)
 	if bidOutput.Sign() <= 0 || restoreCost.Sign() <= 0 || restoreCost.Cmp(bidOutput) >= 0 {
 		return nil
 	}
@@ -471,7 +479,7 @@ func (f *finder) quoteTracedReverseSettlement(
 			},
 			{
 				leg:        Leg{BaseToken: ask.leg.BaseToken, QuoteToken: ask.leg.QuoteToken, Side: pb.OrderSide_BUY},
-				baseAmount: new(big.Int).Set(baseSold),
+				baseAmount: new(big.Int).Set(&restoreAmount),
 				price:      new(big.Int).Set(ask.price),
 				inputSpent: new(big.Int).Set(restoreCost),
 				output:     new(big.Int).Set(baseSold),
@@ -482,6 +490,8 @@ func (f *finder) quoteTracedReverseSettlement(
 	)
 	if !meetsMinimumProfit(restoring, f.config.MinProfitBPS) {
 		restoring = nil
+	} else {
+		restoring.restoresBook = restoreAmount.Cmp(baseSold) == 0
 	}
 
 	reinvesting := f.quoteTracedReverseReinvestment(nonce, opportunity, baseSold, bidOutput, totalFees)
@@ -492,12 +502,11 @@ func (f *finder) quoteTracedReverseSettlement(
 		return restoring
 	}
 
+	                                                                         
 	                                                                           
-	                                                                          
-	                                                                          
-	                                                           
-	grossBaseProfit := new(big.Int).Sub(reinvesting.finalOutput, reinvesting.startSpent)
-	reinvestValue := quoteFromBase(grossBaseProfit, ask.price)
+	                                                                   
+	baseProfit := new(big.Int).Sub(reinvesting.finalOutput, reinvesting.startSpent)
+	reinvestValue := quoteFromBase(baseProfit, ask.price)
 	quoteDust := new(big.Int).Sub(bidOutput, reinvesting.legs[1].inputSpent)
 	if quoteDust.Sign() > 0 {
 		reinvestValue.Add(reinvestValue, quoteDust)
@@ -529,7 +538,9 @@ func (f *finder) quoteTracedReverseReinvestment(
 	if buyAmount.Cmp(availableAsk) > 0 {
 		buyAmount.Set(availableAsk)
 	}
-	if buyAmount.Cmp(baseSold) <= 0 || !basePriceProductFits(buyAmount, ask.price) {
+	var feeScratch big.Int
+	buyOutput := f.spotTakerNet(new(big.Int).Set(buyAmount), &feeScratch)
+	if buyOutput.Cmp(baseSold) <= 0 || !basePriceProductFits(buyAmount, ask.price) {
 		return nil
 	}
 	buyCost := quoteFromBase(buyAmount, ask.price)
@@ -541,7 +552,7 @@ func (f *finder) quoteTracedReverseReinvestment(
 		crossRouteName("buy-sell-reinvest", bid.orderID, ask.orderID),
 		bid.leg.BaseToken,
 		baseSold,
-		buyAmount,
+		buyOutput,
 		totalFees,
 		[]plannedLeg{
 			{
@@ -557,7 +568,7 @@ func (f *finder) quoteTracedReverseReinvestment(
 				baseAmount: new(big.Int).Set(buyAmount),
 				price:      new(big.Int).Set(ask.price),
 				inputSpent: new(big.Int).Set(buyCost),
-				output:     new(big.Int).Set(buyAmount),
+				output:     new(big.Int).Set(buyOutput),
 				makerIDs:   []string{ask.orderID},
 			},
 		},
@@ -568,6 +579,7 @@ func (f *finder) quoteTracedReverseReinvestment(
 type reverseSizing struct {
 	baseSold  *big.Int
 	buyAmount *big.Int
+	buyOutput *big.Int
 	bidOutput *big.Int
 	askCost   *big.Int
 }
@@ -578,16 +590,17 @@ type reverseSizing struct {
                                                                               
                                                                              
                                                      
-func bestReverseSizing(maxSell, bidPrice, askPrice, remainingDelta *big.Int) *reverseSizing {
+func (f *finder) bestReverseSizing(maxSell, bidPrice, askPrice, remainingDelta *big.Int) *reverseSizing {
 	if maxSell == nil || maxSell.Sign() <= 0 {
 		return nil
 	}
 	var best *reverseSizing
+	var feeScratch big.Int
 	evaluate := func(q *big.Int) {
 		if q == nil || q.Sign() <= 0 || q.Cmp(maxSell) > 0 {
 			return
 		}
-		bidOutput := quoteFromBase(q, bidPrice)
+		bidOutput := f.spotTakerNet(quoteFromBase(q, bidPrice), &feeScratch)
 		if bidOutput.Sign() <= 0 {
 			return
 		}
@@ -596,7 +609,8 @@ func bestReverseSizing(maxSell, bidPrice, askPrice, remainingDelta *big.Int) *re
 		if buyAmount.Cmp(askRemainder) > 0 {
 			buyAmount.Set(askRemainder)
 		}
-		if buyAmount.Cmp(q) <= 0 || !basePriceProductFits(buyAmount, askPrice) {
+		buyOutput := f.spotTakerNet(new(big.Int).Set(buyAmount), &feeScratch)
+		if buyOutput.Cmp(q) <= 0 || !basePriceProductFits(buyAmount, askPrice) {
 			return
 		}
 		askCost := quoteFromBase(buyAmount, askPrice)
@@ -606,6 +620,7 @@ func bestReverseSizing(maxSell, bidPrice, askPrice, remainingDelta *big.Int) *re
 		candidate := &reverseSizing{
 			baseSold:  new(big.Int).Set(q),
 			buyAmount: new(big.Int).Set(buyAmount),
+			buyOutput: buyOutput,
 			bidOutput: new(big.Int).Set(bidOutput),
 			askCost:   new(big.Int).Set(askCost),
 		}
@@ -644,8 +659,8 @@ func betterReverseSizing(candidate, current *reverseSizing) bool {
 	if current == nil {
 		return true
 	}
-	candidateProfit := new(big.Int).Sub(candidate.buyAmount, candidate.baseSold)
-	currentProfit := new(big.Int).Sub(current.buyAmount, current.baseSold)
+	candidateProfit := new(big.Int).Sub(candidate.buyOutput, candidate.baseSold)
+	currentProfit := new(big.Int).Sub(current.buyOutput, current.baseSold)
 	if cmp := candidateProfit.Cmp(currentProfit); cmp != 0 {
 		return cmp > 0
 	}
@@ -983,6 +998,9 @@ type crossScoreScratch struct {
 	bestProfit     big.Int
 	bestQuote      big.Int
 	bestQ          big.Int
+	fee            big.Int
+	netBase        big.Int
+	buyOutput      big.Int
 }
 
 func newCrossScoreScratch() *crossScoreScratch { return &crossScoreScratch{} }
@@ -1026,11 +1044,14 @@ func (f *finder) scoreCrossOpportunity(
 		if s.q.Cmp(capacity) > 0 {
 			s.q.Set(capacity)
 		}
-		if s.q.Sign() <= 0 {
+		if s.q.Sign() <= 0 || !basePriceProductFits(&s.q, first.price) || !basePriceProductFits(&s.q, second.price) {
 			return false
 		}
 		quoteFromBaseInto(&s.askCost, &s.q, first.price)
-		quoteFromBaseInto(&s.bidOutput, &s.q, second.price)
+		s.netBase.Set(&s.q)
+		f.spotTakerNet(&s.netBase, &s.fee)
+		quoteFromBaseInto(&s.bidOutput, &s.netBase, second.price)
+		f.spotTakerNet(&s.bidOutput, &s.fee)
 		if s.askCost.Sign() <= 0 || s.askCost.Cmp(capital) > 0 || s.bidOutput.Cmp(&s.askCost) <= 0 {
 			return false
 		}
@@ -1053,8 +1074,17 @@ func (f *finder) scoreCrossOpportunity(
 			return false
 		}
 		quoteFromBaseInto(&s.bidOutput, &s.q, first.price)
-		quoteFromBaseInto(&s.askCost, &s.q, second.price)
-		if s.askCost.Sign() <= 0 || s.bidOutput.Cmp(&s.askCost) <= 0 {
+		f.spotTakerNet(&s.bidOutput, &s.fee)
+		f.spotTakerGross(&s.buyAmount, &s.q)
+		s.askRemainder.Set(&s.q)
+		if opportunity.secondRemainder != nil {
+			s.askRemainder.Add(&s.askRemainder, opportunity.secondRemainder)
+		}
+		if s.buyAmount.Cmp(&s.askRemainder) > 0 || !basePriceProductFits(&s.buyAmount, second.price) {
+			return false
+		}
+		quoteFromBaseInto(&s.askCost, &s.buyAmount, second.price)
+		if s.bidOutput.Sign() <= 0 || s.askCost.Sign() <= 0 || s.bidOutput.Cmp(&s.askCost) <= 0 {
 			return false
 		}
 		s.profit.Sub(&s.bidOutput, &s.askCost)
@@ -1074,6 +1104,7 @@ func (f *finder) scoreCrossOpportunity(
 				return
 			}
 			quoteFromBaseInto(&s.bidOutput, q, first.price)
+			f.spotTakerNet(&s.bidOutput, &s.fee)
 			if s.bidOutput.Sign() <= 0 {
 				return
 			}
@@ -1082,14 +1113,16 @@ func (f *finder) scoreCrossOpportunity(
 			if s.buyAmount.Cmp(&s.askRemainder) > 0 {
 				s.buyAmount.Set(&s.askRemainder)
 			}
-			if s.buyAmount.Cmp(q) <= 0 {
+			s.buyOutput.Set(&s.buyAmount)
+			f.spotTakerNet(&s.buyOutput, &s.fee)
+			if s.buyOutput.Cmp(q) <= 0 || !basePriceProductFits(&s.buyAmount, second.price) {
 				return
 			}
 			quoteFromBaseInto(&s.askCost, &s.buyAmount, second.price)
 			if s.askCost.Sign() <= 0 || s.askCost.Cmp(&s.bidOutput) > 0 {
 				return
 			}
-			s.profit.Sub(&s.buyAmount, q)
+			s.profit.Sub(&s.buyOutput, q)
 			s.quoteRemainder.Sub(&s.bidOutput, &s.askCost)
 			if !best || s.profit.Cmp(&s.bestProfit) > 0 ||
 				(s.profit.Cmp(&s.bestProfit) == 0 && (s.quoteRemainder.Cmp(&s.bestQuote) > 0 ||

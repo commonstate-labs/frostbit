@@ -1,6 +1,7 @@
 package main
 
 import (
+	"dex/assetid"
 	"dex/config"
 	"dex/db"
 	"dex/keys"
@@ -252,7 +253,7 @@ func validateOrdinaryGenesisAccounts(genesisCfg *config.GenesisConfig, peers []P
 	plans := make([]ordinaryGenesisAccountPlan, 0, len(addresses))
 	for _, address := range addresses {
 		if !utils.IsDexAddress(address) {
-			return nil, fmt.Errorf("ordinary allocation address %q is not a canonical fbc account", address)
+			return nil, fmt.Errorf("ordinary allocation address %q is not a canonical 0x account", address)
 		}
 		allocation := genesisCfg.Alloc[address]
 		if len(allocation.Balances) == 0 {
@@ -452,7 +453,7 @@ func genesisMinerStake(genesisCfg *config.GenesisConfig, address string) (*big.I
 	if !exists {
 		return nil, fmt.Errorf("FB allocation is missing")
 	}
-	balance, exists := alloc.Balances["FB"]
+	balance, exists := alloc.Balances[assetid.FB]
 	if !exists || balance.MinerLockedBalance == "" {
 		return nil, fmt.Errorf("FB miner_locked_balance is missing")
 	}

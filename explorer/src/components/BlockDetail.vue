@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Info } from 'lucide-vue-next'
 import type { BlockInfo } from '../types'
-import { formatAssetAmount } from '../assetMetadata'
+import { formatBlockReward } from '../blockReward'
 
 const props = defineProps<{
   block: BlockInfo
@@ -123,7 +123,7 @@ function toggleRound(index: number) {
                  {{ t('search.blockReward') }}
                  <Info :size="12" class="hint-icon" aria-hidden="true" />
                </span>
-               <span class="m-val text-amber-500">{{ formatAssetAmount(block.block_reward || block.accumulated_reward || '0', 'FB') }} FB</span>
+               <span class="m-val text-amber-500">{{ formatBlockReward(block) }} FB</span>
             </div>
             <div class="m-box">
                <span class="m-label">Produced At</span>

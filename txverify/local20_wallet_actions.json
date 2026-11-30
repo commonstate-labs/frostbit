@@ -1,0 +1,158 @@
+{
+  "transfer": {
+    "oneof": "transaction", "primaryType": "TransferAsset",
+    "fields": [
+      ["to", "to", "string", ""],
+      ["asset", "token_address", "string", ""],
+      ["amount", "amount", "string", ""]
+    ]
+  },
+  "order": {
+    "oneof": "order_tx", "primaryType": "SpotOrder",
+    "fields": [
+      ["op", "op", "enum", "ADD"],
+      ["baseToken", "base_token", "string", ""],
+      ["quoteToken", "quote_token", "string", ""],
+      ["side", "side", "enum", "BUY"],
+      ["amount", "amount", "string", "0"],
+      ["price", "price", "string", "0"],
+      ["opTargetId", "op_target_id", "string", ""],
+      ["isMarket", "is_market", "bool", "false"],
+      ["maxSlippageBps", "max_slippage_bps", "uint", "0"]
+    ]
+  },
+  "future_order": {
+    "oneof": "future_order_tx", "primaryType": "PerpetualOrder",
+    "fields": [
+      ["pair", "pair", "string", ""],
+      ["side", "side", "futureSide", "BUY"],
+      ["amount", "quantity", "string", ""],
+      ["price", "price", "string", ""],
+      ["leverage", "leverage", "uint", "1"],
+      ["isMarket", "is_market", "bool", "false"],
+      ["isClose", "is_close", "bool", "false"],
+      ["closePositionId", "close_position_id", "string", ""],
+      ["maxSlippageBps", "max_slippage_bps", "uint", "0"]
+    ]
+  },
+  "future_order_cancel": {
+    "oneof": "future_order_cancel_tx", "primaryType": "CancelPerpetualOrder",
+    "fields": [["orderId", "order_id", "string", ""]]
+  },
+  "future_add_margin": {
+    "oneof": "future_add_margin_tx", "primaryType": "AddMargin",
+    "fields": [["positionId", "position_id", "string", ""], ["amount", "amount", "string", ""]]
+  },
+  "future_remove_margin": {
+    "oneof": "future_remove_margin_tx", "primaryType": "RemoveMargin",
+    "fields": [["positionId", "position_id", "string", ""], ["amount", "amount", "string", ""]]
+  },
+  "issue_token": {
+    "oneof": "issue_token_tx", "primaryType": "IssueTokenV2",
+    "fields": [
+      ["totalSupply", "total_supply", "string", "0"],
+      ["canMint", "can_mint", "bool", "false"],
+      ["canFreeze", "can_freeze", "bool", "false"],
+      ["canBurn", "can_burn", "bool", "false"],
+      ["metadataVersion", "metadata.version", "uint", "1"],
+      ["name", "metadata.name", "string", ""],
+      ["symbol", "metadata.symbol", "string", ""],
+      ["decimals", "metadata.decimals", "uint", "8"],
+      ["description", "metadata.description", "string", ""],
+      ["iconURI", "metadata.icon_uri", "string", ""],
+      ["iconSHA256", "metadata.icon_sha256", "hex", "0x"]
+    ]
+  },
+  "mint_token": {
+    "oneof": "mint_token_tx", "primaryType": "MintToken",
+    "fields": [["tokenAddr", "token_addr", "string", ""], ["amount", "amount", "string", ""], ["to", "to", "string", ""]]
+  },
+  "burn_token": {
+    "oneof": "burn_token_tx", "primaryType": "BurnToken",
+    "fields": [["tokenAddr", "token_addr", "string", ""], ["amount", "amount", "string", ""]]
+  },
+  "freeze": {
+    "oneof": "freeze_tx", "primaryType": "FreezeTokenAccount",
+    "fields": [["tokenAddr", "token_addr", "string", ""], ["targetAddr", "target_addr", "string", ""], ["freeze", "freeze", "bool", "false"]]
+  },
+  "transfer_ownership": {
+    "oneof": "transfer_ownership_tx", "primaryType": "TransferTokenOwnership",
+    "fields": [["tokenAddr", "token_addr", "string", ""], ["newOwner", "new_owner", "string", ""]]
+  },
+  "recharge_request": {
+    "oneof": "witness_request_tx", "primaryType": "ReportDeposit",
+    "fields": [
+      ["chain", "native_chain", "string", ""],
+      ["nativeTxHash", "native_tx_hash", "string", ""],
+      ["nativeVout", "native_vout", "uint", "0"],
+      ["nativeScript", "native_script", "hex", "0x"],
+      ["receiverAddress", "receiver_address", "string", ""],
+      ["amount", "amount", "string", ""],
+      ["rechargeFee", "recharge_fee", "fb", "0"],
+      ["nativeContract", "native_contract", "string", ""],
+      ["memo", "memo", "string", ""],
+      ["vaultId", "vault_id", "uint", "0"],
+      ["depositEventIndex", "deposit_event_index", "uint", "0"],
+      ["depositProtocol", "deposit_protocol", "uint", "0"]
+    ]
+  },
+  "frost_withdraw": {
+    "oneof": "frost_withdraw_request_tx", "primaryType": "WithdrawAsset",
+    "fields": [
+      ["asset", "asset", "string", ""],
+      ["toAddress", "to", "string", ""],
+      ["amount", "amount", "string", ""],
+      ["btcProtocolVersion", "btc_protocol_version", "uint", "0"],
+      ["btcMaxTotalFee", "btc_max_total_fee", "string", ""],
+      ["btcMaxParts", "btc_max_parts", "uint", "0"]
+    ]
+  },
+  "frost_withdraw_cancel": {
+    "oneof": "frost_withdraw_cancel_tx", "primaryType": "CancelWithdrawal",
+    "fields": [["withdrawId", "withdraw_id", "string", ""]]
+  },
+  "witness_stake": {
+    "oneof": "witness_stake_tx", "primaryType": "WitnessStake",
+    "fields": [["op", "op", "enum", "ADD"], ["amount", "amount", "fb", "0"]]
+  },
+  "witness_claim_stake": {
+    "oneof": "witness_claim_stake_tx", "primaryType": "ReclaimWitnessStake",
+    "fields": []
+  },
+  "witness_vote": {
+    "oneof": "witness_vote_tx", "primaryType": "WitnessVote", "ownerPath": "vote.witness_address",
+    "fields": [
+      ["requestId", "vote.request_id", "string", ""],
+      ["round", "vote.round", "uint", "0"],
+      ["vote", "vote.vote_type", "vote", "PASS"],
+      ["reason", "vote.reason", "string", ""],
+      ["rechargeBlockHeight", "vote.recharge_block_height", "uint", "0"],
+      ["rechargeBlockHash", "vote.recharge_block_hash", "string", ""],
+      ["referenceBlockHeight", "vote.reference_block_height", "uint", "0"],
+      ["referenceBlockHash", "vote.reference_block_hash", "string", ""]
+    ]
+  },
+  "arbitration_vote": {
+    "oneof": "arbitration_vote_tx", "primaryType": "ArbitrationVote", "ownerPath": "vote.witness_address",
+    "fields": [
+      ["challengeId", "challenge_id", "string", ""],
+      ["requestId", "vote.request_id", "string", ""],
+      ["ballotRound", "ballot_round+vote.ballot_round", "positiveUint", "0"],
+      ["vote", "vote.vote_type", "vote", "PASS"],
+      ["reason", "vote.reason", "string", ""]
+    ]
+  },
+  "witness_challenge": {
+    "oneof": "witness_challenge_tx", "primaryType": "ChallengeDeposit",
+    "fields": [
+      ["requestId", "request_id", "string", ""],
+      ["stakeAmount", "stake_amount", "fb", "0"],
+      ["reason", "reason", "string", ""],
+      ["evidence", "evidence", "string", ""]
+    ]
+  },
+  "set_referrer": {
+    "oneof": "set_referrer_tx", "primaryType": "SetReferrer",
+    "fields": [["referrerAddress", "referrer_address", "string", ""]]
+  }
+}

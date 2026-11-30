@@ -1,8 +1,10 @@
 package arbitrage
 
 import (
+	"dex/assetid"
 	"dex/interfaces"
 	"dex/pb"
+	"dex/protocol"
 	"fmt"
 	"math/big"
 	"math/rand"
@@ -263,6 +265,25 @@ func sequentialCrossOrders(count int, quoteToken string) []*pb.AnyTx {
 	return public
 }
 
+func spotMatchEventPayload(tx *pb.AnyTx, maker, quantity, price string) map[string]string {
+	ord := tx.GetOrderTx()
+	qtyBI, _ := new(big.Int).SetString(quantity, 10)
+	priceBI, _ := new(big.Int).SetString(price, 10)
+	received, feeToken := qtyBI, ord.BaseToken
+	if ord.Side == pb.OrderSide_SELL {
+		received, feeToken = quoteFromBase(qtyBI, priceBI), ord.QuoteToken
+	}
+	var fee big.Int
+	protocol.SpotTradingFee(&fee, received, false)
+	return map[string]string{
+		"maker_order_id":       maker,
+		"quantity":             quantity,
+		"price":                price,
+		"spot_taker_fee":       fee.String(),
+		"spot_taker_fee_token": feeToken,
+	}
+}
+
 func validateCrossExecution(t *testing.T, machine *Machine, ctx interfaces.ProposalContext, batch *interfaces.PrivateTxBatch, makers, quantities, prices []string) {
 	t.Helper()
 	if len(makers) != len(batch.Transactions) || len(quantities) != len(batch.Transactions) || len(prices) != len(batch.Transactions) {
@@ -272,11 +293,7 @@ func validateCrossExecution(t *testing.T, machine *Machine, ctx interfaces.Propo
 	for i, tx := range batch.Transactions {
 		result.Receipts = append(result.Receipts, interfaces.ProposalSimulationReceipt{
 			TxID: tx.GetTxId(), Status: "SUCCEED",
-			Events: []interfaces.ProposalSimulationEvent{{Kind: "ORDER_MATCHED", Payload: map[string]string{
-				"maker_order_id": makers[i],
-				"quantity":       quantities[i],
-				"price":          prices[i],
-			}}},
+			Events: []interfaces.ProposalSimulationEvent{{Kind: "ORDER_MATCHED", Payload: spotMatchEventPayload(tx, makers[i], quantities[i], prices[i])}},
 		})
 	}
 	if err := machine.ValidateCandidate(ctx, batch, result); err != nil {
@@ -287,16 +304,16 @@ func validateCrossExecution(t *testing.T, machine *Machine, ctx interfaces.Propo
 func TestCrossOrderSellThenBuyInterleavesWithoutReorderingPublicPrefix(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 7)
-	seedBalance(t, state, testArbitrageAccount, "FB", "1000000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "1000000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 
 	askPrice := scaledPrice(1000)
 	bidPrice := scaledPrice(2000)
 	public := []*pb.AnyTx{
 		publicTransfer("before", "carol", 0),
-		publicSpotOrder("public-ask", "alice", 0, "A", "FB", pb.OrderSide_SELL, "10", askPrice),
+		publicSpotOrder("public-ask", "alice", 0, "A", assetid.FB, pb.OrderSide_SELL, "10", askPrice),
 		publicTransfer("between", "alice", 1),
-		publicSpotOrder("public-bid", "bob", 0, "A", "FB", pb.OrderSide_BUY, "20", bidPrice),
+		publicSpotOrder("public-bid", "bob", 0, "A", assetid.FB, pb.OrderSide_BUY, "20", bidPrice),
 	}
 	ctx := proposalContext("cross-forward", len(public), 2)
 	batch, err := machine.Prepare(ctx, public, nil)
@@ -337,7 +354,7 @@ func TestCrossOrderSellThenBuyInterleavesWithoutReorderingPublicPrefix(t *testin
 func TestCrossOrderBuyThenSellBuysBackMoreBase(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 3)
-	seedBalance(t, state, testArbitrageAccount, "FB", "100000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "100000")
 	seedBalance(t, state, testArbitrageAccount, "A", "100")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 
@@ -372,7 +389,7 @@ func TestCrossOrderBuyThenSellBuysBackMoreBase(t *testing.T) {
 func TestCrossOrderBuyThenSellShrinksToBaseCapital(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "100000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "100000")
 	seedBalance(t, state, testArbitrageAccount, "A", "5")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 
@@ -403,7 +420,7 @@ func TestCrossOrderBuyThenSellShrinksToBaseCapital(t *testing.T) {
 func TestCrossOrderBuyThenSellShrinksToLaterAskRemainder(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "100000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "100000")
 	seedBalance(t, state, testArbitrageAccount, "A", "5")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 
@@ -437,7 +454,7 @@ func TestCrossOrderBuyThenSellShrinksToLaterAskRemainder(t *testing.T) {
 func TestCrossOrderBuyThenSellHandlesNonMonotoneRoundingCounterexample(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "100000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "100000")
 	seedBalance(t, state, testArbitrageAccount, "A", "9")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 
@@ -472,16 +489,16 @@ func TestCrossOrderBuyThenSellHandlesNonMonotoneRoundingCounterexample(t *testin
 func TestCrossOrderRequiresGuardedExternalLimitMakers(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "1000000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "1000000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 
-	wrongHeight := publicSpotOrder("guarded-ask", "eve", 0, "A", "FB", pb.OrderSide_SELL, "10", scaledPrice(1))
+	wrongHeight := publicSpotOrder("guarded-ask", "eve", 0, "A", assetid.FB, pb.OrderSide_SELL, "10", scaledPrice(1))
 	wrongHeight.GetBase().TargetHeight = 999
-	self := publicSpotOrder("self-ask", testArbitrageAccount, 0, "A", "FB", pb.OrderSide_SELL, "10", scaledPrice(1))
-	market := publicSpotOrder("market-ask", "mallory", 0, "A", "FB", pb.OrderSide_SELL, "10", scaledPrice(1))
+	self := publicSpotOrder("self-ask", testArbitrageAccount, 0, "A", assetid.FB, pb.OrderSide_SELL, "10", scaledPrice(1))
+	market := publicSpotOrder("market-ask", "mallory", 0, "A", assetid.FB, pb.OrderSide_SELL, "10", scaledPrice(1))
 	market.GetOrderTx().IsMarket = true
-	ready := publicSpotOrder("ready-ask", "alice", 5, "A", "FB", pb.OrderSide_SELL, "10", scaledPrice(1000))
-	bid := publicSpotOrder("public-bid", "bob", 0, "A", "FB", pb.OrderSide_BUY, "10", scaledPrice(2000))
+	ready := publicSpotOrder("ready-ask", "alice", 5, "A", assetid.FB, pb.OrderSide_SELL, "10", scaledPrice(1000))
+	bid := publicSpotOrder("public-bid", "bob", 0, "A", assetid.FB, pb.OrderSide_BUY, "10", scaledPrice(2000))
 	public := []*pb.AnyTx{wrongHeight, self, market, ready, bid}
 	ctx := proposalContext("cross-filters", len(public), 2)
 	batch, err := machine.Prepare(ctx, public, nil)
@@ -501,7 +518,7 @@ func TestCrossOrderRequiresGuardedExternalLimitMakers(t *testing.T) {
 func TestCrossOrderPairIdentityCannotCollideOnEmbeddedNUL(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "100000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "100000")
 	seedBalance(t, state, testArbitrageAccount, "\x00B", "100000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 
@@ -541,12 +558,12 @@ func TestCrossOrderSellThenBuyShrinksToIndependentCapital(t *testing.T) {
 	                                                                
 	                                                                           
 	                                         
-	seedBalance(t, state, testArbitrageAccount, "FB", "7000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "7000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 	askPrice, bidPrice := scaledPrice(1000), scaledPrice(2000)
 	public := []*pb.AnyTx{
-		publicSpotOrder("ask", "alice", 0, "A", "FB", pb.OrderSide_SELL, "10", askPrice),
-		publicSpotOrder("bid", "bob", 0, "A", "FB", pb.OrderSide_BUY, "10", bidPrice),
+		publicSpotOrder("ask", "alice", 0, "A", assetid.FB, pb.OrderSide_SELL, "10", askPrice),
+		publicSpotOrder("bid", "bob", 0, "A", assetid.FB, pb.OrderSide_BUY, "10", bidPrice),
 	}
 	ctx := proposalContext("cross-capital-shrink", len(public), 2)
 	batch, err := machine.Prepare(ctx, public, nil)
@@ -566,16 +583,16 @@ func TestCrossOrderSellThenBuyShrinksToIndependentCapital(t *testing.T) {
 func TestCrossOrderChoosesLargestNetProfitInSameToken(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "100000000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "100000000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 
 	public := []*pb.AnyTx{
 		                                            
-		publicSpotOrder("large-ask", "alice", 0, "A", "FB", pb.OrderSide_SELL, "100", scaledPrice(100)),
-		publicSpotOrder("large-bid", "bob", 0, "A", "FB", pb.OrderSide_BUY, "100", scaledPrice(200)),
+		publicSpotOrder("large-ask", "alice", 0, "A", assetid.FB, pb.OrderSide_SELL, "100", scaledPrice(100)),
+		publicSpotOrder("large-bid", "bob", 0, "A", assetid.FB, pb.OrderSide_BUY, "100", scaledPrice(200)),
 		                                                                              
-		publicSpotOrder("roi-ask", "carol", 0, "B", "FB", pb.OrderSide_SELL, "10", scaledPrice(1)),
-		publicSpotOrder("roi-bid", "dave", 0, "B", "FB", pb.OrderSide_BUY, "10", scaledPrice(1000)),
+		publicSpotOrder("roi-ask", "carol", 0, "B", assetid.FB, pb.OrderSide_SELL, "10", scaledPrice(1)),
+		publicSpotOrder("roi-bid", "dave", 0, "B", assetid.FB, pb.OrderSide_BUY, "10", scaledPrice(1000)),
 	}
 	ctx := proposalContext("cross-best-net", len(public), 2)
 	batch, err := machine.Prepare(ctx, public, nil)
@@ -593,11 +610,11 @@ func TestCrossOrderChoosesLargestNetProfitInSameToken(t *testing.T) {
 func TestCrossOrderCandidateBindsInsertionScheduleAndExactMaker(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "1000000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "1000000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 	public := []*pb.AnyTx{
-		publicSpotOrder("ask", "alice", 0, "A", "FB", pb.OrderSide_SELL, "10", scaledPrice(1000)),
-		publicSpotOrder("bid", "bob", 0, "A", "FB", pb.OrderSide_BUY, "10", scaledPrice(2000)),
+		publicSpotOrder("ask", "alice", 0, "A", assetid.FB, pb.OrderSide_SELL, "10", scaledPrice(1000)),
+		publicSpotOrder("bid", "bob", 0, "A", assetid.FB, pb.OrderSide_BUY, "10", scaledPrice(2000)),
 	}
 	ctx := proposalContext("cross-binding", len(public), 2)
 	batch, err := machine.Prepare(ctx, public, nil)
@@ -621,11 +638,7 @@ func TestCrossOrderCandidateBindsInsertionScheduleAndExactMaker(t *testing.T) {
 		}
 		result.Receipts = append(result.Receipts, interfaces.ProposalSimulationReceipt{
 			TxID: tx.GetTxId(), Status: "SUCCEED",
-			Events: []interfaces.ProposalSimulationEvent{{Kind: "ORDER_MATCHED", Payload: map[string]string{
-				"maker_order_id": maker,
-				"quantity":       "10",
-				"price":          []string{scaledPrice(1000), scaledPrice(2000)}[i],
-			}}},
+			Events: []interfaces.ProposalSimulationEvent{{Kind: "ORDER_MATCHED", Payload: spotMatchEventPayload(tx, maker, "10", []string{scaledPrice(1000), scaledPrice(2000)}[i])}},
 		})
 	}
 	if err := machine.ValidateCandidate(ctx, retry, result); err == nil || !strings.Contains(err.Error(), "unprojected maker") {
@@ -636,26 +649,26 @@ func TestCrossOrderCandidateBindsInsertionScheduleAndExactMaker(t *testing.T) {
 func TestMachineChoosesSingleBestCrossOrDynamicCandidate(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 9)
-	seedBalance(t, state, testArbitrageAccount, "FB", "100000000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "100000000")
 	signCount := 0
 	machine := enabledMachine(t, state, DefaultConfig(), &signCount)
 
 	public := []*pb.AnyTx{
 		                                              
-		publicSpotOrder("cross-ask", "alice", 0, "A", "FB", pb.OrderSide_SELL, "100", scaledPrice(100)),
-		publicSpotOrder("cross-bid", "bob", 0, "A", "FB", pb.OrderSide_BUY, "100", scaledPrice(200)),
+		publicSpotOrder("cross-ask", "alice", 0, "A", assetid.FB, pb.OrderSide_SELL, "100", scaledPrice(100)),
+		publicSpotOrder("cross-bid", "bob", 0, "A", assetid.FB, pb.OrderSide_BUY, "100", scaledPrice(200)),
 	}
 	ctx := proposalContext("multi-candidate", len(public), 2)
 	                                                                         
 	                                                                   
 	market := proposalMarket(ctx,
-		spotLevel("X", "FB", pb.OrderSide_BUY, scaledPrice(1), "dynamic-ask", "carol", "10"),
-		spotLevel("X", "FB", pb.OrderSide_SELL, scaledPrice(1000), "dynamic-bid", "dave", "10"),
+		spotLevel("X", assetid.FB, pb.OrderSide_BUY, scaledPrice(1), "dynamic-ask", "carol", "10"),
+		spotLevel("X", assetid.FB, pb.OrderSide_SELL, scaledPrice(1000), "dynamic-bid", "dave", "10"),
 	)
 	market.Executions = []interfaces.ProposalSpotExecution{
-		spotExecution(1, "cross-ask", "alice", "A", "FB", pb.OrderSide_SELL, scaledPrice(100), "100", "100", nil,
-			spotLevel("A", "FB", pb.OrderSide_BUY, scaledPrice(100), "cross-ask", "alice", "100")),
-		spotExecution(2, "cross-bid", "bob", "A", "FB", pb.OrderSide_BUY, scaledPrice(200), "100", "0",
+		spotExecution(1, "cross-ask", "alice", "A", assetid.FB, pb.OrderSide_SELL, scaledPrice(100), "100", "100", nil,
+			spotLevel("A", assetid.FB, pb.OrderSide_BUY, scaledPrice(100), "cross-ask", "alice", "100")),
+		spotExecution(2, "cross-bid", "bob", "A", assetid.FB, pb.OrderSide_BUY, scaledPrice(200), "100", "0",
 			[]interfaces.ProposalSpotMatch{spotMatch("cross-ask", "100", scaledPrice(100))}),
 	}
 	candidates, err := machine.PrepareCandidates(ctx, public, market)
@@ -1078,13 +1091,13 @@ func TestCrossPortfolioDoesNotOverlapOneOrderbookOrReuseMaker(t *testing.T) {
 func TestCrossPortfolioCombinesTwoSameTokenIntervalsWithSequentialNonces(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 21)
-	seedBalance(t, state, testArbitrageAccount, "FB", "10000000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "10000000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 	public := []*pb.AnyTx{
-		publicSpotOrder("a-ask", "alice", 0, "A", "FB", pb.OrderSide_SELL, "10", scaledPrice(1000)),
-		publicSpotOrder("a-bid", "bob", 0, "A", "FB", pb.OrderSide_BUY, "10", scaledPrice(2000)),
-		publicSpotOrder("b-ask", "carol", 0, "B", "FB", pb.OrderSide_SELL, "20", scaledPrice(1000)),
-		publicSpotOrder("b-bid", "dave", 0, "B", "FB", pb.OrderSide_BUY, "20", scaledPrice(3000)),
+		publicSpotOrder("a-ask", "alice", 0, "A", assetid.FB, pb.OrderSide_SELL, "10", scaledPrice(1000)),
+		publicSpotOrder("a-bid", "bob", 0, "A", assetid.FB, pb.OrderSide_BUY, "10", scaledPrice(2000)),
+		publicSpotOrder("b-ask", "carol", 0, "B", assetid.FB, pb.OrderSide_SELL, "20", scaledPrice(1000)),
+		publicSpotOrder("b-bid", "dave", 0, "B", assetid.FB, pb.OrderSide_BUY, "20", scaledPrice(3000)),
 	}
 	ctx := proposalContext("same-token-portfolio", len(public), 4)
 	batch, err := machine.Prepare(ctx, public, nil)
@@ -1115,7 +1128,7 @@ func TestCrossPortfolioCombinesTwoSameTokenIntervalsWithSequentialNonces(t *test
 func TestCrossPortfolioCombinesMixedNativeProfitTokens(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "100000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "100000")
 	seedBalance(t, state, testArbitrageAccount, "Q", "1000")
 	seedBalance(t, state, testArbitrageAccount, "R", "1000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
@@ -1140,7 +1153,7 @@ func TestCrossPortfolioCombinesMixedNativeProfitTokens(t *testing.T) {
 func TestCrossPortfolioSelectsMoreThanEightCompatibleGroups(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 30)
-	seedBalance(t, state, testArbitrageAccount, "FB", "1000000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "1000000")
 	seedBalance(t, state, testArbitrageAccount, "Q", "1000000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 	public := sequentialCrossOrders(9, "Q")
@@ -1170,7 +1183,7 @@ func TestCrossPortfolioSelectsMoreThanEightCompatibleGroups(t *testing.T) {
 func TestCrossPortfolioGroupCountIsBoundedByFinalBlockCapacity(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "1000000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "1000000")
 	seedBalance(t, state, testArbitrageAccount, "Q", "1000000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 	public := sequentialCrossOrders(6, "Q")
@@ -1200,7 +1213,7 @@ func TestCrossPortfolioGroupCountIsBoundedByFeeBalance(t *testing.T) {
 	seedAccount(t, state, testArbitrageAccount, 0)
 	                                                                       
 	                                                                           
-	seedBalance(t, state, testArbitrageAccount, "FB", "6000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "6000")
 	seedBalance(t, state, testArbitrageAccount, "Q", "1000000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 	public := sequentialCrossOrders(6, "Q")
@@ -1243,7 +1256,7 @@ func TestCrossPortfolioMaximizesProfitWithIndependentOverlap(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			state := newMemoryState()
 			seedAccount(t, state, testArbitrageAccount, 0)
-			seedBalance(t, state, testArbitrageAccount, "FB", "1000000")
+			seedBalance(t, state, testArbitrageAccount, assetid.FB, "1000000")
 			seedBalance(t, state, testArbitrageAccount, "Q", "1000000")
 			machine := enabledMachine(t, state, DefaultConfig(), new(int))
 			public := []*pb.AnyTx{
@@ -1279,11 +1292,11 @@ func TestCrossPortfolioFeeReserveUsesFundedOpportunityBound(t *testing.T) {
 	seedAccount(t, state, testArbitrageAccount, 0)
 	                                                                            
 	                                                                    
-	seedBalance(t, state, testArbitrageAccount, "FB", "5000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "5000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 	public := []*pb.AnyTx{
-		publicSpotOrder("ask", "alice", 0, "A", "FB", pb.OrderSide_SELL, "10", scaledPrice(1000)),
-		publicSpotOrder("bid", "bob", 0, "A", "FB", pb.OrderSide_BUY, "10", scaledPrice(2000)),
+		publicSpotOrder("ask", "alice", 0, "A", assetid.FB, pb.OrderSide_SELL, "10", scaledPrice(1000)),
+		publicSpotOrder("bid", "bob", 0, "A", assetid.FB, pb.OrderSide_BUY, "10", scaledPrice(2000)),
 	}
 	ctx := proposalContext("exact-fee-reserve", len(public), 4)
 	batch, err := machine.Prepare(ctx, public, nil)
@@ -1298,14 +1311,14 @@ func TestCrossPortfolioFeeReserveUsesFundedOpportunityBound(t *testing.T) {
 func TestCrossPortfolioRejectsMakerBeyondCapacityCutoff(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "1000000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "1000000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 	public := []*pb.AnyTx{
 		publicTransfer("f1", "x1", 0), publicTransfer("f2", "x2", 0),
 		publicTransfer("f3", "x3", 0), publicTransfer("f4", "x4", 0),
 		publicTransfer("f5", "x5", 0), publicTransfer("f6", "x6", 0),
-		publicSpotOrder("late-ask", "alice", 0, "A", "FB", pb.OrderSide_SELL, "10", scaledPrice(10)),
-		publicSpotOrder("late-bid", "bob", 0, "A", "FB", pb.OrderSide_BUY, "10", scaledPrice(20)),
+		publicSpotOrder("late-ask", "alice", 0, "A", assetid.FB, pb.OrderSide_SELL, "10", scaledPrice(10)),
+		publicSpotOrder("late-bid", "bob", 0, "A", assetid.FB, pb.OrderSide_BUY, "10", scaledPrice(20)),
 	}
 	ctx := proposalContext("late-cutoff", len(public), 4)
 	batch, err := machine.Prepare(ctx, public, nil)
@@ -1320,7 +1333,7 @@ func TestCrossPortfolioRejectsMakerBeyondCapacityCutoff(t *testing.T) {
 func TestReverseSizingChecksIntegerRoundingNeighbour(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "100000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "100000")
 	seedBalance(t, state, testArbitrageAccount, "A", "3")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 	public := []*pb.AnyTx{
@@ -1342,17 +1355,17 @@ func TestReverseSizingChecksIntegerRoundingNeighbour(t *testing.T) {
 func TestCrossComparisonBudgetRoundRobinsAcrossPairs(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "1000000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "1000000")
 	cfg := DefaultConfig()
 	cfg.MaxCycleEvaluations = 2
 	machine := enabledMachine(t, state, cfg, new(int))
 	public := []*pb.AnyTx{
-		publicSpotOrder("a1", "a1", 0, "A", "FB", pb.OrderSide_SELL, "10", scaledPrice(1000)),
-		publicSpotOrder("a2", "a2", 0, "A", "FB", pb.OrderSide_SELL, "10", scaledPrice(1000)),
-		publicSpotOrder("a3", "a3", 0, "A", "FB", pb.OrderSide_SELL, "10", scaledPrice(1000)),
-		publicSpotOrder("a4", "a4", 0, "A", "FB", pb.OrderSide_SELL, "10", scaledPrice(1000)),
-		publicSpotOrder("z-ask", "alice", 0, "Z", "FB", pb.OrderSide_SELL, "10", scaledPrice(1000)),
-		publicSpotOrder("z-bid", "bob", 0, "Z", "FB", pb.OrderSide_BUY, "10", scaledPrice(2000)),
+		publicSpotOrder("a1", "a1", 0, "A", assetid.FB, pb.OrderSide_SELL, "10", scaledPrice(1000)),
+		publicSpotOrder("a2", "a2", 0, "A", assetid.FB, pb.OrderSide_SELL, "10", scaledPrice(1000)),
+		publicSpotOrder("a3", "a3", 0, "A", assetid.FB, pb.OrderSide_SELL, "10", scaledPrice(1000)),
+		publicSpotOrder("a4", "a4", 0, "A", assetid.FB, pb.OrderSide_SELL, "10", scaledPrice(1000)),
+		publicSpotOrder("z-ask", "alice", 0, "Z", assetid.FB, pb.OrderSide_SELL, "10", scaledPrice(1000)),
+		publicSpotOrder("z-bid", "bob", 0, "Z", assetid.FB, pb.OrderSide_BUY, "10", scaledPrice(2000)),
 	}
 	ctx := proposalContext("round-robin-pairs", len(public), 2)
 	batch, err := machine.Prepare(ctx, public, nil)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"dex/assetid"
 	"dex/config"
 	"dex/consensus"
 	"dex/db"
@@ -42,7 +43,7 @@ func newSimulatorAdmissionFixture(t *testing.T, configure func(*config.Config)) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	syncSimulatorCapitalState(t, dbm, 1, 0, address, "FB", "100000000000")
+	syncSimulatorCapitalState(t, dbm, 1, 0, address, assetid.FB, "100000000000")
 	cfg := config.DefaultConfig()
 	cfg.TxPool.AppliedBloomEstimatedItems = 1000
 	if configure != nil {
@@ -64,7 +65,7 @@ func newSimulatorAdmissionFixture(t *testing.T, configure func(*config.Config)) 
 
 func simAdmissionTransfer(node *NodeInstance) func(uint64) *pb.AnyTx {
 	return func(nonce uint64) *pb.AnyTx {
-		return generateTransferTx(node.Address, node.Address, "FB", "1", "1000", nonce)
+		return generateTransferTx(node.Address, node.Address, assetid.FB, "1", "1000", nonce)
 	}
 }
 
@@ -82,7 +83,7 @@ func TestSimulatorAdmissionRejectDoesNotAdvanceNonce(t *testing.T) {
 	if got := s.nonces[node.Address]; got != 1 {
 		t.Fatalf("rejected submissions advanced nonce to %d, want 1", got)
 	}
-	syncSimulatorCapitalState(t, node.DBManager, 2, 1, node.Address, "FB", "100000000000")
+	syncSimulatorCapitalState(t, node.DBManager, 2, 1, node.Address, assetid.FB, "100000000000")
 	node.TxPool.RemoveTx(first.GetTxId())
 	if nonce, _, ok := s.submitGeneratedPriorityTx(node, simAdmissionTransfer(node)); !ok || nonce != 1 {
 		t.Fatalf("resume = %d/%v, want 1/true", nonce, ok)
@@ -91,7 +92,7 @@ func TestSimulatorAdmissionRejectDoesNotAdvanceNonce(t *testing.T) {
 
 func TestSimulatorAdmissionRecoversDroppedOriginalAndCapital(t *testing.T) {
 	s, node := newSimulatorAdmissionFixture(t, nil)
-	_, original, ok := s.submitGeneratedTxWithCapital(node, "FB", big.NewInt(5000), simAdmissionTransfer(node))
+	_, original, ok := s.submitGeneratedTxWithCapital(node, assetid.FB, big.NewInt(5000), simAdmissionTransfer(node))
 	if !ok {
 		t.Fatal("initial submit failed")
 	}
@@ -105,17 +106,17 @@ func TestSimulatorAdmissionRecoversDroppedOriginalAndCapital(t *testing.T) {
 	if !node.TxPool.HasTransaction(original.GetTxId()) || !node.TxPool.HasTransaction(next.GetTxId()) {
 		t.Fatal("original gap was not restored")
 	}
-	if got, _ := s.availableSimCapital(node, "FB"); got.Cmp(big.NewInt(100000000000-5000)) != 0 {
+	if got, _ := s.availableSimCapital(node, assetid.FB); got.Cmp(big.NewInt(100000000000-5000)) != 0 {
 		t.Fatalf("replay duplicated/released capital: %v", got)
 	}
-	syncSimulatorCapitalState(t, node.DBManager, 2, 2, node.Address, "FB", "99999995000")
+	syncSimulatorCapitalState(t, node.DBManager, 2, 2, node.Address, assetid.FB, "99999995000")
 	node.TxPool.RemoveTx(original.GetTxId())
 	node.TxPool.RemoveTx(next.GetTxId())
 	s.recoverSimAccount(node)
 	if len(s.accountSubmissions[node.Address].pending) != 0 {
 		t.Fatal("finalized originals retained")
 	}
-	if got, _ := s.availableSimCapital(node, "FB"); got.Cmp(big.NewInt(99999995000)) != 0 {
+	if got, _ := s.availableSimCapital(node, assetid.FB); got.Cmp(big.NewInt(99999995000)) != 0 {
 		t.Fatalf("finalized capital not released: %v", got)
 	}
 }
@@ -143,11 +144,11 @@ func TestSimulatorAdmissionRestartUsesFirstGapNotCachedOrMaximumNonce(t *testing
 	if nonce, _, ok := restarted.submitGeneratedPriorityTx(node, simAdmissionTransfer(node)); !ok || nonce != 2 {
 		t.Fatalf("next=%d/%v, want 2/true", nonce, ok)
 	}
-	if _, ok := restarted.availableSimCapital(node, "FB"); ok {
+	if _, ok := restarted.availableSimCapital(node, assetid.FB); ok {
 		t.Fatal("untracked startup capital must wait for old window")
 	}
-	syncSimulatorCapitalState(t, node.DBManager, 2, 2, node.Address, "FB", "100000000000")
-	if _, ok := restarted.availableSimCapital(node, "FB"); !ok {
+	syncSimulatorCapitalState(t, node.DBManager, 2, 2, node.Address, assetid.FB, "100000000000")
+	if _, ok := restarted.availableSimCapital(node, assetid.FB); !ok {
 		t.Fatal("startup window finalized but capital remains blocked")
 	}
 }
@@ -186,7 +187,7 @@ func TestSimulatorAdmissionManyWindowFillDrainCycles(t *testing.T) {
 			t.Fatal("overfull window accepted")
 		}
 		pending := node.TxPool.PendingAccountTxs(node.Address)
-		syncSimulatorCapitalState(t, node.DBManager, round+2, (round+1)*4, node.Address, "FB", "100000000000")
+		syncSimulatorCapitalState(t, node.DBManager, round+2, (round+1)*4, node.Address, assetid.FB, "100000000000")
 		for _, tx := range pending {
 			node.TxPool.RemoveTx(tx.GetTxId())
 		}

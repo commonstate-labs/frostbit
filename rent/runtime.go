@@ -3,6 +3,7 @@ package rent
 import (
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -16,12 +17,13 @@ import (
 )
 
 const (
-	RecycleFundAccount      = "fbc1000000000000000000000000000000000000000"
+	RecycleFundAccount      = "__rent_recycle_fund__"
 	DefaultRentExemptMinRaw = "1000000000"
 	DefaultRentPerBlockRaw  = "100"
 	DefaultActivationFeeRaw = "1000000"
 	parallelSettleMinOwners = 128
 	parallelSettleMaxWork   = 8
+	defaultTouchedBatchSize = 1024
 	DefaultSweepOwnerBudget = 64
 	DefaultSweepKeyBudget   = 10000
 )
@@ -53,11 +55,19 @@ type SweepFinalizer interface {
 	FinalizeAccountSweep(owner string, height uint64) error
 }
 
+type RentRatePoint struct {
+	EffectiveHeight uint64
+	RatePerBlock    *big.Int
+	CumulativeRent  *big.Int
+}
+
 type Policy struct {
 	Token          string
 	ExemptMin      *big.Int
 	ExemptAssets   []ExemptAsset
 	RentPerBlock   *big.Int
+	ActivationFee  *big.Int
+	RateSchedule   []RentRatePoint
 	RecycleAccount string
 }
 
@@ -127,7 +137,8 @@ type FundingResult struct {
 }
 
 type cachedRentState struct {
-	state *RentState
+	state  *RentState
+	exists bool
 }
 
 type ProcessBlockStats struct {
@@ -172,6 +183,7 @@ func DefaultPolicy() Policy {
 		ExemptMin:      mustAmount(DefaultRentExemptMinRaw),
 		ExemptAssets:   defaultExemptAssets(),
 		RentPerBlock:   mustAmount(DefaultRentPerBlockRaw),
+		ActivationFee:  mustAmount(DefaultActivationFeeRaw),
 		RecycleAccount: RecycleFundAccount,
 	}
 }
@@ -1091,12 +1103,17 @@ func (r *Runtime) prefetchStates(owners []string) error {
 	if err != nil {
 		return err
 	}
-	for k, data := range values {
-		if len(data) == 0 {
+	for _, k := range stateKeys {
+		data, present := values[k]
+		if !present {
 			continue
 		}
 		owner := ownerByKey[k]
 		if owner == "" {
+			continue
+		}
+		if len(data) == 0 {
+			r.stateRead[owner] = cachedRentState{exists: true}
 			continue
 		}
 		var st RentState
@@ -1104,9 +1121,218 @@ func (r *Runtime) prefetchStates(owners []string) error {
 			return fmt.Errorf("rent: parse state %s: %w", owner, err)
 		}
 		cp := st
-		r.stateRead[owner] = cachedRentState{state: &cp}
+		r.stateRead[owner] = cachedRentState{state: &cp, exists: true}
 	}
 	return nil
+}
+
+                                                                              
+                                                                                
+                                                        
+func (r *Runtime) prefetchLightRentBase(owners []string) error {
+	if len(owners) == 0 {
+		return nil
+	}
+	getter, ok := r.store.(BatchGetter)
+	if !ok {
+		return nil
+	}
+	if r.stateRead == nil {
+		r.stateRead = make(map[string]cachedRentState, len(owners))
+	}
+	if r.balanceRead == nil {
+		r.balanceRead = make(map[string]cachedRead, len(owners))
+	}
+	keysToRead := make([]string, 0, len(owners)*2)
+	needState := make([]string, 0, len(owners))
+	needBal := make([]string, 0, len(owners))
+	for _, owner := range owners {
+		if _, cached := r.stateRead[owner]; !cached {
+			keysToRead = append(keysToRead, keys.KeyRentState(owner))
+			needState = append(needState, owner)
+			r.stateRead[owner] = cachedRentState{}
+		}
+		balKey := keys.KeyBalance(owner, r.policy.Token)
+		if _, cached := r.balanceRead[balKey]; !cached {
+			keysToRead = append(keysToRead, balKey)
+			needBal = append(needBal, balKey)
+		}
+	}
+	if len(keysToRead) == 0 {
+		return nil
+	}
+	values, err := getter.GetMany(keysToRead)
+	if err != nil {
+		return err
+	}
+	r.stats.PrefetchedAssetKeys += len(needBal)
+	for _, owner := range needState {
+		data, present := values[keys.KeyRentState(owner)]
+		if !present {
+			continue
+		}
+		if len(data) == 0 {
+			r.stateRead[owner] = cachedRentState{exists: true}
+			continue
+		}
+		var st RentState
+		if err := json.Unmarshal(data, &st); err != nil {
+			return fmt.Errorf("rent: parse state %s: %w", owner, err)
+		}
+		cp := st
+		r.stateRead[owner] = cachedRentState{state: &cp, exists: true}
+	}
+	for _, balKey := range needBal {
+		data, exists := values[balKey]
+		r.balanceRead[balKey] = cachedRead{data: cloneBytes(data), exists: exists}
+	}
+	return nil
+}
+
+func (r *Runtime) checkFastExemptOwner(owner string) (bool, error) {
+	st, cached := r.stateRead[owner]
+	if !cached || st.exists || st.state != nil {
+		return false, nil
+	}
+	balKey := keys.KeyBalance(owner, r.policy.Token)
+	bal, balCached := r.balanceRead[balKey]
+	if !balCached || !bal.exists || len(bal.data) == 0 {
+		return false, nil
+	}
+	var record pb.TokenBalanceRecord
+	if err := proto.Unmarshal(bal.data, &record); err != nil {
+		return false, fmt.Errorf("rent: parse balance %s/%s: %w", owner, r.policy.Token, err)
+	}
+	if record.Balance == nil {
+		return false, fmt.Errorf("rent: balance %s/%s has no payload", owner, r.policy.Token)
+	}
+	total, err := tokenBalanceTotalCanonical("balance "+owner+"/"+r.policy.Token, record.Balance)
+	if err != nil {
+		return false, err
+	}
+	return total.Cmp(r.policy.ExemptMin) >= 0, nil
+}
+
+                                                                                
+                                                                           
+func (r *Runtime) classifyLightTouchedBatch(owners []string) ([]string, error) {
+	if len(owners) == 0 {
+		return nil, nil
+	}
+	if _, ok := r.store.(BatchGetter); !ok {
+		return owners, nil
+	}
+	type checkRes struct {
+		exempt bool
+		err    error
+	}
+	results := make([]checkRes, len(owners))
+	workers := rentParallelWorkers(len(owners))
+	if workers <= 1 {
+		for i, owner := range owners {
+			results[i].exempt, results[i].err = r.checkFastExemptOwner(owner)
+		}
+	} else {
+		chunk := (len(owners) + workers - 1) / workers
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			start := i * chunk
+			if start >= len(owners) {
+				break
+			}
+			end := start + chunk
+			if end > len(owners) {
+				end = len(owners)
+			}
+			wg.Add(1)
+			go func(start, end int) {
+				defer wg.Done()
+				for j := start; j < end; j++ {
+					results[j].exempt, results[j].err = r.checkFastExemptOwner(owners[j])
+				}
+			}(start, end)
+		}
+		wg.Wait()
+	}
+	remaining := make([]string, 0)
+	for i, owner := range owners {
+		if results[i].err != nil {
+			return nil, results[i].err
+		}
+		if results[i].exempt {
+			r.stats.ExemptAccounts++
+			r.stats.UnchangedStates++
+			r.serviceStats.BalanceReads++
+			r.serviceStats.BalanceCacheHits++
+			continue
+		}
+		remaining = append(remaining, owner)
+	}
+	return remaining, nil
+}
+
+type lightSettlePlan struct {
+	owner        string
+	projection   *RentProjection
+	serviceStats ServiceStats
+	err          error
+}
+
+func (r *Runtime) planLightSettleOwners(owners []string, height uint64) ([]lightSettlePlan, error) {
+	if len(owners) == 0 {
+		return nil, nil
+	}
+	planStart := time.Now()
+	plans := make([]lightSettlePlan, len(owners))
+	_, canBatch := r.store.(BatchGetter)
+	workers := 1
+	if canBatch {
+		workers = rentParallelWorkers(len(owners))
+	}
+	runRange := func(start, end int) {
+		for j := start; j < end; j++ {
+			owner := owners[j]
+			var stats ServiceStats
+			proj, err := NewService(
+				r.store,
+				WithClaimMarkerFastPath(),
+				withPrefetchedReads(r.balanceRead, r.claimMarkerRead, r.claimTotalRead),
+				withPrefetchedRentStates(r.stateRead),
+				withServiceStats(&stats),
+			).ProjectRent(owner, height, r.policy)
+			plans[j] = lightSettlePlan{owner: owner, projection: proj, serviceStats: stats, err: err}
+		}
+	}
+	if workers <= 1 {
+		runRange(0, len(owners))
+	} else {
+		chunk := (len(owners) + workers - 1) / workers
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			start := i * chunk
+			if start >= len(owners) {
+				break
+			}
+			end := start + chunk
+			if end > len(owners) {
+				end = len(owners)
+			}
+			wg.Add(1)
+			go func(start, end int) {
+				defer wg.Done()
+				runRange(start, end)
+			}(start, end)
+		}
+		wg.Wait()
+	}
+	r.stats.NominalAssetDuration += time.Since(planStart)
+	for i := range plans {
+		r.mergeServiceStats(plans[i].serviceStats)
+		if plans[i].err != nil {
+			return nil, plans[i].err
+		}
+	}
+	return plans, nil
 }
 
 func (r *Runtime) writeState(owner string, height uint64, remaining *big.Int, old *RentState) {
@@ -1125,18 +1351,34 @@ func (r *Runtime) writeFundedState(owner string, height uint64, nominal, credit 
 	r.observeRentWork(&st)
 	if r.stateRead != nil {
 		cp := st
-		r.stateRead[owner] = cachedRentState{state: &cp}
+		r.stateRead[owner] = cachedRentState{state: &cp, exists: true}
 	}
 }
 
 func (r *Runtime) clearState(owner string, old *RentState) {
+	r.clearStateTracked(owner, old)
+}
+
+func (r *Runtime) clearStateTracked(owner string, old *RentState) bool {
+	mutated := false
 	if key := rentStateWorkKey(old); key != "" {
 		r.store.Del(key)
+		mutated = true
 	}
-	r.store.Del(keys.KeyRentState(owner))
+	shouldDel := true
+	if old == nil && r.stateRead != nil {
+		if cached, ok := r.stateRead[owner]; ok && !cached.exists {
+			shouldDel = false
+		}
+	}
+	if shouldDel {
+		r.store.Del(keys.KeyRentState(owner))
+		mutated = true
+	}
 	if r.stateRead != nil {
 		r.stateRead[owner] = cachedRentState{}
 	}
+	return mutated
 }
 
 func (r *Runtime) scanSweepPage(prefix, startAfter string) (map[string][]byte, string, bool, error) {
@@ -1393,8 +1635,7 @@ func IsProtocolAccount(owner string) bool {
 }
 
 func IsRentManagedAccount(owner string) bool {
-	owner = strings.TrimSpace(owner)
-	return strings.HasPrefix(owner, "fbc1") && !IsProtocolAccount(owner)
+	return protocol.IsCanonicalAccountAddress(owner)
 }
 
 func normalizePolicy(policy Policy) Policy {
@@ -1410,6 +1651,24 @@ func normalizePolicy(policy Policy) Policy {
 		policy.RentPerBlock = mustAmount(DefaultRentPerBlockRaw)
 	} else {
 		policy.RentPerBlock = new(big.Int).Set(policy.RentPerBlock)
+	}
+	if policy.ActivationFee == nil || policy.ActivationFee.Sign() <= 0 {
+		policy.ActivationFee = mustAmount(DefaultActivationFeeRaw)
+	} else {
+		policy.ActivationFee = new(big.Int).Set(policy.ActivationFee)
+	}
+	if len(policy.RateSchedule) > 0 {
+		sched := make([]RentRatePoint, len(policy.RateSchedule))
+		for i, pt := range policy.RateSchedule {
+			sched[i] = RentRatePoint{EffectiveHeight: pt.EffectiveHeight}
+			if pt.RatePerBlock != nil {
+				sched[i].RatePerBlock = new(big.Int).Set(pt.RatePerBlock)
+			}
+			if pt.CumulativeRent != nil {
+				sched[i].CumulativeRent = new(big.Int).Set(pt.CumulativeRent)
+			}
+		}
+		policy.RateSchedule = sched
 	}
 	if strings.TrimSpace(policy.RecycleAccount) == "" {
 		policy.RecycleAccount = RecycleFundAccount

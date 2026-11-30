@@ -218,6 +218,8 @@ type ExecutionMatch struct {
 	MakerOrderID string
 	Quantity     string
 	Price        string
+	SpotFee      string
+	SpotFeeToken string
 }
 
                                                                             

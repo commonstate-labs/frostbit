@@ -7,12 +7,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func (hm *HandlerManager) blockRewardAmount(height uint64, fallback string) string {
-	if hm == nil || hm.dbManager == nil {
-		return fallback
-	}
-	data, err := hm.dbManager.GetKV(keys.KeyBlockReward(height))
-	if err != nil || len(data) == 0 {
+func decodeBlockRewardAmount(data []byte, fallback string) string {
+	if len(data) == 0 {
 		return fallback
 	}
 	var reward pb.BlockReward
@@ -20,6 +16,17 @@ func (hm *HandlerManager) blockRewardAmount(height uint64, fallback string) stri
 		return fallback
 	}
 	return reward.BlockReward
+}
+
+func (hm *HandlerManager) blockRewardAmount(height uint64, fallback string) string {
+	if hm == nil || hm.dbManager == nil {
+		return fallback
+	}
+	data, err := hm.dbManager.GetKV(keys.KeyBlockReward(height))
+	if err != nil {
+		return fallback
+	}
+	return decodeBlockRewardAmount(data, fallback)
 }
 
 func (hm *HandlerManager) cloneBlockWithReward(block *pb.Block) *pb.Block {

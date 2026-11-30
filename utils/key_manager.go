@@ -7,23 +7,15 @@ import (
 	"dex/frost/security"
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
 	"dex/types"
 	"encoding/hex"
 	"fmt"
 	"math/big"
 	"runtime"
-	"strings"
 	"sync"
 
 	"github.com/btcsuite/btcd/btcec/v2"
-	"github.com/btcsuite/btcd/btcutil"
-	"github.com/btcsuite/btcd/btcutil/bech32"
-)
-
-const (
-	DEXAddressHRP    = "fbc"
-	DEXAddressPrefix = DEXAddressHRP + "1"
-	DEXAddressLength = 43
 )
 
                                                               
@@ -260,32 +252,38 @@ func VerifyECDSASignature(pubKeyBytes []byte, digest []byte, sig []byte) bool {
 	if err != nil {
 		return false
 	}
+	return verifyECDSA(pub, digest, sig)
+}
+
+                                                                            
+func VerifyDexAccountSignature(pubKeyBytes, digest, sig []byte, address string) error {
+	pub, err := btcec.ParsePubKey(pubKeyBytes)
+	if err != nil || addressFromUncompressedPublicKey(pub.SerializeUncompressed()) != address {
+		return fmt.Errorf("public key does not match from_address")
+	}
+	if len(sig) != 64 || !verifyECDSA(pub, digest, sig) {
+		return fmt.Errorf("invalid ECDSA signature")
+	}
+	return nil
+}
+
+func verifyECDSA(pub *btcec.PublicKey, digest, sig []byte) bool {
 	r := new(big.Int).SetBytes(sig[:32])
 	s := new(big.Int).SetBytes(sig[32:])
 	return ecdsa.Verify(pub.ToECDSA(), digest, r, s)
 }
 
-                                                                              
+                                                                                  
 func AddressFromSecp256k1PubKey(pubKeyBytes []byte) (string, error) {
-	pubKeyHash := btcutil.Hash160(pubKeyBytes)
-	words, err := bech32.ConvertBits(pubKeyHash, 8, 5, true)
+	publicKey, err := btcec.ParsePubKey(pubKeyBytes)
 	if err != nil {
 		return "", err
 	}
-	data := append([]byte{0}, words...)
-	return bech32.Encode(DEXAddressHRP, data)
+	return addressFromUncompressedPublicKey(publicKey.SerializeUncompressed()), nil
 }
 
 func IsDexAddress(address string) bool {
-	if len(address) != DEXAddressLength || address != strings.ToLower(address) {
-		return false
-	}
-	hrp, data, err := bech32.Decode(address)
-	if err != nil || hrp != DEXAddressHRP || len(data) != 33 || data[0] != 0 {
-		return false
-	}
-	payload, err := bech32.ConvertBits(data[1:], 5, 8, false)
-	return err == nil && len(payload) == 20
+	return protocol.IsCanonicalAccountAddress(address)
 }
 
                                                                        

@@ -41,11 +41,14 @@ func prepareFrostRuntime(node *NodeInstance, cfg *config.Config, preflightCurren
 	if !cfg.Frost.Enabled {
 		return nil, nil, nil
 	}
+	if node.NetworkChainID == 0 {
+		return nil, nil, errors.New("FROST runtime requires a trusted network identity")
+	}
 
 	var localShareStore frostrt.LocalShareStore
 	if node.FrostPlaintextGenesisShares {
 		if node.NetworkChainID != ceremony.PlaintextGenesisChainID || len(node.FrostWrapKey) != 0 || strings.TrimSpace(node.FrostGenesisSharesDir) == "" {
-			return nil, nil, errors.New("plaintext FROST genesis import requires DEX chain 51025, a bundle directory, and no external wrap key")
+			return nil, nil, fmt.Errorf("plaintext FROST genesis import requires dev chain %d, a bundle directory, and no external wrap key", ceremony.PlaintextGenesisChainID)
 		}
 		store := adapters.NewDBLocalShareStore(node.DBManager)
 		if err := store.EnsureReady(); err != nil {
@@ -91,7 +94,7 @@ func prepareFrostRuntime(node *NodeInstance, cfg *config.Config, preflightCurren
 	                                  
 	var stateReader frostrt.ChainStateReader
 	if node.DBManager != nil {
-		stateReader = adapters.NewStateDBReader(node.DBManager)
+		stateReader = adapters.NewNetworkStateDBReader(node.DBManager, node.NetworkChainID)
 	}
 
 	                                                         

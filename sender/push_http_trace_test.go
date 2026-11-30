@@ -170,7 +170,7 @@ func TestPushHTTPTraceRealSlowResponse(t *testing.T) {
 		t.Run(protocol, func(t *testing.T) {
 			logger := logs.NewNodeLogger(t.Name(), 20)
 			defer logs.SetThreadLogger(logger)()
-			// Keep the body open independently of transport cancellation.
+			                                                              
 			releaseBody := make(chan struct{})
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)

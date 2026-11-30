@@ -1,19 +1,41 @@
 {
   "Network": {
-    "BasePort": 6000,
+    "BasePort": 19000,
     "DefaultNumNodes": 1,
     "advertise_host": "dex-node"
   },
   "Server": {
     "EnableDebugAPI": false,
     "EnablePprof": false,
-    "PprofBind": "127.0.0.1"
+    "PprofBind": "127.0.0.1",
+    "MaxConnectionsPerIP": 128
   },
   "Consensus": {
     "K": 15,
     "AlphaPreference": 8,
     "AlphaConfidence": 12,
-    "Beta": 15
+    "Beta": 15,
+    "PollInterval": 25000000,
+    "MaxConcurrentQueries": 15,
+    "ProposalInterval": 10000000000
+  },
+  "TxPool": {
+    "TargetTxsPerBlock": 1500,
+    "MaxTxsPerBlock": 3000,
+    "MaxTxsLimitPerBlock": 5000
+  },
+  "Sender": {
+    "TxGossipFanout": 4,
+    "TxGossipBatchSize": 256
+  },
+  "PeerGate": {
+    "trustedRPS": 500,
+    "trustedBurst": 1000,
+    "syncRPS": 5,
+    "syncBurst": 10,
+    "unknownRPS": 0.1,
+    "unknownBurst": 1,
+    "banThreshold": 5
   },
   "Discovery": {
     "BootstrapPeers": []

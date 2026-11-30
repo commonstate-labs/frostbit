@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
+import { computed, nextTick, ref, onMounted, onUnmounted, watch } from 'vue'
+import { ArrowUpFromLine, RefreshCw, Search, X } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import type {
   FrostWithdrawJobItem,
@@ -95,8 +96,6 @@ const availableChains = computed(() => {
   activeJobs.value.forEach(job => job.chain && set.add(job.chain.toUpperCase()))
   return Array.from(set).sort()
 })
-
-const displayedRequestTotal = computed(() => pendingPage.value.total + completedPage.value.total)
 
 let isMounted = false
 let selectionVersion = 0
@@ -203,6 +202,7 @@ async function performLoad(intent: LoadIntent) {
 
 function restartSelection(reason: 'initial' | 'filter') {
   selectionVersion++
+  closeJobDetail()
   activeController?.abort()
   clearInvalidationTimer()
   resetPages()
@@ -285,53 +285,28 @@ function getJobStatusClass(status: string): string {
   if (s === 'CANCELLED') return 'cancelled'
   if (s === 'SIGNED' || s === 'SIGN_DONE' || s === 'WAIT_SUBMIT') return 'signed'
   if (s === 'CLAIMED' || s === 'SIGNING' || s === 'WAIT_START_SIGNING' || s === 'PLANNED') return 'signing'
-  if (s === 'WAIT_UTXO' || s === 'WAIT_ACTIVE_VAULT' || s === 'WAIT_VAULT_BALANCE' || s === 'WAIT_SELECT_VAULT' || s === 'PLANNING_WAITING') return 'waiting'
+  if (s === 'WAIT_GUARDIAN' || s === 'WAIT_UTXO' || s === 'WAIT_ACTIVE_VAULT' || s === 'WAIT_VAULT_BALANCE' || s === 'WAIT_SELECT_VAULT' || s === 'PLANNING_WAITING') return 'waiting'
   if (s === 'FAILED' || s === 'SIGN_FAILED' || s === 'PLAN_FAILED' || s === 'PLANNING_FAILED') return 'failed'
   return 'queued'
 }
 
-function compactText(text: string | undefined, maxLen: number = 80): string {
-  const value = (text || '').trim()
-  if (!value) return '-'
-  if (value.length <= maxLen) return value
-  return `${value.slice(0, maxLen - 3)}...`
+function shortID(value?: string) {
+  if (!value) return '—'
+  return value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value
 }
 
-function deriveStatusFromLogs(item: FrostWithdrawQueueItem): string {
-  const chainStatus = item.status?.toUpperCase()
-  if (chainStatus === 'CANCELLED') return 'CANCELLED'
-  if (chainStatus === 'SIGNED') return 'SIGNED'
-  const logs = item.planning_logs || []
-  if (logs.length === 0) return chainStatus === 'SIGNING' ? 'SIGNING' : 'QUEUED'
-  const last = logs[logs.length - 1]
-  const step = (last?.step || '').toLowerCase()
-  const status = (last?.status || '').toLowerCase()
-  const msg = (last?.message || '').toLowerCase()
-
-  if (step === 'signing' && status === 'failed') return 'SIGN_FAILED'
-  if (step === 'signing' && status === 'ok') return 'SIGN_DONE'
-  if ((step === 'signing' && status === 'waiting') || (step === 'startsigning' && status === 'ok')) return 'SIGNING'
-  if (step === 'planbtcjob' && status === 'failed') {
-    if (msg.includes('utxo')) return 'WAIT_UTXO'
-    if (msg.includes('balance') || msg.includes('insufficient') || msg.includes('available')) return 'WAIT_VAULT_BALANCE'
-    if (msg.includes('active vault')) return 'WAIT_ACTIVE_VAULT'
-    return 'PLAN_FAILED'
-  }
-  if (step === 'selectvault' && status === 'failed') {
-    if (msg.includes('balance') || msg.includes('insufficient')) return 'WAIT_VAULT_BALANCE'
-    if (msg.includes('active vault')) return 'WAIT_ACTIVE_VAULT'
-    return 'WAIT_SELECT_VAULT'
-  }
-  if (step === 'compositeplan' && status === 'waiting') return 'WAIT_VAULT_BALANCE'
-  if (status === 'failed') return 'PLANNING_FAILED'
-  if (status === 'waiting') return 'PLANNING_WAITING'
-  if (chainStatus === 'SIGNING') return 'SIGNING'
-  if (step === 'finishplanning' && status === 'ok') return 'PLANNED'
-  return 'QUEUED'
+function assetCaption(chain: string, asset: string) {
+  const label = assetDisplayLabel(asset) || t('withdrawClaim.unrecognizedToken')
+  const network = chain.toUpperCase()
+  const qualified = label.toUpperCase()
+  if (!network || qualified === network || qualified.startsWith(network + '.')) return label
+  return `${network} · ${label}`
 }
 
 function getRuntimeStatus(item: FrostWithdrawQueueItem): string {
-  return (item.derived_status && item.derived_status.trim()) || deriveStatusFromLogs(item)
+  const chainStatus = item.status?.toUpperCase()
+  if (chainStatus === 'CANCELLED' || chainStatus === 'SIGNED') return chainStatus
+  return (item.derived_status && item.derived_status.trim().toUpperCase()) || (chainStatus === 'SIGNING' ? 'SIGNING' : 'QUEUED')
 }
 
 function getRuntimeStatusLabel(status: string): string {
@@ -341,59 +316,61 @@ function getRuntimeStatusLabel(status: string): string {
   return status || t('withdrawQueue.status.UNKNOWN')
 }
 
-function getRuntimeReason(item: FrostWithdrawQueueItem): string {
-  return item.derived_reason || item.failure_reason || item.last_planning_message || item.planning_logs?.[item.planning_logs.length - 1]?.message || ''
-}
-
 function getJobDisplayStatus(job: FrostWithdrawJobItem): string {
   return (job.derived_status || job.status || 'QUEUED').toUpperCase()
 }
 
-function getJobReason(job: FrostWithdrawJobItem): string {
-  const status = getJobDisplayStatus(job)
-  if (status === 'SIGNED' || status === 'SIGN_DONE') return ''
-  return job.failure_reason || job.derived_reason || job.last_planning_message || ''
-}
+const sections = computed(() => [
+  { key: 'pending', title: 'panelQueue', empty: 'emptyQueue', page: pendingPage.value },
+  { key: 'jobs', title: 'panelJobs', empty: 'emptyJobs', page: jobsPage.value },
+  { key: 'completed', title: 'panelCompleted', empty: 'emptyCompleted', page: completedPage.value },
+] as const)
 
-const openFlow = (item: FrostWithdrawQueueItem) => {
-  navigateToDetail('withdraw', item.withdraw_id)
-}
-
-const jobModalVisible = ref(false)
 const selectedJob = ref<FrostWithdrawJobItem | null>(null)
+const jobDialog = ref<HTMLDialogElement>()
+const visibleByID = computed(() => new Map(visibleQueue.value.map(item => [item.withdraw_id, item])))
+const jobWithdraws = computed(() => {
+  const ids = selectedJob.value?.withdraw_ids || []
+  return ids.map(id => ({ id, item: visibleByID.value.get(id) }))
+})
 
-function openJobDetail(job: FrostWithdrawJobItem) {
+function jobAmount(job: FrostWithdrawJobItem) {
+  const ids = job.withdraw_ids || []
+  const chain = job.chain.toUpperCase()
+  if (chain === 'BTC' || Math.max(job.withdraw_count, ids.length) <= 1) {
+    return { asset: job.asset, amount: job.total_amount }
+  }
+                                                                            
+                                                                                
+  const visible = visibleByID.value
+  if (ids.length !== job.withdraw_count || ids.length > visible.size) return
+  const seen = new Set<string>()
+  let asset = ''
+  let total = 0n
+  for (const id of ids) {
+    if (seen.has(id)) return
+    seen.add(id)
+    const item = visible.get(id)
+    if (!item?.asset || item.chain.toUpperCase() !== chain || !/^\d+$/.test(item.amount)) return
+    if (asset && item.asset !== asset) return
+    asset = item.asset
+    total += BigInt(item.amount)
+  }
+  return { asset, amount: total.toString() }
+}
+
+const jobRows = computed(() => activeJobs.value.map(job => ({ job, total: jobAmount(job) })))
+const selectedTotal = computed(() => selectedJob.value && jobAmount(selectedJob.value))
+
+async function openJobDetail(job: FrostWithdrawJobItem) {
   selectedJob.value = job
-  jobModalVisible.value = true
+  await nextTick()
+  jobDialog.value?.showModal()
 }
 
-function getJobWithdraws(job: FrostWithdrawJobItem): FrostWithdrawQueueItem[] {
-  if (!job?.withdraw_ids?.length) return []
-  const idSet = new Set(job.withdraw_ids)
-  return visibleQueue.value.filter(q => idSet.has(q.withdraw_id))
-}
-
-function openJobWithdrawDetail(job: FrostWithdrawJobItem, withdrawID: string) {
-  openFlow({
-    withdraw_id: withdrawID,
-    chain: job.chain,
-    asset: job.asset,
-    to: '',
-    amount: '',
-    status: job.status || job.derived_status || 'SIGNING',
-    job_id: job.job_id,
-    vault_id: job.vault_id,
-    planning_logs: [],
-    derived_status: job.derived_status,
-    derived_reason: job.derived_reason,
-    last_planning_step: job.last_planning_step,
-    last_planning_status: job.last_planning_status,
-    last_planning_message: job.last_planning_message,
-    last_planning_at: job.last_planning_at,
-    failure_reason: job.failure_reason,
-    failure_at: job.failure_at,
-  })
-  jobModalVisible.value = false
+function closeJobDetail() {
+  jobDialog.value?.close()
+  selectedJob.value = null
 }
 
 function normalizeTxLookupId(txId: string): string {
@@ -413,806 +390,301 @@ function inspectTx(item: FrostWithdrawQueueItem) {
 
 <template>
   <div class="withdraw-dashboard">
-                           
-    <header class="header-section">
-      <div class="header-left">
-        <div class="icon-orb blue">
-          <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M3 10h18"/><path d="m5 6 7-3 7 3"/><path d="M4 10v11"/><path d="M20 10v11"/><path d="M8 14v3"/><path d="M12 14v3"/><path d="M16 14v3"/></svg>
-        </div>
-        <div class="title-meta">
-          <h3 class="premium-title">{{ t('withdrawQueue.title') }}</h3>
-          <p class="premium-subtitle">{{ t('withdrawQueue.subtitle', { reqs: displayedRequestTotal, jobs: jobsPage.total }) }}</p>
-        </div>
-      </div>
-      <div class="header-actions">
-        <select v-model="selectedChain" class="chain-filter">
-          <option value="">{{ t('withdrawQueue.chainAll') }}</option>
-          <option v-for="c in availableChains" :key="c" :value="c">{{ c }}</option>
-        </select>
-        <button @click="manualRefresh" class="glass-btn primary" :disabled="loading">
-        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" :class="{ 'spin': loading }"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/></svg>
-        <span>{{ loading ? t('withdrawQueue.updating') : t('withdrawQueue.refresh') }}</span>
-      </button>
+    <header class="monitor-toolbar">
+      <h2 class="monitor-title"><ArrowUpFromLine :size="18" aria-hidden="true" />{{ t('withdrawQueue.title') }}</h2>
+      <span v-if="revision || (!loading && !error)" class="monitor-counts">{{ t('withdrawQueue.subtitle', { pending: pendingPage.total, jobs: jobsPage.total, completed: completedPage.total }) }}</span>
+      <div class="monitor-controls">
+        <label>{{ t('witness.chainLabel') }}
+          <select v-model="selectedChain" class="chain-filter">
+            <option value="">{{ t('withdrawQueue.chainAll') }}</option>
+            <option v-for="chain in availableChains" :key="chain" :value="chain">{{ chain }}</option>
+          </select>
+        </label>
+        <button type="button" class="refresh-btn" :disabled="loading" @click="manualRefresh">
+          <RefreshCw :size="14" :class="{ spin: loading }" aria-hidden="true" />
+          {{ t(loading ? 'withdrawQueue.updating' : 'withdrawQueue.refresh') }}
+        </button>
       </div>
     </header>
+    <p v-if="error" role="alert" class="error-alert">{{ error }}</p>
 
-                        
-    <div v-if="error" class="error-alert">
-      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
-      <span>{{ error }}</span>
-    </div>
+    <div class="queue-panels" :class="{
+      split: pendingQueue.length && (activeJobs.length || unassignedTaskWithdraws.length),
+      'history-split': pendingQueue.length && completedQueue.length && !activeJobs.length && !unassignedTaskWithdraws.length,
+    }">
+      <section v-for="section in sections" :key="section.key" class="panel" :data-section="section.key" :aria-labelledby="'withdraw-' + section.key">
+        <header class="panel-head">
+          <h3 :id="'withdraw-' + section.key">{{ t('withdrawQueue.' + section.title) }}</h3>
+          <span class="panel-count">{{ revision || (!loading && !error) ? section.page.total : '—' }}</span>
+          <span v-if="section.key === 'pending'" class="history-scope" data-testid="pending-batch-hint">{{ t('withdrawQueue.pendingBatchHint') }}</span>
+          <span v-if="section.key === 'completed'" class="history-scope">{{ t('withdrawQueue.historyScope') }}</span>
+          <span v-if="!loading && !error && !section.page.items.length && !(section.key === 'jobs' && unassignedTaskWithdraws.length)" class="section-empty">{{ t('withdrawQueue.' + section.empty) }}</span>
+        </header>
 
-                                        
-    <div class="tri-grid">
-                          
-      <section class="panel">
-        <div class="panel-head">
-          <h4 class="panel-title">{{ t('withdrawQueue.panelQueue') }}</h4>
-          <div class="panel-meta">
-            <span class="meta-chip">{{ t('withdrawQueue.metaTotal', { n: pendingPage.total }) }}</span>
-            <div class="auto-sync"><div class="pulse-dot"></div></div>
-          </div>
-        </div>
-        <div v-if="pendingQueue.length > 0" class="data-viewport">
-          <table class="premium-table compact">
-            <thead>
-              <tr>
-                <th class="text-left">{{ t('withdrawQueue.colId') }}</th>
-                <th class="text-left">{{ t('withdrawQueue.colAsset') }}</th>
-                <th class="text-right">{{ t('withdrawQueue.colAmount') }}</th>
-                <th class="text-center">{{ t('withdrawQueue.colStage') }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="item in pendingQueue" :key="item.withdraw_id" class="table-row" @click="openFlow(item)">
-                <td>
-                  <div class="id-badge-with-tool">
-                    <a class="mono" :href="detailRouteHref('withdraw', item.withdraw_id)" @click.stop>{{ item.withdraw_id.substring(0, 8) }}</a>
-                    <button class="mini-inspect" :disabled="!getInspectableTxId(item)" @click.stop="inspectTx(item)" :title="getInspectableTxId(item) ? t('withdrawQueue.inspectTx') : t('withdrawQueue.inspectNone')">
-                      <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-                    </button>
-                    <div class="hover-full-id">{{ item.withdraw_id }}</div>
-                    <div class="sub mono">→ {{ item.to.substring(0, 8) }}…{{ item.to.slice(-6) }}</div>
+        <table v-if="section.key !== 'jobs' && section.page.items.length" class="monitor-table requests" :aria-labelledby="'withdraw-' + section.key">
+          <colgroup><col class="id-col" /><col class="asset-col" /><col class="receiver-col" /><col class="stage-col" /></colgroup>
+          <thead><tr>
+            <th scope="col">{{ t('withdrawQueue.colId') }}</th>
+            <th scope="col">{{ t('withdrawQueue.colAsset') }} / {{ t('withdrawQueue.colAmount') }}</th>
+            <th scope="col">{{ t('withdrawDetail.receiver') }}</th>
+            <th scope="col">{{ t('withdrawQueue.colStage') }}</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="item in section.page.items" :key="item.withdraw_id" class="table-row" @click="navigateToDetail('withdraw', item.withdraw_id, node)">
+              <td class="id-cell">
+                <div class="id-actions">
+                  <a class="id-link mono" :href="detailRouteHref('withdraw', item.withdraw_id, node)" :title="item.withdraw_id" @click.stop>{{ shortID(item.withdraw_id) }}</a>
+                  <button type="button" class="mini-inspect" :disabled="!getInspectableTxId(item)"
+                    :title="t(getInspectableTxId(item) ? 'withdrawQueue.inspectTx' : 'withdrawQueue.inspectNone')" :aria-label="t('withdrawQueue.inspectTx') + ' ' + item.withdraw_id" @click.stop="inspectTx(item)">
+                    <Search :size="14" aria-hidden="true" />
+                  </button>
+                </div>
+              </td>
+              <td class="asset-cell">
+                <div class="amount-group">
+                  <AssetIcon :asset="item.asset" :size="22" />
+                  <div><strong class="amount mono">{{ formatAmount(item.amount, item.asset) }}</strong>
+                    <span class="subline" :title="item.asset">{{ assetCaption(item.chain, item.asset) }}</span>
                   </div>
+                </div>
+              </td>
+              <td class="receiver-cell">
+                <span class="mobile-label">{{ t('withdrawDetail.receiver') }}</span>
+                <span class="mono" :title="item.to">{{ shortID(item.to) }}</span>
+              </td>
+              <td class="stage-cell">
+                <span :class="['queue-status', getJobStatusClass(getRuntimeStatus(item))]">{{ getRuntimeStatusLabel(getRuntimeStatus(item)) }}</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <template v-if="section.key === 'jobs'">
+          <table v-if="activeJobs.length" class="monitor-table jobs" :aria-labelledby="'withdraw-' + section.key">
+            <colgroup><col class="id-col" /><col class="asset-col" /><col class="vault-col" /><col class="stage-col" /></colgroup>
+            <thead><tr>
+              <th scope="col">{{ t('withdrawQueue.colJob') }}</th>
+              <th scope="col">{{ t('withdrawQueue.colAsset') }} / {{ t('withdrawQueue.colTotal') }}</th>
+              <th scope="col">{{ t('withdrawQueue.jobVaultId') }}</th>
+              <th scope="col">{{ t('withdrawQueue.colStage') }}</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="{ job, total } in jobRows" :key="job.job_id" class="table-row" @click="openJobDetail(job)">
+                <td class="id-cell">
+                  <button type="button" class="id-link job-open mono" aria-haspopup="dialog" :title="job.job_id" @click.stop="openJobDetail(job)">{{ shortID(job.job_id) }}</button>
+                  <span class="subline">{{ t(job.synthetic ? 'withdrawQueue.jobSynthetic' : 'withdrawQueue.jobSigning') }} · {{ t('withdrawQueue.jobCount', { n: job.withdraw_count }) }}</span>
                 </td>
-                <td>
-                  <div class="asset-combo">
-                    <AssetIcon :asset="item.asset" :size="24" />
-                    <div class="asset-meta">
-                      <span class="asset-name" :title="item.asset">{{ assetDisplayLabel(item.asset) }}</span>
-                      <span class="chain-name">{{ item.chain }}</span>
+                <td class="asset-cell">
+                  <div v-if="total" class="amount-group">
+                    <AssetIcon :asset="total.asset" :size="22" />
+                    <div><strong class="amount mono">{{ formatAmount(total.amount, total.asset) }}</strong>
+                      <span class="subline" :title="total.asset">{{ assetCaption(job.chain, total.asset) }}</span>
                     </div>
                   </div>
+                  <template v-else>
+                    <button type="button" class="id-link per-request" aria-haspopup="dialog" @click.stop="openJobDetail(job)">{{ t('withdrawQueue.perRequest') }}</button>
+                    <span class="subline">{{ job.chain.toUpperCase() }}</span>
+                  </template>
                 </td>
-                <td class="text-right">
-                  <span class="amount-val text-amber-400 mono">{{ formatAmount(item.amount, item.asset) }}</span>
-                </td>
-                <td class="text-center">
-                  <div :class="['status-pill', getJobStatusClass(getRuntimeStatus(item))]" :title="getRuntimeReason(item)">
-                    <div class="pill-dot"></div>
-                    <span>{{ getRuntimeStatusLabel(getRuntimeStatus(item)) }}</span>
-                  </div>
-                  <div v-if="getRuntimeReason(item)" class="sub muted">{{ compactText(getRuntimeReason(item), 40) }}</div>
+                <td class="vault-cell"><span class="mobile-label">{{ t('withdrawQueue.jobVaultId') }}</span><span class="mono">{{ job.vault_id }}</span></td>
+                <td class="stage-cell">
+                  <span :class="['queue-status', getJobStatusClass(getJobDisplayStatus(job))]">{{ getRuntimeStatusLabel(getJobDisplayStatus(job)) }}</span>
                 </td>
               </tr>
             </tbody>
           </table>
-        </div>
-        <div v-else-if="!loading" class="empty-state mini">
-          <p>{{ t('withdrawQueue.emptyQueue') }}</p>
-        </div>
-        <div v-if="pendingPage.total > WITHDRAW_PAGE_LIMIT" class="section-pager">
-          <button class="pager-btn" :disabled="loading || pendingPage.cursors.length <= 1" @click="changePage('pending', 'previous')">{{ t('withdrawQueue.prevPage') }}</button>
-          <span>{{ t('withdrawQueue.pageInfo', { page: pendingPage.cursors.length, pages: totalPages(pendingPage.total) }) }}</span>
-          <button class="pager-btn" :disabled="loading || !pendingPage.has_more" @click="changePage('pending', 'next')">{{ t('withdrawQueue.nextPage') }}</button>
-        </div>
-      </section>
-
-                         
-      <section class="panel">
-        <div class="panel-head">
-          <h4 class="panel-title">{{ t('withdrawQueue.panelJobs') }}</h4>
-          <div class="panel-meta">
-            <span class="meta-chip indigo">{{ t('withdrawQueue.metaActive', { n: jobsPage.total }) }}</span>
-          </div>
-        </div>
-        <div v-if="activeJobs.length > 0" class="data-viewport">
-          <table class="premium-table compact">
-            <thead>
-              <tr>
-                <th class="text-left">{{ t('withdrawQueue.colJob') }}</th>
-                <th class="text-left">{{ t('withdrawQueue.colAsset') }}</th>
-                <th class="text-right">{{ t('withdrawQueue.colTotal') }}</th>
-                <th class="text-center">{{ t('withdrawQueue.colStage') }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="job in activeJobs" :key="job.job_id" class="table-row" @click="openJobDetail(job)">
-                <td>
-                  <div class="id-badge-with-tool">
-                    <code class="mono">{{ job.job_id.substring(0, 8) }}</code>
-                    <div class="hover-full-id">{{ job.job_id }}</div>
-                    <div class="sub" :class="job.synthetic ? 'text-amber-400' : 'text-blue-400'">
-                      {{ job.synthetic ? t('withdrawQueue.jobSynthetic') : t('withdrawQueue.jobSigning') }} · {{ t('withdrawQueue.jobCount', { n: job.withdraw_count }) }}
-                    </div>
-                  </div>
-                </td>
-                <td>
-                  <div class="asset-combo">
-                    <AssetIcon :asset="job.asset" :size="24" />
-                    <div class="asset-meta">
-                      <span class="asset-name" :title="job.asset">{{ assetDisplayLabel(job.asset) }}</span>
-                      <span class="chain-name">{{ job.chain }} · v{{ job.vault_id }}</span>
-                    </div>
-                  </div>
-                </td>
-                <td class="text-right">
-                  <span class="amount-val text-cyan-300 mono">{{ formatAmount(job.total_amount, job.asset) }}</span>
-                </td>
-                <td class="text-center">
-                  <div :class="['status-pill', getJobStatusClass(getJobDisplayStatus(job))]" :title="getJobReason(job)">
-                    <div class="pill-dot"></div>
-                    <span>{{ getRuntimeStatusLabel(getJobDisplayStatus(job)) }}</span>
-                  </div>
-                  <div v-if="getJobReason(job) || job.last_planning_step" class="sub muted">
-                    {{ compactText(job.last_planning_step || getJobReason(job), 40) }}
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div v-if="unassignedTaskWithdraws.length > 0" class="jobs-empty task-overflow">
-          <div class="blocker-list">
-            <span class="muted">{{ t('withdrawQueue.blockersLabel') }}</span>
-            <div v-for="item in unassignedTaskWithdraws.slice(0, 6)" :key="item.withdraw_id" class="blocker-item">
-              <a class="mono" :href="detailRouteHref('withdraw', item.withdraw_id)" @click.stop>{{ item.withdraw_id.substring(0, 8) }}</a>
-              <span>{{ getRuntimeStatusLabel(getRuntimeStatus(item)) }}</span>
-              <span class="muted">{{ compactText(getRuntimeReason(item), 48) }}</span>
+          <div v-if="unassignedTaskWithdraws.length" class="blocker-list">
+            <h4>{{ t('withdrawQueue.blockersLabel') }}</h4>
+            <div v-for="item in unassignedTaskWithdraws" :key="item.withdraw_id" class="blocker-item">
+              <a class="id-link mono" :href="detailRouteHref('withdraw', item.withdraw_id, node)" :title="item.withdraw_id">{{ shortID(item.withdraw_id) }}</a>
+              <span :class="['queue-status', getJobStatusClass(getRuntimeStatus(item))]">{{ getRuntimeStatusLabel(getRuntimeStatus(item)) }}</span>
             </div>
           </div>
-        </div>
-        <div v-else-if="!loading && activeJobs.length === 0" class="empty-state mini jobs-empty">
-          <span>{{ t('withdrawQueue.emptyJobs') }}</span>
-        </div>
-        <div v-if="jobsPage.total > WITHDRAW_PAGE_LIMIT" class="section-pager">
-          <button class="pager-btn" :disabled="loading || jobsPage.cursors.length <= 1" @click="changePage('jobs', 'previous')">{{ t('withdrawQueue.prevPage') }}</button>
-          <span>{{ t('withdrawQueue.pageInfo', { page: jobsPage.cursors.length, pages: totalPages(jobsPage.total) }) }}</span>
-          <button class="pager-btn" :disabled="loading || !jobsPage.has_more" @click="changePage('jobs', 'next')">{{ t('withdrawQueue.nextPage') }}</button>
-        </div>
-      </section>
+        </template>
 
-                              
-      <section class="panel">
-        <div class="panel-head">
-          <h4 class="panel-title">{{ t('withdrawQueue.panelCompleted') }}</h4>
-          <div class="panel-meta">
-            <span class="meta-chip emerald">{{ t('withdrawQueue.metaCompleted', { n: completedPage.total }) }}</span>
-          </div>
-        </div>
-        <div v-if="completedQueue.length > 0" class="data-viewport">
-          <table class="premium-table compact">
-            <thead>
-              <tr>
-                <th class="text-left">{{ t('withdrawQueue.colId') }}</th>
-                <th class="text-left">{{ t('withdrawQueue.colAsset') }}</th>
-                <th class="text-right">{{ t('withdrawQueue.colAmount') }}</th>
-                <th class="text-center">{{ t('withdrawQueue.colStage') }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="item in completedQueue" :key="item.withdraw_id" class="table-row" @click="openFlow(item)">
-                <td>
-                  <div class="id-badge-with-tool">
-                    <a class="mono" :href="detailRouteHref('withdraw', item.withdraw_id)" @click.stop>{{ item.withdraw_id.substring(0, 8) }}</a>
-                    <button class="mini-inspect" :disabled="!getInspectableTxId(item)" @click.stop="inspectTx(item)" :title="getInspectableTxId(item) ? t('withdrawQueue.inspectTx') : t('withdrawQueue.inspectNone')">
-                      <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-                    </button>
-                    <div class="hover-full-id">{{ item.withdraw_id }}</div>
-                    <div class="sub mono">→ {{ item.to.substring(0, 8) }}…{{ item.to.slice(-6) }}</div>
-                  </div>
-                </td>
-                <td>
-                  <div class="asset-combo">
-                    <AssetIcon :asset="item.asset" :size="24" />
-                    <div class="asset-meta">
-                      <span class="asset-name" :title="item.asset">{{ assetDisplayLabel(item.asset) }}</span>
-                      <span class="chain-name">{{ item.chain }}</span>
-                    </div>
-                  </div>
-                </td>
-                <td class="text-right">
-                  <span class="amount-val text-amber-400 mono">{{ formatAmount(item.amount, item.asset) }}</span>
-                </td>
-                <td class="text-center">
-                  <div :class="['status-pill', getJobStatusClass(getRuntimeStatus(item))]" :title="getRuntimeReason(item)">
-                    <div class="pill-dot"></div>
-                    <span>{{ getRuntimeStatusLabel(getRuntimeStatus(item)) }}</span>
-                  </div>
-                  <div v-if="getRuntimeReason(item)" class="sub muted">{{ compactText(getRuntimeReason(item), 40) }}</div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div v-else-if="!loading" class="empty-state mini">
-          <p>{{ t('withdrawQueue.emptyCompleted') }}</p>
-        </div>
-        <div v-if="completedPage.total > WITHDRAW_PAGE_LIMIT" class="section-pager">
-          <button class="pager-btn" :disabled="loading || completedPage.cursors.length <= 1" @click="changePage('completed', 'previous')">{{ t('withdrawQueue.prevPage') }}</button>
-          <span>{{ t('withdrawQueue.pageInfo', { page: completedPage.cursors.length, pages: totalPages(completedPage.total) }) }}</span>
-          <button class="pager-btn" :disabled="loading || !completedPage.has_more" @click="changePage('completed', 'next')">{{ t('withdrawQueue.nextPage') }}</button>
-        </div>
+        <nav v-if="section.page.total > WITHDRAW_PAGE_LIMIT" class="section-pager" :aria-label="t('withdrawQueue.' + section.title)">
+          <button type="button" class="pager-btn" :disabled="loading || section.page.cursors.length <= 1" @click="changePage(section.key, 'previous')">{{ t('withdrawQueue.prevPage') }}</button>
+          <span>{{ t('withdrawQueue.pageInfo', { page: section.page.cursors.length, pages: totalPages(section.page.total) }) }}</span>
+          <button type="button" class="pager-btn" :disabled="loading || !section.page.has_more" @click="changePage(section.key, 'next')">{{ t('withdrawQueue.nextPage') }}</button>
+        </nav>
       </section>
     </div>
 
-                             
     <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="jobModalVisible && selectedJob" class="job-modal-root" @click.self="jobModalVisible = false">
-          <div class="job-modal-backdrop"></div>
-          <div class="job-modal-container" @click.stop>
-            <div class="job-modal-header">
-              <div class="job-header-left">
-                <div class="job-header-icon">📦</div>
-                <div>
-                  <h3 class="job-modal-title">{{ t('withdrawQueue.jobDetail') }}</h3>
-                  <p class="job-modal-subtitle mono">{{ selectedJob.job_id }}</p>
-                </div>
-              </div>
-              <button @click="jobModalVisible = false" class="job-close-btn">&times;</button>
-            </div>
-            <div class="job-modal-body custom-scrollbar">
-              <section class="job-info-grid">
-                <div class="job-info-card">
-                  <span class="job-info-label">{{ t('withdrawQueue.jobChainAsset') }}</span>
-                  <span class="job-info-val text-white font-bold" :title="selectedJob.asset">{{ selectedJob.chain.toUpperCase() }} / {{ assetDisplayLabel(selectedJob.asset) }}</span>
-                </div>
-                <div class="job-info-card">
-                  <span class="job-info-label">{{ t('withdrawQueue.jobVaultId') }}</span>
-                  <span class="job-info-val text-amber-500 font-bold">{{ selectedJob.vault_id }}</span>
-                </div>
-                <div class="job-info-card">
-                  <span class="job-info-label">{{ t('withdrawQueue.jobStatus') }}</span>
-                  <div :class="['status-pill', getJobStatusClass(getJobDisplayStatus(selectedJob))]">
-                    <div class="pill-dot"></div>
-                    <span>{{ getRuntimeStatusLabel(getJobDisplayStatus(selectedJob)) }}</span>
-                  </div>
-                </div>
-                <div class="job-info-card">
-                  <span class="job-info-label">{{ t('withdrawQueue.jobTotal') }}</span>
-                  <span class="job-info-val text-cyan-300 font-bold font-mono">{{ formatAmount(selectedJob.total_amount, selectedJob.asset) }}</span>
-                </div>
-              </section>
-              <section class="job-withdraws-section">
-                <div class="job-section-label">{{ t('withdrawQueue.jobWithdraws', { n: selectedJob.withdraw_count }) }}</div>
-                <div class="job-withdraw-list">
-                  <div v-for="w in getJobWithdraws(selectedJob)" :key="w.withdraw_id" class="job-withdraw-row" @click="openFlow(w); jobModalVisible = false">
-                    <a class="mono job-wid" :href="detailRouteHref('withdraw', w.withdraw_id)" @click.stop>{{ w.withdraw_id.substring(0, 10) }}...</a>
-                    <span class="job-w-to mono">{{ w.to.substring(0, 10) }}...{{ w.to.slice(-6) }}</span>
-                    <span class="job-w-amount font-mono text-amber-400">{{ formatAmount(w.amount, selectedJob.asset) }}</span>
-                    <div :class="['status-pill mini', w.status.toLowerCase()]"><div class="pill-dot"></div><span>{{ w.status }}</span></div>
-                  </div>
-                  <div
-                    v-for="wid in (selectedJob?.withdraw_ids || []).filter(id => !getJobWithdraws(selectedJob!).some(w => w.withdraw_id === id))"
-                    :key="wid"
-                    class="job-withdraw-row dim clickable"
-                    role="button"
-                    tabindex="0"
-                    @click="openJobWithdrawDetail(selectedJob, wid)"
-                    @keydown.enter.prevent="openJobWithdrawDetail(selectedJob, wid)"
-                    @keydown.space.prevent="openJobWithdrawDetail(selectedJob, wid)"
-                  >
-                    <code class="mono job-wid">{{ wid.substring(0, 10) }}...</code>
-                    <span class="text-gray-600">—</span>
-                    <span class="text-gray-600">—</span>
-                    <span class="text-gray-600">—</span>
-                  </div>
-                </div>
-              </section>
-            </div>
-            <div class="job-modal-footer">
-              <button @click="jobModalVisible = false" class="job-dismiss-btn">{{ t('withdrawQueue.close') }}</button>
+      <dialog v-if="selectedJob" ref="jobDialog" class="job-modal-container" aria-labelledby="withdraw-job-title" @click.self="closeJobDetail" @close="selectedJob = null">
+        <div class="job-modal-content">
+          <header class="job-modal-header">
+            <div><h3 id="withdraw-job-title">{{ t('withdrawQueue.jobDetail') }}</h3><p class="mono">{{ selectedJob.job_id }}</p></div>
+            <button type="button" class="job-close-btn" :aria-label="t('withdrawQueue.close')" @click="closeJobDetail"><X :size="18" aria-hidden="true" /></button>
+          </header>
+          <div class="job-modal-body">
+            <dl class="job-facts">
+              <div><dt>{{ t('withdrawQueue.jobChainAsset') }}</dt><dd :title="selectedTotal?.asset">{{ selectedTotal ? assetCaption(selectedJob.chain, selectedTotal.asset) : selectedJob.chain.toUpperCase() }}</dd></div>
+              <div><dt>{{ t('withdrawQueue.jobVaultId') }}</dt><dd>{{ selectedJob.vault_id }}</dd></div>
+              <div><dt>{{ t('withdrawQueue.jobStatus') }}</dt><dd :class="['queue-status', getJobStatusClass(getJobDisplayStatus(selectedJob))]">{{ getRuntimeStatusLabel(getJobDisplayStatus(selectedJob)) }}</dd></div>
+              <div><dt>{{ t('withdrawQueue.jobTotal') }}</dt><dd :class="{ mono: selectedTotal }">{{ selectedTotal ? formatAmount(selectedTotal.amount, selectedTotal.asset) : t('withdrawQueue.perRequest') }}</dd></div>
+            </dl>
+            <h4>{{ t('withdrawQueue.jobWithdraws', { n: selectedJob.withdraw_count }) }}</h4>
+            <div class="job-withdraw-list">
+              <a v-for="row in jobWithdraws" :key="row.id" class="job-withdraw-row" :href="detailRouteHref('withdraw', row.id, node)" :title="row.id" @click="closeJobDetail">
+                <span class="id-link mono">{{ shortID(row.id) }}</span>
+                <template v-if="row.item">
+                  <span class="mono" :title="row.item.to">{{ shortID(row.item.to) }}</span>
+                  <span class="job-amount"><strong class="mono">{{ formatAmount(row.item.amount, row.item.asset) }}</strong> {{ assetCaption(row.item.chain, row.item.asset) }}</span>
+                  <span :class="['queue-status', getJobStatusClass(getRuntimeStatus(row.item))]">{{ getRuntimeStatusLabel(getRuntimeStatus(row.item)) }}</span>
+                </template>
+              </a>
             </div>
           </div>
+          <footer class="job-modal-footer"><button type="button" class="pager-btn" @click="closeJobDetail">{{ t('withdrawQueue.close') }}</button></footer>
         </div>
-      </Transition>
+      </dialog>
     </Teleport>
   </div>
 </template>
 
 <style scoped>
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+.withdraw-dashboard, .job-modal-container {
+  --border: #293442;
+  --surface: #101720;
+  --subtle: #9faec1;
+  color: #dce5ef;
+  font-variant-numeric: tabular-nums;
+}
+.withdraw-dashboard { container: withdrawals / inline-size; min-width: 0; }
+.monitor-toolbar, .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+.monitor-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 18px; padding: 9px 14px; }
+.monitor-title { display: flex; align-items: center; gap: 8px; margin: 0; color: #f1f5f9; font-size: 1rem; font-weight: 650; }
+.monitor-title svg { color: #82b5fa; }
+.monitor-counts, .monitor-controls label, .history-scope, .section-empty { color: var(--subtle); font-size: 0.75rem; }
+.monitor-controls, .monitor-controls label, .refresh-btn { display: flex; align-items: center; gap: 7px; }
+.monitor-controls { flex-wrap: wrap; margin-left: auto; }
+.chain-filter, .refresh-btn, .pager-btn, .job-close-btn {
+  border: 1px solid #364354; border-radius: 5px; color: #dce5ef; background: #18222f;
+  min-height: 30px; padding: 3px 9px; font-size: 0.75rem; cursor: pointer;
+}
+:is(.withdraw-dashboard, .job-modal-container) :is(button, a, select):focus-visible {
+  outline: 2px solid #72b7ff; outline-offset: 2px;
+}
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+button:hover:not(:disabled), .chain-filter:hover { border-color: #627a9b; }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.error-alert { margin: 8px 0; padding: 8px 12px; border: 1px solid #684046; border-radius: 6px; background: #271b23; color: #f2a5aa; overflow-wrap: anywhere; font-size: 0.8rem; }
 
-.id-badge-with-tool a, .blocker-item a, a.job-wid { color: inherit; text-decoration: none; }
+.queue-panels { display: grid; gap: 9px; margin-top: 9px; align-items: start; }
+.panel { min-width: 0; padding: 0; overflow: clip; box-shadow: none; backdrop-filter: none; container: withdrawpanel / inline-size; }
+@container withdrawals (min-width: 1110px) {
+  .queue-panels.split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .queue-panels.split .panel[data-section="completed"] { grid-column: 1 / -1; }
+}
+@container withdrawals (min-width: 1210px) {
+  .queue-panels.history-split {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: max-content 1fr;
+    grid-template-areas: "pending results" "jobs results";
+  }
+  .history-split [data-section="pending"] { grid-area: pending; }
+  .history-split [data-section="jobs"] { grid-area: jobs; }
+  .history-split [data-section="completed"] { grid-area: results; }
+}
+.panel-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 7px 13px; min-height: 36px; }
+.panel-head h3 { color: #e2eaf4; margin: 0; font-size: 0.88rem; font-weight: 650; }
+.panel-count { padding: 0 6px; line-height: 19px; border-radius: 4px; color: #c3d2e6; background: #253143; font-size: 0.75rem; }
+[data-section="pending"] .panel-count { color: #f4d29c; background: #352d21; }
+[data-section="jobs"] .panel-count { color: #cbbafa; background: #30293f; }
+.history-scope { margin-left: 4px; }
+.section-empty { margin-left: auto; }
 
-.withdraw-dashboard {
-  font-family: 'Outfit', sans-serif;
-  color: #fff;
-  background: rgba(13, 17, 23, 0.4);
-  border: 1px solid rgba(255, 255, 255, 0.05);
-  border-radius: 18px;
-  padding: 18px;
-  backdrop-filter: blur(20px);
+.monitor-table { width: 100%; table-layout: fixed; border-collapse: collapse; color: #d4dfeb; text-align: left; }
+.monitor-table .id-col { width: 25%; }
+.monitor-table .asset-col { width: 25%; }
+.monitor-table .receiver-col { width: 23%; }
+.monitor-table .vault-col { width: 12%; }
+.monitor-table th { color: #acbbce; background: #18222e; font-weight: 550; font-size: 0.72rem; }
+.monitor-table :is(th, td) { padding: 5px 9px; }
+.monitor-table :is(th, td):first-child { padding-left: 13px; }
+.monitor-table :is(th, td):last-child { padding-right: 13px; }
+.table-row { height: 43px; border-top: 1px solid #283240; cursor: pointer; }
+.table-row:hover { background: #17212e; }
+.table-row td { min-width: 0; vertical-align: middle; overflow-wrap: anywhere; font-size: 0.76rem; line-height: 1.3; }
+.mono { font-family: var(--font-mono, ui-monospace, monospace); }
+.id-actions, .amount-group { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.id-link { font-size: 0.75rem; font-weight: 550; color: #afc2ff; text-decoration: none; }
+.id-link:hover, .job-withdraw-row:hover .id-link { color: #d5dfff; text-decoration: underline; }
+.job-open, .per-request { background: transparent; border: 0; padding: 0; cursor: pointer; }
+.mini-inspect { width: 26px; height: 26px; padding: 0; border: 1px solid transparent; border-radius: 5px; background: transparent; color: #a6b8cf; display: grid; place-items: center; flex: none; cursor: pointer; }
+.mini-inspect:hover:not(:disabled) { color: #d0e0ff; background: #233143; }
+.amount-group > div { min-width: 0; }
+.amount { display: block; color: #f0f3f8; font-size: 0.79rem; font-weight: 620; overflow-wrap: anywhere; }
+.subline { display: block; margin-top: 2px; font-size: 0.69rem; color: var(--subtle); }
+.queue-status { display: inline-flex; align-items: baseline; gap: 5px; font-size: 0.75rem; font-weight: 550; color: #98c4ef; overflow-wrap: anywhere; }
+.queue-status::before { content: ''; width: 5px; height: 5px; flex: none; align-self: center; border-radius: 50%; background: currentColor; }
+.queue-status.signing { color: #ceb4f5; }
+.queue-status.signed { color: #80dfbb; }
+.queue-status.cancelled { color: #b0bdce; }
+.queue-status.waiting { color: #ebbf73; }
+.queue-status.failed { color: #f5a2a6; }
+.mobile-label { display: none; }
+.section-pager { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--border); font-size: 0.75rem; color: #aab8ca; }
+.pager-btn { min-height: 27px; }
+.blocker-list { padding: 6px 13px; border-top: 1px solid #4a3e2b; }
+.blocker-list h4 { margin: 0; padding-bottom: 2px; color: #eac789; font-size: 0.78rem; }
+.blocker-item { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; padding: 5px 0; font-size: 0.72rem; }
+.blocker-item + .blocker-item { border-top: 1px solid var(--border); }
+
+@container withdrawpanel (min-width: 481px) and (max-width: 760px) {
+  .requests .id-col { width: 28%; }
+  .requests .asset-col { width: 23%; }
+  .requests .receiver-col { width: 23%; }
+  .monitor-table :is(th, td) { padding-inline: 5px; }
+  .id-actions, .amount-group { gap: 3px; }
+  .id-cell .mono, .receiver-cell .mono { font-size: 0.7rem; }
+}
+@container withdrawpanel (max-width: 480px) {
+  .monitor-table, .monitor-table tbody { display: block; }
+  .monitor-table thead, .monitor-table colgroup { display: none; }
+  .table-row {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas: "id amount" "recipient stage";
+    align-items: center; height: auto; gap: 4px 10px; padding: 7px 12px;
+  }
+  .table-row td, .table-row td:first-child, .table-row td:last-child { min-width: 0; padding: 0; }
+  .id-cell { grid-area: id; }
+  .asset-cell { grid-area: amount; }
+  .receiver-cell, .vault-cell { grid-area: recipient; }
+  .stage-cell { grid-area: stage; }
+  .mobile-label { display: block; color: var(--subtle); margin-bottom: 1px; font-size: 0.67rem; }
+  .mini-inspect { width: 30px; height: 32px; background: #192535; }
+  .id-actions, .amount-group { gap: 4px; }
+  .panel-head { padding-inline: 12px; }
+  .history-scope { flex-basis: 100%; margin: 0; }
+  .section-empty { font-size: 0.71rem; }
+}
+@container withdrawals (max-width: 480px) {
+  .monitor-toolbar { gap: 6px 12px; padding: 8px 12px; }
+  .monitor-controls { margin-left: 0; }
 }
 
-.header-section {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 16px;
+.job-modal-container { padding: 0; margin: auto; width: min(740px, calc(100% - 24px)); max-height: calc(100dvh - 32px); background: #101821; border: 1px solid #394658; border-radius: 10px; overflow: auto; }
+.job-modal-container::backdrop { background: rgba(2, 7, 17, 0.78); }
+.job-modal-header, .job-modal-footer { display: flex; align-items: flex-start; justify-content: space-between; padding: 12px 16px; gap: 8px; }
+.job-modal-header { border-bottom: 1px solid var(--border); }
+.job-modal-header h3, .job-modal-body h4 { font-weight: 650; margin: 0; }
+.job-modal-header p { margin: 3px 0 0; color: #b2c1d3; overflow-wrap: anywhere; font-size: 0.76rem; }
+.job-close-btn { display: grid; place-items: center; min-width: 32px; min-height: 32px; padding: 0; flex-shrink: 0; }
+.job-modal-body { padding: 12px 16px; }
+.job-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 0 0 14px; }
+.job-facts dt { color: var(--subtle); font-size: 0.72rem; }
+.job-facts dd { margin: 3px 0 0; font-size: 0.82rem; overflow-wrap: anywhere; }
+.job-modal-body h4 { font-size: 0.82rem; }
+.job-withdraw-list { margin-top: 5px; }
+.job-withdraw-row { display: grid; grid-template-columns: 1fr 1fr 1.4fr 1fr; align-items: center; gap: 5px 12px; padding: 8px 0; border-top: 1px solid var(--border); color: #c4d0df; font-size: 0.74rem; text-decoration: none; overflow-wrap: anywhere; }
+.job-withdraw-row:hover { background: #1a2533; }
+.job-amount strong { color: #eef2f8; }
+.job-modal-footer { justify-content: flex-end; padding-top: 0; }
+@media (max-width: 540px) {
+  .job-facts, .job-withdraw-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.chain-filter {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: #fff;
-  padding: 6px 10px;
-  border-radius: 9px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  font-family: 'Outfit', sans-serif;
-  outline: none;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.chain-filter:hover {
-  border-color: rgba(59, 130, 246, 0.5);
-}
-
-.chain-filter:focus {
-  border-color: #3b82f6;
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
-}
-
-.chain-filter option {
-  background: #1f2937;
-  color: #fff;
-}
-
-.icon-orb {
-  width: 38px;
-  height: 38px;
-  background: linear-gradient(135deg, rgba(59, 130, 246, 0.2), rgba(37, 99, 235, 0.2));
-  border: 1px solid rgba(59, 130, 246, 0.3);
-  border-radius: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #3b82f6;
-  box-shadow: 0 6px 18px rgba(59, 130, 246, 0.1);
-}
-
-.premium-title {
-  font-size: 1.05rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  margin: 0;
-}
-
-.premium-subtitle {
-  font-size: 0.72rem;
-  color: #64748b;
-  margin: 2px 0 0;
-}
-
-.glass-btn {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: #fff;
-  padding: 6px 12px;
-  border-radius: 9px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-  font-size: 0.75rem;
-  transition: all 0.2s ease;
-  cursor: pointer;
-}
-
-.glass-btn:hover:not(:disabled) {
-  background: rgba(59, 130, 246, 0.1);
-  border-color: #3b82f6;
-  box-shadow: 0 0 16px rgba(59, 130, 246, 0.18);
-}
-
-.tri-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-  align-items: start;
-}
-
-@media (max-width: 980px) {
-  .tri-grid { grid-template-columns: 1fr; }
-}
-
-.panel {
-  background: rgba(0, 0, 0, 0.18);
-  border: 1px solid rgba(255, 255, 255, 0.04);
-  border-radius: 14px;
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-
-.panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 4px;
-}
-
-.panel-title {
-  margin: 0;
-  font-size: 0.82rem;
-  font-weight: 700;
-  color: #e5e7eb;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.panel-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.meta-chip {
-  background: rgba(255, 255, 255, 0.04);
-  color: #94a3b8;
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 999px;
-  padding: 2px 8px;
-  font-size: 0.65rem;
-  font-weight: 700;
-}
-
-.meta-chip.emerald { background: rgba(16,185,129,0.1); color: #34d399; border-color: rgba(16,185,129,0.2); }
-.meta-chip.indigo { background: rgba(99,102,241,0.12); color: #a5b4fc; border-color: rgba(99,102,241,0.22); }
-
-.data-viewport {
-  background: rgba(0, 0, 0, 0.2);
-  border-radius: 10px;
-  overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.03);
-}
-
-.section-pager {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  color: #64748b;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.68rem;
-}
-
-.pager-btn {
-  padding: 4px 9px;
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  border-radius: 6px;
-  background: rgba(15, 23, 42, 0.65);
-  color: #94a3b8;
-  font-size: 0.68rem;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.pager-btn:hover:not(:disabled) {
-  border-color: rgba(59, 130, 246, 0.5);
-  color: #fff;
-}
-
-.pager-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
-.premium-table {
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
-}
-
-.premium-table.compact th,
-.premium-table.compact td {
-  padding: 8px 10px;
-  font-size: 0.75rem;
-  overflow: hidden;
-}
-
-.premium-table thead {
-  background: rgba(255, 255, 255, 0.02);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-}
-
-.premium-table th {
-  font-size: 0.62rem;
-  font-weight: 700;
-  color: #475569;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-
-.text-left { text-align: left; }
-.text-right { text-align: right; }
-.text-center { text-align: center; }
-
-.table-row {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.02);
-  transition: all 0.2s;
-  cursor: pointer;
-}
-
-.table-row:hover {
-  background: rgba(255, 255, 255, 0.03);
-}
-
-.id-badge-with-tool {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.id-badge-with-tool code {
-  background: rgba(99, 102, 241, 0.1);
-  color: #818cf8;
-  padding: 2px 6px;
-  border-radius: 5px;
-  font-size: 0.68rem;
-}
-
-.id-badge-with-tool .sub {
-  flex-basis: 100%;
-  font-size: 0.62rem;
-  color: #64748b;
-  margin-top: 2px;
-}
-
-.sub.muted { color: #64748b; }
-
-.mini-inspect {
-  background: rgba(99, 102, 241, 0.1); border: none; color: #818cf8; width: 18px; height: 18px;
-  border-radius: 5px; display: flex; align-items: center; justify-content: center; cursor: pointer;
-  opacity: 0; transition: all 0.2s;
-}
-.table-row:hover .mini-inspect { opacity: 1; }
-.mini-inspect:hover:not(:disabled) { background: #6366f1; color: #fff; transform: scale(1.1); }
-.mini-inspect:disabled { opacity: 0.35; cursor: not-allowed; }
-
-.hover-full-id {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  background: #000;
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.7rem;
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(4px);
-  transition: all 0.2s;
-  z-index: 50;
-  box-shadow: 0 10px 30px rgba(0,0,0,0.5);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.id-badge-with-tool:hover .hover-full-id {
-  opacity: 1;
-  transform: translateY(8px);
-}
-
-
-.asset-combo {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.asset-meta {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.asset-meta .asset-name { color: #fff; font-weight: 700; font-size: 0.74rem; }
-.asset-meta .chain-name { color: #64748b; font-size: 0.6rem; text-transform: uppercase; letter-spacing: 0.08em; }
-
-.addr-box {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.addr-icon {
-  color: #334155;
-  transition: color 0.2s;
-}
-
-.table-row:hover .addr-icon {
-  color: #6366f1;
-}
-
-.mono {
-  font-family: 'JetBrains Mono', monospace;
-}
-
-.amount-stack {
-  display: flex;
-  flex-direction: column;
-}
-
-.status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 99px;
-  font-size: 0.6rem;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-  max-width: 100%;
-}
-
-.status-pill span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.status-pill.queued { background: rgba(59, 130, 246, 0.1); color: #60a5fa; }
-.status-pill.signing { background: rgba(139, 92, 246, 0.1); color: #a78bfa; }
-.status-pill.signed { background: rgba(16, 185, 129, 0.1); color: #34d399; }
-.status-pill.cancelled { background: rgba(100, 116, 139, 0.14); color: #cbd5e1; }
-.status-pill.waiting { background: rgba(245, 158, 11, 0.12); color: #fbbf24; }
-.status-pill.failed { background: rgba(239, 68, 68, 0.12); color: #f87171; }
-
-.pill-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 6px currentColor;
-}
-
-.status-pill.signing .pill-dot { animation: pulse 1.5s infinite; }
-
-.auto-sync {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.65rem;
-  color: #475569;
-}
-
-.pulse-dot {
-  width: 6px;
-  height: 6px;
-  background: #10b981;
-  border-radius: 50%;
-  box-shadow: 0 0 8px #10b981;
-  animation: pulse 2s infinite;
-}
-
-@keyframes pulse {
-  0% { transform: scale(0.95); opacity: 0.5; }
-  50% { transform: scale(1.1); opacity: 1; }
-  100% { transform: scale(0.95); opacity:0.5; }
-}
-
-@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-
-.error-alert {
-  background: rgba(239, 68, 68, 0.1);
-  color: #ef4444;
-  padding: 10px 12px;
-  border-radius: 10px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
-  border: 1px solid rgba(239, 68, 68, 0.2);
-  font-size: 0.78rem;
-}
-
-.empty-state {
-  text-align: center;
-  padding: 28px 12px;
-  color: #64748b;
-  font-size: 0.78rem;
-}
-
-.empty-state.mini {
-  padding: 18px 10px;
-}
-
-.jobs-empty {
-  text-align: left;
-  background: rgba(0, 0, 0, 0.18);
-  border-radius: 10px;
-  border: 1px dashed rgba(255, 255, 255, 0.06);
-}
-
-.task-overflow {
-  padding: 10px;
-}
-
-.blocker-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-top: 6px;
-}
-
-.blocker-item {
-  display: grid;
-  grid-template-columns: 70px 110px 1fr;
-  gap: 6px;
-  align-items: center;
-  padding: 5px 8px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.02);
-  color: #cbd5e1;
-  font-size: 0.7rem;
-}
-
-.amount-val { font-size: 0.78rem; font-weight: 700; }
-
-                      
-.job-modal-root { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 24px; }
-.job-modal-backdrop { position: absolute; inset: 0; background: rgba(3, 7, 18, 0.9); backdrop-filter: blur(12px); }
-.job-modal-container { position: relative; width: 100%; max-width: 760px; max-height: 80vh; background: #0f172a; border: 1px solid rgba(255,255,255,0.08); border-radius: 24px; box-shadow: 0 30px 60px -12px rgba(0,0,0,0.6); display: flex; flex-direction: column; overflow: hidden; }
-.job-modal-header { padding: 20px 28px; border-bottom: 1px solid rgba(255,255,255,0.05); display: flex; justify-content: space-between; align-items: center; }
-.job-header-left { display: flex; align-items: center; gap: 14px; }
-.job-header-icon { font-size: 1.5rem; }
-.job-modal-title { font-size: 1.05rem; font-weight: 700; color: white; margin: 0; }
-.job-modal-subtitle { font-size: 0.7rem; color: #64748b; margin: 2px 0 0; word-break: break-all; }
-.job-close-btn { background: transparent; border: none; color: #475569; font-size: 1.5rem; cursor: pointer; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; border-radius: 8px; transition: all 0.2s; }
-.job-close-btn:hover { background: rgba(255,255,255,0.05); color: white; }
-.job-modal-body { flex: 1; padding: 28px; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; }
-.job-info-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
-.job-info-card { background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.04); padding: 14px 18px; border-radius: 14px; display: flex; flex-direction: column; gap: 6px; }
-.job-info-label { font-size: 0.6rem; font-weight: 700; color: #64748b; text-transform: uppercase; }
-.job-info-val { font-size: 0.9rem; }
-.job-section-label { font-size: 0.7rem; font-weight: 800; text-transform: uppercase; color: #475569; letter-spacing: 0.1em; margin-bottom: 12px; }
-.job-withdraw-list { display: flex; flex-direction: column; gap: 6px; }
-.job-withdraw-row { display: grid; grid-template-columns: 120px 1fr auto auto; gap: 12px; align-items: center; padding: 10px 14px; border-radius: 12px; background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.03); cursor: pointer; transition: all 0.2s; }
-.job-withdraw-row:hover { background: rgba(99,102,241,0.06); border-color: rgba(99,102,241,0.15); }
-.job-withdraw-row.dim { opacity: 0.55; cursor: default; }
-.job-withdraw-row.dim:hover { background: rgba(255,255,255,0.02); border-color: rgba(255,255,255,0.03); }
-.job-withdraw-row.dim.clickable { cursor: pointer; }
-.job-withdraw-row.dim.clickable:hover,
-.job-withdraw-row.dim.clickable:focus-visible { opacity: 0.85; background: rgba(99,102,241,0.06); border-color: rgba(99,102,241,0.2); outline: none; }
-.job-wid { background: rgba(99,102,241,0.1); color: #818cf8; padding: 3px 6px; border-radius: 5px; font-size: 0.7rem; }
-.job-w-to { color: #94a3b8; font-size: 0.75rem; }
-.job-w-amount { font-size: 0.8rem; font-weight: 700; }
-.status-pill.mini { font-size: 0.6rem; padding: 2px 8px; }
-.job-modal-footer { padding: 20px 28px; border-top: 1px solid rgba(255,255,255,0.05); display: flex; justify-content: flex-end; }
-.job-dismiss-btn { background: #1e293b; color: white; border: 1px solid rgba(255,255,255,0.1); padding: 8px 20px; border-radius: 10px; font-weight: 600; font-size: 0.85rem; cursor: pointer; transition: all 0.2s; }
-.job-dismiss-btn:hover { background: #334155; border-color: rgba(255,255,255,0.2); }
-.fade-enter-active, .fade-leave-active { transition: opacity 0.3s; }
-.fade-enter-from, .fade-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
 </style>

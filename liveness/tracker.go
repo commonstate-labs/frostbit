@@ -6,11 +6,15 @@ import (
 	"dex/logs"
 	"dex/protocol"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/cockroachdb/pebble"
 )
 
                                                                                 
@@ -103,10 +107,13 @@ type GlobalInfo struct {
 	WindowSize                       int    `json:"window_size"`
 	LastProcessedHeight              uint64 `json:"last_processed_height"`
 	LastVaultEligibilityChangeHeight uint64 `json:"last_vault_eligibility_change_height"`
+	ActivationChurnEpoch             uint64 `json:"activation_churn_epoch,omitempty"`
+	ActivationChurnUsed              int    `json:"activation_churn_used,omitempty"`
+	ActivationChurnQuota             int    `json:"activation_churn_quota,omitempty"`
 }
 
                                                                          
-                                                            
+                                                                                                
 type BlockReport struct {
 	Reporter string   `json:"r,omitempty"`
 	Sampled  []uint32 `json:"s,omitempty"`
@@ -136,6 +143,9 @@ type Tracker struct {
 	                                                                         
 	consensusSnapshotHeight uint64
 	consensusSnapshotCount  int
+	consensusVoterSnapshot  *iface.ConsensusVoterSnapshot
+	activeWeightsDirty      bool
+	activeTotalWeight       uint64
 
 	                        
 	  
@@ -153,10 +163,14 @@ type Tracker struct {
 	                                                                                                
 	sampleCount  map[uint32]int
 	offlineCount map[uint32]int
+	                                                                         
+	                                                                            
+	onlineCount map[uint32]int
 	                                                                            
 	                                                                             
 	sampleReporterRefs  map[uint32]map[string]int
 	offlineReporterRefs map[uint32]map[string]int
+	onlineReporterRefs  map[uint32]map[string]int
 
 	                                                                         
 	reportHistory map[uint64]BlockReport
@@ -164,6 +178,14 @@ type Tracker struct {
 	windowSize                       int
 	lastProcessedHeight              uint64
 	vaultMaturityBlocks              uint64
+	probationMinBlocks               uint64                                                                
+	activationChurnEpochBlocks       uint64                              
+	activationChurnMinQuota          int
+	activationChurnDivisor           int
+	activationChurnEpoch             uint64
+	activationChurnUsed              int
+	activationChurnQuota             int
+	kickedFreezeBlocks               uint64                                                 
 	lastVaultEligibilityChangeHeight uint64
 }
 
@@ -183,11 +205,14 @@ func NewTrackerWithVaultMaturity(cfg Config, vaultMaturityBlocks uint64) *Tracke
 		addrToIndex:         make(map[string]uint32),
 		sampleCount:         make(map[uint32]int),
 		offlineCount:        make(map[uint32]int),
+		onlineCount:         make(map[uint32]int),
 		sampleReporterRefs:  make(map[uint32]map[string]int),
 		offlineReporterRefs: make(map[uint32]map[string]int),
-		reportHistory:       make(map[uint64]BlockReport),
-		windowSize:          cfg.WindowFloor,
-		vaultMaturityBlocks: vaultMaturityBlocks,
+		onlineReporterRefs:  make(map[uint32]map[string]int),
+		reportHistory:          make(map[uint64]BlockReport),
+		windowSize:             cfg.WindowFloor,
+		vaultMaturityBlocks:    vaultMaturityBlocks,
+		consensusVoterSnapshot: &iface.ConsensusVoterSnapshot{Height: 0},
 	}
 }
 
@@ -201,6 +226,43 @@ func (t *Tracker) SetVaultMaturityBlocks(blocks uint64) {
 	}
 	t.mu.Lock()
 	t.vaultMaturityBlocks = blocks
+	t.mu.Unlock()
+}
+
+                                                                            
+                                                                           
+                                                                             
+                                                                              
+func (t *Tracker) SetProbationMinBlocks(blocks uint64) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.probationMinBlocks = blocks
+	t.mu.Unlock()
+}
+
+                                                                              
+                                                                                
+func (t *Tracker) SetActivationChurnPolicy(epochBlocks uint64, minQuota, divisor int) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.activationChurnEpochBlocks = epochBlocks
+	t.activationChurnMinQuota = minQuota
+	t.activationChurnDivisor = divisor
+	t.mu.Unlock()
+}
+
+                                                                              
+                                                             
+func (t *Tracker) SetKickedFreezeBlocks(blocks uint64) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.kickedFreezeBlocks = blocks
 	t.mu.Unlock()
 }
 
@@ -224,16 +286,47 @@ func (t *Tracker) ReloadFromDB() {
 	t.probationCnt = 0
 	t.sampleCount = make(map[uint32]int)
 	t.offlineCount = make(map[uint32]int)
+	t.onlineCount = make(map[uint32]int)
 	t.sampleReporterRefs = make(map[uint32]map[string]int)
 	t.offlineReporterRefs = make(map[uint32]map[string]int)
+	t.onlineReporterRefs = make(map[uint32]map[string]int)
 	t.reportHistory = make(map[uint64]BlockReport)
 	t.windowSize = t.cfg.WindowFloor
 	t.lastProcessedHeight = 0
 	t.lastVaultEligibilityChangeHeight = 0
-	t.consensusSnapshotHeight = 0
-	t.consensusSnapshotCount = 0
+	t.activationChurnEpoch, t.activationChurnUsed, t.activationChurnQuota = 0, 0, 0
+	t.consensusSnapshotHeight, t.consensusSnapshotCount = 0, 0
+	t.consensusVoterSnapshot, t.activeTotalWeight, t.activeWeightsDirty = nil, 0, true
 	t.mu.Unlock()
 	t.loadFromDB()
+}
+
+                                                                               
+                                                                          
+                                                                                
+func (t *Tracker) ReloadFromDBChecked() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.db == nil {
+		return fmt.Errorf("liveness recovery store unavailable")
+	}
+	staged := NewTrackerWithVaultMaturity(t.cfg, t.vaultMaturityBlocks)
+	staged.probationMinBlocks, staged.db = t.probationMinBlocks, t.db
+	staged.activationChurnEpochBlocks, staged.activationChurnMinQuota, staged.activationChurnDivisor = t.activationChurnEpochBlocks, t.activationChurnMinQuota, t.activationChurnDivisor
+	staged.kickedFreezeBlocks = t.kickedFreezeBlocks
+	if err := staged.loadFromDBMode(true); err != nil {
+		return err
+	}
+	t.miners, t.addrToIndex, t.nextIndex = staged.miners, staged.addrToIndex, staged.nextIndex
+	t.activeCount, t.probationCnt = staged.activeCount, staged.probationCnt
+	t.sampleCount, t.offlineCount, t.onlineCount = staged.sampleCount, staged.offlineCount, staged.onlineCount
+	t.sampleReporterRefs, t.offlineReporterRefs, t.onlineReporterRefs = staged.sampleReporterRefs, staged.offlineReporterRefs, staged.onlineReporterRefs
+	t.reportHistory, t.windowSize = staged.reportHistory, staged.windowSize
+	t.lastProcessedHeight, t.lastVaultEligibilityChangeHeight = staged.lastProcessedHeight, staged.lastVaultEligibilityChangeHeight
+	t.activationChurnEpoch, t.activationChurnUsed, t.activationChurnQuota = staged.activationChurnEpoch, staged.activationChurnUsed, staged.activationChurnQuota
+	t.consensusSnapshotHeight, t.consensusSnapshotCount = staged.consensusSnapshotHeight, staged.consensusSnapshotCount
+	t.consensusVoterSnapshot, t.activeTotalWeight, t.activeWeightsDirty = staged.consensusVoterSnapshot, staged.activeTotalWeight, staged.activeWeightsDirty
+	return nil
 }
 
                                                        
@@ -373,6 +466,10 @@ func (t *Tracker) ProcessBlockWithOnlineReporter(sv WriteView, height uint64, re
 		t.offlineCount[idx]++
 		t.incrementReporterRefLocked(t.offlineReporterRefs, idx, reporter)
 	}
+	for _, idx := range onlineDedup {
+		t.onlineCount[idx]++
+		t.incrementReporterRefLocked(t.onlineReporterRefs, idx, reporter)
+	}
 
 	                                                                      
 	                                                                      
@@ -426,20 +523,44 @@ func (t *Tracker) ProcessBlockWithOnlineReporter(sv WriteView, height uint64, re
 		logs.Info("[Liveness] Miner %d (%s) removed for liveness: samples=%d offline=%d reporters=%d", m.Index, m.Address, samples, t.offlineCount[m.Index], t.distinctReporterCountLocked(t.offlineReporterRefs, m.Index))
 	}
 
-	                           
-	                                                                              
-	                                                                        
+	                                                                                             
+	                                                                         
+	                                                                          
 	                                                                                                               
+	churnEnabled := t.activationChurnEpochBlocks > 0
+	if churnEnabled {
+		curEpoch := height / t.activationChurnEpochBlocks
+		if t.activationChurnQuota == 0 || curEpoch != t.activationChurnEpoch {
+			t.activationChurnEpoch = curEpoch
+			t.activationChurnUsed = 0
+			t.activationChurnQuota = protocol.ActivationChurnQuota(t.activeCount, t.activationChurnMinQuota, t.activationChurnDivisor)
+		}
+	}
 	probationMiners := make([]*MinerInfo, 0, len(t.miners))
+	probationAge := uint64(W)
+	if t.probationMinBlocks > probationAge {
+		probationAge = t.probationMinBlocks
+	}
 	for _, m := range t.miners {
-		if m.State == StateProbation && height >= saturatingAddHeight(m.JoinHeight, uint64(W)) {
+		if m.State == StateProbation && height >= m.JoinHeight && height-m.JoinHeight >= probationAge {
 			probationMiners = append(probationMiners, m)
 		}
 	}
 	sort.Slice(probationMiners, func(i, j int) bool { return probationMiners[i].Index < probationMiners[j].Index })
+	promoted := 0
 	for _, m := range probationMiners {
+		if churnEnabled && t.activationChurnUsed >= t.activationChurnQuota {
+			break
+		}
 		samples := t.sampleCount[m.Index]
 		if samples < t.effectiveMinSamples() || t.distinctReporterCountLocked(t.sampleReporterRefs, m.Index) < t.effectiveMinReporters() {
+			continue
+		}
+		                                                                   
+		                                                                      
+		                                                                
+		if t.onlineCount[m.Index] < t.effectiveMinOnlineSamples() ||
+			t.distinctReporterCountLocked(t.onlineReporterRefs, m.Index) < t.effectiveMinReporters() {
 			continue
 		}
 		ratio := float64(t.offlineCount[m.Index]) / float64(samples)
@@ -456,21 +577,26 @@ func (t *Tracker) ProcessBlockWithOnlineReporter(sv WriteView, height uint64, re
 		m.VaultEligibleHeight = saturatingAddHeight(height, t.vaultMaturityBlocks)
 		t.activeCount++
 		t.probationCnt--
+		t.activeTotalWeight += protocol.ConsensusWeight(m.MaturedStake)
+		t.activeWeightsDirty = true
+		promoted++
+		if churnEnabled {
+			t.activationChurnUsed++
+		}
 		t.persistMiner(sv, m)
 		if t.isVaultEligibleAtLocked(m, height) {
 			t.lastVaultEligibilityChangeHeight = height
 		}
 		logs.Info("[Liveness] Miner %d (%s) promoted to active: samples=%d offline=%d reporters=%d vaultEligibleHeight=%d", m.Index, m.Address, samples, t.offlineCount[m.Index], t.distinctReporterCountLocked(t.sampleReporterRefs, m.Index), m.VaultEligibleHeight)
 	}
-	if len(probationMiners) > 0 || len(kicked) > 0 {
+	if promoted > 0 || len(kicked) > 0 {
 		t.recalcWindowLocked()
 	}
 
-	                                                                           
-	                                                                                 
+	                                                                                                   
+	                                                                                       
 	t.lastProcessedHeight = height
-	t.consensusSnapshotHeight = height
-	t.consensusSnapshotCount = t.activeCount
+	t.publishConsensusSnapshotLocked(height)
 	t.persistReport(sv, height, reporter, sampledDedup, offlineDedup, onlineDedup)
 	for _, idx := range sampledDedup {
 		touchedCounters[idx] = struct{}{}
@@ -524,22 +650,27 @@ func (t *Tracker) RegisterMinerAtHeight(sv WriteView, address string, stake uint
 				}
 				old.Stake = stake
 				t.capStakeBucketsLocked(old)
-				if old.State == StateActive && old.MaturedStake != oldMatured && t.isVaultEligibleAtLocked(old, height) {
-					t.lastVaultEligibilityChangeHeight = height
+				if old.State == StateActive && old.MaturedStake != oldMatured {
+					t.adjustActiveWeightLocked(oldMatured, old.MaturedStake)
+					if t.isVaultEligibleAtLocked(old, height) {
+						t.lastVaultEligibilityChangeHeight = height
+					}
 				}
 				t.persistMiner(sv, old)
 				t.persistGlobal(sv)
 			}
 			return oldIdx, nil
 		}
-		if old != nil && old.State == StateFrozen && height >= old.ExitHeight+t.cfg.FreezeBlocks {
+		if old != nil && old.State == StateFrozen && height >= old.ExitHeight && height-old.ExitHeight >= t.freezeBlocksLocked(old.Kicked) {
 			                  
 			delete(t.miners, oldIdx)
 			delete(t.addrToIndex, address)
 			delete(t.sampleCount, oldIdx)
 			delete(t.offlineCount, oldIdx)
+			delete(t.onlineCount, oldIdx)
 			delete(t.sampleReporterRefs, oldIdx)
 			delete(t.offlineReporterRefs, oldIdx)
+			delete(t.onlineReporterRefs, oldIdx)
 			if sv != nil {
 				sv.Del(keys.KeyLivenessMiner(oldIdx))
 				sv.Del(keys.KeyLivenessCounter(oldIdx))
@@ -580,14 +711,16 @@ func (t *Tracker) RegisterMinerAtHeight(sv WriteView, address string, stake uint
 	t.addrToIndex[address] = idx
 	if state == StateActive {
 		t.activeCount++
+		t.activeTotalWeight += protocol.ConsensusWeight(m.MaturedStake)
+		t.activeWeightsDirty = true
 	} else {
 		t.probationCnt++
 	}
 	t.recalcWindowLocked()
 	                                                                          
-	                                                                          
-	                                                                          
-	                                                        
+	                                                                           
+	                                                                        
+	                                                                 
 	if height == 0 && t.consensusSnapshotHeight == 0 {
 		t.consensusSnapshotCount = t.activeCount
 	}
@@ -629,6 +762,9 @@ func (t *Tracker) UpdateMinerStake(sv WriteView, address string, totalStake uint
 	}
 	m.Stake = totalStake
 	t.capStakeBucketsLocked(m)
+	if m.State == StateActive && oldMatured != m.MaturedStake {
+		t.adjustActiveWeightLocked(oldMatured, m.MaturedStake)
+	}
 	isEligible := t.isVaultEligibleAtLocked(m, height)
 	if wasEligible != isEligible || (isEligible && oldMatured != m.MaturedStake) {
 		t.lastVaultEligibilityChangeHeight = height
@@ -638,19 +774,40 @@ func (t *Tracker) UpdateMinerStake(sv WriteView, address string, totalStake uint
 	return nil
 }
 
-                                                                           
-                                                                              
-                               
-func (t *Tracker) FreezeBlocks() uint64 {
+func (t *Tracker) freezeBlocksLocked(kicked bool) uint64 {
+	voluntary := t.cfg.FreezeBlocks
+	if voluntary == 0 {
+		voluntary = DefaultFreezeBlocks
+	}
+	if !kicked {
+		return voluntary
+	}
+	kickedBlocks := t.kickedFreezeBlocks
+	if kickedBlocks == 0 {
+		kickedBlocks = protocol.KickedExitFreezeBlocks
+	}
+	if kickedBlocks < voluntary {
+		return voluntary
+	}
+	return kickedBlocks
+}
+
+                                                                 
+func (t *Tracker) FreezeBlocks() uint64 { return t.FreezeBlocksFor(false) }
+
+                                                                         
+                                                                             
+                                                                     
+func (t *Tracker) FreezeBlocksFor(kicked bool) uint64 {
 	if t == nil {
+		if kicked {
+			return protocol.KickedExitFreezeBlocks
+		}
 		return DefaultFreezeBlocks
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	if t.cfg.FreezeBlocks == 0 {
-		return DefaultFreezeBlocks
-	}
-	return t.cfg.FreezeBlocks
+	return t.freezeBlocksLocked(kicked)
 }
 
 func (t *Tracker) RemoveMiner(sv WriteView, address string, height uint64) error {
@@ -733,12 +890,28 @@ func (t *Tracker) UnregisterMinersBatch(sv WriteView, addresses []string) error 
 	}
 
 	for _, item := range removals {
+		if m := t.miners[item.index]; m != nil {
+			if m.State == StateActive {
+				t.activeCount--
+				w := protocol.ConsensusWeight(m.MaturedStake)
+				if t.activeTotalWeight >= w {
+					t.activeTotalWeight -= w
+				} else {
+					t.activeTotalWeight = 0
+				}
+				t.activeWeightsDirty = true
+			} else if m.State == StateProbation {
+				t.probationCnt--
+			}
+		}
 		delete(t.miners, item.index)
 		delete(t.addrToIndex, item.address)
 		delete(t.sampleCount, item.index)
 		delete(t.offlineCount, item.index)
+		delete(t.onlineCount, item.index)
 		delete(t.sampleReporterRefs, item.index)
 		delete(t.offlineReporterRefs, item.index)
+		delete(t.onlineReporterRefs, item.index)
 		if sv != nil {
 			sv.Del(keys.KeyLivenessMiner(item.index))
 			sv.Del(keys.KeyLivenessCounter(item.index))
@@ -869,6 +1042,31 @@ func (t *Tracker) GetConsensusVoterSnapshot() (height uint64, count int) {
 	return t.consensusSnapshotHeight, t.consensusSnapshotCount
 }
 
+                                                                          
+                                                                           
+func (t *Tracker) GetConsensusVoterSnapshotWithWeights() *iface.ConsensusVoterSnapshot {
+	t.mu.RLock()
+	snap := t.consensusVoterSnapshot
+	needGenesisBuild := t.consensusSnapshotHeight == 0 && t.activeWeightsDirty
+	t.mu.RUnlock()
+	if !needGenesisBuild {
+		return snap
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.consensusSnapshotHeight == 0 && t.activeWeightsDirty {
+		t.publishConsensusSnapshotLocked(0)
+	}
+	return t.consensusVoterSnapshot
+}
+
+                                                                               
+func (t *Tracker) GetActivationChurnState() (epoch uint64, used, quota int) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.activationChurnEpoch, t.activationChurnUsed, t.activationChurnQuota
+}
+
 func (t *Tracker) GetMinerState(address string) int {
 	m := t.GetMinerByAddress(address)
 	if m != nil {
@@ -919,24 +1117,40 @@ func (t *Tracker) expireReportsLocked(sv WriteView, h uint64, touched map[uint32
 		return
 	}
 	for _, idx := range old.Sampled {
+		if touched != nil {
+			touched[idx] = struct{}{}
+		}
+		if t.miners[idx] == nil {
+			continue
+		}
 		t.sampleCount[idx]--
 		if t.sampleCount[idx] <= 0 {
 			delete(t.sampleCount, idx)
 		}
-		if touched != nil {
-			touched[idx] = struct{}{}
-		}
 		t.decrementReporterRefLocked(t.sampleReporterRefs, idx, old.Reporter)
 	}
 	for _, idx := range old.Offline {
+		if touched != nil {
+			touched[idx] = struct{}{}
+		}
+		if t.miners[idx] == nil {
+			continue
+		}
 		t.offlineCount[idx]--
 		if t.offlineCount[idx] <= 0 {
 			delete(t.offlineCount, idx)
 		}
-		if touched != nil {
-			touched[idx] = struct{}{}
-		}
 		t.decrementReporterRefLocked(t.offlineReporterRefs, idx, old.Reporter)
+	}
+	for _, idx := range old.Online {
+		if t.miners[idx] == nil {
+			continue
+		}
+		t.onlineCount[idx]--
+		if t.onlineCount[idx] <= 0 {
+			delete(t.onlineCount, idx)
+		}
+		t.decrementReporterRefLocked(t.onlineReporterRefs, idx, old.Reporter)
 	}
 	delete(t.reportHistory, h)
 	if sv != nil {
@@ -944,9 +1158,71 @@ func (t *Tracker) expireReportsLocked(sv WriteView, h uint64, touched map[uint32
 	}
 }
 
+func (t *Tracker) adjustActiveWeightLocked(oldMatured, newMatured uint64) {
+	oldW, newW := protocol.ConsensusWeight(oldMatured), protocol.ConsensusWeight(newMatured)
+	if oldW == newW {
+		return
+	}
+	if t.activeTotalWeight >= oldW {
+		t.activeTotalWeight -= oldW
+	} else {
+		t.activeTotalWeight = 0
+	}
+	t.activeTotalWeight += newW
+	t.activeWeightsDirty = true
+	t.recalcWindowLocked()
+}
+
+func (t *Tracker) publishConsensusSnapshotLocked(height uint64) {
+	t.consensusSnapshotHeight = height
+	t.consensusSnapshotCount = t.activeCount
+	if !t.activeWeightsDirty && t.consensusVoterSnapshot != nil {
+		t.consensusVoterSnapshot = &iface.ConsensusVoterSnapshot{
+			Height:      height,
+			ActiveCount: t.consensusVoterSnapshot.ActiveCount,
+			TotalWeight: t.consensusVoterSnapshot.TotalWeight,
+			Members:     t.consensusVoterSnapshot.Members,
+			PrefixSums:  t.consensusVoterSnapshot.PrefixSums,
+		}
+		return
+	}
+	members := make([]iface.WeightedConsensusVoter, 0, t.activeCount)
+	for _, m := range t.miners {
+		if m != nil && m.State == StateActive {
+			members = append(members, iface.WeightedConsensusVoter{
+				Address: m.Address,
+				Weight:  protocol.ConsensusWeight(m.MaturedStake),
+			})
+		}
+	}
+	sort.Slice(members, func(i, j int) bool { return members[i].Address < members[j].Address })
+	prefix := make([]uint64, len(members))
+	var total uint64
+	for i, member := range members {
+		total += member.Weight
+		prefix[i] = total
+	}
+	t.activeTotalWeight = total
+	t.activeWeightsDirty = false
+	t.consensusVoterSnapshot = &iface.ConsensusVoterSnapshot{
+		Height:      height,
+		ActiveCount: len(members),
+		TotalWeight: total,
+		Members:     members,
+		PrefixSums:  prefix,
+	}
+}
+
 func (t *Tracker) kickMinerLocked(sv WriteView, m *MinerInfo, height uint64, kicked bool) {
 	if m.State == StateActive {
 		t.activeCount--
+		w := protocol.ConsensusWeight(m.MaturedStake)
+		if t.activeTotalWeight >= w {
+			t.activeTotalWeight -= w
+		} else {
+			t.activeTotalWeight = 0
+		}
+		t.activeWeightsDirty = true
 	} else if m.State == StateProbation {
 		t.probationCnt--
 	}
@@ -959,26 +1235,44 @@ func (t *Tracker) kickMinerLocked(sv WriteView, m *MinerInfo, height uint64, kic
 }
 
 func (t *Tracker) recalcWindowLocked() {
-	                                                                             
-	                                                                            
-	                                                        
-	N := t.activeCount + t.probationCnt
-	if N <= 0 {
+	                                                                     
+	                                                                          
+	                                                                          
+	                                                                           
+	effectiveN := t.activeTotalWeight
+	if effectiveN == 0 && t.activeCount > 0 {
+		effectiveN = uint64(t.activeCount)
+	}
+	if t.probationCnt > 0 {
+		effectiveN += uint64(t.probationCnt)
+	}
+	if effectiveN == 0 {
 		t.windowSize = t.cfg.WindowFloor
 		return
 	}
-	betaK := t.cfg.BetaRounds * t.cfg.K
-	if betaK <= 0 {
+	betaK := uint64(t.cfg.BetaRounds * t.cfg.K)
+	if betaK == 0 {
 		betaK = 300
 	}
-	W := t.cfg.MinSamples * N * t.cfg.SafetyMultiplier / betaK
-	if W < t.cfg.WindowFloor {
-		W = t.cfg.WindowFloor
+	minSamples := uint64(t.cfg.MinSamples)
+	safety := uint64(t.cfg.SafetyMultiplier)
+	if minSamples == 0 || safety == 0 {
+		t.windowSize = t.cfg.WindowFloor
+		return
 	}
-	if W > t.cfg.WindowCeil {
-		W = t.cfg.WindowCeil
+	var W uint64
+	if effectiveN > math.MaxUint64/(minSamples*safety) {
+		W = uint64(t.cfg.WindowCeil)
+	} else {
+		W = minSamples * effectiveN * safety / betaK
 	}
-	t.windowSize = W
+	if W < uint64(t.cfg.WindowFloor) {
+		W = uint64(t.cfg.WindowFloor)
+	}
+	if W > uint64(t.cfg.WindowCeil) {
+		W = uint64(t.cfg.WindowCeil)
+	}
+	t.windowSize = int(W)
 }
 
 func (t *Tracker) effectiveMinSamples() int {
@@ -986,6 +1280,16 @@ func (t *Tracker) effectiveMinSamples() int {
 		return t.cfg.MinSamples
 	}
 	return 1
+}
+
+func (t *Tracker) effectiveMinOnlineSamples() int {
+	                                                                    
+	                                                                      
+	minimum := int(math.Ceil(float64(t.effectiveMinSamples()) * (1 - t.cfg.ActivationThreshold)))
+	if minimum < 1 {
+		return 1
+	}
+	return minimum
 }
 
 func (t *Tracker) effectiveMinReporters() int {
@@ -1056,10 +1360,14 @@ func (t *Tracker) processVaultMaturityLocked(sv WriteView, height, previousHeigh
 			firstPending++
 		}
 		if maturedAmount > 0 {
+			oldMatured := m.MaturedStake
 			m.MaturedStake = saturatingAddStake(m.MaturedStake, maturedAmount)
 			m.PendingStakeBatches = append([]StakeMaturityBatch(nil), m.PendingStakeBatches[firstPending:]...)
 			t.canonicalizePendingStakeBatchesLocked(m)
 			t.capStakeBucketsLocked(m)
+			if m.State == StateActive && m.MaturedStake != oldMatured {
+				t.adjustActiveWeightLocked(oldMatured, m.MaturedStake)
+			}
 			t.persistMiner(sv, m)
 			maturedNow = true
 		}
@@ -1233,7 +1541,9 @@ func (t *Tracker) persistCounter(sv WriteView, idx uint32) {
 	if sv == nil {
 		return
 	}
-	if t.sampleCount[idx] <= 0 && t.offlineCount[idx] <= 0 {
+	                                                                       
+	                                                                       
+	if t.miners[idx] == nil || (t.sampleCount[idx] <= 0 && t.offlineCount[idx] <= 0) {
 		sv.Del(keys.KeyLivenessCounter(idx))
 		return
 	}
@@ -1265,14 +1575,21 @@ func (t *Tracker) persistGlobal(sv WriteView) {
 		WindowSize:                       t.windowSize,
 		LastProcessedHeight:              t.lastProcessedHeight,
 		LastVaultEligibilityChangeHeight: t.lastVaultEligibilityChangeHeight,
+		ActivationChurnEpoch:             t.activationChurnEpoch,
+		ActivationChurnUsed:              t.activationChurnUsed,
+		ActivationChurnQuota:             t.activationChurnQuota,
 	}
 	data, _ := json.Marshal(g)
 	sv.Set(keys.KeyLivenessGlobal(), data)
 }
 
 func (t *Tracker) loadFromDB() {
+	_ = t.loadFromDBMode(false)
+}
+
+func (t *Tracker) loadFromDBMode(strict bool) error {
 	if t.db == nil {
-		return
+		return nil
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -1280,45 +1597,62 @@ func (t *Tracker) loadFromDB() {
 	                        
 	if data, err := t.db.Get(keys.KeyLivenessGlobal()); err == nil && len(data) > 0 {
 		var g GlobalInfo
-		if json.Unmarshal(data, &g) == nil {
+		if err := json.Unmarshal(data, &g); err == nil {
 			t.nextIndex = g.NextIndex
 			t.activeCount = g.ActiveCount
 			t.probationCnt = g.ProbationCnt
 			t.windowSize = g.WindowSize
 			t.lastProcessedHeight = g.LastProcessedHeight
 			t.lastVaultEligibilityChangeHeight = g.LastVaultEligibilityChangeHeight
+			t.activationChurnEpoch = g.ActivationChurnEpoch
+			t.activationChurnUsed = g.ActivationChurnUsed
+			t.activationChurnQuota = g.ActivationChurnQuota
+		} else if strict {
+			return fmt.Errorf("decode liveness global: %w", err)
 		}
+	} else if strict && err != nil && !errors.Is(err, pebble.ErrNotFound) {
+		return fmt.Errorf("read liveness global: %w", err)
 	}
 
 	                           
 	for idx := uint32(0); idx < t.nextIndex; idx++ {
 		data, err := t.db.Get(keys.KeyLivenessMiner(idx))
+		if strict && err != nil && !errors.Is(err, pebble.ErrNotFound) {
+			return fmt.Errorf("read liveness miner %d: %w", idx, err)
+		}
 		if err != nil || len(data) == 0 {
 			continue
 		}
 		var m MinerInfo
-		if json.Unmarshal(data, &m) == nil {
+		if err := json.Unmarshal(data, &m); err == nil {
 			t.normalizeStakeBucketsLocked(&m)
 			t.capStakeBucketsLocked(&m)
 			t.miners[m.Index] = &m
 			t.addrToIndex[m.Address] = m.Index
+		} else if strict {
+			return fmt.Errorf("decode liveness miner %d: %w", idx, err)
 		}
 	}
 
 	                     
 	for idx := uint32(0); idx < t.nextIndex; idx++ {
 		data, err := t.db.Get(keys.KeyLivenessCounter(idx))
+		if strict && err != nil && !errors.Is(err, pebble.ErrNotFound) {
+			return fmt.Errorf("read liveness counter %d: %w", idx, err)
+		}
 		if err != nil || len(data) == 0 {
 			continue
 		}
 		var c CounterInfo
-		if json.Unmarshal(data, &c) == nil {
+		if err := json.Unmarshal(data, &c); err == nil {
 			if c.Samples > 0 {
 				t.sampleCount[idx] = c.Samples
 			}
 			if c.Offline > 0 {
 				t.offlineCount[idx] = c.Offline
 			}
+		} else if strict {
+			return fmt.Errorf("decode liveness counter %d: %w", idx, err)
 		}
 	}
 
@@ -1330,32 +1664,42 @@ func (t *Tracker) loadFromDB() {
 		for k, v := range kvs {
 			h := parseHeightFromReportKey(k, reportPrefix)
 			if h == 0 {
+				if strict {
+					return fmt.Errorf("invalid liveness report key %q", k)
+				}
 				continue
 			}
 			var r BlockReport
-			if json.Unmarshal(v, &r) == nil {
+			if err := json.Unmarshal(v, &r); err == nil {
 				t.reportHistory[h] = r
 				if h > t.lastProcessedHeight {
 					t.lastProcessedHeight = h
 				}
+			} else if strict {
+				return fmt.Errorf("decode liveness report %q: %w", k, err)
 			}
 		}
+	} else if strict && !errors.Is(err, pebble.ErrNotFound) {
+		return fmt.Errorf("scan liveness reports: %w", err)
 	}
 	t.rebuildCountersFromReportsLocked()
-	t.consensusSnapshotHeight = t.lastProcessedHeight
-	t.consensusSnapshotCount = t.activeCount
+	t.activeWeightsDirty = true
+	t.publishConsensusSnapshotLocked(t.lastProcessedHeight)
 
 	if t.nextIndex > 0 {
 		logs.Info("[Liveness] Restored from DB: nextIndex=%d, active=%d, probation=%d, window=%d, miners=%d, reports=%d",
 			t.nextIndex, t.activeCount, t.probationCnt, t.windowSize, len(t.miners), len(t.reportHistory))
 	}
+	return nil
 }
 
 func (t *Tracker) rebuildCountersFromReportsLocked() {
 	t.sampleCount = make(map[uint32]int)
 	t.offlineCount = make(map[uint32]int)
+	t.onlineCount = make(map[uint32]int)
 	t.sampleReporterRefs = make(map[uint32]map[string]int)
 	t.offlineReporterRefs = make(map[uint32]map[string]int)
+	t.onlineReporterRefs = make(map[uint32]map[string]int)
 	heights := make([]uint64, 0, len(t.reportHistory))
 	for h := range t.reportHistory {
 		heights = append(heights, h)
@@ -1364,12 +1708,25 @@ func (t *Tracker) rebuildCountersFromReportsLocked() {
 	for _, h := range heights {
 		r := t.reportHistory[h]
 		for _, idx := range r.Sampled {
+			if t.miners[idx] == nil {
+				continue
+			}
 			t.sampleCount[idx]++
 			t.incrementReporterRefLocked(t.sampleReporterRefs, idx, r.Reporter)
 		}
 		for _, idx := range r.Offline {
+			if t.miners[idx] == nil {
+				continue
+			}
 			t.offlineCount[idx]++
 			t.incrementReporterRefLocked(t.offlineReporterRefs, idx, r.Reporter)
+		}
+		for _, idx := range r.Online {
+			if t.miners[idx] == nil || r.Reporter == "" {
+				continue
+			}
+			t.onlineCount[idx]++
+			t.incrementReporterRefLocked(t.onlineReporterRefs, idx, r.Reporter)
 		}
 	}
 }

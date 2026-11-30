@@ -1,19 +1,28 @@
 <script setup lang="ts">
-import { ref, watch, onUnmounted } from 'vue'
+import { computed, ref, watch, onUnmounted, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { wallet } from '../walletStore'
 import { assetDisplayLabel, formatAssetAmount } from '../assetMetadata'
-import { subscribe, unsubscribe } from '../useWebSocket'
+import { baseHttp } from '../explorerStore'
+import { isLocal20Node } from '../local20Network'
+import { local20ChainId, local20Wallet } from '../local20Wallet'
+import { createSubscriptionTimeout, refreshSubscription, subscribe, unsubscribe } from '../useWebSocket'
 import { USER_ACTIVITY_KIND_OPTIONS } from '../userActivityKinds'
+import { detailRouteHref } from '../detailRoutes'
+import { messageHistory } from '../userMessageHistory'
+import { historySyncNotice } from '../historySyncUi'
+import { readCachedMessages, messageScope, cacheMessagePage } from '../userMessageCache'
 import AssetIcon from './AssetIcon.vue'
 import Pagination from './Pagination.vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const props = defineProps<{ node: string }>()
+const historyHintId = useId()
 
 interface ActivityRec {
   kind: string
   height: number
+  tx_id?: string
   amount?: string
   token?: string
   ref?: string
@@ -21,6 +30,7 @@ interface ActivityRec {
 }
 interface ActivityItem {
   key: string
+  seq?: number
   record: ActivityRec
 }
 
@@ -28,50 +38,201 @@ const items = ref<ActivityItem[]>([])
 const total = ref(0)
 const loading = ref(false)
 const errorMsg = ref('')
+const completeFrom = ref<number>()
+const historySync = ref<unknown>()
+const coverageNotice = computed(() => historySyncNotice(historySync.value, locale.value, completeFrom.value))
 const selectedKind = ref<string>('ALL')
 const PAGE_SIZE = 50
 const page = ref(1)
+const offset = computed(() => (page.value - 1) * PAGE_SIZE)
+const cacheActive = computed(() => !!messageHistory.network && messageHistory.address === activityAddress.value.toLowerCase())
+const activityAddress = computed(() => wallet.connected ? wallet.address : '')
+const walletNotice = computed(() => {
+  if (!activityAddress.value) return 'userActivity.connectFirst'
+  if (local20Wallet.chainId !== local20ChainId) return 'userActivity.switchLocalNetwork'
+  const backend = baseHttp()
+  if ((backend && backend !== window.location.origin) || !isLocal20Node(props.node)) {
+    return 'userActivity.selectLocalNode'
+  }
+  return ''
+})
+const cacheQuery = computed(() => {
+  const address = activityAddress.value.toLowerCase()
+  const network = messageHistory.network
+  const kind = selectedKind.value === 'ALL' ? '' : selectedKind.value
+  const scopeKey = JSON.stringify([baseHttp(), props.node, address, network, kind])
+  return { address, network, kind, offset: offset.value, scopeKey, key: JSON.stringify([scopeKey, offset.value, walletNotice.value]) }
+})
+let displayVersion = 0
+let disposed = false
+let rowsQuery = ''
+let rowsFromCache = false
+let knownCacheTotal = 0
+let knownCacheScope = ''
+let liveFirstPage: ActivityItem[] = []
+let cacheReadRunning = false
+let cacheReadQueued = false
+let cacheReadVersion = 0
+const cacheLoading = ref(false)
+
+function isCurrentQuery(key: string, version: number) {
+  return !disposed && key === cacheQuery.value.key && version === displayVersion
+}
+
+function messageOrder(item: ActivityItem): string | undefined {
+  if (!Number.isSafeInteger(item.record.height) || !Number.isSafeInteger(item.seq)) return
+  return `${String(item.record.height).padStart(20, '0')}/${item.record.kind}/${String(item.seq).padStart(20, '0')}`
+}
+
+function cacheIncludesLivePage(saved: ActivityItem[]): boolean {
+  const keys = new Set(saved.map(item => item.key))
+  const oldest = saved.length === PAGE_SIZE ? messageOrder(saved[saved.length - 1]!) : undefined
+  return liveFirstPage.every(item => {
+    if (keys.has(item.key)) return true
+    const order = messageOrder(item)
+                                                                         
+                                                                          
+    return oldest !== undefined && order !== undefined && order < oldest
+  })
+}
+
+async function loadCached() {
+  if (disposed || !cacheActive.value || walletNotice.value || !props.node) return
+  cacheReadVersion++
+  cacheReadQueued = true
+  if (cacheReadRunning) return
+  cacheReadRunning = true
+  cacheLoading.value = true
+  try {
+    while (cacheReadQueued && !disposed) {
+      cacheReadQueued = false
+      if (!cacheActive.value || walletNotice.value || !props.node) break
+      const query = cacheQuery.value
+      const version = displayVersion
+      const readVersion = cacheReadVersion
+      try {
+        const saved = await readCachedMessages(messageScope(query.network, query.address), query.kind, query.offset, PAGE_SIZE)
+        if (!isCurrentQuery(query.key, version) || readVersion !== cacheReadVersion || !cacheActive.value) continue
+        const cachedRows = saved.items.slice(0, PAGE_SIZE)
+        knownCacheTotal = Math.max(knownCacheTotal, saved.total)
+        total.value = Math.max(total.value, knownCacheTotal)
+        if (query.offset === 0 && !cacheIncludesLivePage(cachedRows)) continue
+        if (cachedRows.length === 0 && !rowsFromCache && rowsQuery === query.key && items.value.length > 0) continue
+        items.value = cachedRows
+        rowsQuery = query.key
+        rowsFromCache = true
+      } catch {
+        if (isCurrentQuery(query.key, version) && readVersion === cacheReadVersion) messageHistory.error = 'userActivity.cacheUnavailable'
+      }
+    }
+  } finally {
+    cacheReadRunning = false
+    cacheLoading.value = false
+  }
+}
+
+                                                                           
+                                                                           
+watch(() => cacheQuery.value.key, () => {
+  displayVersion++
+  rowsQuery = ''
+  rowsFromCache = false
+  completeFrom.value = undefined
+  historySync.value = undefined
+  liveFirstPage = []
+  items.value = []
+  if (knownCacheScope !== cacheQuery.value.scopeKey || walletNotice.value || !cacheActive.value) {
+    knownCacheScope = cacheQuery.value.scopeKey
+    knownCacheTotal = 0
+  }
+  total.value = knownCacheTotal
+}, { immediate: true, flush: 'sync' })
+const requestTimeout = createSubscriptionTimeout(() => {
+  loading.value = false
+  errorMsg.value = t('userActivity.timeout')
+})
 
 function onPush(data: any) {
-  if (data?.error) { errorMsg.value = data.error; items.value = []; total.value = 0 }
+  if (walletNotice.value || !props.node) return
+  if (!data?.error && (data?.address !== activityAddress.value || data?.offset !== offset.value)) return
+  requestTimeout.clear()
+  const query = cacheQuery.value
+  const version = ++displayVersion
+  if (data?.error) { errorMsg.value = data.error; if (!cacheActive.value) { items.value = []; total.value = 0 } }
   else {
     errorMsg.value = ''
-    items.value = Array.isArray(data?.items) ? data.items : []
-    total.value = typeof data?.total === 'number' ? data.total : items.value.length
+    historySync.value = data?.history_sync
+    completeFrom.value = data?.partial ? data.complete_from_height : undefined
+    const serverRows: ActivityItem[] = Array.isArray(data?.items) ? data.items.slice(0, PAGE_SIZE) : []
+    const useCache = data?.network_id && cacheActive.value && data.network_id === query.network
+    const keepHistoryPage = useCache && query.offset > 0 && rowsFromCache && rowsQuery === query.key && items.value.length > 0
+    if (!keepHistoryPage) {
+      items.value = serverRows
+      rowsQuery = query.key
+      rowsFromCache = false
+    }
+    if (query.offset === 0) liveFirstPage = serverRows
+    const serverTotal = typeof data?.total === 'number' ? data.total : serverRows.length
+    total.value = useCache ? Math.max(serverTotal, knownCacheTotal) : serverTotal
+    if (useCache) {
+                                                                            
+                                                                           
+      void cacheMessagePage({ ...data, items: serverRows }).then(() => {
+        if (isCurrentQuery(query.key, version)) void loadCached()
+      }).catch(() => {
+        if (isCurrentQuery(query.key, version)) messageHistory.error = 'userActivity.cacheUnavailable'
+      })
+    }
   }
   loading.value = false
 }
 
-function load() {
-  if (!wallet.connected || !props.node) {
+function load(forceRefresh = false) {
+  errorMsg.value = ''
+  if (walletNotice.value || !props.node) {
     unsubscribe('user_activity', onPush)
-    items.value = []
-    total.value = 0
+    requestTimeout.clear()
+    loading.value = false
     return
   }
   loading.value = true
+  requestTimeout.restart()
   const kind = selectedKind.value === 'ALL' ? '' : selectedKind.value
-  const offset = String((page.value - 1) * PAGE_SIZE)
-  subscribe('user_activity', { node: props.node, address: wallet.address, kind, offset, limit: String(PAGE_SIZE) }, onPush)
+  const send = forceRefresh ? refreshSubscription : subscribe
+  send('user_activity', { node: props.node, address: activityAddress.value, kind, offset: String(offset.value), limit: String(PAGE_SIZE) }, onPush)
 }
 
-                                                
-watch(selectedKind, () => { page.value = 1; load() })
-watch(page, load)
-watch(() => [wallet.address, props.node], load, { immediate: true })
-onUnmounted(() => unsubscribe('user_activity', onPush))
+watch([activityAddress, walletNotice, () => props.node, selectedKind, page, () => baseHttp(), () => messageHistory.network], ([address, notice, node, kind, , backend, network], previous) => {
+  const [previousAddress, previousNotice, previousNode, previousKind, , previousBackend, previousNetwork] = previous
+  if (address !== previousAddress || notice !== previousNotice || node !== previousNode || kind !== previousKind || backend !== previousBackend || network !== previousNetwork) {
+    if (page.value !== 1) {
+      page.value = 1
+      return
+    }
+  }
+  load(!!previous.length && (network !== previousNetwork || backend !== previousBackend))
+}, { immediate: true })
+watch([() => messageHistory.version, cacheActive, () => cacheQuery.value.key], () => { void loadCached() }, { immediate: true })
+onUnmounted(() => {
+  disposed = true
+  displayVersion++
+  cacheReadQueued = false
+  requestTimeout.clear()
+  unsubscribe('user_activity', onPush)
+})
 
 function kindLabel(k: string): string {
   return t(`userActivity.kind.${k}`, k)
 }
 function kindClass(k: string): string {
+  if (k === 'TRANSFER_IN') return 'kind-good'
   if (k === 'SLASH_PENALTY' || k === 'KICKED' || k === 'LIQUIDATION' || k === 'ADL' || k === 'DKG_DISQUALIFIED' || k === 'RECHARGE_REJECTED' || k === 'RENT_SWEEP') return 'kind-bad'
   if (k === 'BLOCK_REWARD_PROPOSER' || k === 'BLOCK_REWARD_ACTIVE' || k === 'SLASH_DIVIDEND' || k === 'MINER_EXIT_UNLOCK' || k === 'RECHARGE_FINALIZED' || k === 'TRANSITION_JOIN' || k === 'FEE_REFUND') return 'kind-good'
   return 'kind-neutral'
 }
 function fmtAmount(rec: ActivityRec): string {
   if (!rec.amount) return '-'
-  const sign = rec.kind === 'SLASH_PENALTY' || rec.kind === 'LIQUIDATION' || rec.kind === 'RECHARGE_REJECTED' ? '-' : ''
+  const sign = rec.kind === 'TRANSFER_IN' ? '+' : rec.kind === 'TRANSFER_OUT' || rec.kind === 'SLASH_PENALTY' || rec.kind === 'LIQUIDATION' || rec.kind === 'RECHARGE_REJECTED' ? '-' : ''
   return `${sign}${formatAssetAmount(rec.amount, rec.token)} ${assetDisplayLabel(rec.token)}`.trim()
 }
 </script>
@@ -82,7 +243,17 @@ function fmtAmount(rec: ActivityRec): string {
       <div class="ua-title">
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
         <div class="ua-title-text">
-          <span>{{ t('userActivity.title') }}</span>
+          <span class="ua-title-heading">
+            <span>{{ t('userActivity.title') }}</span>
+            <span v-if="!walletNotice && (cacheActive || messageHistory.gap || coverageNotice)" class="ua-history-hint">
+              <button type="button" class="ua-history-help" :aria-label="t('userActivity.historyInfo')" :aria-describedby="historyHintId">?</button>
+              <span :id="historyHintId" class="ua-history-tooltip" role="tooltip">
+                <span class="ua-history-note">{{ t('userActivity.cachePolicy') }}</span>
+                <span v-if="coverageNotice" class="ua-history-note">{{ coverageNotice }}</span>
+                <span v-if="messageHistory.gap" class="ua-history-note">{{ t('userActivity.cacheGap') }}</span>
+              </span>
+            </span>
+          </span>
           <span class="ua-subtitle">{{ t('userActivity.subtitle') }}</span>
         </div>
       </div>
@@ -97,7 +268,7 @@ function fmtAmount(rec: ActivityRec): string {
           </select>
         </div>
 
-        <button class="ua-btn" :disabled="loading" @click="load">
+        <button class="ua-btn" :disabled="loading || !!walletNotice" @click="load(true)">
           <svg v-if="!loading" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
           <svg v-else xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="spin"><path d="M21 12a9 9 0 1 1-9-9"/></svg>
           {{ loading ? t('userActivity.loading') : t('userActivity.refresh') }}
@@ -105,9 +276,11 @@ function fmtAmount(rec: ActivityRec): string {
       </div>
     </div>
 
-    <div v-if="!wallet.connected" class="ua-empty">{{ t('userActivity.connectFirst') }}</div>
-    <div v-else-if="errorMsg" class="ua-error">{{ errorMsg }}</div>
-    <div v-else-if="items.length === 0 && !loading" class="ua-empty">{{ t('userActivity.empty') }}</div>
+    <div v-if="walletNotice" class="ua-empty">{{ t(walletNotice) }}</div>
+    <div v-if="!walletNotice && messageHistory.error" class="ua-error">{{ t(messageHistory.error) }}</div>
+    <div v-if="!walletNotice && errorMsg" class="ua-error">{{ errorMsg }}</div>
+    <div v-if="!walletNotice && !errorMsg && items.length === 0 && cacheLoading" class="ua-cache-loading" role="status">{{ t('userActivity.loading') }}</div>
+    <div v-if="!walletNotice && !errorMsg && items.length === 0 && !loading && !cacheLoading" class="ua-empty">{{ t(coverageNotice || messageHistory.gap ? 'userActivity.emptyRetained' : 'userActivity.empty') }}</div>
 
     <div v-if="total > 0" class="ua-count-badge">{{ total }}</div>
 
@@ -132,7 +305,10 @@ function fmtAmount(rec: ActivityRec): string {
                 <span>{{ fmtAmount(it.record) }}</span>
               </span>
             </td>
-            <td class="mono addr trunc" :title="it.record.ref || ''">{{ it.record.ref || '-' }}</td>
+            <td class="mono addr trunc" :title="it.record.ref || ''">
+              <a v-if="/^0x[0-9a-f]{64}$/i.test(it.record.tx_id || '')" :href="detailRouteHref('tx', it.record.tx_id!, props.node)">{{ it.record.ref || it.record.tx_id }}</a>
+              <span v-else>{{ it.record.ref || '-' }}</span>
+            </td>
             <td class="addr trunc" :title="it.record.note || ''">{{ it.record.note || '-' }}</td>
           </tr>
         </tbody>
@@ -164,6 +340,28 @@ function fmtAmount(rec: ActivityRec): string {
 }
 
 .ua-title-text { display: flex; flex-direction: column; line-height: 1.25; }
+.ua-title-heading { position: relative; display: flex; align-items: center; gap: 7px; }
+.ua-history-hint { display: inline-flex; }
+.ua-history-help {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 17px; height: 17px; padding: 0; border: 1px solid #64748b;
+  border-radius: 50%; background: transparent; color: #94a3b8;
+  font-size: 11px; font-weight: 600; line-height: 1; cursor: help;
+}
+.ua-history-help:hover, .ua-history-help:focus-visible { color: #cbd5e1; border-color: #94a3b8; }
+.ua-history-help:focus-visible { outline: 2px solid #818cf8; outline-offset: 3px; }
+.ua-history-tooltip {
+  position: absolute; z-index: 30; top: calc(100% + 8px); left: 0;
+  width: min(320px, calc(100vw - 100px)); padding: 10px 12px;
+  border: 1px solid #334155; border-radius: 8px; background: #0f172a;
+  color: #cbd5e1; box-shadow: 0 8px 24px #0005;
+  font-size: 12px; font-weight: 400; line-height: 1.6; white-space: normal;
+  opacity: 0; visibility: hidden; transition: opacity .15s;
+}
+.ua-history-hint:hover .ua-history-tooltip,
+.ua-history-hint:focus-within .ua-history-tooltip { opacity: 1; visibility: visible; }
+.ua-history-note { display: block; }
+.ua-history-note + .ua-history-note { margin-top: 8px; }
 .ua-subtitle { font-size: 0.68rem; font-weight: 500; color: #64748b; margin-top: 2px; }
 .ua-title {
   display: flex;

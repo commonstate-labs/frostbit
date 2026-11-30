@@ -1,0 +1,81 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fetchMinerLifecycle, fetchMinerList } from './minerLifecycle'
+import { explorerStore } from './explorerStore'
+
+const address = `0x${'12'.repeat(20)}`
+const txID = `0x${'34'.repeat(32)}`
+function state() {
+  return { schema_version: 1, chain_id: '50120', address, node_address: address, observed_height: '9007199254740993123', consistent: true,
+    account: { exists: true, is_miner: false, finalized_nonce: '9007199254740993124', miner_locked: '900719925474099312345678' },
+    exit: { phase: 'exit_pending', blockers: [] }, custody: { complete: true, duties: [] }, mining_and_custody_clear: true }
+}
+const fetchMock = vi.fn()
+beforeEach(() => { fetchMock.mockReset(); vi.stubGlobal('fetch', fetchMock); explorerStore.current = 'https://explorer.example' })
+afterEach(() => { vi.unstubAllGlobals(); explorerStore.current = '' })
+describe('miner lifecycle client', () => {
+  it('keeps heights and amounts as strings and forwards abort/query context', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(state())))
+    const controller = new AbortController()
+    const result = await fetchMinerLifecycle('node-a:6000', address, { signal: controller.signal })
+    expect(result.observed_height).toBe('9007199254740993123')
+    expect(result.account.miner_locked).toBe('900719925474099312345678')
+    expect(fetchMock).toHaveBeenCalledWith(`https://explorer.example/api/miner/status?node=node-a%3A6000&address=${address}`, { signal: controller.signal, cache: 'no-store' })
+  })
+  it.each([undefined, 0, 3])('accepts exiting count %s, including older nodes without this field', async exiting => {
+    const network = { active_count: 19, probation_count: 0, exiting_count: exiting, processed_height: state().observed_height }
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ ...state(), network })))
+    expect((await fetchMinerLifecycle('node-a', address)).network?.exiting_count).toBe(exiting)
+  })
+  it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '3', null])('rejects invalid exiting count %s', async exiting => {
+    const network = { active_count: 19, probation_count: 0, exiting_count: exiting, processed_height: state().observed_height }
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ ...state(), network })))
+    await expect(fetchMinerLifecycle('node-a', address)).rejects.toThrow('Invalid network miner counts')
+  })
+  it.each([
+    { ...state(), address: `0x${'ff'.repeat(20)}` },
+    { ...state(), custody: { complete: 'true', duties: [] } },
+    { ...state(), custody: { complete: true, duties: [null] } },
+    { ...state(), observed_height: 9007199254740991 },
+    { ...state(), network: { active_count: -1, probation_count: 0, processed_height: '1' } },
+  ])('rejects malformed state instead of displaying clear duties', async bad => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(bad)))
+    await expect(fetchMinerLifecycle('node-a', address)).rejects.toThrow()
+  })
+  it('preserves an explicitly unknown projection, but never substitutes a failed request', async () => {
+    const unknown = { ...state(), consistent: false, custody: { complete: false, duties: [] }, exit: { phase: 'unknown', blockers: [] }, error: 'state changed' }
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(unknown)))
+    expect((await fetchMinerLifecycle('node-a', address)).error).toBe('state changed')
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'node unavailable' }), { status: 503 }))
+    await expect(fetchMinerLifecycle('node-a', address)).rejects.toThrow('node unavailable')
+  })
+  it('requires the response to carry the requested transaction receipt', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(state())))
+    await expect(fetchMinerLifecycle('node-a', address, { txID })).rejects.toThrow('does not match')
+  })
+  it('preserves a commit-window error when the unknown response has no receipt', async () => {
+    const unknown = { ...state(), consistent: false, custody: { complete: false, duties: [] }, exit: { phase: 'unknown', blockers: [] }, error: 'finalized runtime and StateDB identities differ' }
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(unknown)))
+    const result = await fetchMinerLifecycle('node-a', address, { txID })
+    expect(result.consistent).toBe(false)
+    expect(result.error).toBe(unknown.error)
+    expect(result.receipt).toBeUndefined()
+  })
+
+  it('validates miner list responses and forwards filter/cursor parameters', async () => {
+    const payload = {
+      schema_version: 1, chain_id: '50120', node_address: address, observed_height: '1234', observed_block_id: 'block-1234',
+      consistent: true, state: 'active', has_more: true, scan_truncated: false, next_cursor: 'cur1',
+      network: { active_count: 5, probation_count: 1, exiting_count: 0, processed_height: '1234' },
+      items: [{ address, state: 'active', is_miner: true, miner_locked: '1000000000', join_height: '10', exit_height: '0', kicked: false, custody_duty_count: 1, has_custody_duty: true }],
+    }
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(payload)))
+    const res = await fetchMinerList('node-a:6000', { state: 'active', limit: 25, cursor: 'prev' })
+    expect(res.items).toHaveLength(1)
+    expect(res.next_cursor).toBe('cur1')
+    expect(fetchMock).toHaveBeenCalledWith('https://explorer.example/api/miner/list?node=node-a%3A6000&state=active&limit=25&cursor=prev', { signal: undefined, cache: 'no-store' })
+
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ...payload, items: [{ ...payload.items[0], miner_locked: 100 }] })))
+    await expect(fetchMinerList('node-a:6000')).rejects.toThrow('Invalid miner list response')
+  })
+})

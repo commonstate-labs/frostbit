@@ -22,40 +22,45 @@ import (
 	"dex/frost/chain/btc"
 	"dex/frost/chain/evm"
 	"dex/frost/runtime/planning"
+	runtimeTypes "dex/frost/runtime/types"
 	"dex/keys"
 	"dex/lifecycle"
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
 
 	"google.golang.org/protobuf/proto"
 )
 
                                        
 type WithdrawWorker struct {
-	stateReader            StateReader
-	windowPlanner          *planning.JobWindowPlanner
-	txSubmitter            TxSubmitter
-	logReporter            LogReporter
-	signingService         SigningService
-	vaultProvider          VaultCommitteeProvider
-	maxInFlight            int
-	localAddress           string
-	localIdentity          LocalIdentity
-	Logger                 logs.Logger
-	logCounter             atomic.Uint64
-	activeJobs             sync.Map                                                                      
-	pendingRecoveryChecked sync.Map                                                                          
-	pipelineMu             sync.Mutex
-	pipelineCount          int
-	retryAfter             map[string]uint64
-	signedTxMu             sync.Mutex
-	signedTxByJob          map[string]*pb.FrostWithdrawSignedTx
-	blockedLogMu           sync.Mutex
-	blockedLogLast         map[string]time.Time
-	nonceMu                sync.Mutex
-	lastIssuedNonce        uint64
-	issuedNonce            bool
-	emergency              *lifecycle.EmergencyStop
+	stateReader       StateReader
+	windowPlanner     *planning.JobWindowPlanner
+	txSubmitter       TxSubmitter
+	logReporter       LogReporter
+	signingService    SigningService
+	vaultProvider     VaultCommitteeProvider
+	maxInFlight       int
+	localAddress      string
+	localIdentity     LocalIdentity
+	Logger            logs.Logger
+	logCounter        atomic.Uint64
+	withdrawAttempts  sync.Map                                                         
+	activeJobs        sync.Map                                                                      
+	pendingIndexMu    sync.Mutex
+	pendingIndexReady bool
+	pendingIndex      map[string][]string                                                   
+	pipelineMu        sync.Mutex
+	pipelineCount     int
+	retryAfter        map[string]uint64
+	signedTxMu        sync.Mutex
+	signedTxByJob     map[string]*pb.FrostWithdrawSignedTx
+	blockedLogMu      sync.Mutex
+	blockedLogLast    map[string]time.Time
+	nonceMu           sync.Mutex
+	lastIssuedNonce   uint64
+	issuedNonce       bool
+	emergency         *lifecycle.EmergencyStop
 }
 
 func (w *WithdrawWorker) planningHeight() uint64 {
@@ -182,9 +187,6 @@ func (w *WithdrawWorker) ProcessOnce(ctx context.Context, chain, asset string) (
 	if len(jobs) == 0 {
 		return nil, nil
 	}
-	if err := w.preparePendingWithdrawSignedTxs(jobs); err != nil {
-		return nil, err
-	}
 	return jobs[0], nil
 }
 
@@ -197,6 +199,9 @@ func (w *WithdrawWorker) ProcessWindow(ctx context.Context, chain, asset string)
 	w.pruneFinalizedWithdrawSignedTxs()
 	if w.emergency.IsStopped() {                                                                                                       
 		return nil, nil
+	}
+	if protocol.WithdrawFailoverEnabledChain(runtimeTypes.NetworkChainID(w.stateReader)) {
+		w.cancelExpiredWithdrawAttempts(w.planningHeight())
 	}
 	jobs, transientLogs, err := w.windowPlanner.PlanJobWindow(chain, asset)
 	if err != nil {
@@ -225,20 +230,54 @@ func (w *WithdrawWorker) ProcessWindow(ctx context.Context, chain, asset string)
 		return nil, nil
 	}
 
+	                                                                        
+	                                                                          
+	idleJobs := make([]*planning.Job, 0, len(jobs))
+	for _, job := range jobs {
+		if _, active := w.activeJobs.Load(job.JobID); !active {
+			idleJobs = append(idleJobs, job)
+		}
+	}
+	jobs = idleJobs
+	if len(jobs) == 0 {
+		return nil, nil
+	}
+	coordinations, err := w.resolveWithdrawCoordinations(jobs)
+	if err != nil {
+		return nil, err
+	}
+	freshSnapshot := false
+	var stalePending map[string]bool
+	if coordinations[jobs[0].JobID].enabled {
+		freshSnapshot, stalePending, err = w.recoverStartupPendingWorkset(jobs, coordinations)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !freshSnapshot {
+		recoveryJobs := make([]*planning.Job, 0, len(jobs))
+		for _, job := range jobs {
+			if stalePending[job.JobID] || w.localAddress == coordinations[job.JobID].coordinator {
+				recoveryJobs = append(recoveryJobs, job)
+			}
+		}
+		if err := w.preparePendingWithdrawSignedTxs(recoveryJobs, coordinations); err != nil {
+			return nil, err
+		}
+		w.consumeStartupPendingReferences(stalePending)
+	}
+	eligible := make([]*planning.Job, 0, len(jobs))
+	for _, job := range jobs {
+		if w.localAddress == coordinations[job.JobID].coordinator || w.cachedWithdrawSignedTx(job.JobID) != nil {
+			eligible = append(eligible, job)
+		}
+	}
+	jobs = eligible
 	                                                                            
 	                                                                         
 	                                                                        
 	newJobs := make([]*planning.Job, 0, len(jobs))
 	for _, job := range jobs {
-		isCoordinator, coordinatorAddr, err := w.isJobCoordinator(job)
-		if err != nil {
-			w.Logger.Warn("[WithdrawWorker] failed to resolve coordinator for job %s: %v", job.JobID, err)
-			continue
-		}
-		if !isCoordinator {
-			w.Logger.Trace("[WithdrawWorker] skip job %s before pipeline start: local=%s coordinator=%s", job.JobID, w.localAddress, coordinatorAddr)
-			continue
-		}
 		if skip, reason, err := w.shouldSkipJob(job); err != nil {
 			w.Logger.Warn("[WithdrawWorker] skip-check failed for job %s: %v", job.JobID, err)
 			continue
@@ -272,9 +311,8 @@ func (w *WithdrawWorker) ProcessWindow(ctx context.Context, chain, asset string)
 		job := job
 		go func() {
 			defer w.activeJobs.Delete(job.JobID)
-			defer w.pendingRecoveryChecked.Delete(job.JobID)
 			defer w.releasePipeline(job.JobID)
-			w.processJobAsync(ctx, job)
+			w.processPreparedJobAsync(ctx, job)
 		}()
 	}
 

@@ -823,12 +823,13 @@ watch(selectedSession, session => {
                                                                                        
               <div class="id-card" v-if="s.chain_addresses && Object.keys(s.chain_addresses).length > 0">
                  <div v-for="(addr, net) in s.chain_addresses" :key="net" class="addr-row">
-                   <div class="id-head">{{ t('dkg.onchainAddress', { net: net.toUpperCase() }) }}</div>
+                   <div class="id-head">{{ net.toUpperCase() === 'BTC' ? t('dkg.btcVaultMigrationAddress') : t('dkg.onchainAddress', { net: net.toUpperCase() }) }}</div>
                    <div class="id-val mono highlight">
                       <a v-if="selectedAddressLinks.get(net)" :href="selectedAddressLinks.get(net)" class="vault-address-link" target="_blank" rel="noopener noreferrer" @click.stop>{{ addr }}</a>
                       <span v-else>{{ addr }}</span>
                       <button @click.stop="copyToClipboard(addr)" class="copy-tiny" :title="t('dkg.copy')">{{ t('dkg.copy') }}</button>
                    </div>
+                   <p v-if="net.toUpperCase() === 'BTC'" class="handover-hint">{{ t('dkg.btcVaultMigrationAddressHint') }}</p>
                  </div>
               </div>
             </div>

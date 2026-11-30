@@ -1,6 +1,7 @@
 package logs
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,41 @@ import (
 
 	"dex/pb"
 )
+
+func TestRollingLogRestartPreservesFailureAndBound(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.log")
+	w, err := NewRollingWriter(path, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.Write(bytes.Repeat([]byte("a"), 60)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.Write([]byte("first failure")); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	current, _ := os.ReadFile(path)
+	previous, _ := os.ReadFile(path + ".1")
+	w, err = NewRollingWriter(path, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	got, _ := os.ReadFile(path)
+	old, _ := os.ReadFile(path + ".1")
+	if !bytes.Equal(current, got) || !bytes.Equal(previous, old) {
+		t.Fatal("restart erased diagnostics")
+	}
+	if _, err = w.Write(bytes.Repeat([]byte("b"), 64)); err != nil {
+		t.Fatal(err)
+	}
+	current, _ = os.ReadFile(path)
+	previous, _ = os.ReadFile(path + ".1")
+	if len(current)+len(previous) > 128 || string(previous) != "first failure" {
+		t.Fatal("rotation lost bound or prior failure")
+	}
+}
 
 func TestNewRollingWriterBoundsTotalFileBytes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bounded.log")

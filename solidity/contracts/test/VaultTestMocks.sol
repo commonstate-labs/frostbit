@@ -122,3 +122,24 @@ contract ReentrantReceiver {
         (callbackSucceeded, ) = target.call(callback);
     }
 }
+
+contract NativeReturnBombReceiver {
+    constructor(bool shouldRevert) {
+                                                                                              
+        uint256 code = shouldRevert ? 0x62022de06000fd : 0x62022de06000f3;
+        assembly { mstore(0, code) return(25, 7) }
+    }
+}
+
+contract NativeGasBurnerReceiver {
+    bool private immutable shouldRevert;
+    constructor(bool shouldRevert_) { shouldRevert = shouldRevert_; }
+    fallback() external payable {
+        bool rev = shouldRevert;
+        assembly {
+            for {} gt(gas(), 120) {} {}
+            if rev { revert(0, 0) }
+            return(0, 0)
+        }
+    }
+}

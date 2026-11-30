@@ -2,6 +2,7 @@ package vm
 
 import (
 	"bytes"
+	"dex/assetid"
 	"dex/frost/chain"
 	"dex/keys"
 	"dex/pb"
@@ -39,7 +40,7 @@ func (h *FrostWithdrawClaimTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]Writ
 	jobID := strings.TrimSpace(claim.JobId)
 	withdrawIDs := claim.WithdrawIds
 	chainName := chain.NormalizeChain(claim.Chain)
-	asset := strings.TrimSpace(claim.Asset)
+	asset := claim.Asset
 
 	if jobID == "" {
 		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: "missing job_id"}, errors.New("missing job_id")
@@ -56,8 +57,9 @@ func (h *FrostWithdrawClaimTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]Writ
 	if chainName != chain.ChainBTC {
 		return h.dryRunMixedAccountClaim(claim, sv)
 	}
-	if asset == "" {
-		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: "missing asset"}, errors.New("missing asset")
+	if !assetid.Valid(asset) {
+		err := errors.New("invalid withdrawal asset ID")
+		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: err.Error()}, err
 	}
 	if claim.BtcProtocolVersion != 0 && claim.BtcProtocolVersion != 3 {
 		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: "unsupported BTC claim protocol version"}, errors.New("unsupported BTC claim protocol version")
@@ -138,7 +140,7 @@ func (h *FrostWithdrawClaimTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]Writ
 		if err != nil {
 			return nil, &Receipt{TxID: txID, Status: "FAILED", Error: "failed to parse withdraw"}, err
 		}
-		if chain.NormalizeChain(withdraw.Chain) != chainName || !strings.EqualFold(withdraw.Asset, asset) {
+		if chain.NormalizeChain(withdraw.Chain) != chainName || withdraw.Asset != asset {
 			return nil, &Receipt{TxID: txID, Status: "FAILED", Error: "inconsistent chain/asset"}, errors.New("inconsistent chain/asset")
 		}
 		if withdraw.Status != WithdrawStatusQueued {
@@ -162,13 +164,18 @@ func (h *FrostWithdrawClaimTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]Writ
 		if err != nil {
 			return nil, &Receipt{TxID: txID, Status: "FAILED", Error: err.Error()}, err
 		}
-		if err := validateBTCWithdrawCoordinator(validated, jobID, claim.KeyEpoch, claim.Base.FromAddress); err != nil {
+		if err := validateFirstBTCWithdrawCoordinator(sv, claim, validated); err != nil {
 			return nil, &Receipt{TxID: txID, Status: "FAILED", Error: err.Error()}, err
 		}
 		reservationOps, err = reserveBTCWithdrawInputs(sv, validated, chainName, asset, jobID)
 		if err != nil {
 			return nil, &Receipt{TxID: txID, Status: "FAILED", Error: err.Error()}, err
 		}
+		markerOps, err := btcPendingChangeMarkerOps(sv, validated.template, jobID)
+		if err != nil {
+			return nil, &Receipt{TxID: txID, Status: "FAILED", Error: err.Error()}, err
+		}
+		reservationOps = append(reservationOps, markerOps...)
 		templateData = validated.canonicalData
 		templateHash = validated.template.TemplateHash()
 	} else {
@@ -176,7 +183,7 @@ func (h *FrostWithdrawClaimTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]Writ
 		if err != nil {
 			return nil, &Receipt{TxID: txID, Status: "FAILED", Error: err.Error()}, err
 		}
-		if err := validateAccountWithdrawCoordinator(vault, jobID, claim.KeyEpoch, claim.Base.FromAddress); err != nil {
+		if err := validateFirstAccountWithdrawCoordinator(sv, claim, vault); err != nil {
 			return nil, &Receipt{TxID: txID, Status: "FAILED", Error: err.Error()}, err
 		}
 		reservedAmount, err = sumWithdrawAmounts(withdraws)
@@ -442,7 +449,7 @@ func sameWithdrawJobClaim(state *pb.FrostWithdrawJobState, claim *pb.FrostWithdr
 	}
 	return state.JobId == claim.JobId &&
 		chain.NormalizeChain(state.Chain) == chainName &&
-		strings.EqualFold(state.Asset, asset) &&
+		state.Asset == asset &&
 		state.VaultId == claim.VaultId &&
 		state.KeyEpoch == claim.KeyEpoch &&
 		sameOrderedWithdrawIDs(state.WithdrawIds, claim.WithdrawIds) &&
@@ -462,7 +469,7 @@ func validateWithdrawJobStateForSigned(state *pb.FrostWithdrawJobState, signed *
 	if chain.NormalizeChain(state.Chain) != chainName {
 		return errors.New("chain mismatch with claim")
 	}
-	if !strings.EqualFold(state.Asset, asset) {
+	if state.Asset != asset {
 		return errors.New("asset mismatch with claim")
 	}
 	if state.VaultId != signed.VaultId {

@@ -17,14 +17,9 @@ explorer_data/
 .gocache*/
 sender/tx_data.jsonl
 logs/logs.txt
-wallet/node_modules/
-wallet/dist/popup/assets/index-U_ojHtub.js
-wallet/dist/icons/icon.svg
-wallet/dist/
 miner_keys.txt
 logs/log.txt
 *.txt
-!dev/server5/cloudflare-proxies.txt
 !vendor/modules.txt
 !vendor/**/*.txt
 
@@ -38,12 +33,14 @@ solidity/.env
 solidity/.env.local
 solidity/.env.*.local
 solidity/vault-deployments/
+solidity/deposit-router-deployments/
 git_show.diff
 dist/
 tmp/
 bin/*
 !bin/README.md
 !bin/README.en.md
+!bin/README.zh-CN.md
 *.csv
 .tmp-go-build-cache/
 .tmp-go-build-cache-fix/
@@ -57,6 +54,7 @@ __pycache__/
 # Runtime credentials and operator-local deployment material.
 .env
 .env.*
+!dev/chain-nodes/arbitrum/portable/.env.example
 secrets/
 **/secrets/
 *.secret
@@ -98,3 +96,7 @@ whitepaper/*.pdf
 whitepaper/*.synctex.gz
 whitepaper/--set-config-value=*/
 deploy/physical20/**/.cache/
+
+dev/acceptance/local20/node_modules/
+mm-bot/node_modules/
+mm-bot/dist/

@@ -2,6 +2,7 @@ package vm
 
 import (
 	"bytes"
+	"dex/assetid"
 	"reflect"
 	"strconv"
 	"strings"
@@ -65,7 +66,7 @@ func newBTCWithdrawValidationFixture(t *testing.T) *btcWithdrawValidationFixture
 	const (
 		withdrawID     = "wd_btc_validation"
 		to             = testBTCTaprootAddress
-		asset          = "BTC"
+		asset          = assetid.BTC
 		inputAmount    = uint64(12200)
 		withdrawAmount = uint64(10000)
 	)
@@ -248,7 +249,7 @@ func TestFrostWithdrawClaimBTCValidTemplate(t *testing.T) {
 
 func TestValidateBTCWithdrawTemplateSplitsBatchFeeInFIFOOrder(t *testing.T) {
 	const (
-		asset    = "BTC"
+		asset    = assetid.BTC
 		vaultID  = uint32(5)
 		keyEpoch = uint64(9)
 	)
@@ -355,6 +356,21 @@ func TestFrostWithdrawClaimBTCRejectsTamperingWithoutWrites(t *testing.T) {
 			assertBTCValidationClaimFailedWithoutWrites(t, f, f.claimTx(t, template), tt.wantError)
 		})
 	}
+}
+
+func TestFrostWithdrawBTCRejectsNoncanonicalAssetIDs(t *testing.T) {
+	sv, signed := btcDualSignedFixture(t)
+	before := sv.Diff()
+	signed.Asset = strings.ToUpper(signed.Asset)
+	ops, receipt, err := (&FrostWithdrawSignedTxHandler{}).DryRun(&pb.AnyTx{Content: &pb.AnyTx_FrostWithdrawSignedTx{FrostWithdrawSignedTx: signed}}, sv)
+	if err == nil || receipt == nil || receipt.Status != "FAILED" || !strings.Contains(receipt.Error, "asset ID") || len(ops) != 0 || !reflect.DeepEqual(before, sv.Diff()) {
+		t.Fatalf("noncanonical Signed asset: err=%v receipt=%+v", err, receipt)
+	}
+
+	f := newBTCWithdrawValidationFixture(t)
+	claim := f.claimTx(t, f.template)
+	claim.GetFrostWithdrawClaimTx().Asset = " " + f.asset
+	assertBTCValidationClaimFailedWithoutWrites(t, f, claim, "asset ID")
 }
 
 func TestFrostWithdrawClaimBTCRejectsWrongCoordinatorWithoutWrites(t *testing.T) {

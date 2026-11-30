@@ -931,8 +931,26 @@ func (manager *Manager) flushPebbleTasks(class keys.StorageClass, tasks []WriteT
 	if err != nil {
 		return 0, err
 	}
+	historyCommits := 0
+	if class == keys.StorageQuery {
+		originalTasks := tasks
+		var sources map[string][]byte
+		tasks, sources, err = splitWitnessHistoryTasks(tasks)
+		if err != nil {
+			return 0, err
+		}
+		historyCommits, err = persistWitnessHistorySources(db, sources, false, byteLimit)
+		if err != nil {
+			return historyCommits, err
+		}
+		if len(sources) > 0 {
+			if err = manager.ackWitnessHistoryTasks(originalTasks); err != nil {
+				return historyCommits, err
+			}
+		}
+	}
 	var batch *pebble.Batch
-	ops, bytesInBatch, commits := 0, 0, 0
+	ops, bytesInBatch, commits := 0, 0, historyCommits
 	defer func() {
 		if batch != nil {
 			_ = batch.Close()

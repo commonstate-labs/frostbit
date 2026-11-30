@@ -20,6 +20,9 @@ func TestIndexDBOptionsBoundBulkWriteResources(t *testing.T) {
 	if got, want := opts.Level(1).TargetFileSize, int64(indexDBBaseTargetFileSize*2); got != want {
 		t.Fatalf("next-level target file size = %d, want %d", got, want)
 	}
+	if level := opts.Level(1); level.BlockSize != 16<<10 || level.IndexBlockSize != 4<<10 {
+		t.Fatalf("SST data/index block sizes = %d/%d", level.BlockSize, level.IndexBlockSize)
+	}
 	if opts.MaxConcurrentCompactions == nil {
 		t.Fatal("max concurrent compactions callback is nil")
 	}
@@ -30,6 +33,12 @@ func TestIndexDBOptionsBoundBulkWriteResources(t *testing.T) {
 	validated := opts.Clone().EnsureDefaults()
 	if err := validated.Validate(); err != nil {
 		t.Fatalf("invalid Pebble options: %v", err)
+	}
+	if runtime.GOOS == "darwin" && validated.BytesPerSync != indexDBDarwinSSTBytesPerSync {
+		t.Fatalf("Darwin SST sync interval = %d", validated.BytesPerSync)
+	}
+	if validated.DisableWAL || validated.NoSyncOnClose {
+		t.Fatal("bulk indexing requires WAL and sync on file close")
 	}
 }
 

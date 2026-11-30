@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"sort"
 	"strings"
 
 	"google.golang.org/protobuf/proto"
@@ -59,14 +60,106 @@ type RentProjection struct {
 	NeedsFunding         bool      `json:"needs_funding"`
 	Work                 *RentWork `json:"work,omitempty"`
 
-	state *RentState
+	state       *RentState
+	stateExists bool
 }
+
+var defaultRentExemptMin = mustAmount(DefaultRentExemptMinRaw)
 
                                                                               
                                             
 type RentSettlement struct {
 	Projection *RentProjection
 	PaidFB     string
+}
+
+                                                                         
+                                                                           
+type rentAccrual struct {
+	cursor   uint64
+	newly    *big.Int
+	pending  *big.Int
+	sweeping bool
+}
+
+func cumRentAt(schedule []RentRatePoint, h uint64) (*big.Int, bool) {
+	if len(schedule) == 0 || schedule[0].EffectiveHeight > h {
+		return nil, false
+	}
+	idx := sort.Search(len(schedule), func(i int) bool { return schedule[i].EffectiveHeight > h }) - 1
+	pt := schedule[idx]
+	if pt.RatePerBlock == nil || pt.CumulativeRent == nil {
+		return nil, false
+	}
+	delta := new(big.Int).SetUint64(h - pt.EffectiveHeight)
+	return new(big.Int).Add(pt.CumulativeRent, delta.Mul(delta, pt.RatePerBlock)), true
+}
+
+func accruedRentAt(owner string, state *RentState, height uint64, policy Policy) (rentAccrual, error) {
+	a := rentAccrual{newly: new(big.Int), pending: new(big.Int)}
+	if state == nil {
+		return a, nil
+	}
+	a.cursor = state.LastAccruedHeight
+	if a.cursor == 0 {
+		a.cursor = state.LastSettledHeight
+	}
+	if a.cursor > height {
+		return a, fmt.Errorf("rent: projection height %d precedes last accrued height %d for %s", height, a.cursor, owner)
+	}
+	unpaid, err := amountFromCanonical("unpaid rent", state.UnpaidFB)
+	if err != nil {
+		return a, fmt.Errorf("rent: state %s: %w", owner, err)
+	}
+	mode := strings.TrimSpace(state.Mode)
+	a.sweeping = mode == RentModeSweeping || (state.Work != nil && isSweepPhase(state.Work.Phase))
+	if a.cursor != 0 && height > a.cursor && mode != RentModeExemptDebt && mode != RentModeExempt && !a.sweeping {
+		if cumH, ok1 := cumRentAt(policy.RateSchedule, height); ok1 {
+			if cumC, ok2 := cumRentAt(policy.RateSchedule, a.cursor); ok2 && cumH.Cmp(cumC) >= 0 {
+				a.newly.Sub(cumH, cumC)
+			} else {
+				a.newly.Mul(new(big.Int).SetUint64(height-a.cursor), policy.RentPerBlock)
+			}
+		} else {
+			a.newly.Mul(new(big.Int).SetUint64(height-a.cursor), policy.RentPerBlock)
+		}
+	}
+	a.pending.Add(unpaid, a.newly)
+	return a, nil
+}
+
+                                                                               
+                                                                      
+func (s *Service) SpendableFB(owner string, height uint64) (*big.Int, error) {
+	return s.SpendableFBWithPolicy(owner, height, DefaultPolicy())
+}
+
+                                                                                        
+func (s *Service) SpendableFBWithPolicy(owner string, height uint64, policy Policy) (*big.Int, error) {
+	if s == nil || s.store == nil {
+		return nil, fmt.Errorf("rent: nil store")
+	}
+	policy = normalizePolicy(policy)
+	owner = strings.TrimSpace(owner)
+	if !IsRentManagedAccount(owner) {
+		return new(big.Int), nil
+	}
+	state, err := s.rentState(owner)
+	if err != nil {
+		return nil, err
+	}
+	accrued, err := accruedRentAt(owner, state, height, policy)
+	if err != nil {
+		return nil, err
+	}
+	if accrued.sweeping {
+		return new(big.Int), nil
+	}
+	available, err := s.availableBalance(owner, policy.Token)
+	if err != nil {
+		return nil, err
+	}
+	return new(big.Int).Sub(available, minBig(available, accrued.pending)), nil
 }
 
                                                                           
@@ -89,11 +182,12 @@ func (s *Service) ProjectRent(owner string, height uint64, policy Policy) (*Rent
 		return projection, nil
 	}
 
-	state, err := s.rentState(owner)
+	state, stateExists, err := s.rentStateWithExists(owner)
 	if err != nil {
 		return nil, err
 	}
 	projection.state = cloneRentState(state)
+	projection.stateExists = stateExists
 
 	available, err := s.availableBalance(owner, policy.Token)
 	if err != nil {
@@ -110,39 +204,15 @@ func (s *Service) ProjectRent(owner string, height uint64, policy Policy) (*Rent
 	projection.AvailableFB = available.String()
 	projection.NominalFB = nominal.String()
 
-	accrualCursor := height
-	unpaid := new(big.Int)
-	mode := RentModeCharging
+	accrued, err := accruedRentAt(owner, state, height, policy)
+	if err != nil {
+		return nil, err
+	}
 	if state != nil {
 		projection.LastSettledHeight = state.LastSettledHeight
-		projection.LastAccruedHeight = state.LastAccruedHeight
-		if projection.LastAccruedHeight == 0 {
-			projection.LastAccruedHeight = state.LastSettledHeight
-		}
-		accrualCursor = projection.LastAccruedHeight
-		if accrualCursor == 0 {
-			accrualCursor = height
-		}
-		if height < accrualCursor {
-			return nil, fmt.Errorf("rent: projection height %d precedes last accrued height %d for %s", height, accrualCursor, owner)
-		}
-		unpaid, err = amountFromCanonical("unpaid rent", state.UnpaidFB)
-		if err != nil {
-			return nil, fmt.Errorf("rent: state %s: %w", owner, err)
-		}
-		mode = strings.TrimSpace(state.Mode)
-		if mode == "" {                  
-			mode = RentModeCharging
-		}
+		projection.LastAccruedHeight = accrued.cursor
 	}
-
-	newlyAccrued := new(big.Int)
-	sweeping := state != nil && (mode == RentModeSweeping || (state.Work != nil && isSweepPhase(state.Work.Phase)))
-	if state != nil && mode != RentModeExemptDebt && mode != RentModeExempt && !sweeping {
-		blocks := new(big.Int).SetUint64(height - accrualCursor)
-		newlyAccrued.Mul(blocks, policy.RentPerBlock)
-	}
-	pending := new(big.Int).Add(new(big.Int).Set(unpaid), newlyAccrued)
+	newlyAccrued, pending, sweeping := accrued.newly, accrued.pending, accrued.sweeping
 	payable := minBig(available, pending)
 	unpaidAfter := new(big.Int).Sub(new(big.Int).Set(pending), payable)
 	effectiveAvailable := new(big.Int).Sub(new(big.Int).Set(available), payable)
@@ -204,7 +274,7 @@ func (s *Service) ProjectRent(owner string, height uint64, policy Policy) (*Rent
 	if projection.NeedsFunding && !sweeping {
 		required := new(big.Int).Set(unpaidAfter)
 		if projection.Mode != RentModeExemptDebt {
-			required.Add(required, mustAmount(DefaultActivationFeeRaw))
+			required.Add(required, policy.ActivationFee)
 			required.Sub(required, effectiveAvailable)
 		}
 		if required.Sign() < 0 {
@@ -217,6 +287,68 @@ func (s *Service) ProjectRent(owner string, height uint64, policy Policy) (*Rent
 		projection.Work = &work
 	}
 	return projection, nil
+}
+
+                                                                            
+                               
+func SettleRentForTx(store MutableStore, owner string, height uint64) (*RentSettlement, error) {
+	return SettleRentForTxWithPolicy(store, owner, height, DefaultPolicy())
+}
+
+                                                                                              
+func SettleRentForTxWithPolicy(store MutableStore, owner string, height uint64, policy Policy) (*RentSettlement, error) {
+	if store == nil {
+		return nil, fmt.Errorf("rent: nil runtime store")
+	}
+	policy = normalizePolicy(policy)
+	owner = strings.TrimSpace(owner)
+	if !IsRentManagedAccount(owner) {
+		return &RentSettlement{
+			Projection: &RentProjection{
+				Owner: owner, Height: height, Managed: false,
+				StateVersion: RentStateVersion, Mode: RentModeExempt,
+				NewlyAccruedFB: "0", PendingRentFB: "0", PayableFB: "0", UnpaidRentFB: "0",
+				AvailableFB: "0", EffectiveAvailableFB: "0", SpendableFB: "0", RequiredFundingFB: "0",
+				NominalFB: "0", EffectiveNominalFB: "0",
+			},
+			PaidFB: "0",
+		}, nil
+	}
+	stateData, stateExists, err := store.Get(keys.KeyRentState(owner))
+	if err != nil {
+		return nil, err
+	}
+	if !stateExists && len(stateData) == 0 {
+		balData, balExists, err := store.Get(keys.KeyBalance(owner, policy.Token))
+		if err != nil {
+			return nil, err
+		}
+		if balExists && len(balData) > 0 {
+			var record pb.TokenBalanceRecord
+			if err := proto.Unmarshal(balData, &record); err != nil {
+				return nil, fmt.Errorf("rent: parse balance %s/%s: %w", owner, policy.Token, err)
+			}
+			if record.Balance == nil {
+				return nil, fmt.Errorf("rent: balance %s/%s has no payload", owner, policy.Token)
+			}
+			total, err := tokenBalanceTotalCanonical("balance "+owner+"/"+policy.Token, record.Balance)
+			if err != nil {
+				return nil, err
+			}
+			if total.Cmp(policy.ExemptMin) >= 0 {
+				return &RentSettlement{
+					Projection: &RentProjection{
+						Owner: owner, Height: height, Managed: true,
+						StateVersion: RentStateVersion, Mode: RentModeExempt,
+						NewlyAccruedFB: "0", PendingRentFB: "0", PayableFB: "0", UnpaidRentFB: "0",
+						RequiredFundingFB: "0",
+					},
+					PaidFB: "0",
+				}, nil
+			}
+		}
+	}
+	return NewRuntime(store, WithPolicy(policy)).SettleRent(owner, height)
 }
 
                                                                            
@@ -236,24 +368,38 @@ func (r *Runtime) SettleRent(owner string, height uint64) (*RentSettlement, erro
 	if err != nil {
 		return nil, err
 	}
+	settled, _, err := r.applyRentProjection(owner, height, projection)
+	return settled, err
+}
+
+func (r *Runtime) applyRentProjection(owner string, height uint64, projection *RentProjection) (*RentSettlement, bool, error) {
 	result := &RentSettlement{Projection: projection, PaidFB: projection.PayableFB}
 	if !projection.Managed {
-		return result, nil
+		return result, false, nil
 	}
 	paid, err := amountFromCanonical("rent payment", projection.PayableFB)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if paid.Sign() > 0 {
 		if err := r.applyRentPayment(owner, paid); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	if err := r.persistProjection(projection); err != nil {
-		return nil, err
+	stateWritten, err := r.persistProjectionTracked(projection)
+	if err != nil {
+		return nil, false, err
 	}
-	r.invalidateRentSettlementReadCaches(owner)
-	return result, nil
+	mutated := paid.Sign() > 0 || stateWritten
+	if mutated {
+		r.invalidateRentSettlementReadCaches(owner)
+	}
+	if paid.Sign() > 0 {
+		if observer, ok := r.store.(interface{ ObserveRentPayment(string, uint64, string) }); ok {
+			observer.ObserveRentPayment(owner, height, paid.String())
+		}
+	}
+	return result, mutated, nil
 }
 
                                                                                
@@ -348,14 +494,25 @@ func (r *Runtime) applyRentPayment(owner string, paid *big.Int) error {
 }
 
 func (r *Runtime) persistProjection(p *RentProjection) error {
+	_, err := r.persistProjectionTracked(p)
+	return err
+}
+
+func (r *Runtime) persistProjectionTracked(p *RentProjection) (bool, error) {
 	old := p.state
 	if p.Mode == RentModeExempt && p.UnpaidRentFB == "0" {
-		r.clearState(p.Owner, old)
+		mutated := false
+		if p.state != nil || p.stateExists {
+			mutated = r.clearStateTracked(p.Owner, old)
+		} else if r.stateRead != nil {
+			r.stateRead[p.Owner] = cachedRentState{}
+		}
 		p.state = nil
+		p.stateExists = false
 		p.LastSettledHeight = 0
 		p.LastAccruedHeight = 0
 		p.Work = nil
-		return nil
+		return mutated, nil
 	}
 	nextAction := p.ExpireHeight
 	phase := RentWorkSettle
@@ -381,13 +538,13 @@ func (r *Runtime) persistProjection(p *RentProjection) error {
 		Work:      &RentWork{NextActionHeight: nextAction, Phase: phase, Cursor: cursor},
 	}
 	if err := r.writeAccrualState(state, old); err != nil {
-		return err
+		return false, err
 	}
 	p.state = cloneRentState(state)
 	p.LastSettledHeight = state.LastSettledHeight
 	p.LastAccruedHeight = state.LastAccruedHeight
 	p.Work = cloneRentState(state).Work
-	return nil
+	return true, nil
 }
 
 func (r *Runtime) writeAccrualState(state, old *RentState) error {

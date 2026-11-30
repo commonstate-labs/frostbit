@@ -188,7 +188,7 @@ func TestRentSchedulerOverlayTombstonesRemainLinearAcrossPageSizes(t *testing.T)
 			}
 			if value, exists, err := sv.Get(futureKey); err != nil {
 				t.Fatalf("get future sentinel: %v", err)
-			} else if !exists || string(value) != "fbc1qrentoverlayfuture" {
+			} else if !exists || string(value) != "0xf1b000000000000000000000000000000000006f" {
 				t.Fatalf("future sentinel changed: exists=%v value=%q", exists, value)
 			}
 
@@ -224,8 +224,8 @@ func TestRentSchedulerOverlayTombstonesRemainLinearAcrossPageSizes(t *testing.T)
 
 func TestRentSchedulerPreseededOverlayTombstonesRemainLinear(t *testing.T) {
 	base, owners, futureKey := overlayRentSchedulerFixture(t)
-	removedKey := keys.KeyRentExpiry(overlayRentDueHeight+2, "fbc1qrentoverlayremoved")
-	base[removedKey] = []byte("fbc1qrentoverlayremoved")
+	removedKey := keys.KeyRentExpiry(overlayRentDueHeight+2, "0xf1b0000000000000000000000000000000000070")
+	base[removedKey] = []byte("0xf1b0000000000000000000000000000000000070")
 	immutableBase := cloneBytesMap(base)
 	var reference map[string][]byte
 
@@ -271,7 +271,7 @@ func TestRentSchedulerPreseededOverlayTombstonesRemainLinear(t *testing.T) {
 			}
 			if value, exists, err := sv.Get(futureKey); err != nil {
 				t.Fatalf("get future sentinel: %v", err)
-			} else if !exists || string(value) != "fbc1qrentoverlayfuture" {
+			} else if !exists || string(value) != "0xf1b000000000000000000000000000000000006f" {
 				t.Fatalf("future sentinel changed: exists=%v value=%q", exists, value)
 			}
 			if _, exists, err := sv.Get(removedKey); err != nil {
@@ -350,7 +350,7 @@ func TestRentRuntimeLocal20MarkersCollapseExternalAssetPrefetch(t *testing.T) {
 	)
 	base, owners, _ := overlayRentSchedulerFixtureCount(t, dueOwners)
 	for i := dueOwners; i < touchedOwners; i++ {
-		owner := fmt.Sprintf("fbc1qrentoverlay%06d", i)
+		owner := fmt.Sprintf("0x%040x", i)
 		owners = append(owners, owner)
 		base[keys.KeyAccount(owner)] = []byte("account")
 		base[keys.KeyRentOwnerMarker(owner, rent.OwnerMarkerInit)] = []byte{1}
@@ -401,7 +401,7 @@ func TestRentRuntimeLocal20MarkersCollapseExternalAssetPrefetch(t *testing.T) {
 
 func TestRentSweepOverlayPagesRemainLinear(t *testing.T) {
 	const balanceCount = 257
-	owner := "fbc1qrentsweepoverlay000000000000000000000"
+	owner := "0xf1b0000000000000000000000000000000000073"
 	seed := newMemStateView()
 	seed.Set(keys.KeyAccount(owner), []byte("account"))
 	state := rent.RentState{
@@ -506,7 +506,7 @@ func overlayRentSchedulerFixtureCount(t *testing.T, ownerCount int) (map[string]
 	base := make(map[string][]byte, ownerCount*4+1)
 	owners := make([]string, 0, ownerCount)
 	for i := 0; i < ownerCount; i++ {
-		owner := fmt.Sprintf("fbc1qrentoverlay%06d", i)
+		owner := fmt.Sprintf("0x%040x", i)
 		owners = append(owners, owner)
 		state := rent.RentState{
 			Version:           rent.RentStateVersion,
@@ -531,7 +531,7 @@ func overlayRentSchedulerFixtureCount(t *testing.T, ownerCount int) (map[string]
 		base[keys.KeyRentExpiry(overlayRentDueHeight, owner)] = []byte(owner)
 		base[keys.KeyRentOwnerMarker(owner, rent.OwnerMarkerInit)] = []byte{1}
 	}
-	futureOwner := "fbc1qrentoverlayfuture"
+	futureOwner := "0xf1b000000000000000000000000000000000006f"
 	futureKey := keys.KeyRentExpiry(overlayRentDueHeight+1, futureOwner)
 	base[futureKey] = []byte(futureOwner)
 	return base, owners, futureKey

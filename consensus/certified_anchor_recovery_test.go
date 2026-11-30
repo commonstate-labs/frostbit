@@ -32,7 +32,11 @@ func (certifiedAnchorRecoveryWriteOp) IsDel() bool         { return false }
 
 func prepareCertifiedAnchorRecoveryFixture(t *testing.T, committedStateBlockID string) (*db.Manager, *RealBlockStore, *pb.Block, []byte, string) {
 	t.Helper()
-	cfg := config.DefaultConfig()
+	return prepareCertifiedAnchorRecoveryWithConfig(t, committedStateBlockID, config.DefaultConfig())
+}
+
+func prepareCertifiedAnchorRecoveryWithConfig(t *testing.T, committedStateBlockID string, cfg *config.Config) (*db.Manager, *RealBlockStore, *pb.Block, []byte, string) {
+	t.Helper()
 	root := t.TempDir()
 	manager, err := db.NewManagerWithConfig(root, logs.NewNodeLogger("certified-anchor-recovery", 0), cfg)
 	if err != nil {

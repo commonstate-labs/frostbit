@@ -4,10 +4,41 @@ import (
 	"dex/keys"
 	"dex/pb"
 	"fmt"
+	"slices"
 	"sort"
 
 	"google.golang.org/protobuf/proto"
 )
+
+const dueRechargePrefetchPage = 64
+
+func prefetchDueRechargeRequests(sv StateView, requestIDs []string) (map[string]*pb.RechargeRequest, error) {
+	ids := uniqueSortedStateKeys(requestIDs)
+	requests := make(map[string]*pb.RechargeRequest, len(ids))
+	store := rentStateViewStore{sv: sv}
+	for page := range slices.Chunk(ids, dueRechargePrefetchPage) {
+		requestKeys := make([]string, len(page))
+		for i, id := range page {
+			requestKeys[i] = keys.KeyRechargeRequest(id)
+		}
+		rows, err := store.GetMany(requestKeys)
+		if err != nil {
+			return nil, err
+		}
+		for i, id := range page {
+			raw, exists := rows[requestKeys[i]]
+			if !exists {
+				continue
+			}
+			req, ok := rechargeRequestFromData(id, raw)
+			if !ok || req.RequestId != id {
+				return nil, fmt.Errorf("invalid canonical recharge request %s", id)
+			}
+			requests[id] = req
+		}
+	}
+	return requests, nil
+}
 
 func (x *Executor) applyRechargeChallengeFinalizations(sv StateView, height, mix uint64) (resultErr error) {
 	snap := sv.Snapshot()
@@ -28,6 +59,14 @@ func (x *Executor) applyRechargeChallengeFinalizations(sv StateView, height, mix
 		indexKeys = append(indexKeys, k)
 	}
 	sort.Strings(indexKeys)
+	requestIDs := make([]string, 0, len(indexKeys))
+	for _, key := range indexKeys {
+		requestIDs = append(requestIDs, string(rows[key]))
+	}
+	requests, err := prefetchDueRechargeRequests(sv, requestIDs)
+	if err != nil {
+		return fmt.Errorf("prefetch due recharge requests: %w", err)
+	}
 
 	for _, indexKey := range indexKeys {
 		requestID := string(rows[indexKey])
@@ -36,7 +75,8 @@ func (x *Executor) applyRechargeChallengeFinalizations(sv StateView, height, mix
 			continue
 		}
 		requestKey := keys.KeyRechargeRequest(requestID)
-		req := loadRechargeRequestAtKey(sv, requestKey)
+		req := requests[requestID]
+		delete(requests, requestID)
 		if req == nil {
 			sv.Del(indexKey)
 			continue

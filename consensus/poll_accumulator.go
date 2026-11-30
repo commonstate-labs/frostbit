@@ -23,15 +23,20 @@ type PollOutcome struct {
                                                                           
                                                  
 type PollAccumulator[P comparable] struct {
-	k               int
-	alphaPreference int
-	alphaConfidence int
-	sampleWeights   map[P]int
-	startCandidates map[string]struct{}
-	responses       map[P]string
-	votes           map[string]int
-	respondedSlots  int
-	closed          bool
+	k                    int
+	alphaPreference      int
+	alphaConfidence      int
+	exactWeighted        bool
+	selfBlockID          string
+	selfWeight           int
+	sampleWeights        map[P]int
+	startCandidates      map[string]struct{}
+	responses            map[P]string
+	votes                map[string]int
+	respondedSlots       int
+	remoteRespondedSlots int
+	validVoteSlots       int
+	closed               bool
 }
 
                                                                             
@@ -44,6 +49,36 @@ func NewPollAccumulator[P comparable](
 	sampleWeights map[P]int,
 	startCandidates map[string]struct{},
 ) (*PollAccumulator[P], error) {
+	return newPollAccumulator(k, alphaPreference, alphaConfidence, false, sampleWeights, "", 0, startCandidates)
+}
+
+                                                                                 
+                                                                               
+                                                                          
+                                                              
+func NewPollAccumulatorWithSelf[P comparable](
+	k int,
+	alphaPreference int,
+	alphaConfidence int,
+	exactWeighted bool,
+	remoteWeights map[P]int,
+	selfBlockID string,
+	selfWeight int,
+	startCandidates map[string]struct{},
+) (*PollAccumulator[P], error) {
+	return newPollAccumulator(k, alphaPreference, alphaConfidence, exactWeighted, remoteWeights, selfBlockID, selfWeight, startCandidates)
+}
+
+func newPollAccumulator[P comparable](
+	k int,
+	alphaPreference int,
+	alphaConfidence int,
+	exactWeighted bool,
+	sampleWeights map[P]int,
+	selfBlockID string,
+	selfWeight int,
+	startCandidates map[string]struct{},
+) (*PollAccumulator[P], error) {
 	if k <= 0 {
 		return nil, fmt.Errorf("poll K must be positive")
 	}
@@ -53,12 +88,18 @@ func NewPollAccumulator[P comparable](
 	if alphaConfidence > k {
 		return nil, fmt.Errorf("poll alpha confidence must be in [1, K]")
 	}
+	if selfWeight < 0 || selfWeight >= k {
+		return nil, fmt.Errorf("poll self weight must be in [0, K)")
+	}
+	if selfWeight > 0 && selfBlockID == "" {
+		return nil, fmt.Errorf("poll self block ID must be non-empty when self weight is positive")
+	}
 	if len(sampleWeights) == 0 {
 		return nil, fmt.Errorf("poll sample weights must not be empty")
 	}
 
 	weights := make(map[P]int, len(sampleWeights))
-	totalSlots := 0
+	totalSlots := selfWeight
 	for peer, weight := range sampleWeights {
 		if weight <= 0 {
 			return nil, fmt.Errorf("poll sample weight must be positive")
@@ -78,15 +119,39 @@ func NewPollAccumulator[P comparable](
 		candidates[candidate] = struct{}{}
 	}
 
+	votes := make(map[string]int)
+	respondedSlots := 0
+	validVoteSlots := 0
+	if selfWeight > 0 {
+		votes[selfBlockID] = selfWeight
+		respondedSlots = selfWeight
+		validVoteSlots = selfWeight
+	} else {
+		selfBlockID = ""
+	}
+
 	return &PollAccumulator[P]{
 		k:               k,
 		alphaPreference: alphaPreference,
 		alphaConfidence: alphaConfidence,
+		exactWeighted:   exactWeighted,
+		selfBlockID:     selfBlockID,
+		selfWeight:      selfWeight,
 		sampleWeights:   weights,
 		startCandidates: candidates,
 		responses:       make(map[P]string, len(weights)),
-		votes:           make(map[string]int),
+		votes:           votes,
+		respondedSlots:  respondedSlots,
+		validVoteSlots:  validVoteSlots,
 	}, nil
+}
+
+func (p *PollAccumulator[P]) remoteVotesFor(id string) int {
+	v := p.votes[id]
+	if p.selfWeight > 0 && id == p.selfBlockID {
+		v -= p.selfWeight
+	}
+	return v
 }
 
                                                                             
@@ -106,27 +171,38 @@ func (p *PollAccumulator[P]) Record(peer P, preferredID string) PollRecordResult
 
 	p.responses[peer] = preferredID
 	p.respondedSlots += weight
+	p.remoteRespondedSlots += weight
 	if preferredID != "" {
 		p.votes[preferredID] += weight
+		p.validVoteSlots += weight
 	}
 
 	_, wasCandidateAtStart := p.startCandidates[preferredID]
 	hardWinner := preferredID != "" &&
 		wasCandidateAtStart &&
-		p.votes[preferredID] >= p.alphaConfidence
+		p.votes[preferredID] >= p.alphaConfidence &&
+		(p.selfWeight == 0 || p.remoteVotesFor(preferredID) > 0)
 	remainingSlots := p.k - p.respondedSlots
-	maxObservedVotes := 0
-	for _, votes := range p.votes {
-		if votes > maxObservedVotes {
-			maxObservedVotes = votes
+	var softOutcomeImpossible bool
+	if p.exactWeighted {
+		                                                                        
+		                                                                       
+		                                 
+		softOutcomeImpossible = p.validVoteSlots+remainingSlots < p.alphaPreference
+	} else {
+		maxObservedVotes := 0
+		for _, votes := range p.votes {
+			if votes > maxObservedVotes {
+				maxObservedVotes = votes
+			}
 		}
+		                                                                        
+		                                                                         
+		                                                                    
+		                                                                          
+		           
+		softOutcomeImpossible = maxObservedVotes+remainingSlots < p.alphaPreference
 	}
-	                                                                        
-	                                                                         
-	                                                                    
-	                                                                          
-	           
-	softOutcomeImpossible := maxObservedVotes+remainingSlots < p.alphaPreference
 	if hardWinner || p.respondedSlots == p.k || softOutcomeImpossible {
 		p.closed = true
 	}

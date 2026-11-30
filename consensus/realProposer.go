@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"container/heap"
 	"dex/config"
 	"dex/db"
 	"dex/interfaces"
@@ -8,6 +9,7 @@ import (
 	"dex/lifecycle"
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
 	statedb "dex/stateDB"
 	"dex/txpool"
 	"dex/txverify"
@@ -22,6 +24,7 @@ import (
 	"time"
 
 	"github.com/cespare/xxhash/v2"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -267,19 +270,73 @@ type proposalNonceCandidate struct {
 }
 
 func (p *RealBlockProposer) selectNonceReadyTxs(candidates []*pb.AnyTx, limit int) []*pb.AnyTx {
+	return p.selectNonceReadyTxsAtHeight(candidates, limit, 0)
+}
+
+func (p *RealBlockProposer) selectNonceReadyTxsAtHeight(candidates []*pb.AnyTx, limit int, height uint64) []*pb.AnyTx {
+	var readMany func([]string) (map[string][]byte, error)
+	var remove func(string)
+	if p.dbManager != nil {
+		readMany = p.dbManager.GetKVs
+	}
+	if p.pool != nil {
+		remove = p.pool.RemoveAnyTx
+	}
+	return selectNonceReadyProposalTxs(candidates, limit, height, readMany, remove, nil)
+}
+
+type proposalReadyQueue struct {
+	items []proposalNonceCandidate
+	round int
+	rank  int
+}
+
+type proposalSelectionStats struct {
+	comparisons int
+}
+
+type proposalReadyHeap struct {
+	queues []*proposalReadyQueue
+	stats  *proposalSelectionStats
+}
+
+func (h proposalReadyHeap) Len() int { return len(h.queues) }
+func (h proposalReadyHeap) Less(i, j int) bool {
+	if h.stats != nil {
+		h.stats.comparisons++
+	}
+	a, b := h.queues[i], h.queues[j]
+	if a.items[0].priority != b.items[0].priority {
+		return a.items[0].priority < b.items[0].priority
+	}
+	if a.round != b.round {
+		return a.round < b.round
+	}
+	return a.rank < b.rank
+}
+func (h proposalReadyHeap) Swap(i, j int)   { h.queues[i], h.queues[j] = h.queues[j], h.queues[i] }
+func (h *proposalReadyHeap) Push(value any) { h.queues = append(h.queues, value.(*proposalReadyQueue)) }
+func (h *proposalReadyHeap) Pop() any {
+	last := len(h.queues) - 1
+	value := h.queues[last]
+	h.queues[last] = nil
+	h.queues = h.queues[:last]
+	return value
+}
+
+                                                                                
+                                                                               
+                                                                             
+func selectNonceReadyProposalTxs(candidates []*pb.AnyTx, limit int, height uint64,
+	readMany func([]string) (map[string][]byte, error), remove func(string), stats *proposalSelectionStats,
+) []*pb.AnyTx {
 	if limit <= 0 || len(candidates) == 0 {
 		return nil
 	}
 	seenTxIDs := make(map[string]struct{}, len(candidates))
 	byAddr := make(map[string][]proposalNonceCandidate)
 	queues := make(map[string][]proposalNonceCandidate)
-	queueKeys := make([]string, 0)
-	enqueue := func(key string, candidate proposalNonceCandidate) {
-		if _, exists := queues[key]; !exists {
-			queueKeys = append(queueKeys, key)
-		}
-		queues[key] = append(queues[key], candidate)
-	}
+	stale := make([]string, 0)
 
 	for _, tx := range candidates {
 		if tx == nil {
@@ -288,19 +345,17 @@ func (p *RealBlockProposer) selectNonceReadyTxs(candidates []*pb.AnyTx, limit in
 		txID := tx.GetTxId()
 		if txID != "" {
 			if _, exists := seenTxIDs[txID]; exists {
-				p.pool.RemoveAnyTx(txID)
 				continue
 			}
 			seenTxIDs[txID] = struct{}{}
 		}
 		base := tx.GetBase()
 		candidate := proposalNonceCandidate{tx: tx, txID: txID, priority: proposalTxPriority(tx)}
-		if base == nil || base.FromAddress == "" {
-			enqueue(fmt.Sprintf("noaddr:%06d:%s", len(queueKeys), txID), candidate)
-			continue
-		}
-		if !proposalTxRequiresAccountNonce(tx) {
-			enqueue(fmt.Sprintf("nonce-exempt:%06d:%s", len(queueKeys), txID), candidate)
+		if base == nil || base.FromAddress == "" || !proposalTxRequiresAccountNonce(tx) {
+			                                                                     
+			                                                                    
+			key := fmt.Sprintf("exempt:%d", candidate.priority)
+			queues[key] = append(queues[key], candidate)
 			continue
 		}
 		candidate.addr = base.FromAddress
@@ -308,52 +363,90 @@ func (p *RealBlockProposer) selectNonceReadyTxs(candidates []*pb.AnyTx, limit in
 		byAddr[candidate.addr] = append(byAddr[candidate.addr], candidate)
 	}
 
-	for addr, list := range byAddr {
+	addresses := make([]string, 0, len(byAddr))
+	for addr := range byAddr {
+		addresses = append(addresses, addr)
+	}
+	sort.Strings(addresses)
+	accountKeys := make([]string, len(addresses))
+	for i, addr := range addresses {
+		accountKeys[i] = keys.KeyAccount(addr)
+	}
+	var accounts map[string][]byte
+	if readMany != nil && len(accountKeys) > 0 {
+		var err error
+		accounts, err = readMany(accountKeys)
+		if err != nil {
+			logs.Warn("[RealBlockProposer] account nonce batch unavailable: %v", err)
+			return nil
+		}
+	}
+	for _, addr := range addresses {
+		list := byAddr[addr]
 		sort.Slice(list, func(i, j int) bool {
 			if list[i].nonce != list[j].nonce {
 				return list[i].nonce < list[j].nonce
 			}
 			return list[i].txID < list[j].txID
 		})
-		expected := p.loadAccountNonce(addr)
+		var account pb.Account
+		if data := accounts[keys.KeyAccount(addr)]; len(data) > 0 {
+			if err := proto.Unmarshal(data, &account); err != nil {
+				continue                                                           
+			}
+		}
+		expected := account.Nonce
 		for _, candidate := range list {
 			if candidate.nonce < expected {
 				if candidate.txID != "" {
-					p.pool.RemoveAnyTx(candidate.txID)
+					stale = append(stale, candidate.txID)
 				}
 				continue
 			}
 			if candidate.nonce > expected {
 				break
 			}
-			enqueue("addr:"+addr, candidate)
+			queues["addr:"+addr] = append(queues["addr:"+addr], candidate)
 			expected++
 		}
 	}
-
+	if remove != nil {
+		for _, txID := range stale {
+			remove(txID)
+		}
+	}
+	queueKeys := make([]string, 0, len(queues))
+	for key, queue := range queues {
+		if strings.HasPrefix(key, "exempt:") {
+			sort.Slice(queue, func(i, j int) bool { return proposalCandidateLess(queue[i], queue[j]) })
+		}
+		queueKeys = append(queueKeys, key)
+	}
 	sort.Strings(queueKeys)
+	byPriority := make(map[int][]*proposalReadyQueue)
+	ready := &proposalReadyHeap{stats: stats}
+	for _, key := range queueKeys {
+		queue := &proposalReadyQueue{items: queues[key]}
+		priority := queue.items[0].priority
+		byPriority[priority] = append(byPriority[priority], queue)
+		ready.queues = append(ready.queues, queue)
+	}
+	for _, group := range byPriority {
+		offset := int(height % uint64(len(group)))
+		for i, queue := range group {
+			queue.rank = (i + len(group) - offset) % len(group)
+		}
+	}
+	heap.Init(ready)
 	out := make([]*pb.AnyTx, 0, minInt(limit, len(candidates)))
-	for len(out) < limit {
-		bestKey := ""
-		var best proposalNonceCandidate
-		found := false
-		for _, key := range queueKeys {
-			queue := queues[key]
-			if len(queue) == 0 {
-				continue
-			}
-			head := queue[0]
-			if !found || proposalCandidateLess(head, best) {
-				bestKey = key
-				best = head
-				found = true
-			}
+	for len(out) < limit && ready.Len() > 0 {
+		queue := heap.Pop(ready).(*proposalReadyQueue)
+		out = append(out, queue.items[0].tx)
+		queue.items = queue.items[1:]
+		queue.round++
+		if len(queue.items) > 0 {
+			heap.Push(ready, queue)
 		}
-		if !found {
-			break
-		}
-		out = append(out, best.tx)
-		queues[bestKey] = queues[bestKey][1:]
 	}
 	return out
 }
@@ -398,6 +491,7 @@ func proposalTxPriority(anyTx *pb.AnyTx) int {
 		*pb.AnyTx_FrostVaultDkgRevealTx,
 		*pb.AnyTx_FrostVaultDkgValidationSignedTx,
 		*pb.AnyTx_FrostVaultTransitionSignedTx,
+		*pb.AnyTx_FrostGuardianSignatureTx,
 		*pb.AnyTx_CertSignTx:
 		return 0
 	default:
@@ -568,7 +662,7 @@ func (p *RealBlockProposer) validatePrivateBatch(ctx interfaces.ProposalContext,
 		                                                                          
 		                                                                      
 		if chainID != 0 {
-			if err := txverify.Verify(tx, chainID); err != nil {
+			if err := txverify.VerifyAtHeight(tx, chainID, ctx.Height); err != nil {
 				return "", fmt.Errorf("private transaction %d rejected: %w", i, err)
 			}
 		}
@@ -585,13 +679,32 @@ func (p *RealBlockProposer) pruneExpiredProposalCandidates(candidates []*pb.AnyT
 		if tx == nil {
 			continue
 		}
-		if proposalTxRequiresAccountNonce(tx) {
-			base := tx.GetBase()
-			if base != nil && base.TargetHeight != 0 && base.TargetHeight < height {
-				if txID := tx.GetTxId(); txID != "" {
-					p.pool.RemoveAnyTx(txID)
-				}
+		if lastHeight := pb.TxLastValidHeight(tx); lastHeight != 0 && lastHeight < height {
+			if txID := tx.GetTxId(); txID != "" {
+				p.pool.RemoveAnyTx(txID)
+			}
+			continue
+		}
+		                                                                         
+		                                                                        
+		if len(tx.GetTransaction().GetEvmRawTx()) != 0 {
+			if err := txverify.ValidateAdmittedLocal20EVMFeeAtHeight(tx.GetTransaction(), height); err != nil {
+				p.pool.RemoveAnyTx(tx.GetTxId())
 				continue
+			}
+		}
+		if issue := tx.GetIssueTokenTx(); issue != nil {
+			if activationHeight := protocol.TokenMetadataActivationHeight(pb.GetDefaultChainID()); activationHeight > 0 {
+				if height < activationHeight {
+					                                                                  
+					                                                                
+					if issue.Metadata != nil {
+						continue
+					}
+				} else if err := pb.ValidateTokenMetadata(issue.Metadata); err != nil {
+					p.pool.RemoveAnyTx(tx.GetTxId())
+					continue
+				}
 			}
 		}
 		out = append(out, tx)
@@ -784,16 +897,83 @@ func (p *RealBlockProposer) ProposeBlock(parentID string, height uint64, propose
 	effectiveLimit := p.adaptiveTxLimit(pendingCount)
 	ctx := proposalContext(parentID, height, proposer, window, effectiveLimit)
 
-	scanLimit := effectiveLimit
-	if pendingCount > scanLimit {
-		scanLimit = pendingCount
-	}
-	poolCandidates := p.pruneExpiredProposalCandidates(p.pool.GetPendingTxsLimit(scanLimit), height)
+	                                                                           
+	                                                                           
+	poolCandidates := p.pruneExpiredProposalCandidates(p.pool.GetPendingTxs(), height)
 	normalCandidates := filterProposalPoolCandidates(poolCandidates, height, proposer)
 	                                                                    
 	                                                                          
 	                                                   
-	normalBody := p.selectNonceReadyTxs(normalCandidates, effectiveLimit)
+	normalBody := p.selectNonceReadyTxsAtHeight(normalCandidates, effectiveLimit, height)
+	allowEmpty := window >= p.lastProposalWindow()
+	if !allowEmpty && len(normalBody) == 0 && (p.privateTxProvider == nil || !p.privateTxProvider.HasPending(ctx)) {
+		logs.Debug("[RealBlockProposer] Skipping empty proposal at height=%d window=%d pending=%d", height, window, pendingCount)
+		return nil, nil
+	}
+	keyMgr := p.keyMgr
+	if !keyMgr.HasPrivateKey() {
+		logs.Error("[RealBlockProposer] Private key not initialized")
+		return nil, fmt.Errorf("private key not initialized")
+	}
+	vrfOutput, vrfProof, err := keyMgr.GenerateVRF(height,
+		window,
+		parentID,
+		proposer,
+	)
+	if err != nil {
+		logs.Error("[RealBlockProposer] Failed to generate VRF: %v", err)
+		return nil, err
+	}
+
+	pubKeyBytes, err := keyMgr.BLSPublicKeyBytes()
+	if err != nil {
+		logs.Error("[RealBlockProposer] Failed to get public key: %v", err)
+		return nil, err
+	}
+
+	                                                                           
+	stateFingerprint, stateFP := statedb.ReadFingerprintFromProvider(p.dbManager)
+
+	                                              
+	                                                                  
+	                                                                                 
+	                                                                          
+	var sampledReports []uint32
+	var offlineReports []uint32
+	var onlineReports []uint32
+	if p.livenessReporter != nil {
+		if sourced, ok := p.livenessReporter.(interfaces.LivenessHeightHeaderReporter); ok {
+			sampledReports, offlineReports, onlineReports = sourced.GetLivenessReportsAt(height)
+		} else if atomic, ok := p.livenessReporter.(interfaces.LivenessOnlineHeaderReporter); ok {
+			sampled, offline, online := atomic.GetLivenessReportsWithOnline()
+			sampledReports = append([]uint32(nil), sampled...)
+			offlineReports = append([]uint32(nil), offline...)
+			onlineReports = append([]uint32(nil), online...)
+		} else if atomic, ok := p.livenessReporter.(interfaces.LivenessAtomicHeaderReporter); ok {
+			sampled, offline := atomic.GetLivenessReports()
+			sampledReports = append([]uint32(nil), sampled...)
+			offlineReports = append([]uint32(nil), offline...)
+		} else {
+			if sampled := p.livenessReporter.GetSampledReports(); len(sampled) > 0 {
+				sampledReports = append([]uint32(nil), sampled...)
+			}
+			if reports := p.livenessReporter.GetOfflineReports(); len(reports) > 0 {
+				offlineReports = append([]uint32(nil), reports...)
+			}
+		}
+	}
+
+	baseHeader := types.BlockHeader{
+		Height: height, ParentID: parentID, Proposer: string(proposer), Miner: keys.KeyNode() + string(proposer),
+		Window: window, StateRoot: string(stateFingerprint), TxHash: txpool.ComputeTxsHash(nil),
+		VRFProof: vrfProof, VRFOutput: vrfOutput, PublicKey: pubKeyBytes,
+		OfflineReports: offlineReports, SampledReports: sampledReports, OnlineReports: onlineReports,
+	}
+	baseBytes := proto.Size(proposalDBBlock(baseHeader, baseHeader.ComputeIDForChain(pb.GetDefaultChainID()), make([]byte, utils.BLSSignatureSize), nil, nil))
+	normalBody, err = boundProposalBodyByBytes(normalBody, baseBytes, pb.MaxTotalSize)
+	if err != nil {
+		return nil, err
+	}
 	var (
 		preparedCandidates []*interfaces.PrivateTxBatch
 		providerSender     string
@@ -913,75 +1093,14 @@ func (p *RealBlockProposer) ProposeBlock(parentID string, height uint64, propose
 		logs.Debug("[RealBlockProposer] Generating empty block at height %d window %d", height, window)
 	}
 
-	keyMgr := p.keyMgr
-	if !keyMgr.HasPrivateKey() {
-		logs.Error("[RealBlockProposer] Private key not initialized")
-		return nil, fmt.Errorf("private key not initialized")
-	}
-	vrfOutput, vrfProof, err := keyMgr.GenerateVRF(height,
-		window,
-		parentID,
-		proposer,
-	)
-	if err != nil {
-		logs.Error("[RealBlockProposer] Failed to generate VRF: %v", err)
-		return nil, err
-	}
-
-	pubKeyBytes, err := keyMgr.BLSPublicKeyBytes()
-	if err != nil {
-		logs.Error("[RealBlockProposer] Failed to get public key: %v", err)
-		return nil, err
-	}
-
-	                                                                           
-	stateFingerprint, stateFP := statedb.ReadFingerprintFromProvider(p.dbManager)
-
-	                                              
-	                                                                  
-	                                                                                 
-	                                                                          
-	var sampledReports []uint32
-	var offlineReports []uint32
-	var onlineReports []uint32
-	if p.livenessReporter != nil {
-		if atomic, ok := p.livenessReporter.(interfaces.LivenessOnlineHeaderReporter); ok {
-			sampled, offline, online := atomic.GetLivenessReportsWithOnline()
-			sampledReports = append([]uint32(nil), sampled...)
-			offlineReports = append([]uint32(nil), offline...)
-			onlineReports = append([]uint32(nil), online...)
-		} else if atomic, ok := p.livenessReporter.(interfaces.LivenessAtomicHeaderReporter); ok {
-			sampled, offline := atomic.GetLivenessReports()
-			sampledReports = append([]uint32(nil), sampled...)
-			offlineReports = append([]uint32(nil), offline...)
-		} else {
-			if sampled := p.livenessReporter.GetSampledReports(); len(sampled) > 0 {
-				sampledReports = append([]uint32(nil), sampled...)
-			}
-			if reports := p.livenessReporter.GetOfflineReports(); len(reports) > 0 {
-				offlineReports = append([]uint32(nil), reports...)
-			}
-		}
-	}
-
 	buildCandidate := func(body []*pb.AnyTx) (*types.Block, *pb.Block, error) {
+		if proposalBodyWireSize(body, baseBytes) > pb.MaxTotalSize {
+			return nil, nil, fmt.Errorf("proposal exceeds %d byte block limit", pb.MaxTotalSize)
+		}
 		txsHash := txpool.ComputeTxsHash(body)
 		shortTxs := p.pool.ConcatFirst8Bytes(body)
-		blockHeader := types.BlockHeader{
-			Height:         height,
-			ParentID:       parentID,
-			Proposer:       string(proposer),
-			Miner:          fmt.Sprintf(keys.KeyNode()+"%s", proposer),
-			Window:         window,
-			StateRoot:      string(stateFingerprint),
-			TxHash:         txsHash,
-			VRFProof:       vrfProof,
-			VRFOutput:      vrfOutput,
-			PublicKey:      pubKeyBytes,
-			OfflineReports: append([]uint32(nil), offlineReports...),
-			SampledReports: append([]uint32(nil), sampledReports...),
-			OnlineReports:  append([]uint32(nil), onlineReports...),
-		}
+		blockHeader := baseHeader
+		blockHeader.TxHash = txsHash
 		                                                                     
 		                                                                 
 		blockID := blockHeader.ComputeIDForChain(pb.GetDefaultChainID())
@@ -994,29 +1113,13 @@ func (p *RealBlockProposer) ProposeBlock(parentID string, height uint64, propose
 			Header:         blockHeader,
 			MinerSignature: append([]byte(nil), minerSignature...),
 		}
-		dbBlock := &pb.Block{
-			BlockHash:      blockID,
-			MinerSignature: append([]byte(nil), minerSignature...),
-			Header: &pb.BlockHeader{
-				Height:         height,
-				TxsHash:        txsHash,
-				PrevBlockHash:  parentID,
-				Miner:          blockHeader.Miner,
-				Window:         int32(window),
-				StateRoot:      append([]byte(nil), stateFingerprint...),
-				VrfProof:       append([]byte(nil), vrfProof...),
-				VrfOutput:      append([]byte(nil), vrfOutput...),
-				PublicKey:      append([]byte(nil), pubKeyBytes...),
-				OfflineReports: append([]uint32(nil), offlineReports...),
-				SampledReports: append([]uint32(nil), sampledReports...),
-				OnlineReports:  append([]uint32(nil), onlineReports...),
-			},
-			Body:     append([]*pb.AnyTx(nil), body...),
-			ShortTxs: append([]byte(nil), shortTxs...),
-		}
+		dbBlock := proposalDBBlock(blockHeader, blockID, minerSignature, body, shortTxs)
 		canonicalPayload, err := proto.Marshal(dbBlock)
 		if err != nil {
 			return nil, nil, fmt.Errorf("marshal proposal payload: %w", err)
+		}
+		if len(canonicalPayload) > pb.MaxTotalSize {
+			return nil, nil, fmt.Errorf("serialized proposal exceeds %d byte block limit", pb.MaxTotalSize)
 		}
 		block.CanonicalPayload = canonicalPayload
 		return block, dbBlock, nil
@@ -1116,6 +1219,10 @@ func (p *RealBlockProposer) ProposeBlock(parentID string, height uint64, propose
 		break
 	}
 	if block == nil || dbBlock == nil {
+		if !allowEmpty && len(normalBody) == 0 {
+			logs.Debug("[RealBlockProposer] Skipping empty fallback proposal at height=%d window=%d", height, window)
+			return nil, nil
+		}
 		block, dbBlock, err = buildCandidate(normalBody)
 		if err != nil {
 			return nil, err
@@ -1153,6 +1260,77 @@ func (p *RealBlockProposer) ProposeBlock(parentID string, height uint64, propose
 		proposer, block.ID, len(candidateBody), height, window)
 
 	return block, nil
+}
+
+                                                                               
+                                                                     
+func proposalDBBlock(header types.BlockHeader, blockID string, signature []byte, body []*pb.AnyTx, shortTxs []byte) *pb.Block {
+	return &pb.Block{BlockHash: blockID, MinerSignature: append([]byte(nil), signature...),
+		Header: &pb.BlockHeader{Height: header.Height, TxsHash: header.TxHash, PrevBlockHash: header.ParentID, Miner: header.Miner, Window: int32(header.Window),
+			StateRoot: []byte(header.StateRoot), VrfProof: append([]byte(nil), header.VRFProof...), VrfOutput: append([]byte(nil), header.VRFOutput...), PublicKey: append([]byte(nil), header.PublicKey...),
+			OfflineReports: append([]uint32(nil), header.OfflineReports...), SampledReports: append([]uint32(nil), header.SampledReports...), OnlineReports: append([]uint32(nil), header.OnlineReports...)},
+		Body: append([]*pb.AnyTx(nil), body...), ShortTxs: append([]byte(nil), shortTxs...)}
+}
+
+func proposalShortTxWireSize(count int) int {
+	if count == 0 {
+		return 0
+	}
+	return protowire.SizeTag(7) + protowire.SizeBytes(8*count)
+}
+
+func proposalTxWireSize(tx *pb.AnyTx) int {
+	return protowire.SizeTag(3) + protowire.SizeBytes(proto.Size(tx))
+}
+
+func proposalBodyWireSize(body []*pb.AnyTx, baseBytes int) int {
+	size := baseBytes + proposalShortTxWireSize(len(body))
+	for _, tx := range body {
+		size += proposalTxWireSize(tx)
+	}
+	return size
+}
+
+                                                                             
+                                                                              
+                                                                             
+                                                                             
+func boundProposalBodyByBytes(body []*pb.AnyTx, baseBytes, maxBytes int) ([]*pb.AnyTx, error) {
+	if baseBytes > maxBytes {
+		return nil, fmt.Errorf("proposal header exceeds %d byte block limit", maxBytes)
+	}
+	selected := make([]*pb.AnyTx, 0, len(body))
+	blocked := make(map[string]struct{})
+	bodyBytes := 0
+	for _, tx := range body {
+		if tx == nil {
+			continue
+		}
+		owner := tx.GetBase().GetFromAddress()
+		if _, skip := blocked[owner]; skip && proposalTxRequiresAccountNonce(tx) {
+			continue
+		}
+		size := proposalTxWireSize(tx)
+		if baseBytes+size+proposalShortTxWireSize(1) > maxBytes {
+			if proposalTxRequiresAccountNonce(tx) {
+				blocked[owner] = struct{}{}
+			}
+			continue
+		}
+		if baseBytes+bodyBytes+size+proposalShortTxWireSize(len(selected)+1) > maxBytes {
+			break
+		}
+		selected = append(selected, tx)
+		bodyBytes += size
+	}
+	return selected, nil
+}
+
+func (p *RealBlockProposer) lastProposalWindow() int {
+	if p.windowConfig.Enabled && len(p.windowConfig.Stages) > 0 {
+		return len(p.windowConfig.Stages) - 1
+	}
+	return 3
 }
 
 func (p *RealBlockProposer) ShouldPropose(
@@ -1198,7 +1376,10 @@ func (p *RealBlockProposer) ShouldPropose(
 		return false
 	}
 
-	pendingCount := len(p.pool.GetPendingAnyTx())
+	pendingCount := 0
+	if p.pool != nil {
+		pendingCount = p.pool.PendingLen()
+	}
 	maxTxsPerBlock := p.maxTxsPerBlock
 	if maxTxsPerBlock <= 0 {
 		maxTxsPerBlock = 2500
@@ -1213,10 +1394,7 @@ func (p *RealBlockProposer) ShouldPropose(
 	                                                                           
 	                                                                        
 	                              
-	lastWindow := 3
-	if p.windowConfig.Enabled && len(p.windowConfig.Stages) > 0 {
-		lastWindow = len(p.windowConfig.Stages) - 1
-	}
+	lastWindow := p.lastProposalWindow()
 	if parentID == "" {
 		if currentHeight == 0 {
 			parentID = "genesis"

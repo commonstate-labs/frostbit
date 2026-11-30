@@ -8,6 +8,9 @@ type Config struct {
 	PageSize         int
 	TableCacheShards int
 	BlockCacheSize   int64
+	MemTableSize     int64
+	NumCompactors    int
+	MaxOpenFiles     int
 	CheckpointKeep   int
 	CheckpointEvery  uint64                                      
 	ReadOnly         bool
@@ -35,13 +38,20 @@ type ShardInfo struct {
 	Count int64
 }
 
-                                                                      
-                                                               
+                                                                             
+                                         
 type ShardFingerprint struct {
 	Shard           string
 	KeyCount        int64
 	TotalKeyBytes   int64
 	TotalValueBytes int64
-	XorHash         uint64
-	XorDigest       [StateRootSize]byte
+	LtHash          LtHash
+}
+
+                                                                               
+func (fp *ShardFingerprint) DiagHash64() uint64 {
+	if fp == nil {
+		return 0
+	}
+	return fp.LtHash.DiagHash64()
 }

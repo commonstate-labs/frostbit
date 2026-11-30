@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { fmtAmt } from '../utils'
+import { readConfirmedTokenMetadata } from '../tokenMetadata'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const props = defineProps<{
   type: string
@@ -12,6 +14,11 @@ const props = defineProps<{
 const isWitness = computed(() => props.type.includes('Witness'))
 const isFrost = computed(() => props.type.includes('Frost'))
 const isDKG = computed(() => props.type.includes('Dkg'))
+const issuedSupply = computed(() => {
+  const raw = String(props.details.total_supply ?? '')
+  if (!raw) return '—'
+  try { return fmtAmt(raw, readConfirmedTokenMetadata(props.details.metadata).decimals) } catch { return `${raw} raw` }
+})
 
 function formatVal(val: any): string {
   if (val === null || val === undefined) return '-'
@@ -30,8 +37,19 @@ function formatPretty(val: any): string {
 
 <template>
   <div class="tx-type-renderer mt-4">
+    <div v-if="type === 'IssueToken'" class="type-box">
+      <h4>{{ locale === 'en' ? 'Issued token' : '发行资产' }}</h4>
+      <div class="detail-item"><span>AssetID</span><code>{{ details.token_address || details.token_addr || details.token_id }}</code></div>
+      <div class="detail-item"><span>{{ locale === 'en' ? 'Initial supply' : '初始供应量' }}</span><span>{{ issuedSupply }}</span></div>
+      <template v-if="details.metadata">
+        <div v-for="key in ['name', 'symbol', 'decimals', 'description', 'icon_uri', 'icon_sha256']" :key="key" class="detail-item">
+          <span>{{ key }}</span><span>{{ details.metadata[key] ?? '—' }}</span>
+        </div>
+      </template>
+      <div v-else>{{ locale === 'en' ? 'Metadata unregistered · raw units' : '元数据未登记 · 原始单位' }}</div>
+    </div>
                                     
-    <div v-if="isWitness" class="type-box witness-box">
+    <div v-else-if="isWitness" class="type-box witness-box">
       <div class="flex items-center mb-2">
         <span class="text-xl mr-2">👁️</span>
         <h4 class="font-bold text-blue-300">{{ t('txTypeRenderer.witnessModule') }}</h4>

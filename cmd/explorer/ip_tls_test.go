@@ -39,7 +39,7 @@ func TestIPTLSDiscoveryRejectsNonPublicInterfaceRanges(t *testing.T) {
 			t.Errorf("automatically selected non-public interface address %s", address)
 		}
 	}
-	for _, address := range []string{"52.128.244.130", "216.118.251.6", "2606:4700::1111"} {
+	for _, address := range []string{"1.1.1.1", "8.8.8.8", "2606:4700::1111"} {
 		if !isDiscoverableExplorerIP(netip.MustParseAddr(address)) {
 			t.Errorf("public address rejected: %s", address)
 		}
@@ -270,8 +270,8 @@ func TestIPTLSCachedHandshakesDoNotIssueOrReadDisk(t *testing.T) {
 
 func TestIPTLSDirectIngressIgnoresForwardedIdentityAndPreservesProtocol(t *testing.T) {
 	guard := newResourceGuard(4)
-	guard.trustedProxies = parseTrustedProxyPrefixes("173.245.48.0/20,127.0.0.1/32")
-	for _, remote := range []string{"173.245.48.99:34567", "127.0.0.1:55000"} {
+	guard.trustedProxies = parseTrustedProxyPrefixes("198.51.100.0/24,127.0.0.1/32")
+	for _, remote := range []string{"198.51.100.99:34567", "127.0.0.1:55000"} {
 		t.Run(remote, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "https://203.0.113.77:8445/api/ws", nil)
 			request.RemoteAddr = remote

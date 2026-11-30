@@ -55,7 +55,7 @@ func TestCheckFutureLiquidations_ShortFullMirrorState(t *testing.T) {
 	initialInsurance := new(big.Int).Mul(big.NewInt(3), unit)
 
 	sv := newMemStateView()
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
 	sv.Set(keys.KeyFutureLiqIndexBackfillDone(pair), []byte{1})
 	sv.Set(keys.KeyFutureInsuranceFund(pair), initialInsurance.Bytes())
@@ -212,7 +212,7 @@ func TestCheckFutureLiquidations_MidRoundWriteFailureRollsBackBothSidesAndHistor
 			margin := new(big.Int).Set(unit)
 
 			base := newMemStateView()
-			base.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+			base.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 			base.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
 			base.Set(keys.KeyFutureLiqIndexBackfillDone(pair), []byte{1})
 			base.Set(keys.KeyFutureInsuranceFund(pair), new(big.Int).Mul(big.NewInt(7), unit).Bytes())

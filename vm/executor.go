@@ -2,12 +2,15 @@ package vm
 
 import (
 	"bytes"
+	"dex/assetid"
 	"dex/blocktrace"
 	dbpkg "dex/db"
 	iface "dex/interfaces"
 	"dex/keys"
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
+	"dex/queryevents"
 	"dex/rent"
 	statedb "dex/stateDB"
 	"dex/witness"
@@ -24,6 +27,9 @@ import (
 
                         
 type Executor struct {
+	explorerObserver           bool
+	explorerObserverBound      bool                                                             
+	historyRecoveryNeeded      bool                                                      
 	mu                         sync.RWMutex
 	DB                         iface.DBManager
 	Reg                        *HandlerRegistry
@@ -40,11 +46,14 @@ type Executor struct {
 	ScanKeysAfterFn            ScanKeysWithLimitOrderedAfterFn
 	ScanFutureOrderbookFn      ScanFutureOrderbookFn
 	ScanFutureOrderbookVisitFn ScanFutureOrderbookVisitFn
+	OpenFutureBookCursorFn     OpenFutureOrderbookCursorFn
+	OpenKeysCursorFn           OpenKeysCursorFn
 	HotState                   *HotStateCache
 	WitnessService             *witness.Service                         
 	LivenessTracker            iface.LivenessTracker                             
 	CertChainTracker           iface.CertChainTracker                                 
 	networkChainID             uint64                                                                           
+	protocolUpgradeSchedule    []protocol.Upgrade                                                    
 
 	                                                                                        
 	dumpCertEvidence bool
@@ -183,6 +192,10 @@ type finalizedStateBlockReader interface {
 	FinalizedStateBlockID(height uint64) (string, bool, error)
 }
 
+type finalizedStateHeightReader interface {
+	GetFinalizedStateHeight() (uint64, bool, error)
+}
+
 type finalizedStateCommitRecoverer interface {
 	RecoverFinalizedStateCommit(height uint64, blockID string, forceCheckpoint bool) error
 }
@@ -245,6 +258,7 @@ func NewExecutorWithWitnessService(db iface.DBManager, reg *HandlerRegistry, cac
 	}
 
 	executor := &Executor{
+		explorerObserver:         true,                                                            
 		DB:                       db,
 		Reg:                      reg,
 		Cache:                    cache,
@@ -428,6 +442,18 @@ func NewExecutorWithWitnessService(db iface.DBManager, reg *HandlerRegistry, cac
 		}
 		return false, nil
 	}
+	executor.OpenFutureBookCursorFn = func(prefix, startAfter string, reverse bool) (futureOrderbookCursor, bool, error) {
+		if hot := executor.HotState; hot != nil {
+			return hot.OpenFutureOrderbookCursor(prefix, startAfter, reverse, rawScan)
+		}
+		return nil, false, nil
+	}
+	executor.OpenKeysCursorFn = func(prefix, startAfter string, reverse bool) (orderedKeyCursor, bool, error) {
+		if hot := executor.HotState; hot != nil {
+			return hot.OpenKeysCursor(prefix, startAfter, reverse, rawScan)
+		}
+		return nil, false, nil
+	}
 
 	return executor
 }
@@ -450,6 +476,10 @@ func NewExecutorWithWitness(db iface.DBManager, reg *HandlerRegistry, cache Spec
 
                                                                                                                      
 func (x *Executor) LoadWitnessState() error {
+	return x.loadWitnessState(false)
+}
+
+func (x *Executor) loadWitnessState(strict bool) error {
 	if x.WitnessService == nil {
 		return nil
 	}
@@ -458,6 +488,9 @@ func (x *Executor) LoadWitnessState() error {
 
 	                                                               
 	winfoMap, err := x.DB.Scan(keys.KeyWitnessInfoPrefix())
+	if err != nil && strict {
+		return fmt.Errorf("reload witness info: %w", err)
+	}
 	if err == nil {
 		count := 0
 		for _, key := range sortedBytesMapKeys(winfoMap) {
@@ -466,6 +499,8 @@ func (x *Executor) LoadWitnessState() error {
 			if err := unmarshalProtoCompat(data, &info); err == nil {
 				x.WitnessService.LoadWitness(&info)
 				count++
+			} else if strict {
+				return fmt.Errorf("reload witness info %q: %w", key, err)
 			}
 		}
 		if count > 0 {
@@ -475,6 +510,9 @@ func (x *Executor) LoadWitnessState() error {
 
 	                                    
 	requestMap, err := x.DB.Scan(keys.KeyRechargeRequestPrefix())
+	if err != nil && strict {
+		return fmt.Errorf("reload recharge requests: %w", err)
+	}
 	if err == nil {
 		count := 0
 		for _, key := range sortedBytesMapKeys(requestMap) {
@@ -487,6 +525,8 @@ func (x *Executor) LoadWitnessState() error {
 					x.WitnessService.LoadRequest(&req)
 					count++
 				}
+			} else if strict {
+				return fmt.Errorf("reload recharge request %q: %w", key, err)
 			}
 		}
 		if count > 0 {
@@ -496,6 +536,9 @@ func (x *Executor) LoadWitnessState() error {
 
 	                                    
 	challengeMap, err := x.DB.Scan(keys.KeyChallengeRecordPrefix())
+	if err != nil && strict {
+		return fmt.Errorf("reload challenges: %w", err)
+	}
 	if err == nil {
 		count := 0
 		for _, key := range sortedBytesMapKeys(challengeMap) {
@@ -506,6 +549,8 @@ func (x *Executor) LoadWitnessState() error {
 					x.WitnessService.LoadChallenge(&record)
 					count++
 				}
+			} else if strict {
+				return fmt.Errorf("reload challenge %q: %w", key, err)
 			}
 		}
 		if count > 0 {
@@ -610,6 +655,10 @@ func (x *Executor) BuildSpecResult(b *pb.Block) (*SpecResult, error) {
 }
 
 func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specExecutionCapture) (res *SpecResult, err error) {
+	return x.buildSpecResultWithView(b, useCache, false, captures...)
+}
+
+func (x *Executor) buildSpecResultWithView(b *pb.Block, useCache bool, retainView bool, captures ...specExecutionCapture) (res *SpecResult, err error) {
 	startAt := time.Now()
 	proposalExecution := false
 	for _, capture := range captures {
@@ -630,6 +679,7 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 		durSpotHooks     time.Duration
 		durFutureHooks   time.Duration
 		durRewards       time.Duration
+		durPrefetchOld   time.Duration
 		durDiff          time.Duration
 		durSanity        time.Duration
 		durAuditBal      time.Duration
@@ -673,7 +723,9 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 		if res != nil {
 			valid = res.Valid
 			reason = res.Reason
-			diffOps = len(res.Diff)
+			if len(res.Diff) > 0 {
+				diffOps = len(res.Diff)
+			}
 		}
 		if err != nil {
 			reason = err.Error()
@@ -719,7 +771,7 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 				blocktrace.F("futureFunding", futureHookStats.FundingDuration), blocktrace.F("futureFundingRate", futureHookStats.FundingRateDuration), blocktrace.F("futureFundingApply", futureHookStats.FundingApplyDuration),
 				blocktrace.F("futureLiquidation", futureHookStats.LiquidationDuration), blocktrace.F("futureLiqCollect", futureHookStats.LiquidationCollectDuration), blocktrace.F("futureLiqOrderbook", futureHookStats.LiquidationOrderbookDuration),
 				blocktrace.F("futureLiqMark", futureHookStats.LiquidationMarkDuration), blocktrace.F("futureLiqADL", futureHookStats.LiquidationADLDuration),
-				blocktrace.F("rewards", durRewards), blocktrace.F("diff", durDiff),
+				blocktrace.F("rewards", durRewards), blocktrace.F("prefetchOld", durPrefetchOld), blocktrace.F("diff", durDiff),
 				blocktrace.F("sanity", durSanity), blocktrace.F("auditBalance", durAuditBal), blocktrace.F("auditGlobal", durAuditGlobal),
 				blocktrace.F("txSeen", txSeen), blocktrace.F("txExec", txExecuted), blocktrace.F("pairs", pairCount),
 				blocktrace.F("wsOps", wsOps), blocktrace.F("wsReturned", wsReturnedOps), blocktrace.F("directWriteTx", directWriteTx), blocktrace.F("changedKeys", changedKeys),
@@ -757,9 +809,14 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 
 	                           
 	sv := NewStateViewWithLimitScanOrderedBatchKeysAndFuture(x.ReadFn, x.BatchReadFn, x.ScanFn, x.ScanWithLimitFn, x.ScanWithLimitReverseFn, x.ScanWithLimitOrderedFn, x.ScanWithLimitAfterFn, x.ScanKeysOrderedFn, x.ScanKeysAfterFn, x.ScanFutureOrderbookFn, x.ScanFutureOrderbookVisitFn)
+	sv.(*overlayStateView).BindOrderbookCursors(x.OpenFutureBookCursorFn, x.OpenKeysCursorFn)
 	sv.(*overlayStateView).BindNetworkChainID(x.networkChainID)
+	sv.(*overlayStateView).BindActivityObservation(x.explorerObserver)
 	if err := x.applyProtocolMigrations(sv, b.Header.Height); err != nil {
 		return nil, fmt.Errorf("protocol migration: %w", err)
+	}
+	if err := processGovBlockStartHook(sv, b.Header.Height); err != nil {
+		return nil, fmt.Errorf("governance block-start hook: %w", err)
 	}
 
 	                                                                                                                   
@@ -780,6 +837,7 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 	}
 
 	receipts := make([]*Receipt, 0, len(b.Body))
+	var spotFees spotFeeTotals
 	seenTxIDs := make(map[string]struct{}, len(b.Body))
 
 	                                                  
@@ -794,6 +852,7 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 	}
 
 	                           
+	captureFBBalanceAfter := x.explorerObserver || proposalExecution || useCache
 	txLoopAt := time.Now()
 	for idx, tx := range b.Body {
 		if tx == nil {
@@ -861,7 +920,7 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 						Fee:                   "0",
 						skipGlobalPersistence: true,
 					}
-					if base.FromAddress != "" {
+					if captureFBBalanceAfter && base.FromAddress != "" {
 						if fbBal := GetBalance(sv, base.FromAddress, FeeToken); fbBal != nil {
 							rc.FBBalanceAfter = balanceToJSON(fbBal)
 						}
@@ -914,8 +973,10 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 						Error:       rentReason,
 						BlockHeight: b.Header.Height, Timestamp: b.Header.Timestamp, Fee: "0",
 					}
-					if fbBal := GetBalance(sv, base.FromAddress, FeeToken); fbBal != nil {
-						rc.FBBalanceAfter = balanceToJSON(fbBal)
+					if captureFBBalanceAfter {
+						if fbBal := GetBalance(sv, base.FromAddress, FeeToken); fbBal != nil {
+							rc.FBBalanceAfter = balanceToJSON(fbBal)
+						}
 					}
 					receipts = append(receipts, rc)
 					failedTxCount++
@@ -956,7 +1017,7 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 		var feeActual string
 		if base != nil && base.FromAddress != "" {
 			var feeErr error
-			_, feeActual, feeErr = DeductFee(sv, base.FromAddress, base.Fee)
+			feeActual, feeErr = deductFeeOnly(sv, base.FromAddress, base.Fee)
 			if feeErr != nil {
 				                                                   
 				sv.Revert(snapshot)
@@ -981,9 +1042,10 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 					Timestamp:   b.Header.Timestamp,
 					Fee:         "0",
 				}
-				fbBal := GetBalance(sv, base.FromAddress, FeeToken)
-				if fbBal != nil {
-					rc.FBBalanceAfter = balanceToJSON(fbBal)
+				if captureFBBalanceAfter {
+					if fbBal := GetBalance(sv, base.FromAddress, FeeToken); fbBal != nil {
+						rc.FBBalanceAfter = balanceToJSON(fbBal)
+					}
 				}
 				receipts = append(receipts, rc)
 				failedTxCount++
@@ -1020,6 +1082,7 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 				                               
 				rc.Status = "FAILED"
 				rc.Fee = feeActual
+				rc.spotTradingFees = nil
 				if rc.Error == "" {
 					rc.Error = err.Error()
 				}
@@ -1041,9 +1104,8 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 					}
 				}
 				                                                 
-				if base != nil && base.FromAddress != "" {
-					fbBal := GetBalance(sv, base.FromAddress, FeeToken)
-					if fbBal != nil {
+				if captureFBBalanceAfter && base != nil && base.FromAddress != "" {
+					if fbBal := GetBalance(sv, base.FromAddress, FeeToken); fbBal != nil {
 						rc.FBBalanceAfter = balanceToJSON(fbBal)
 					}
 				}
@@ -1167,17 +1229,26 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 			rc.BlockHeight = b.Header.Height
 			rc.Timestamp = b.Header.Timestamp
 			rc.Fee = feeConsumed
+			if x.explorerObserver {
+				rc.observedFeeCharged = feeActual
+			}
 
 			                                                                                                                   
-			if base != nil && base.FromAddress != "" {
-				fbBal := GetBalance(sv, base.FromAddress, FeeToken)
-				if fbBal != nil {
+			if captureFBBalanceAfter && base != nil && base.FromAddress != "" {
+				if fbBal := GetBalance(sv, base.FromAddress, FeeToken); fbBal != nil {
 					rc.FBBalanceAfter = balanceToJSON(fbBal)
 				}
 			}
 			if err := priceFeed.recordReceipt(sv, tx, rc); err != nil {
 				_ = sv.Revert(snapshot)
 				return nil, fmt.Errorf("record block price feed for tx %s: %w", rc.TxID, err)
+			}
+			if fees := rc.spotTradingFees; fees != nil {
+				if rc.Status == "SUCCEED" {
+					spotFees.add(fees.baseToken, &fees.base)
+					spotFees.add(fees.quoteToken, &fees.quote)
+				}
+				rc.spotTradingFees = nil
 			}
 			if kind == "future_order" {
 				for _, ev := range rc.Events {
@@ -1205,6 +1276,9 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 		releaseStateViewHistory(sv)
 	}
 	durTxLoop += time.Since(txLoopAt)
+	if len(spotFees) > 0 && keys.MinerAddress(b.Header.Miner) == "" {
+		return nil, fmt.Errorf("spot trading fees require a block proposer")
+	}
 	if failedTxCount > 0 && !proposalExecution {
 		summary := fmt.Sprintf(
 			"[VM] failed tx summary: height=%d hash=%s failed=%d uniqueReasons=%d topReasons=%s samples=%s",
@@ -1321,11 +1395,13 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 
 	                                                       
 	rewardAt := time.Now()
+	minerEarnings := newMinerEarningsProjection(b, x.explorerObserver && !useCache && !proposalExecution)
 	if b.Header.Miner != "" {
 		minerAddr := keys.MinerAddress(b.Header.Miner)                                         
+		var proposerRewardAddress string
 
-		                                                
-		blockReward := CalculateBlockReward(b.Header.Height, DefaultBlockRewardParams)
+		                                                                                                 
+		blockReward := CalculateBlockRewardForChain(x.networkChainID, b.Header.Height)
 
 		                           
 		totalFees := big.NewInt(0)
@@ -1348,7 +1424,10 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 		}
 
 		                     
-		totalReward, _ := SafeAdd(blockReward, totalFees)
+		totalReward, err := SafeAdd(blockReward, totalFees)
+		if err != nil {
+			return nil, fmt.Errorf("sum block reward and fees: %w", err)
+		}
 
 		if totalReward.Sign() > 0 {
 			                                                           
@@ -1372,7 +1451,7 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 
 			                                                                       
 			                                                                                                       
-			const RewardToken = "FB"
+			const RewardToken = assetid.FB
 			type credit struct {
 				amount      *big.Int
 				proposerHit bool
@@ -1383,6 +1462,13 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 			addCredit := func(rewardAddr, hot string, amt *big.Int, isProposer bool) {
 				if amt == nil || amt.Sign() <= 0 {
 					return
+				}
+				if minerEarnings != nil {
+					kind := queryevents.MinerRewardBlockActive
+					if isProposer {
+						kind = queryevents.MinerRewardBlockProposer
+					}
+					recordMinerReward(minerEarnings, hot, rewardAddr, RewardToken, kind, amt)
 				}
 				c, ok := byReward[rewardAddr]
 				if !ok {
@@ -1396,7 +1482,8 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 					c.proposerHit = true
 				}
 			}
-			addCredit(RewardAddressOf(sv, minerAddr), minerAddr, proposerReward, true)
+			proposerRewardAddress = RewardAddressOf(sv, minerAddr)
+			addCredit(proposerRewardAddress, minerAddr, proposerReward, true)
 			if perMiner != nil && perMiner.Sign() > 0 {
 				for _, addr := range otherMiners {
 					addCredit(RewardAddressOf(sv, addr), addr, perMiner, false)
@@ -1438,6 +1525,21 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 			rewardData, _ := MarshalProto(rewardRecord)
 			sv.Set(keys.KeyBlockReward(b.Header.Height), rewardData)
 		}
+		if len(spotFees) > 0 {
+			if proposerRewardAddress == "" {
+				proposerRewardAddress = RewardAddressOf(sv, minerAddr)
+			}
+			if err := spotFees.pay(sv, proposerRewardAddress, minerAddr, b.Header.Height); err != nil {
+				return nil, err
+			}
+			                                                                     
+			                                                                   
+			if minerEarnings != nil {
+				for asset, amount := range spotFees {
+					recordMinerReward(minerEarnings, minerAddr, proposerRewardAddress, asset, queryevents.MinerRewardSpotFee, amount)
+				}
+			}
+		}
 	}
 
 	                     
@@ -1447,9 +1549,20 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 	if err := prefetchStateViewOldValues(sv); err != nil {
 		return nil, err
 	}
-	diff := sv.Diff()
+	durPrefetchOld += time.Since(diffAt)
+	var (
+		diff      []WriteOp
+		auditDiff []WriteOp
+	)
+	if retainView {
+		ov := sv.(*overlayStateView)
+		diffOps = ov.OverlayLen()
+		auditDiff = ov.NonQueryAuditDiff()
+	} else {
+		diff = sv.Diff()
+		auditDiff = conservationAuditDiff(diff)
+	}
 	durDiff += time.Since(diffAt)
-	auditDiff := conservationAuditDiff(diff)
 
 	                                                  
 	sanityAt := time.Now()
@@ -1473,11 +1586,18 @@ func (x *Executor) buildSpecResult(b *pb.Block, useCache bool, captures ...specE
 		Valid:               true,
 		Receipts:            receipts,
 		Diff:                diff,
+		MinerEarnings:       minerEarnings,
+	}
+	if retainView {
+		res.retainedSV = sv.(*overlayStateView)
+	}
+	if err := canonicalizeMinerEarnings(minerEarnings); err != nil {
+		return nil, err
 	}
 
 	                                                                                                   
 	                                                                 
-	if useCache {
+	if useCache && !retainView {
 		x.Cache.Put(res)
 	}
 	return res, nil
@@ -1495,14 +1615,14 @@ func (x *Executor) verifyBlockPreStateRoot(b *pb.Block) error {
 		                                                                   
 		return nil
 	}
-	if len(b.Header.StateRoot) < 8 {
+	if len(b.Header.StateRoot) != statedb.StateRootSize || statedb.IsZeroFingerprintBytes(b.Header.StateRoot) {
 		return fmt.Errorf(
 			"missing/invalid block stateRoot at height=%d block=%s len=%d",
 			b.Header.Height, b.BlockHash, len(b.Header.StateRoot),
 		)
 	}
 	localStateRoot, localFP := statedb.ReadFingerprintFromProvider(dbm)
-	if len(localStateRoot) < 8 {
+	if len(localStateRoot) != statedb.StateRootSize || statedb.IsZeroFingerprintBytes(localStateRoot) {
 		return fmt.Errorf(
 			"local state fingerprint unavailable at height=%d block=%s len=%d",
 			b.Header.Height, b.BlockHash, len(localStateRoot),
@@ -1677,7 +1797,7 @@ func (x *Executor) collectStateDebugKeysForBlock(b *pb.Block) []string {
 			return
 		}
 		keySet[keys.KeyAccount(addr)] = struct{}{}
-		keySet[keys.KeyBalance(addr, "FB")] = struct{}{}
+		keySet[keys.KeyBalance(addr, assetid.FB)] = struct{}{}
 	}
 	if b != nil {
 		if b.Header != nil {
@@ -2140,12 +2260,13 @@ func (x *Executor) logStateRootMismatchDetails(dbm *dbpkg.Manager, b *pb.Block, 
 		nonZero := 0
 		sample := make([]string, 0, 8)
 		for _, fp := range shardFPs {
-			if fp.KeyCount == 0 && fp.XorHash == 0 {
+			diag := fp.DiagHash64()
+			if fp.KeyCount == 0 && diag == 0 {
 				continue
 			}
 			nonZero++
 			if len(sample) < 8 {
-				sample = append(sample, fmt.Sprintf("%s:%016x(k=%d)", fp.Shard, fp.XorHash, fp.KeyCount))
+				sample = append(sample, fmt.Sprintf("%s:%016x(k=%d)", fp.Shard, diag, fp.KeyCount))
 			}
 		}
 		logs.Error("[VM][StateRootMismatchShards] block=%s nonZero=%d sample=%s", b.BlockHash, nonZero, strings.Join(sample, ","))
@@ -2237,6 +2358,9 @@ func (x *Executor) CommitFinalizedBlock(b *pb.Block) (err error) {
 	blocktrace.Record(b.Header.Height, b.BlockHash, "Executor.commitLockWait", time.Since(commitLockAt))
 	defer x.mu.Unlock()
 	dbm, _ := x.DB.(*dbpkg.Manager)
+	if err := x.recoverHistoryPending(); err != nil {
+		return fmt.Errorf("recover observer history journal: %w", err)
+	}
 	traceEnabled := dbm != nil && stateRootDebugEnabled()
 	var tracePrev *commitStageTraceSnapshot
 	if traceEnabled {
@@ -2244,15 +2368,25 @@ func (x *Executor) CommitFinalizedBlock(b *pb.Block) (err error) {
 		x.logCommitStageTrace(b, nil, tracePrev)
 	}
 
-	                                                                           
 	                                                                         
-	                                                                             
+	                                                                            
+	stateHeight, hasStateHeight := uint64(0), false
+	if reader, ok := x.DB.(finalizedStateHeightReader); ok {
+		var readErr error
+		stateHeight, hasStateHeight, readErr = reader.GetFinalizedStateHeight()
+		if readErr != nil {
+			return fmt.Errorf("read finalized StateDB height: %w", readErr)
+		}
+	}
 	if reader, ok := x.DB.(finalizedStateBlockReader); ok {
 		blockHash, committed, readErr := reader.FinalizedStateBlockID(b.Header.Height)
 		if readErr != nil {
 			return fmt.Errorf("read finalized StateDB identity at height %d: %w", b.Header.Height, readErr)
 		}
 		if committed {
+			if hasStateHeight && b.Header.Height > stateHeight {
+				return fmt.Errorf("StateDB block identity at height %d exceeds applied height %d", b.Header.Height, stateHeight)
+			}
 			if blockHash != b.BlockHash {
 				return fmt.Errorf("block at height %d already committed with different hash: %s vs %s",
 					b.Header.Height, blockHash, b.BlockHash)
@@ -2262,26 +2396,35 @@ func (x *Executor) CommitFinalizedBlock(b *pb.Block) (err error) {
 				return fmt.Errorf("runtime commit marker conflicts with StateDB at height %d: %s vs %s",
 					b.Header.Height, runtimeHash, blockHash)
 			}
-			if !runtimeCommitted {
-				if recoverer, ok := x.DB.(finalizedStateCommitRecoverer); ok {
-					forceCheckpoint := x.CertChainTracker != nil && x.CertChainTracker.IsCheckpointHeight(b.Header.Height)
-					if err := recoverer.RecoverFinalizedStateCommit(b.Header.Height, blockHash, forceCheckpoint); err != nil {
-						return fmt.Errorf("recover finalized StateDB commit at height %d: %w", b.Header.Height, err)
-					}
+			                                                                   
+			                                                                       
+			if recoverer, ok := x.DB.(finalizedStateCommitRecoverer); ok {
+				forceCheckpoint := x.CertChainTracker != nil && x.CertChainTracker.IsCheckpointHeight(b.Header.Height)
+				if err := recoverer.RecoverFinalizedStateCommit(b.Header.Height, blockHash, forceCheckpoint); err != nil {
+					return fmt.Errorf("recover finalized StateDB commit at height %d: %w", b.Header.Height, err)
 				}
 			}
 			return nil
 		}
 	}
+	if hasStateHeight && b.Header.Height > stateHeight && b.Header.Height-stateHeight != 1 {
+		return fmt.Errorf("finalized StateDB replay must extend height %d by one, got %d without identity", stateHeight, b.Header.Height)
+	}
 
 	                                                                           
-	                                                             
+	                                                                       
+	                                                                     
 	if committed, blockHash := x.isRuntimeBlockCommitted(b.Header.Height); committed {
-		if blockHash == b.BlockHash {
+		if blockHash != b.BlockHash {
+			return fmt.Errorf("block at height %d already committed with different hash: %s vs %s",
+				b.Header.Height, blockHash, b.BlockHash)
+		}
+		if !hasStateHeight || b.Header.Height <= stateHeight {
 			return nil
 		}
-		return fmt.Errorf("block at height %d already committed with different hash: %s vs %s",
-			b.Header.Height, blockHash, b.BlockHash)
+	}
+	if hasStateHeight && b.Header.Height <= stateHeight {
+		return fmt.Errorf("finalized StateDB height %d has no block identity at %d", stateHeight, b.Header.Height)
 	}
 
 	                                                                                                      
@@ -2303,7 +2446,7 @@ func (x *Executor) CommitFinalizedBlock(b *pb.Block) (err error) {
 
 	var res *SpecResult
 	buildSpecAt := time.Now()
-	res, err = x.buildSpecResult(b, false)
+	res, err = x.buildSpecResultWithView(b, false, true)
 	durBuildSpec += time.Since(buildSpecAt)
 	if err != nil {
 		return fmt.Errorf("build spec result failed: %v", err)
@@ -2313,14 +2456,16 @@ func (x *Executor) CommitFinalizedBlock(b *pb.Block) (err error) {
 		return fmt.Errorf("block invalid: %s", res.Reason)
 	}
 
-	                                                                         
-	                                                                         
-	                           
-	seedAt := time.Now()
-	finalSV := NewStateViewWithLimitScanOrderedBatchKeysAndFuture(x.ReadFn, x.BatchReadFn, x.ScanFn, x.ScanWithLimitFn, x.ScanWithLimitReverseFn, x.ScanWithLimitOrderedFn, x.ScanWithLimitAfterFn, x.ScanKeysOrderedFn, x.ScanKeysAfterFn, x.ScanFutureOrderbookFn, x.ScanFutureOrderbookVisitFn)
-	finalSV.(*overlayStateView).BindNetworkChainID(x.networkChainID)
-	applyWriteOpsToStateView(finalSV, res.Diff)
-	blocktrace.Record(b.Header.Height, b.BlockHash, "Executor.seedFinalStateView", time.Since(seedAt), blocktrace.F("diffOps", len(res.Diff)))
+	                                                                          
+	                                                                               
+	                                                                              
+	                         
+	finalSV := res.retainedSV
+	res.retainedSV = nil
+	if finalSV == nil {
+		return fmt.Errorf("finalized state view unavailable at height %d", b.Header.Height)
+	}
+	finalSV.BeginPhaseTracking()
 
 	timeoutStart := time.Now()
 	x.processFrostDkgTimeouts(b, finalSV)
@@ -2378,7 +2523,7 @@ func (x *Executor) CommitFinalizedBlock(b *pb.Block) (err error) {
 	}
 
 	rentStart := time.Now()
-	rentOwners, rentStats, err := x.processRentHooks(b, finalSV, res.Diff)
+	rentOwners, rentStats, err := x.processRentHooks(b, finalSV, nil)
 	if err != nil {
 		return fmt.Errorf("rent hooks failed: %w", err)
 	}
@@ -2426,47 +2571,58 @@ func (x *Executor) CommitFinalizedBlock(b *pb.Block) (err error) {
 	}
 
 	prefetchAt := time.Now()
-	if err := prefetchStateViewOldValues(finalSV); err != nil {
+	if err := finalSV.PrefetchPhaseMissingOldValues(); err != nil {
 		blocktrace.Record(b.Header.Height, b.BlockHash, "Executor.prefetchFinalOldValues", time.Since(prefetchAt), blocktrace.F("ok", false))
 		return fmt.Errorf("finalized state prefetch old values failed: %w", err)
 	}
 	blocktrace.Record(b.Header.Height, b.BlockHash, "Executor.prefetchFinalOldValues", time.Since(prefetchAt), blocktrace.F("ok", true))
 	diffAt := time.Now()
 	finalDiff := finalSV.Diff()
+	historyAt := time.Now()
+	historyDiff, historyErr := witnessHistoryDiff(finalSV, finalDiff, b.Header.Height, b.BlockHash)
+	if historyErr != nil {
+		return fmt.Errorf("build witness participation history: %w", historyErr)
+	}
+	finalDiff = append(finalDiff, historyDiff...)
+	blocktrace.Record(b.Header.Height, b.BlockHash, "Executor.witnessHistory", time.Since(historyAt), blocktrace.F("cases", len(historyDiff)))
 	blocktrace.Record(b.Header.Height, b.BlockHash, "Executor.finalStateViewDiff", time.Since(diffAt), blocktrace.F("diffOps", len(finalDiff)))
 	readModelAt := time.Now()
-	readModel, err := buildBlockReadModel(b, finalDiff)
-	if err != nil {
-		return fmt.Errorf("build finalized read model failed: %w", err)
+	var readModel *pb.BlockReadModel
+	if x.explorerObserver {
+		readModel, err = buildBlockReadModelWithMinerEarnings(b, finalDiff, res.MinerEarnings, res.Receipts)
+		if err != nil {
+			return fmt.Errorf("build finalized read model failed: %w", err)
+		}
 	}
 	blocktrace.Record(
 		b.Header.Height,
 		b.BlockHash,
 		"Executor.buildReadModel",
 		time.Since(readModelAt),
-		blocktrace.F("mutations", len(readModel.Mutations)),
+		blocktrace.F("mutations", len(readModel.GetMutations())),
 	)
 	nodeDiff := finalizedNodeDiff(finalDiff)
-	auditDiff := conservationAuditDiff(nodeDiff)
 
-	                                                                             
-	                                                                     
-	                                                                      
 	                                                                            
-	                    
+	                                                                    
 	                                                                             
-	                                                                   
+	                                                  
 	finalAuditAt := time.Now()
-	SanityCheckBalanceDiff(auditDiff, b.Header.Height)
-	AuditBalanceDiffConservation(auditDiff, b.Header.Height, x.ReadFn)
-	finalAuditStats := AuditGlobalConservationDiffWithStats(auditDiff, b.Header.Height, x.ReadFn)
+	phase2AuditDiff := conservationAuditDiff(finalSV.PhaseDiff())
+	var finalAuditStats GlobalConservationAuditStats
+	if len(phase2AuditDiff) > 0 {
+		phase1Read := finalSV.Phase1ReadFn()
+		SanityCheckBalanceDiff(phase2AuditDiff, b.Header.Height)
+		AuditBalanceDiffConservation(phase2AuditDiff, b.Header.Height, phase1Read)
+		finalAuditStats = AuditGlobalConservationDiffWithStats(phase2AuditDiff, b.Header.Height, phase1Read)
+	}
 	blocktrace.Record(
 		b.Header.Height,
 		b.BlockHash,
 		"Executor.auditFinalState",
 		time.Since(finalAuditAt),
-		blocktrace.F("diffOps", len(auditDiff)),
-		blocktrace.F("readModelOps", len(readModel.Mutations)),
+		blocktrace.F("diffOps", len(phase2AuditDiff)),
+		blocktrace.F("readModelOps", len(readModel.GetMutations())),
 		blocktrace.F("auditOldInline", finalAuditStats.OldValueInline),
 		blocktrace.F("auditOldFallbacks", finalAuditStats.OldValueFallbacks),
 		blocktrace.F("auditOldRead", finalAuditStats.OldValueReadDuration),
@@ -2476,6 +2632,13 @@ func (x *Executor) CommitFinalizedBlock(b *pb.Block) (err error) {
 	)
 
 	forceCheckpoint := x.CertChainTracker != nil && x.CertChainTracker.IsCheckpointHeight(b.Header.Height)
+	historyPendingAt := time.Now()
+	if err := x.prepareHistoryPending(b, readModel, res.Receipts); err != nil {
+		return fmt.Errorf("persist observer history before state commit: %w", err)
+	}
+	if x.explorerObserver {
+		blocktrace.Record(b.Header.Height, b.BlockHash, "Executor.historyPending", time.Since(historyPendingAt))
+	}
 	stateSyncAt := time.Now()
 	stateOps, err := x.syncFinalizedState(b.Header.Height, b.BlockHash, nodeDiff, forceCheckpoint)
 	durStateSync := time.Since(stateSyncAt)

@@ -7,6 +7,7 @@ import (
 	"dex/db"
 	"dex/keys"
 	"dex/pb"
+	"dex/types"
 	"dex/utils/diskspace"
 	"encoding/json"
 	"errors"
@@ -23,10 +24,15 @@ import (
 
                          
 type Syncer struct {
+	assetTransactionsEnabled           bool
 	indexDB                            *indexdb.IndexDB
+	chainID                            uint64
 	node                               string                                
 	interval                           time.Duration                
 	httpClient                         *http.Client
+	holderHTTPClient                   *http.Client
+	holdersEnabled                     bool
+	marketDepthRecoveryEnabled         bool
 	nodeDB                             *db.Manager                                                       
 	maxBlocksPerSync                   int
 	indexRetentionHeights              uint64
@@ -46,11 +52,22 @@ type Syncer struct {
 	lastDiskPressureLog time.Time
 	status              string
 	onBlockIndexed      func(uint64)
+	onBlockDirty        func(indexdb.BlockDirtySet)
 	lastIndexedNotifyAt time.Time
 	lastIndexedNotify   uint64
 	indexedNotifyEvery  time.Duration
 	indexedNotifyNow    func() time.Time
 	sourceVersion       uint64
+
+	                                                                         
+	                                                                       
+	historyMu            sync.RWMutex
+	historySourceVersion uint64
+	historyStatus        HistorySyncStatus
+	                                                                           
+	                                                                      
+	historyProbe gapProbe
+	assetProbe   gapProbe
 
 	getLatestHeightOverride func(context.Context, string) (uint64, error)
 	fetchBlockOverride      func(context.Context, string, uint64) (*pb.Block, error)
@@ -65,10 +82,67 @@ const DefaultIndexDiskPressureKeepRecentHeights uint64 = 100
 const defaultPartialHistoryWindow uint64 = 100
 const integrityCheckInterval = time.Minute
 const indexdbDefaultPruneMaxHeights = 100
+const catchUpRetryDelay = 10 * time.Millisecond
+
+                                                                               
+type HistorySyncStatus struct {
+	Enabled       bool   `json:"enabled"`
+	State         string `json:"state"`
+	ChainHeight   uint64 `json:"chain_height"`
+	IndexedHeight uint64 `json:"indexed_height"`
+	GapHeight     uint64 `json:"gap_height,omitempty"`
+	BaseHeight    uint64 `json:"base_height,omitempty"`
+	GapCount      uint64 `json:"gap_count,omitempty"`
+	LastGapStart  uint64 `json:"last_gap_start,omitempty"`
+	LastGapEnd    uint64 `json:"last_gap_end,omitempty"`
+}
+
+func (status *HistorySyncStatus) setCoverage(metadata *indexdb.HistoryMetadata) {
+	status.BaseHeight = 0
+	if metadata == nil {
+		status.GapCount, status.LastGapStart, status.LastGapEnd = 0, 0, 0
+		return
+	}
+	if metadata.Partial && metadata.BaseHeight > 1 {
+		status.BaseHeight = metadata.BaseHeight
+	}
+	status.GapCount = metadata.GapCount
+	status.LastGapStart = metadata.LastGapStart
+	status.LastGapEnd = metadata.LastGapEnd
+}
+
+func (s *Syncer) GetHistoryStatus() HistorySyncStatus {
+	s.historyMu.RLock()
+	defer s.historyMu.RUnlock()
+	return s.historyStatus
+}
+
+func (s *Syncer) publishHistoryStatus(version uint64, status HistorySyncStatus) bool {
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
+	if version != s.historySourceVersion {
+		return false
+	}
+	s.historyStatus = status
+	return true
+}
+
+                                                                         
+                                                                     
+func (s *Syncer) advanceSourceVersion() {
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
+	s.sourceVersion++
+	s.historySourceVersion = s.sourceVersion
+	s.historyStatus = HistorySyncStatus{Enabled: true, State: "pending"}
+	s.lastIndexedNotifyAt = time.Time{}
+	s.lastIndexedNotify = 0
+}
 
 type finalizedBlock struct {
-	Block     *pb.Block
-	ReadModel *pb.BlockReadModel
+	Block        *pb.Block
+	ReadModel    *pb.BlockReadModel
+	ObservedAtMs int64
 }
 
 type blockLoader func(context.Context, uint64) (*finalizedBlock, error)
@@ -78,7 +152,7 @@ type localKVReader interface {
 }
 
                             
-func New(indexDB *indexdb.IndexDB, node string, interval time.Duration) *Syncer {
+func New(indexDB *indexdb.IndexDB, node string, interval time.Duration, chainID uint64) *Syncer {
 	if interval <= 0 {
 		interval = 5 * time.Second
 	}
@@ -92,7 +166,17 @@ func New(indexDB *indexdb.IndexDB, node string, interval time.Duration) *Syncer 
 		},
 	}
 
+	status := HistorySyncStatus{Enabled: true, State: "pending"}
+	if indexDB != nil {
+		if height, err := indexDB.GetSyncHeight(); err == nil {
+			status.IndexedHeight = height
+		}
+		if metadata, err := indexDB.GetHistoryMetadata(); err == nil {
+			status.setCoverage(metadata)
+		}
+	}
 	return &Syncer{
+		chainID:  chainID,
 		indexDB:  indexDB,
 		node:     node,
 		interval: interval,
@@ -101,6 +185,7 @@ func New(indexDB *indexdb.IndexDB, node string, interval time.Duration) *Syncer 
 			Timeout:   30 * time.Second,
 		},
 		maxBlocksPerSync:                   DefaultMaxBlocksPerSync,
+		historyStatus:                      status,
 		indexRetentionHeights:              DefaultIndexRetentionHeights,
 		indexPruneMaxHeights:               indexdbDefaultPruneMaxHeights,
 		indexDiskPressureFreeBytes:         DefaultIndexDiskPressureFreeBytes,
@@ -164,7 +249,11 @@ func (s *Syncer) SetNode(node string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.node != node {
-		s.sourceVersion++
+		s.advanceSourceVersion()
+		s.indexDB.BindHolderSource(node)
+		if err := s.indexDB.ResetTokenHolders(); err != nil {
+			s.status = fmt.Sprintf("error resetting token holders after source change: %v", err)
+		}
 	}
 	s.node = node
 	s.indexDB.SetSyncNode(node)
@@ -182,25 +271,48 @@ func (s *Syncer) SetOnBlockIndexed(callback func(uint64)) {
 	s.mu.Unlock()
 }
 
-func (s *Syncer) notifyBlockIndexed(height uint64) {
-	s.notifyBlockIndexedBounded(height, false)
+                                                                               
+                                                                               
+                                                                    
+func (s *Syncer) SetOnBlockDirty(callback func(indexdb.BlockDirtySet)) {
+	s.mu.Lock()
+	s.onBlockDirty = callback
+	s.mu.Unlock()
 }
 
-func (s *Syncer) forceNotifyBlockIndexed(height uint64) {
-	s.notifyBlockIndexedBounded(height, true)
+func (s *Syncer) notifyBlockDirty(version uint64, dirty indexdb.BlockDirtySet) {
+	if dirty.Height == 0 && !dirty.FullRefresh {
+		return
+	}
+	s.mu.RLock()
+	callback := s.onBlockDirty
+	current := s.sourceVersion == version
+	s.mu.RUnlock()
+	if !current || callback == nil {
+		return
+	}
+	callback(dirty)
+}
+
+func (s *Syncer) notifyBlockIndexed(version, height uint64) {
+	s.notifyBlockIndexedBounded(version, height, false)
+}
+
+func (s *Syncer) forceNotifyBlockIndexed(version, height uint64) {
+	s.notifyBlockIndexedBounded(version, height, true)
 }
 
                                                                              
                                                                                
                                                                             
                                              
-func (s *Syncer) notifyBlockIndexedBounded(height uint64, force bool) {
+func (s *Syncer) notifyBlockIndexedBounded(version, height uint64, force bool) {
 	if height == 0 {
 		return
 	}
 	s.mu.Lock()
 	callback := s.onBlockIndexed
-	if callback == nil || height <= s.lastIndexedNotify {
+	if s.sourceVersion != version || callback == nil || height <= s.lastIndexedNotify {
 		s.mu.Unlock()
 		return
 	}
@@ -234,7 +346,7 @@ func (s *Syncer) SetNodeDB(nodeDB *db.Manager) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.nodeDB != nodeDB {
-		s.sourceVersion++
+		s.advanceSourceVersion()
 	}
 	s.nodeDB = nodeDB
 	                                                     
@@ -408,9 +520,52 @@ func (s *Syncer) GetStatus() (string, time.Time) {
                         
 func (s *Syncer) syncLoop(ctx context.Context) {
 	defer close(s.doneCh)
+	s.mu.RLock()
+	recoverDepth := s.marketDepthRecoveryEnabled
+	s.mu.RUnlock()
+	if recoverDepth {
+		recoveryCtx, cancel := context.WithCancel(ctx)
+		var workers sync.WaitGroup
+		workers.Add(2)
+		go func() {
+			defer workers.Done()
+			s.depthRecoveryLoop(recoveryCtx, s.indexDB.SpotDepth(), spotDepthCheckpointFamily)
+		}()
+		go func() {
+			defer workers.Done()
+			s.depthRecoveryLoop(recoveryCtx, s.indexDB.FutureDepth(), futureDepthCheckpointFamily)
+		}()
+		defer func() { cancel(); workers.Wait() }()
+	}
+
+	var (
+		catchUpTimer *time.Timer
+		catchUpCh    <-chan time.Time
+	)
+	stopCatchUp := func() {
+		if catchUpTimer != nil {
+			if !catchUpTimer.Stop() {
+				select {
+				case <-catchUpTimer.C:
+				default:
+				}
+			}
+			catchUpTimer = nil
+		}
+		catchUpCh = nil
+	}
+	scheduleCatchUp := func(hasMore bool) {
+		stopCatchUp()
+		if !hasMore {
+			return
+		}
+		catchUpTimer = time.NewTimer(catchUpRetryDelay)
+		catchUpCh = catchUpTimer.C
+	}
+	defer stopCatchUp()
 
 	                                                                     
-	s.syncOnce(ctx, 0)
+	scheduleCatchUp(s.syncOnce(ctx, 0))
 
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
@@ -421,16 +576,20 @@ func (s *Syncer) syncLoop(ctx context.Context) {
 			return
 		case <-s.stopCh:
 			return
+		case <-catchUpCh:
+			catchUpTimer = nil
+			catchUpCh = nil
+			scheduleCatchUp(s.syncOnce(ctx, 0))
 		case <-ticker.C:
-			s.syncOnce(ctx, 0)
+			scheduleCatchUp(s.syncOnce(ctx, 0))
 		case height := <-s.triggerCh:
-			s.syncOnce(ctx, height)
+			scheduleCatchUp(s.syncOnce(ctx, height))
 		}
 	}
 }
 
-                              
-func (s *Syncer) syncOnce(ctx context.Context, targetHeight uint64) {
+                                                                           
+func (s *Syncer) syncOnce(ctx context.Context, targetHeight uint64) bool {
 	s.mu.Lock()
 	node := s.node
 	nodeDB := s.nodeDB
@@ -441,21 +600,27 @@ func (s *Syncer) syncOnce(ctx context.Context, targetHeight uint64) {
 	s.status = "syncing"
 	s.mu.Unlock()
 
+	                                                                               
+	progress := HistorySyncStatus{Enabled: true, State: "blocked"}
+	defer func() {
+		s.publishHistoryStatus(sourceVersion, progress)
+	}()
 	                           
 	syncHeight, err := s.indexDB.GetSyncHeight()
 	if err != nil {
 		s.setStatus(fmt.Sprintf("error getting sync height: %v", err))
-		return
+		return false
 	}
+	progress.IndexedHeight = syncHeight
 	history, err := s.indexDB.GetHistoryMetadata()
 	if err != nil {
 		s.finishSync(fmt.Sprintf("error reading history metadata: %v", err))
-		return
+		return false
 	}
 	pressureActive, pressureErr := s.pruneIndexUnderDiskPressure(syncHeight)
 	if pressureErr != nil {
 		s.finishSync(fmt.Sprintf("error pruning explorer index under disk pressure: %v", pressureErr))
-		return
+		return false
 	}
 	if pressureActive {
 		                                                                         
@@ -463,9 +628,10 @@ func (s *Syncer) syncOnce(ctx context.Context, targetHeight uint64) {
 		history, err = s.indexDB.GetHistoryMetadata()
 		if err != nil {
 			s.finishSync(fmt.Sprintf("error reading history metadata after disk-pressure pruning: %v", err))
-			return
+			return false
 		}
 	}
+	progress.setCoverage(history)
 
 	                                                                                              
 	                                                                                                       
@@ -486,13 +652,14 @@ func (s *Syncer) syncOnce(ctx context.Context, targetHeight uint64) {
 	}
 	if err != nil {
 		s.setStatus(fmt.Sprintf("error getting latest height: %v", err))
-		return
+		return false
 	}
 	if !s.isSourceVersionCurrent(sourceVersion) {
 		s.finishSync("source changed while reading latest height; retrying on the next sync round")
-		return
+		return false
 	}
 
+	progress.ChainHeight = latestHeight
 	loadBlock := s.newBlockLoader(node, nodeDB, useLocalDB)
 
 	                                                                           
@@ -508,32 +675,34 @@ func (s *Syncer) syncOnce(ctx context.Context, targetHeight uint64) {
 		checkHeight := latestHeight                                                        
 		if checkHeight == 0 || checkHeight < baseHeight {
 			s.finishSync(formatHistoryStatus(history, fmt.Sprintf("source height %d is behind sync height %d and has no overlap with retained history starting at %d; keeping existing index", latestHeight, syncHeight, baseHeight)))
-			return
+			return false
 		}
 		stale, staleErr := s.indexStaleAt(ctx, loadBlock, checkHeight)
 		if staleErr != nil {
 			s.finishSync(formatHistoryStatus(history, fmt.Sprintf("source height %d is behind sync height %d; unable to verify overlap at height %d: %v; keeping existing index", latestHeight, syncHeight, checkHeight, staleErr)))
-			return
+			return false
 		}
 		if !stale {
 			if !s.isSourceVersionCurrent(sourceVersion) {
 				s.finishSync("source changed while verifying the indexed chain; retrying on the next sync round")
-				return
+				return false
 			}
 			s.finishSync(formatHistoryStatus(history, fmt.Sprintf("source height %d is behind sync height %d but matches retained height %d; keeping existing index", latestHeight, syncHeight, checkHeight)))
-			return
+			return false
 		}
 		log.Printf("[syncer] Index chain mismatch at overlapping height %d (source tip %d, indexed tip %d), resetting explorer index", checkHeight, latestHeight, syncHeight)
 		if err := s.resetIndexForSource(sourceVersion, node); err != nil {
 			if errors.Is(err, errSyncSourceChanged) {
 				s.finishSync("source changed before stale index reset; retrying on the next sync round")
-				return
+				return false
 			}
 			s.setStatus(fmt.Sprintf("error resetting stale index: %v", err))
-			return
+			return false
 		}
 		syncHeight = 0
+		progress.IndexedHeight = 0
 		history = nil
+		progress.setCoverage(nil)
 		pressureActive = false
 	}
 
@@ -550,22 +719,35 @@ func (s *Syncer) syncOnce(ctx context.Context, targetHeight uint64) {
 			if err := s.resetIndexForSource(sourceVersion, node); err != nil {
 				if errors.Is(err, errSyncSourceChanged) {
 					s.finishSync("source changed before stale index reset; retrying on the next sync round")
-					return
+					return false
 				}
 				s.setStatus(fmt.Sprintf("error resetting stale index: %v", err))
-				return
+				return false
 			}
 			syncHeight = 0
+			progress.IndexedHeight = 0
 			history = nil
+			progress.setCoverage(nil)
 		}
 	}
 	if !s.isSourceVersionCurrent(sourceVersion) {
 		s.finishSync("source changed while verifying the indexed chain; retrying on the next sync round")
-		return
+		return false
+	}
+	if ready, holderErr := s.prepareTokenHolders(ctx, sourceVersion, node); holderErr != nil {
+		log.Printf("[syncer] holder checkpoint: %v", holderErr)
+	} else if ready {
+		if err := s.catchUpTokenHolders(ctx, sourceVersion, node, syncHeight, loadBlock); err != nil {
+			log.Printf("[syncer] holder catch-up: %v", err)
+		}
+	}
+	if recentErr := s.prepareAssetTransactions(ctx, sourceVersion, node, useLocalDB, syncHeight, loadBlock); recentErr != nil {
+		log.Printf("[syncer] asset transaction backfill: %v", recentErr)
 	}
 	if targetHeight > 0 && targetHeight <= syncHeight && latestHeight <= syncHeight {
+		progress.State = "ready"
 		s.finishSync(formatHistoryStatus(history, fmt.Sprintf("trigger height %d already covered at %d", targetHeight, syncHeight)))
-		return
+		return false
 	}
 	startHeight := syncHeight + 1
 	if syncHeight == 0 && history != nil && history.Partial {
@@ -573,23 +755,25 @@ func (s *Syncer) syncOnce(ctx context.Context, targetHeight uint64) {
 	}
 	if history != nil && history.Partial && syncHeight == 0 && startHeight > latestHeight {
 		s.finishSync(formatHistoryStatus(history, fmt.Sprintf("blocked: partial history base %d is ahead of source height %d", startHeight, latestHeight)))
-		return
+		return false
 	}
 
 	if syncHeight >= latestHeight {
 		if !pressureActive && indexRetentionHeights > 0 && syncHeight > 0 {
 			if err := s.indexDB.PruneToKeepLimited(syncHeight, indexRetentionHeights, indexPruneMaxHeights); err != nil {
 				s.finishSync(fmt.Sprintf("error pruning explorer index at height %d: %v", syncHeight, err))
-				return
+				return false
 			}
 			history, err = s.indexDB.GetHistoryMetadata()
 			if err != nil {
 				s.finishSync(fmt.Sprintf("error reading history metadata after retention pruning: %v", err))
-				return
+				return false
 			}
+			progress.setCoverage(history)
 		}
+		progress.State = "ready"
 		s.finishSync(formatHistoryStatus(history, fmt.Sprintf("up to date at %d", latestHeight)))
-		return
+		return false
 	}
 
 	if useLocalDB {
@@ -598,58 +782,53 @@ func (s *Syncer) syncOnce(ctx context.Context, targetHeight uint64) {
 
 	var prefetched *finalizedBlock
 	if syncHeight == 0 && startHeight <= latestHeight {
+		progress.GapHeight = startHeight
 		prefetched, err = loadBlock(ctx, startHeight)
 		if err == nil && (prefetched == nil || prefetched.Block == nil || prefetched.Block.Header == nil || prefetched.ReadModel == nil) {
 			s.finishSync(formatHistoryStatus(history, fmt.Sprintf("error loading first expected block %d: source returned an empty block", startHeight)))
-			return
+			return false
 		}
 		if err != nil {
-			if !errors.Is(err, errBlockNotFound) {
+			if !historyUnavailable(err) {
 				s.finishSync(formatHistoryStatus(history, fmt.Sprintf("error loading first expected block %d: %v", startHeight, err)))
-				return
+				return false
 			}
 			empty, emptyErr := s.indexDB.IsHistoryEmpty()
 			if emptyErr != nil {
 				s.finishSync(formatHistoryStatus(history, fmt.Sprintf("error checking explorer history: %v", emptyErr)))
-				return
+				return false
 			}
 			if !empty {
 				s.finishSync(formatHistoryStatus(history, fmt.Sprintf("blocked at height %d: source block unavailable; existing index data prevents skipping a gap", startHeight)))
-				return
+				return false
 			}
 			missingHeight := startHeight
 			baseHeight, baseBlock, discoverErr := s.discoverPartialHistoryBase(ctx, latestHeight, loadBlock)
 			if discoverErr != nil {
 				s.finishSync(formatHistoryStatus(history, fmt.Sprintf("blocked at height %d: source block unavailable; partial bootstrap failed: %v", startHeight, discoverErr)))
-				return
+				return false
 			}
 			reason := fmt.Sprintf("source history unavailable at height %d; bootstrapped from recent retained window ending at %d", missingHeight, latestHeight)
 			if err := s.setPartialHistoryBaseForSource(sourceVersion, baseHeight, reason); err != nil {
 				if errors.Is(err, errSyncSourceChanged) {
 					s.finishSync("source changed during partial-history discovery; retrying on the next sync round")
-					return
+					return false
 				}
 				s.finishSync(fmt.Sprintf("error saving partial history base %d: %v", baseHeight, err))
-				return
+				return false
 			}
 			history = &indexdb.HistoryMetadata{Version: indexdb.HistoryMetadataVersion, BaseHeight: baseHeight, Partial: true, Reason: reason}
+			progress.setCoverage(history)
 			startHeight = baseHeight
 			prefetched = baseBlock
 			log.Printf("[syncer] Explorer is starting explicit partial history at height %d because source block %d is unavailable", baseHeight, missingHeight)
 		}
 	}
 
-	roundTarget := latestHeight
-	if maxBlocksPerSync > 0 {
-		limitTarget := startHeight + uint64(maxBlocksPerSync) - 1
-		if roundTarget > limitTarget {
-			roundTarget = limitTarget
-		}
-	}
-
 	                        
 	synced := 0
 	var lastSyncedHeight uint64
+	var batchDirty indexdb.BlockDirtySet
 	stopStatus := ""
 	expectedParentHash := ""
 	parentKnown := true
@@ -662,32 +841,52 @@ func (s *Syncer) syncOnce(ctx context.Context, targetHeight uint64) {
 		expectedParentHash, err = s.indexDB.GetBlockHash(startHeight - 1)
 		if err != nil {
 			s.finishSync(formatHistoryStatus(history, fmt.Sprintf("error reading indexed parent hash at height %d: %v", startHeight-1, err)))
-			return
+			return false
 		}
 		if expectedParentHash == "" {
 			s.finishSync(formatHistoryStatus(history, fmt.Sprintf("error validating block %d: indexed parent hash at height %d is missing", startHeight, startHeight-1)))
-			return
+			return false
 		}
 	}
 
-	for height := startHeight; height <= roundTarget; height++ {
+	for height := startHeight; height <= latestHeight && synced < maxBlocksPerSync; height++ {
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-s.stopCh:
-			return
+			return false
 		default:
 		}
 
+		progress.GapHeight = height
 		finalized := prefetched
 		var blockErr error
 		if height != startHeight || finalized == nil {
 			finalized, blockErr = loadBlock(ctx, height)
 		}
 
-		if blockErr != nil {
-			if errors.Is(blockErr, errBlockNotFound) {
-				log.Printf("[syncer] Block %d not available yet, keeping sync height at %d", height, syncHeight+uint64(synced))
+		var gapStart uint64
+		if historyUnavailable(blockErr) && height > 1 && height < latestHeight {
+			                                                                
+			                                                                
+			if s.historyProbe.matches(sourceVersion, useLocalDB, height) {
+				gapStart = height
+				var found uint64
+				found, finalized, blockErr = s.historyProbe.find(ctx, latestHeight, loadBlock)
+				if finalized != nil && blockErr == nil {
+					stale, err := s.indexStaleAt(ctx, loadBlock, gapStart-1)
+					if err != nil || stale {
+						stopStatus = fmt.Sprintf("cannot verify retained anchor at %d for history gap: mismatch=%t error=%v", gapStart-1, stale, err)
+						break
+					}
+					height = found
+				}
+			} else {
+				s.historyProbe = newGapProbe(sourceVersion, useLocalDB, height)
+			}
+		}
+		if blockErr != nil || finalized == nil {
+			if historyUnavailable(blockErr) || (gapStart != 0 && blockErr == nil) {
 				stopStatus = fmt.Sprintf("blocked at height %d: source block unavailable; sync remains at %d", height, lastSuccessfulHeight(syncHeight, lastSyncedHeight))
 			} else {
 				stopStatus = fmt.Sprintf("error syncing block %d: %v", height, blockErr)
@@ -707,18 +906,33 @@ func (s *Syncer) syncOnce(ctx context.Context, targetHeight uint64) {
 			stopStatus = fmt.Sprintf("error validating block %d: source returned an empty block hash", height)
 			break
 		}
-		if parentKnown && block.Header.PrevBlockHash != expectedParentHash {
+		if gapStart == 0 && parentKnown && block.Header.PrevBlockHash != expectedParentHash {
 			stopStatus = fmt.Sprintf("error validating block %d: parent hash mismatch: got %q, want %q", height, block.Header.PrevBlockHash, expectedParentHash)
 			break
 		}
 
-		if err := s.indexBlockForSource(sourceVersion, block, finalized.ReadModel); err != nil {
+		dirty, err := s.commitBlockDirtyForSource(sourceVersion, block, finalized.ReadModel, gapStart, finalized.ObservedAtMs)
+		if err != nil {
 			if errors.Is(err, errSyncSourceChanged) {
 				stopStatus = "source changed before block commit; retrying on the next sync round"
 				break
 			}
 			stopStatus = fmt.Sprintf("error indexing block %d: %v", height, err)
 			break
+		}
+		batchDirty.Merge(dirty)
+		progress.IndexedHeight = height
+		progress.GapHeight = 0
+		s.historyProbe = gapProbe{}
+		if gapStart != 0 {
+			progress.GapCount++
+			progress.LastGapStart = gapStart
+			progress.LastGapEnd = height - 1
+			log.Printf("[syncer] indexed new history segment at %d after unavailable heights %d..%d", height, gapStart, height-1)
+		}
+		progress.State = "syncing"
+		if !s.publishHistoryStatus(sourceVersion, progress) {
+			return false
 		}
 		lastSyncedHeight = height
 		synced++
@@ -727,39 +941,50 @@ func (s *Syncer) syncOnce(ctx context.Context, targetHeight uint64) {
 		                                                                     
 		                                                                         
 		                                                          
-		s.notifyBlockIndexed(height)
+		s.notifyBlockIndexed(sourceVersion, height)
+		if height == latestHeight {
+			break
+		}
 	}
 	if lastSyncedHeight > 0 {
 		                                                                          
 		                                                                  
-		s.forceNotifyBlockIndexed(lastSyncedHeight)
+		s.forceNotifyBlockIndexed(sourceVersion, lastSyncedHeight)
+	}
+	if batchDirty.Height > 0 {
+		s.notifyBlockDirty(sourceVersion, batchDirty)
 	}
 
 	syncedTo := lastSuccessfulHeight(syncHeight, lastSyncedHeight)
 	if !pressureActive && indexRetentionHeights > 0 && syncedTo > 0 {
 		if err := s.indexDB.PruneToKeepLimited(syncedTo, indexRetentionHeights, indexPruneMaxHeights); err != nil {
 			s.finishSync(formatHistoryStatus(history, fmt.Sprintf("error pruning explorer index at height %d: %v", syncedTo, err)))
-			return
+			return false
 		}
 		history, err = s.indexDB.GetHistoryMetadata()
 		if err != nil {
 			s.finishSync(fmt.Sprintf("error reading history metadata after retention pruning: %v", err))
-			return
+			return false
 		}
+		progress.setCoverage(history)
 	}
 
 	if stopStatus != "" {
+		progress.State = "blocked"
 		s.finishSync(formatHistoryStatus(history, stopStatus))
-		return
+		return false
 	}
 
+	progress.State = "ready"
 	status := ""
 	if syncedTo < latestHeight {
+		progress.State = "syncing"
 		status = fmt.Sprintf("synced to %d (fetched %d blocks, %d remaining)", syncedTo, synced, latestHeight-syncedTo)
 	} else {
 		status = fmt.Sprintf("synced to %d (fetched %d blocks)", syncedTo, synced)
 	}
 	s.finishSync(formatHistoryStatus(history, status))
+	return synced >= maxBlocksPerSync && lastSyncedHeight < latestHeight && stopStatus == ""
 }
 
                                                                          
@@ -812,18 +1037,23 @@ func (s *Syncer) isSourceVersionCurrent(version uint64) bool {
                                                                              
 func (s *Syncer) resetIndexForSource(version uint64, node string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.sourceVersion != version {
+		s.mu.Unlock()
 		return errSyncSourceChanged
 	}
 	if err := s.indexDB.Reset(); err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	if err := s.indexDB.SetSyncNode(node); err != nil {
+		s.mu.Unlock()
 		return fmt.Errorf("restore sync node after index reset: %w", err)
 	}
 	s.lastIndexedNotifyAt = time.Time{}
 	s.lastIndexedNotify = 0
+	s.historyProbe, s.assetProbe = gapProbe{}, gapProbe{}
+	s.mu.Unlock()
+	s.notifyBlockDirty(version, indexdb.BlockDirtySet{Height: 0, FullRefresh: true})
 	return nil
 }
 
@@ -837,12 +1067,27 @@ func (s *Syncer) setPartialHistoryBaseForSource(version, baseHeight uint64, reas
 }
 
 func (s *Syncer) indexBlockForSource(version uint64, block *pb.Block, readModel *pb.BlockReadModel) error {
+	return s.commitBlockForSource(version, block, readModel, 0)
+}
+
+func (s *Syncer) commitBlockForSource(version uint64, block *pb.Block, readModel *pb.BlockReadModel, gapStart uint64) error {
+	_, err := s.commitBlockDirtyForSource(version, block, readModel, gapStart, 0)
+	return err
+}
+
+func (s *Syncer) commitBlockDirtyForSource(version uint64, block *pb.Block, readModel *pb.BlockReadModel, gapStart uint64, observedAtMs int64) (*indexdb.BlockDirtySet, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sourceVersion != version {
-		return errSyncSourceChanged
+		return nil, errSyncSourceChanged
 	}
-	return s.indexDB.IndexBlockWithReadModel(block, readModel)
+	dirty, err := s.indexDB.IndexBlockWithReadModelDirtyObserved(block, readModel, gapStart, observedAtMs)
+	if errors.Is(err, indexdb.ErrInvalidHolderProjection) {
+		if resetErr := s.indexDB.ResetTokenHolders(); resetErr != nil {
+			return nil, fmt.Errorf("%v; invalidate holder projection: %w", err, resetErr)
+		}
+	}
+	return dirty, err
 }
 
 func (s *Syncer) loadLatestHeight(ctx context.Context, node string) (uint64, error) {
@@ -872,7 +1117,7 @@ func (s *Syncer) loadRemoteBlock(ctx context.Context, node string, height uint64
 func (s *Syncer) newBlockLoader(node string, nodeDB *db.Manager, useLocalDB bool) blockLoader {
 	return func(ctx context.Context, height uint64) (*finalizedBlock, error) {
 		if useLocalDB && nodeDB != nil {
-			return loadLocalBlock(nodeDB, height)
+			return loadLocalBlock(nodeDB, s.chainID, height)
 		}
 		if node != "" {
 			return s.loadRemoteBlock(ctx, node, height)
@@ -881,52 +1126,53 @@ func (s *Syncer) newBlockLoader(node string, nodeDB *db.Manager, useLocalDB bool
 	}
 }
 
-func loadLocalBlock(nodeDB localKVReader, height uint64) (*finalizedBlock, error) {
-	rawIDs, err := nodeDB.GetKV(keys.KeyHeightBlocks(height))
+func loadLocalBlock(nodeDB localKVReader, chainID, height uint64) (*finalizedBlock, error) {
+	marker, err := nodeDB.GetKV(keys.KeyVMCommitHeight(height))
+	if errors.Is(err, pebble.ErrNotFound) {
+		return nil, fmt.Errorf("%w: finalized height %d", errBlockNotFound, height)
+	}
 	if err != nil {
-		if errors.Is(err, pebble.ErrNotFound) {
-			return nil, fmt.Errorf("%w: height %d", errBlockNotFound, height)
-		}
-		return nil, fmt.Errorf("read block height index %d: %w", height, err)
+		return nil, fmt.Errorf("read finalized identity at height %d: %w", height, err)
 	}
-	var blockIDs []string
-	if err := json.Unmarshal(rawIDs, &blockIDs); err != nil {
-		return nil, fmt.Errorf("decode block height index %d: %w", height, err)
+	blockID := string(marker)
+	if blockID == "" {
+		return nil, fmt.Errorf("empty finalized identity at height %d", height)
 	}
-	if len(blockIDs) == 0 {
-		return nil, fmt.Errorf("block height index %d is empty", height)
+	rawBlock, err := nodeDB.GetKV(keys.KeyBlockData(blockID))
+	if err != nil {
+		return nil, fmt.Errorf("read finalized block %s at height %d: %w", blockID, height, err)
 	}
-	var missing []string
-	for _, blockID := range blockIDs {
-		rawBlock, err := nodeDB.GetKV(keys.KeyBlockData(blockID))
-		if err != nil {
-			if errors.Is(err, pebble.ErrNotFound) {
-				missing = append(missing, blockID)
-				continue
+	var block pb.Block
+	if err := db.ProtoUnmarshal(rawBlock, &block); err != nil {
+		return nil, fmt.Errorf("decode block %s at height %d: %w", blockID, height, err)
+	}
+	if block.Header == nil || block.Header.Height != height || block.BlockHash != blockID {
+		return nil, fmt.Errorf("finalized block identity mismatch at height %d", height)
+	}
+	rawModel, err := nodeDB.GetKV(keys.KeyBlockReadModel(blockID))
+	if errors.Is(err, pebble.ErrNotFound) {
+		return nil, fmt.Errorf("%w at height %d", errReadModelNotFound, height)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read block read model %s at height %d: %w", blockID, height, err)
+	}
+	var model pb.BlockReadModel
+	if err := db.ProtoUnmarshal(rawModel, &model); err != nil {
+		return nil, fmt.Errorf("decode read model at height %d: %w", height, err)
+	}
+	fb, err := validateFinalizedBlock(chainID, height, &pb.GetBlockResponse{Block: &block, ReadModel: &model})
+	if err != nil {
+		return nil, err
+	}
+	if rawChits, chitsErr := nodeDB.GetKV(fmt.Sprintf("finalization_chits_%d", height)); chitsErr == nil && len(rawChits) > 0 {
+		var chits types.FinalizationChits
+		if json.Unmarshal(rawChits, &chits) == nil {
+			if ts := chits.ObservedAt(); ts > 0 {
+				fb.ObservedAtMs = ts
 			}
-			return nil, fmt.Errorf("read block %s at height %d: %w", blockID, height, err)
 		}
-		var block pb.Block
-		if err := db.ProtoUnmarshal(rawBlock, &block); err != nil {
-			return nil, fmt.Errorf("decode block %s at height %d: %w", blockID, height, err)
-		}
-		rawModel, modelErr := nodeDB.GetKV(keys.KeyBlockReadModel(block.BlockHash))
-		if modelErr != nil {
-			return nil, fmt.Errorf("read block read model %s at height %d: %w", block.BlockHash, height, modelErr)
-		}
-		var model pb.BlockReadModel
-		if err := db.ProtoUnmarshal(rawModel, &model); err != nil {
-			return nil, fmt.Errorf("decode block read model %s at height %d: %w", block.BlockHash, height, err)
-		}
-		if err := pb.VerifyBlockReadModel(&model, height, block.BlockHash); err != nil {
-			return nil, fmt.Errorf("verify local block read model %s at height %d: %w", block.BlockHash, height, err)
-		}
-		if model.ParentId != block.Header.PrevBlockHash {
-			return nil, fmt.Errorf("local block read model parent mismatch at height %d", height)
-		}
-		return &finalizedBlock{Block: &block, ReadModel: &model}, nil
 	}
-	return nil, fmt.Errorf("block height index %d references only missing blocks: %v", height, missing)
+	return fb, nil
 }
 
                                                                             
@@ -972,7 +1218,7 @@ func (s *Syncer) discoverPartialHistoryBase(ctx context.Context, latestHeight ui
 	}
 	if block, err := probe(lower); err == nil {
 		return lower, block, nil
-	} else if !errors.Is(err, errBlockNotFound) {
+	} else if !historyUnavailable(err) {
 		return 0, nil, fmt.Errorf("probe block %d: %w", lower, err)
 	}
 
@@ -981,7 +1227,7 @@ func (s *Syncer) discoverPartialHistoryBase(ctx context.Context, latestHeight ui
 		mid := left + (right-left)/2
 		if _, err := probe(mid); err == nil {
 			right = mid
-		} else if errors.Is(err, errBlockNotFound) {
+		} else if historyUnavailable(err) {
 			left = mid + 1
 		} else {
 			return 0, nil, fmt.Errorf("probe block %d: %w", mid, err)
@@ -1018,6 +1264,9 @@ func lastSuccessfulHeight(syncHeight, lastSyncedHeight uint64) uint64 {
 }
 
 func formatHistoryStatus(history *indexdb.HistoryMetadata, status string) string {
+	if history != nil && history.GapCount > 0 {
+		return fmt.Sprintf("partial history from height %d with %d gap(s), latest %d..%d; %s", history.BaseHeight, history.GapCount, history.LastGapStart, history.LastGapEnd, status)
+	}
 	if history != nil && history.Partial {
 		return fmt.Sprintf("partial history from height %d; %s", history.BaseHeight, status)
 	}

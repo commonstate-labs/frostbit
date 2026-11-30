@@ -46,6 +46,20 @@ func validatePersistedProtocolUpgradeState(reader protocolStateReader, chainID, 
 	if err := protocol.ValidateUpgradeSchedule(chainID); err != nil {
 		return protocolStartupState{}, err
 	}
+	if activationHeight := protocol.TokenMetadataActivationHeight(chainID); activationHeight > 0 {
+		receipt, err := reader.Read(keys.KeyTokenMetadataUpgradeReceipt())
+		exists := err == nil
+		if err != nil && !isNotFoundError(err) {
+			return protocolStartupState{}, fmt.Errorf("read token metadata receipt: %w", err)
+		}
+		if finalizedHeight < activationHeight {
+			if exists {
+				return protocolStartupState{}, fmt.Errorf("token metadata receipt exists before activation")
+			}
+		} else if !exists || receipt != protocol.TokenMetadataReceiptValue(chainID) {
+			return protocolStartupState{}, fmt.Errorf("token metadata activation receipt missing or conflicting at finalized height %d", finalizedHeight)
+		}
+	}
 	version, err := readPersistedProtocolVersion(reader)
 	if err != nil {
 		return protocolStartupState{}, fmt.Errorf("read protocol version: %w", err)

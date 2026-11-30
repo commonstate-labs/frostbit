@@ -1,6 +1,7 @@
 package testharness_test
 
 import (
+	"dex/assetid"
 	"dex/liveness"
 	"dex/pb"
 	"dex/testharness"
@@ -76,15 +77,14 @@ func minerIdx(t *testing.T, h *testharness.Harness, addr string) uint32 {
                                                                       
                                                               
                                                                       
-                                                                        
-                                                                            
+                                                                                    
 func TestProbation_OnlineMiner_Promoted(t *testing.T) {
 	cfg := probationCfg()
 	h := testharness.New(t, 1, testharness.WithLivenessConfig(cfg))
 	miner := h.Committee[0]
 
-	h.SeedToken("FB")
-	h.SeedAccount(miner, "FB", seedBalance)
+	h.SeedToken(assetid.FB)
+	h.SeedAccount(miner, assetid.FB, seedBalance)
 	                                         
 	h.SubmitTxExpectSuccess(h.BuildMinerTx(miner, pb.OrderOp_ADD, initStake))
 
@@ -97,6 +97,7 @@ func TestProbation_OnlineMiner_Promoted(t *testing.T) {
 	for i := 0; i < cfg.WindowFloor; i++ {
 		h.SetSampledReports([]uint32{idx})
 		h.SetOfflineReports(nil)
+		h.SetOnlineReports([]uint32{idx})
 		if _, err := h.MineBlockAs([]string{"reporter-a", "reporter-b", "reporter-c"}[i%3]); err != nil {
 			t.Fatal(err)
 		}
@@ -104,6 +105,25 @@ func TestProbation_OnlineMiner_Promoted(t *testing.T) {
 
 	if got := h.Liveness.GetMinerState(miner); got != int(liveness.StateActive) {
 		t.Fatalf("expected Active after probation, got %d", got)
+	}
+}
+
+func TestProbation_SampledOnlyNeverPromoted(t *testing.T) {
+	cfg := probationCfg()
+	h := testharness.New(t, 1, testharness.WithLivenessConfig(cfg))
+	miner := h.Committee[0]
+	h.SeedToken(assetid.FB)
+	h.SeedAccount(miner, assetid.FB, seedBalance)
+	h.SubmitTxExpectSuccess(h.BuildMinerTx(miner, pb.OrderOp_ADD, initStake))
+	idx := minerIdx(t, h, miner)
+	for i := 0; i < cfg.WindowFloor+1; i++ {
+		h.SetSampledReports([]uint32{idx})
+		if _, err := h.MineBlockAs([]string{"reporter-a", "reporter-b", "reporter-c"}[i%3]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := h.Liveness.GetMinerState(miner); got != int(liveness.StateProbation) {
+		t.Fatalf("sampled-only evidence promoted miner: state=%d", got)
 	}
 }
 
@@ -116,8 +136,8 @@ func TestProbation_IndependentOfflineReportsBlockPromotion(t *testing.T) {
 	h := testharness.New(t, 1, testharness.WithLivenessConfig(cfg))
 	miner := h.Committee[0]
 
-	h.SeedToken("FB")
-	h.SeedAccount(miner, "FB", seedBalance)
+	h.SeedToken(assetid.FB)
+	h.SeedAccount(miner, assetid.FB, seedBalance)
 	h.SubmitTxExpectSuccess(h.BuildMinerTx(miner, pb.OrderOp_ADD, initStake))
 
 	idx := minerIdx(t, h, miner)
@@ -159,8 +179,8 @@ func TestProbation_MaliciousProposerReportsCannotKick(t *testing.T) {
 	h := testharness.New(t, 1, testharness.WithLivenessConfig(cfg))
 	miner := h.Committee[0]
 
-	h.SeedToken("FB")
-	h.SeedAccount(miner, "FB", seedBalance)
+	h.SeedToken(assetid.FB)
+	h.SeedAccount(miner, assetid.FB, seedBalance)
 	h.SubmitTxExpectSuccess(h.BuildMinerTx(miner, pb.OrderOp_ADD, initStake))
 
 	if got := h.Liveness.GetMinerState(miner); got != int(liveness.StateProbation) {
@@ -200,7 +220,7 @@ func TestProbation_UnsignedReportsNeverAccumulateSlash(t *testing.T) {
 	h := testharness.New(t, 1, testharness.WithLivenessConfig(cfg))
 	miner := h.Committee[0]
 
-	h.SeedAccount(miner, "FB", seedBalance)
+	h.SeedAccount(miner, assetid.FB, seedBalance)
 	h.SubmitTxExpectSuccess(h.BuildMinerTx(miner, pb.OrderOp_ADD, initStake))
 
 	idx := minerIdx(t, h, miner)
@@ -248,7 +268,7 @@ func TestProbation_RuntimeJoiner_AppearsInParticipantsSnapshot(t *testing.T) {
 	h := testharness.New(t, 1, testharness.WithLivenessConfig(cfg))
 	miner := h.Committee[0]
 
-	h.SeedAccount(miner, "FB", seedBalance)
+	h.SeedAccount(miner, assetid.FB, seedBalance)
 	h.SubmitTxExpectSuccess(h.BuildMinerTx(miner, pb.OrderOp_ADD, initStake))
 
 	                          
@@ -304,7 +324,7 @@ func TestProbation_FailedRuntimeJoiner_NotRegisteredInLiveness(t *testing.T) {
 	h := testharness.New(t, 1, testharness.WithLivenessConfig(cfg))
 	miner := h.Committee[0]
 
-	h.SeedAccount(miner, "FB", "1000010000")
+	h.SeedAccount(miner, assetid.FB, "1000010000")
 	tx := h.BuildMinerTx(miner, pb.OrderOp_ADD, "1000000000")
 	spec, err := h.MineBlock(tx)
 	if err != nil {

@@ -35,7 +35,7 @@ func TestProposalFutureCaptureRecordsPublicExecutionTruth(t *testing.T) {
 		owner   = "alice"
 	)
 	sv := newMemStateView()
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	putProposalFutureMaker(t, sv, pair, orderID, owner, future.Short,
 		big.NewInt(100_000_000), big.NewInt(10), big.NewInt(4), 10)
 	putProposalFutureMaker(t, sv, pair, "public-buy", "bob", future.Long,
@@ -94,7 +94,7 @@ func TestProposalFutureCaptureSnapshotsTakerBalanceAtEachExecutionBoundary(t *te
 		pair  = "BTC_USDT"
 		taker = "arbitrage-account"
 	)
-	sv := newMemStateView()
+	sv := newFutureMarketTestView(t, pair)
 	capture := &proposalFutureCapture{maxOrders: 8, takerAddress: taker}
 	captureOne := func(index int, id string, quote, fb string) {
 		t.Helper()
@@ -129,7 +129,7 @@ func TestProposalFutureCaptureUsesPostPrefixBookAndAvailableBalance(t *testing.T
 		taker = "arbitrage-account"
 	)
 	sv := newMemStateView()
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	quantity := big.NewInt(10)
 
 	                                                                         
@@ -181,7 +181,7 @@ func TestProposalFutureCaptureUsesPostPrefixBookAndAvailableBalance(t *testing.T
 func TestProjectFutureBestLevelPagesPastMalformedAndZeroNotionalMakers(t *testing.T) {
 	const pair = "PAGE_USDT"
 	sv := newMemStateView()
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	for i := 0; i < proposalSpotProjectionScanBatch/2; i++ {
 		putProposalFutureMaker(t, sv, pair, fmt.Sprintf("dust-%03d", i), "dust-owner", future.Short,
 			big.NewInt(1), big.NewInt(1), big.NewInt(0), 10)

@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"dex/keys"
 	"dex/liveness"
 	"dex/pb"
@@ -82,7 +83,7 @@ func (h *MinerTxHandler) handleStartMining(minerTx *pb.MinerTx, sv StateView) ([
 	}
 	account.RewardAddress = rewardAddress
 
-	const nativeToken = "FB"
+	const nativeToken = assetid.FB
 	minerBalance := GetBalance(sv, hot, nativeToken)
 	available, err := parseBalanceStrict("balance", minerBalance.Balance)
 	if err != nil {
@@ -127,7 +128,7 @@ func (h *MinerTxHandler) handleStartMining(minerTx *pb.MinerTx, sv StateView) ([
 }
 
 func validateMinerRejoinState(sv StateView, account *pb.Account, hot string) error {
-	locked, err := parseBalanceStrict("miner locked balance", GetBalance(sv, hot, "FB").MinerLockedBalance)
+	locked, err := parseBalanceStrict("miner locked balance", GetBalance(sv, hot, assetid.FB).MinerLockedBalance)
 	if err != nil {
 		return fmt.Errorf("invalid locked balance state")
 	}
@@ -218,7 +219,7 @@ func (h *MinerTxHandler) handleStopMining(minerTx *pb.MinerTx, sv StateView) ([]
 		}
 	}
 
-	locked, err := parseBalanceStrict("miner locked balance", GetBalance(sv, hot, "FB").MinerLockedBalance)
+	locked, err := parseBalanceStrict("miner locked balance", GetBalance(sv, hot, assetid.FB).MinerLockedBalance)
 	if err != nil {
 		return fail("invalid locked balance state")
 	}

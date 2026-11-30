@@ -289,17 +289,11 @@ func (s *DB) validateExtractedCheckpoint(height uint64, cpDir, manifestPath stri
 	if err != nil {
 		return checkpointManifest{}, err
 	}
-	if manifest.Version != checkpointManifestVersion {
-		return checkpointManifest{}, fmt.Errorf("manifest version mismatch: got=%d want=%d", manifest.Version, checkpointManifestVersion)
-	}
-	if manifest.Height != height {
-		return checkpointManifest{}, fmt.Errorf("manifest height mismatch: got=%d want=%d", manifest.Height, height)
-	}
-	if len(manifest.StateRoot) != StateRootSize {
-		return checkpointManifest{}, fmt.Errorf("manifest state root length mismatch: got=%d want=%d", len(manifest.StateRoot), StateRootSize)
+	if _, _, err := s.validateAndExtractManifest(height, manifest); err != nil {
+		return checkpointManifest{}, err
 	}
 	if len(expectedStateRoot) > 0 {
-		if len(expectedStateRoot) < StateRootSize {
+		if len(expectedStateRoot) != StateRootSize {
 			return checkpointManifest{}, fmt.Errorf("expected state root length mismatch: got=%d want=%d", len(expectedStateRoot), StateRootSize)
 		}
 		if IsZeroFingerprintBytes(expectedStateRoot) {
@@ -311,7 +305,7 @@ func (s *DB) validateExtractedCheckpoint(height uint64, cpDir, manifestPath stri
 		}
 	}
 
-	store, err := newPebbleStoreReadOnly(cpDir, s.conf.TableCacheShards, s.conf.BlockCacheSize)
+	store, err := newCheckpointStoreReadOnly(cpDir, s.conf)
 	if err != nil {
 		return checkpointManifest{}, err
 	}
@@ -354,7 +348,7 @@ func (s *DB) replaceLiveWithExtractedCheckpoint(height uint64, expectedBlockID s
 	if err := os.Rename(importedDir, s.liveDir); err != nil {
 		return s.reopenLiveAfterInstallFailure(fmt.Errorf("install checkpoint live dir: %w", err), backupDir, backupCreated)
 	}
-	store, err := newPebbleStore(s.liveDir, s.conf.TableCacheShards, s.conf.BlockCacheSize)
+	store, err := newPebbleStore(s.liveDir, s.conf)
 	if err != nil {
 		return s.reopenLiveAfterInstallFailure(fmt.Errorf("open installed live stateDB: %w", err), backupDir, backupCreated)
 	}
@@ -409,6 +403,9 @@ func (s *DB) normalizeInstalledCheckpointMetadataLocked(height uint64, blockID s
 func (s *DB) ensureNoCheckpointReadersLocked() error {
 	s.cpRefMu.Lock()
 	defer s.cpRefMu.Unlock()
+	if err := s.releaseHolderCheckpointCacheLocked(); err != nil {
+		return err
+	}
 	for height, entry := range s.cpCache {
 		if entry != nil && entry.refCount > 0 {
 			return fmt.Errorf("checkpoint %d is in use", height)
@@ -429,7 +426,7 @@ func (s *DB) reopenLiveAfterInstallFailure(cause error, backupDir string, backup
 	} else {
 		_ = os.MkdirAll(s.liveDir, 0o755)
 	}
-	store, err := newPebbleStore(s.liveDir, s.conf.TableCacheShards, s.conf.BlockCacheSize)
+	store, err := newPebbleStore(s.liveDir, s.conf)
 	if err != nil {
 		return fmt.Errorf("%w; rollback reopen failed: %v", cause, err)
 	}

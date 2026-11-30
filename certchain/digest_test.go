@@ -46,7 +46,7 @@ func minerSetMap(miners []minerKey) map[uint32]*MinerSnapshot {
 			Index:           mk.idx,
 			Address:         mk.addr,
 			PubKey:          raw,
-			EffectiveWeight: 100,
+			EffectiveWeight: 5,
 		}
 	}
 	return m
@@ -58,7 +58,7 @@ func assembleCert(t *testing.T, height, prevCheckpoint uint64, blockHash, stateR
 	normalizedDiffs := append([]MinerDiffEntry(nil), diffs...)
 	for i := range normalizedDiffs {
 		if normalizedDiffs[i].Joined && normalizedDiffs[i].EffectiveWeight == 0 {
-			normalizedDiffs[i].EffectiveWeight = 100
+			normalizedDiffs[i].EffectiveWeight = 5
 		}
 	}
 	current := minerSetMap(miners)
@@ -236,7 +236,7 @@ func TestCertChainReplaysActiveSetBeforeDerivingNextCommittee(t *testing.T) {
 		Joined:          true,
 		Address:         miners[3].addr,
 		PubKey:          joinedPub,
-		EffectiveWeight: 100,
+		EffectiveWeight: 5,
 	}}, initial)
 	cert10 := assembleCert(t, 10, 5, []byte("blk-10"), []byte("root-10"), nil, miners)
 

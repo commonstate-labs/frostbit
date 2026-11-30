@@ -5,6 +5,7 @@ import (
 	"dex/future"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 	"fmt"
 	"math/big"
@@ -34,11 +35,42 @@ func spotOrderNeverMatched(st *pb.OrderState) bool {
 	return st != nil && spotOrderBigInt(st.FilledBase).Sign() == 0
 }
 
-func spotOrderNoFillExpiryKey(st *pb.OrderState) (string, bool) {
-	if st == nil || st.OrderId == "" || st.CreateHeight == 0 || DefaultSpotNoFillOrderTTLBlocks == 0 {
+func spotOrderCurrentExpiryHeight(chainID uint64, st *pb.OrderState) (uint64, bool) {
+	if st == nil || st.OrderId == "" {
+		return 0, false
+	}
+	if st.ExpiryHeight != 0 {
+		return st.ExpiryHeight, true
+	}
+	return protocol.NoFillOrderDueHeightAt(chainID, st.CreateHeight)
+}
+
+func normalizeSpotOrderExpiryHeight(sv StateView, st *pb.OrderState) {
+	if st == nil {
+		return
+	}
+	chainID := networkChainIDFromView(sv)
+	if !protocol.GovActive(chainID, st.CreateHeight) {
+		return
+	}
+	if spotOrderIsOpen(st) && spotOrderNeverMatched(st) {
+		if st.ExpiryHeight == 0 && st.CreateHeight > 0 {
+			ttl := EffectiveGovParamsAt(sv, st.CreateHeight).SpotNoFillOrderTTLBlocks
+			if ttl > 0 && st.CreateHeight <= ^uint64(0)-ttl {
+				st.ExpiryHeight = st.CreateHeight + ttl
+			}
+		}
+		return
+	}
+	st.ExpiryHeight = 0
+}
+
+func spotOrderNoFillExpiryKey(chainID uint64, st *pb.OrderState) (string, bool) {
+	dueHeight, ok := spotOrderCurrentExpiryHeight(chainID, st)
+	if !ok {
 		return "", false
 	}
-	return keys.KeyOrderExpiry(st.CreateHeight+DefaultSpotNoFillOrderTTLBlocks, st.OrderId), true
+	return keys.KeyOrderExpiry(dueHeight, st.OrderId), true
 }
 
 func spotOrderPriceIndexKey(st *pb.OrderState) (string, bool) {
@@ -53,15 +85,16 @@ func spotOrderPriceIndexKey(st *pb.OrderState) (string, bool) {
 }
 
 func syncSpotOrderExpiryIndex(sv StateView, st *pb.OrderState, oldStates ...*pb.OrderState) {
+	chainID := networkChainIDFromView(sv)
 	newKey := ""
 	if spotOrderIsOpen(st) && spotOrderNeverMatched(st) {
-		if key, ok := spotOrderNoFillExpiryKey(st); ok {
+		if key, ok := spotOrderNoFillExpiryKey(chainID, st); ok {
 			newKey = key
 			sv.Set(key, []byte(st.OrderId))
 		}
 	}
 	for _, old := range oldStates {
-		if key, ok := spotOrderNoFillExpiryKey(old); ok && key != newKey {
+		if key, ok := spotOrderNoFillExpiryKey(chainID, old); ok && key != newKey {
 			sv.Del(key)
 		}
 	}
@@ -71,6 +104,7 @@ func writeSpotOrderSnapshot(sv StateView, st *pb.OrderState, oldStates ...*pb.Or
 	if st == nil || st.OrderId == "" {
 		return nil
 	}
+	normalizeSpotOrderExpiryHeight(sv, st)
 	data, err := proto.Marshal(st)
 	if err != nil {
 		return err
@@ -106,9 +140,10 @@ func processSpotBlockHooks(sv StateView, height uint64) {
 }
 
 func expireUnmatchedSpotOrders(sv StateView, height uint64) {
-	if height == 0 || DefaultSpotNoFillOrderTTLBlocks == 0 {
+	if height == 0 {
 		return
 	}
+	chainID := networkChainIDFromView(sv)
 	kvs, err := sv.Scan(keys.KeyOrderExpiryPrefix(height))
 	if err != nil || len(kvs) == 0 {
 		return
@@ -134,9 +169,9 @@ func expireUnmatchedSpotOrders(sv StateView, height uint64) {
 			sv.Del(expiryKey)
 			continue
 		}
-		dueHeight := state.CreateHeight + DefaultSpotNoFillOrderTTLBlocks
-		if state.CreateHeight == 0 || dueHeight > height {
-			if correctedKey, ok := spotOrderNoFillExpiryKey(&state); ok && correctedKey != expiryKey {
+		dueHeight, ok := spotOrderCurrentExpiryHeight(chainID, &state)
+		if !ok || dueHeight > height {
+			if correctedKey, ok := spotOrderNoFillExpiryKey(chainID, &state); ok && correctedKey != expiryKey {
 				sv.Set(correctedKey, []byte(state.OrderId))
 			}
 			sv.Del(expiryKey)

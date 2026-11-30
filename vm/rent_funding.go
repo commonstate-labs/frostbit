@@ -104,14 +104,24 @@ func newRentFundingAttempt(sv StateView, seedDiff []WriteOp) func(string, uint64
 	assets := rent.DefaultPolicy().ExemptAssets
 	sort.Slice(assets, func(i, j int) bool { return assets[i].Token < assets[j].Token })
 	                                                                         
-	previousPrices := make(map[string][]byte)
-	for _, op := range seedDiff {
-		if strings.HasPrefix(op.Key, keys.KeySpotLastPricePrefix()) {
-			previousPrices[op.Key] = nil
-			if op.HasOldValue && op.OldExists {
-				previousPrices[op.Key] = op.OldValue
+	var previousPrices map[string][]byte
+	var prevPriceErr error
+	if len(seedDiff) > 0 {
+		previousPrices = make(map[string][]byte)
+		for _, op := range seedDiff {
+			if strings.HasPrefix(op.Key, keys.KeySpotLastPricePrefix()) {
+				previousPrices[op.Key] = nil
+				if op.HasOldValue && op.OldExists {
+					previousPrices[op.Key] = op.OldValue
+				}
 			}
 		}
+	} else if preReader, ok := sv.(interface {
+		PreBlockValuesForPrefix(string) (map[string][]byte, error)
+	}); ok {
+		previousPrices, prevPriceErr = preReader.PreBlockValuesForPrefix(keys.KeySpotLastPricePrefix())
+	} else {
+		previousPrices = make(map[string][]byte)
 	}
 	                                                                          
 	                                                                             
@@ -120,6 +130,9 @@ func newRentFundingAttempt(sv StateView, seedDiff []WriteOp) func(string, uint64
 	futureOrders := &rentFundingFutureOrderIndex{}
 	return func(owner string, height uint64, requiredFB *big.Int, _ *rent.RentWork) (rent.FundingResult, error) {
 		result := rent.FundingResult{}
+		if prevPriceErr != nil {
+			return result, prevPriceErr
+		}
 		var remaining *big.Int
 		if requiredFB != nil {
 			remaining = new(big.Int).Set(requiredFB)

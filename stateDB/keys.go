@@ -3,11 +3,20 @@ package statedb
 import "fmt"
 
 func kState(shard, bizKey string) []byte {
-	return []byte(fmt.Sprintf("v1_sdb_state_%s_%s", shard, bizKey))
+	b := make([]byte, 0, len("v1_sdb_state_")+len(shard)+1+len(bizKey))
+	b = append(b, "v1_sdb_state_"...)
+	b = append(b, shard...)
+	b = append(b, '_')
+	b = append(b, bizKey...)
+	return b
 }
 
 func kStatePrefix(shard string) []byte {
-	return []byte(fmt.Sprintf("v1_sdb_state_%s_", shard))
+	b := make([]byte, 0, len("v1_sdb_state_")+len(shard)+1)
+	b = append(b, "v1_sdb_state_"...)
+	b = append(b, shard...)
+	b = append(b, '_')
+	return b
 }
 
 func kMetaLastAppliedHeight() []byte {

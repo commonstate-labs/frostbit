@@ -1,9 +1,15 @@
 package main
 
 import (
+	"crypto/sha256"
 	"dex/config"
+	frostchain "dex/frost/chain"
 	"dex/pb"
+	"dex/protocol"
+	"encoding/hex"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 )
 
                                         
@@ -26,8 +32,6 @@ func generateTransferTx(from, to, token, amount, fee string, nonce uint64) *pb.A
 
                                           
 func generateIssueTokenTx(from, name, symbol, supply string, canMint bool, nonce uint64) *pb.AnyTx {
-	_ = name
-	_ = symbol
 	anyTx := &pb.AnyTx{
 		Content: &pb.AnyTx_IssueTokenTx{IssueTokenTx: &pb.IssueTokenTx{
 			Base: &pb.BaseMessage{
@@ -39,6 +43,13 @@ func generateIssueTokenTx(from, name, symbol, supply string, canMint bool, nonce
 			TotalSupply: supply,
 			CanMint:     canMint,
 		}},
+	}
+	if protocol.TokenMetadataActivationHeight(pb.GetDefaultChainID()) > 0 {
+		                                                                        
+		anyTx.GetIssueTokenTx().Metadata = &pb.TokenMetadata{
+			Version: pb.TokenMetadataVersion, Name: name, Symbol: symbol, Decimals: proto.Uint32(8),
+			Description: "Simulator token", IconUri: "https://example.invalid/token-icon.png", IconSha256: make([]byte, 32),
+		}
 	}
 	return anyTx
 }
@@ -79,6 +90,11 @@ func generateWitnessStakeTx(from string, op pb.OrderOp, amount string, nonce uin
 
                                                     
 func generateWitnessRequestTx(from, chain, nativeHash string, vout uint32, script []byte, nativeContract, amount, receiver, fee string, nonce uint64) *pb.AnyTx {
+	depositProtocol := uint32(0)
+	if frostchain.NormalizeChain(chain) != frostchain.ChainBTC {
+		depositProtocol = protocol.DepositProtocolVault
+		vout, script = 0, nil
+	}
 	anyTx := &pb.AnyTx{
 		Content: &pb.AnyTx_WitnessRequestTx{WitnessRequestTx: &pb.WitnessRequestTx{
 			Base: &pb.BaseMessage{
@@ -95,31 +111,37 @@ func generateWitnessRequestTx(from, chain, nativeHash string, vout uint32, scrip
 			ReceiverAddress: receiver,
 			RechargeFee:     fee,
 			NativeContract:  nativeContract,
+			DepositProtocol: depositProtocol,
 		}},
 	}
 	return anyTx
 }
 
-                                                 
-func generateWitnessVoteTx(witness, requestID string, round uint32, voteType pb.WitnessVoteType, nonce uint64) *pb.AnyTx {
-	anyTx := &pb.AnyTx{
-		Content: &pb.AnyTx_WitnessVoteTx{WitnessVoteTx: &pb.WitnessVoteTx{
-			Base: &pb.BaseMessage{
-				FromAddress: witness,
-				Status:      pb.Status_PENDING,
-				Nonce:       nonce,
-				Fee:         "1000",
-			},
-			Vote: &pb.WitnessVote{
-				RequestId:      requestID,
-				WitnessAddress: witness,
-				VoteType:       voteType,
-				Timestamp:      uint64(time.Now().Unix()),
-				Round:          round,
-			},
-		}},
+                                                                                                                                                  
+                                                                                   
+func generateWitnessVoteTx(witness, requestID, chain string, round uint32, voteType pb.WitnessVoteType, nonce uint64) *pb.AnyTx {
+	vote := &pb.WitnessVote{
+		RequestId:      requestID,
+		WitnessAddress: witness,
+		VoteType:       voteType,
+		Timestamp:      uint64(time.Now().Unix()),
+		Round:          round,
 	}
-	return anyTx
+	if k := protocol.RechargeEvidenceDepthK(chain); voteType == pb.WitnessVoteType_VOTE_PASS && k > 0 {
+		hash := func(label string) string {
+			sum := sha256.Sum256([]byte(label + requestID))
+			if chain == "btc" || chain == "trx" {
+				return hex.EncodeToString(sum[:])
+			}
+			return "0x" + hex.EncodeToString(sum[:])
+		}
+		vote.RechargeBlockHeight, vote.RechargeBlockHash = 1, hash("dex-simulated-recharge-block:")
+		vote.ReferenceBlockHeight, vote.ReferenceBlockHash = k, hash("dex-simulated-reference-block:")
+	}
+	return &pb.AnyTx{Content: &pb.AnyTx_WitnessVoteTx{WitnessVoteTx: &pb.WitnessVoteTx{
+		Base: &pb.BaseMessage{FromAddress: witness, Status: pb.Status_PENDING, Nonce: nonce, Fee: "1000"},
+		Vote: vote,
+	}}}
 }
 
                                                                            

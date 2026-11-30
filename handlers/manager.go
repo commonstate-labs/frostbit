@@ -4,9 +4,11 @@ import (
 	"dex/config"
 	"dex/consensus"
 	"dex/db"
+	"dex/frost/runtime/adapters"
 	"dex/interfaces"
 	"dex/lifecycle"
 	"dex/logs"
+	"dex/minerlifecycle"
 	"dex/pb"
 	"dex/sender"
 	"dex/stats"
@@ -17,6 +19,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	lru "github.com/hashicorp/golang-lru"
@@ -45,19 +48,17 @@ type HandlerManager struct {
 	                     
 	Stats *stats.Stats
 	                        
-	frostMsgHandler FrostMsgHandler
-	Logger          logs.Logger
+	frostMsgHandler     FrostMsgHandler
+	Logger              logs.Logger
+	frostGuardianReader atomic.Pointer[adapters.StateDBReader]
 
 	                                              
 	peerGate *PeerGate
 	                                                                              
 	queryReplay consensusQueryReplayGuard
 
-	keyMgr *utils.KeyManager                     
-	                                                                            
-	                                                                       
-	nodeAdvertiseAddr string
-	cfg               *config.Config
+	keyMgr *utils.KeyManager                                     
+	cfg    *config.Config
 
 	emergency          *lifecycle.EmergencyStop                                        
 	operatorControlAPI bool
@@ -68,6 +69,7 @@ type HandlerManager struct {
 	metricsCacheMu      sync.Mutex
 	metricsCachePayload []byte
 	metricsCacheExpiry  time.Time
+	minerLifecycle      minerlifecycle.Service
 }
 
                                                             
@@ -92,16 +94,6 @@ func (hm *HandlerManager) EmergencyStop() *lifecycle.EmergencyStop { return hm.e
 
 func (hm *HandlerManager) SetKeyManager(km *utils.KeyManager) {
 	hm.keyMgr = km
-}
-
-                                                                           
-                                                                            
-                                                                             
-                                                                        
-func (hm *HandlerManager) SetNodeAdvertiseAddr(endpoint string) {
-	if hm != nil {
-		hm.nodeAdvertiseAddr = strings.TrimSpace(endpoint)
-	}
 }
 
                                                    
@@ -170,7 +162,6 @@ func (hm *HandlerManager) RegisterRoutes(mux *http.ServeMux) {
 		"/heightquery":         true,
 		"/acceptedfrontier":    true,
 		"/block/timing":        true,
-		"/debug/toggle_miner":  true,
 		"/frost/metrics":       true,
 		"/logs":                true,
 		"/orderbook/debug":     true,
@@ -221,6 +212,7 @@ func (hm *HandlerManager) RegisterRoutes(mux *http.ServeMux) {
 	bind("/statedb/snapshot/shards", hm.HandleStateSnapshotShards)
 	bind("/statedb/checkpoint/files", hm.HandleStateCheckpointFiles)
 	bind("/statedb/checkpoint/chunk", hm.HandleStateCheckpointChunk)
+	bind("/token/holders/state", hm.HandleTokenHolderState)
 	bind("/pendingblocks", hm.HandlePendingBlocks)
 	               
 	bind("/status", hm.HandleStatus)
@@ -228,15 +220,21 @@ func (hm *HandlerManager) RegisterRoutes(mux *http.ServeMux) {
 	bind("/block/timing", requireExplorerServiceToken(hm.HandleBlockTiming))
 	bind("/tx", hm.HandleTx)
 	bind("/txbatch", hm.HandleTxBatch)
+	bind("/local20/evm/nonce", local20EVMRoute(http.MethodGet, hm.handleLocal20EVMNonce))
+	bind("/local20/evm/submit", local20EVMRoute(http.MethodPost, hm.handleLocal20EVMSubmit))
 	bind("/getblock", hm.HandleGetBlock)
 	bind("/getsyncblocks", hm.HandleGetSyncBlocks)
 	bind("/getchits", hm.HandleGetChits)                                     
 	bind("/getrecentblocks", hm.HandleGetRecentBlocks)
 	bind("/getdata", hm.HandleGetData)
 	bind("/gettxreceipt", hm.HandleGetTxReceipt)
+	bind("/tx/pending-status", requireExplorerServiceToken(hm.HandleTxPendingStatus))
 	bind("/batchgetdata", hm.HandleBatchGetTx)
 	bind("/getaccount", hm.HandleGetAccount)
+	bind("/miner/status", requireExplorerServiceToken(hm.HandleMinerLifecycle))
+	bind("/miner/list", requireExplorerServiceToken(hm.HandleMinerList))
 	bind("/getaccountbalances", hm.HandleGetAccountBalances)
+	bind("/account/balances/page", hm.HandleAccountBalancePage)
 	bind("/account/asset", hm.HandleAccountAsset)
 	bind("/nodes", hm.HandleNodes)
 	bind("/discovery/miner_ips", hm.HandleDiscoveryMinerIPMap)
@@ -258,6 +256,7 @@ func (hm *HandlerManager) RegisterRoutes(mux *http.ServeMux) {
 	                         
 	bind("/frost/config", hm.HandleGetFrostConfig)
 	bind("/frost/guardian/intent", hm.HandleFrostGuardianIntent)
+	bind("/frost/guardian/pending", hm.HandleFrostGuardianPending)
 	bind("/frost/withdraw/status", hm.HandleGetWithdrawStatus)
 	bind("/frost/withdraw/result", hm.HandleFrostWithdrawResult)
 	bind("/frost/btc/policy", hm.HandleFrostBTCPolicy)
@@ -288,6 +287,8 @@ func (hm *HandlerManager) RegisterRoutes(mux *http.ServeMux) {
 	bind("/frost/vault/utxos", hm.HandleFrostVaultUTXOs)
 	bind("/witness/requests", hm.HandleWitnessRequests)
 	bind("/witness/rewards", hm.HandleWitnessRewards)
+	bind("/witness/history", hm.HandleWitnessHistory)
+	bind("/witness/history/detail", hm.HandleWitnessHistoryDetail)
 	bind("/witness/my_requests", hm.HandleWitnessMyRequests)
 	bind("/witness/list", hm.HandleWitnessList)
 	bind("/witness/challenges", hm.HandleWitnessChallenges)
@@ -300,6 +301,7 @@ func (hm *HandlerManager) RegisterRoutes(mux *http.ServeMux) {
 	}
 	bind("/trades", hm.HandleTrades)
 	bind("/spot/markets", hm.HandleSpotMarkets)
+	bind("/market/orientation", hm.HandleMarketOrientation)
 	bind("/myorders", hm.HandleMyOrders)
 	               
 	bind("/gettoken", hm.HandleGetToken)
@@ -326,10 +328,13 @@ func (hm *HandlerManager) RegisterRoutes(mux *http.ServeMux) {
 	bind("/cert/chain", hm.HandleGetCertChain)
 	bind("/cert/get", hm.HandleGetCertificate)
 	bind("/cert/summary", hm.HandleGetCertSummary)
+	                                       
+	bind("/gov/params", hm.HandleGovParams)
+	bind("/gov/proposals", hm.HandleGovProposals)
+	bind("/gov/proposal", hm.HandleGovProposal)
 	                                  
 	if hm.operatorControlAPI {
 		bind("/pause", requireExplorerServiceToken(hm.HandlePause))
-		bind("/debug/toggle_miner", requireExplorerServiceToken(hm.HandleDebugToggleMiner))
 	}
 	                                                                                
 	bind("/emergency/stop", hm.HandleEmergencyStop)

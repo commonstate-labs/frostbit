@@ -31,7 +31,7 @@ func InternalBTCOutputs(get Get, txid string) (BTCOutputs, error) {
 		} else if permanent {
 			return result, fmt.Errorf("permanent Bitcoin artifact is missing its metadata")
 		}
-		return result, nil
+		return pendingBTCWithdrawalOutputs(get, txid, result)
 	}
 	meta, err := artifact.UnmarshalMetadata(metaRaw)
 	if err != nil || meta.Version != artifact.Version || meta.ArtifactID != txid || !strings.EqualFold(meta.Chain, "btc") || meta.SourceID == "" {
@@ -141,6 +141,26 @@ func validateMigrationChildEvidence(get Get, child *pb.FrostVaultMigrationState,
 	return nil
 }
 
+func pendingBTCWithdrawalOutputs(get Get, txid string, result BTCOutputs) (BTCOutputs, error) {
+	jobID, found, err := get(keys.KeyFrostBtcPendingInternalTx(txid))
+	if err != nil || !found {
+		return result, err
+	}
+	var job pb.FrostWithdrawJobState
+	if err := readProto(get, keys.KeyFrostWithdrawJob(string(jobID)), &job); err != nil {
+		return result, err
+	}
+	template, err := btc.FromJSON(job.TemplateData)
+	if err != nil || job.JobId != string(jobID) || !strings.EqualFold(job.Chain, "btc") || !bytes.Equal(template.TemplateHash(), job.TemplateHash) || len(template.Outputs) != len(template.WithdrawIDs)+1 {
+		return result, fmt.Errorf("invalid pending Bitcoin withdrawal claim")
+	}
+	if actual, err := template.TxID(); err != nil || actual != txid {
+		return result, fmt.Errorf("pending Bitcoin withdrawal transaction ID differs")
+	}
+	result.InternalVouts, result.Pending = []uint32{uint32(len(template.Outputs) - 1)}, true
+	return result, nil
+}
+
                                                                                  
                                                                           
 func InternalBTCOutputsMany(get Get, batch func([]string) (map[string][]byte, error), txids []string) ([]BTCOutputs, error) {
@@ -185,9 +205,9 @@ func InternalBTCOutputsMany(get Get, batch func([]string) (map[string][]byte, er
 			}
 			return nil
 		}
-		ks := make([]string, 0, len(unique)*2)
+		ks := make([]string, 0, len(unique)*3)
 		for _, id := range unique {
-			ks = append(ks, keys.KeyFrostArtifactMeta(id), keys.KeyFrostPermanentArtifact(id))
+			ks = append(ks, keys.KeyFrostArtifactMeta(id), keys.KeyFrostPermanentArtifact(id), keys.KeyFrostBtcPendingInternalTx(id))
 		}
 		if err := prefetch(ks); err != nil {
 			return nil, err
@@ -196,6 +216,9 @@ func InternalBTCOutputsMany(get Get, batch func([]string) (map[string][]byte, er
 		for _, id := range unique {
 			value := cache[keys.KeyFrostArtifactMeta(id)]
 			if !value.found {
+				if pending := cache[keys.KeyFrostBtcPendingInternalTx(id)]; pending.found {
+					dependencies = append(dependencies, keys.KeyFrostWithdrawJob(string(pending.raw)))
+				}
 				continue
 			}
 			meta, err := artifact.UnmarshalMetadata(value.raw)

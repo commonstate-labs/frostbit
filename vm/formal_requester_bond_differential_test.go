@@ -157,21 +157,29 @@ func TestFormalRequesterBondGenesisChainAdmission(t *testing.T) {
                                                                             
                                                                           
                                                                             
+                                                                      
 func TestFormalRequesterBondFreshGenesisOmitsFormerV2Migration(t *testing.T) {
 	if schedule := protocol.UpgradeSchedule(51025); len(schedule) != 0 {
 		t.Fatalf("fresh launch chain retained old upgrade schedule: %+v", schedule)
 	}
 	sv := newStateDBNotFoundStateView(map[string][]byte{})
+	formalMetadataSeedGenesis(t, sv, "0")
 	btc := &pb.FrostVaultConfig{Chain: "btc", VaultCount: 1, BtcFeeSatsPerVbyte: 25}
 	formalStoreProto(t, sv, keys.KeyFrostVaultConfig("btc", 0), btc)
-	initialWrites := len(sv.Diff())
 	x := &Executor{networkChainID: 51025}
+	if err := x.applyProtocolMigrations(sv, 1); err != nil {
+		t.Fatalf("height 1 metadata migration failed: %v", err)
+	}
+	if raw, exists, err := sv.Get(keys.KeyTokenMetadataUpgradeReceipt()); err != nil || !exists || string(raw) != protocol.TokenMetadataReceiptValue(51025) {
+		t.Fatalf("height 1 missing 51025 token metadata receipt: raw=%q exists=%v err=%v", raw, exists, err)
+	}
+	afterH1Writes := len(sv.Diff())
 	for _, height := range []uint64{1, 42599, 42600, 1000000} {
 		if err := x.applyProtocolMigrations(sv, height); err != nil {
 			t.Fatalf("height %d applied old migration: %v", height, err)
 		}
-		if len(sv.Diff()) != initialWrites {
-			t.Fatalf("height %d wrote a migration diff", height)
+		if len(sv.Diff()) != afterH1Writes {
+			t.Fatalf("height %d wrote an unexpected migration diff", height)
 		}
 		for _, key := range []string{keys.KeyProtocolVersion(), keys.KeyProtocolUpgradeReceipt(2)} {
 			if raw, exists, err := sv.Get(key); err != nil || exists {

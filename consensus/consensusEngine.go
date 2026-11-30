@@ -58,6 +58,8 @@ type QueryContext struct {
 	height         uint64
 	seqID          uint32
 	vrfSeed        []byte
+	sampleSeed     []byte
+	selfWeight     int
 	params         ConsensusPollParams
 	terminalReason string
 	timeoutTimer   *time.Timer
@@ -151,12 +153,32 @@ func (e *SnowmanEngine) RegisterQueryWithParams(
 	sampleWeights map[types.NodeID]int,
 	params ConsensusPollParams,
 ) string {
+	return e.RegisterQueryWithSelf(nodeID, requestID, blockID, height, seqID, vrfSeed, sampleWeights, params, 0, nil)
+}
+
+                                                                              
+                                                                       
+func (e *SnowmanEngine) RegisterQueryWithSelf(
+	nodeID types.NodeID,
+	requestID uint32,
+	blockID string,
+	height uint64,
+	seqID uint32,
+	vrfSeed []byte,
+	sampleWeights map[types.NodeID]int,
+	params ConsensusPollParams,
+	selfWeight int,
+	sampleSeed []byte,
+) string {
 	if blockID == "" || e.finalizedBlockID(height) != "" || e.finalizingBlockID(height) != "" {
 		return ""
 	}
 	if params.K < 1 || params.AlphaPreference < 1 ||
 		params.AlphaPreference > params.AlphaConfidence ||
 		params.AlphaConfidence > params.K || params.Beta < 1 {
+		return ""
+	}
+	if selfWeight < 0 || (selfWeight > 0 && !params.ExactWeighted) {
 		return ""
 	}
 
@@ -193,8 +215,8 @@ func (e *SnowmanEngine) RegisterQueryWithParams(
 			networkActive++
 		}
 	}
-	if networkActive >= maxPerHeightPollPipeline ||
-		e.outstandingQueries[height] >= maxPerHeightPollOutstanding {
+	pipelineLimit, outstandingLimit := resolvePerHeightPollLimits(params, len(candidates))
+	if networkActive >= pipelineLimit || e.outstandingQueries[height] >= outstandingLimit {
 		return ""
 	}
 
@@ -207,13 +229,30 @@ func (e *SnowmanEngine) RegisterQueryWithParams(
 			return ""
 		}
 	}
-	accumulator, err := NewPollAccumulator(
-		params.K,
-		params.AlphaPreference,
-		params.AlphaConfidence,
-		sampleWeights,
-		candidateSet,
+	var (
+		accumulator *PollAccumulator[types.NodeID]
+		err         error
 	)
+	if params.ExactWeighted {
+		accumulator, err = NewPollAccumulatorWithSelf(
+			params.K,
+			params.AlphaPreference,
+			params.AlphaConfidence,
+			true,
+			sampleWeights,
+			blockID,
+			selfWeight,
+			candidateSet,
+		)
+	} else {
+		accumulator, err = NewPollAccumulator(
+			params.K,
+			params.AlphaPreference,
+			params.AlphaConfidence,
+			sampleWeights,
+			candidateSet,
+		)
+	}
 	if err != nil {
 		return ""
 	}
@@ -227,6 +266,8 @@ func (e *SnowmanEngine) RegisterQueryWithParams(
 		height:      height,
 		seqID:       seqID,
 		vrfSeed:     vrfSeed,
+		sampleSeed:  append([]byte(nil), sampleSeed...),
+		selfWeight:  selfWeight,
 		params:      params,
 		outstanding: true,
 	}
@@ -478,20 +519,25 @@ func (e *SnowmanEngine) processVotesOrdered(ctx *QueryContext) string {
 	if e.IsFinalizing(ctx.height) {
 		return "finalizing"
 	}
+	callVotes := filteredVotes
+	effAlphaC := params.AlphaConfidence
+	if params.ExactWeighted {
+		callVotes, effAlphaC = resolveExactWeightedSettlement(filteredVotes, ctx.blockID, ctx.selfWeight, params, ctx.sampleSeed)
+	}
 	if ctx.trace != nil {
 		ctx.trace.confidenceBefore = sb.GetConfidence()
 		ctx.trace.preferenceBefore = sb.GetPreference()
 		ctx.trace.confidencePreferenceBefore = sb.GetConfidencePreference()
-		for _, weight := range filteredVotes {
+		for _, weight := range callVotes {
 			ctx.trace.maxValidVoteWeight = max(ctx.trace.maxValidVoteWeight, weight)
 		}
-		ctx.trace.hard = ctx.trace.maxValidVoteWeight >= params.AlphaConfidence
+		ctx.trace.hard = ctx.trace.maxValidVoteWeight >= effAlphaC
 	}
 	sb.RecordVoteWithDetails(
 		candidates,
-		filteredVotes,
+		callVotes,
 		params.AlphaPreference,
-		params.AlphaConfidence,
+		effAlphaC,
 		ctx.seqID,
 		ctx.vrfSeed,
 		voteDetails,
@@ -514,6 +560,52 @@ func (e *SnowmanEngine) processVotesOrdered(ctx *QueryContext) string {
 		return "success"
 	}
 	return "success"
+}
+
+                                                                               
+                                                                                 
+                                                                         
+                                                                                  
+                                                                                           
+                                                                                  
+                                                                           
+func resolveExactWeightedSettlement(
+	filteredVotes map[string]int,
+	selfBlockID string,
+	selfWeight int,
+	params ConsensusPollParams,
+	sampleSeed []byte,
+) (callVotes map[string]int, effAlphaC int) {
+	totalValidVotes := 0
+	for _, w := range filteredVotes {
+		if w > 0 {
+			totalValidVotes += w
+		}
+	}
+	selfKnownW := 0
+	if selfWeight > 0 && selfBlockID != "" && filteredVotes[selfBlockID] >= selfWeight {
+		selfKnownW = selfWeight
+	}
+	if selfWeight > 0 && totalValidVotes-selfKnownW <= 0 {
+		return nil, params.AlphaConfidence
+	}
+	winner, winnerVotes := selectPreferencePollWinner(filteredVotes)
+	remoteWinnerVotes := winnerVotes
+	if selfKnownW > 0 && winner == selfBlockID {
+		remoteWinnerVotes -= selfKnownW
+	}
+	if winner != "" && winnerVotes >= params.AlphaConfidence && (selfWeight == 0 || remoteWinnerVotes > 0) {
+		return filteredVotes, params.AlphaConfidence
+	}
+	if winner != "" && winnerVotes >= params.AlphaPreference {
+		return filteredVotes, max(params.AlphaConfidence, winnerVotes+1)
+	}
+	if totalValidVotes >= params.AlphaPreference {
+		if softWinner := SelectWeightedSoftTieBreak(filteredVotes, sampleSeed); softWinner != "" {
+			return map[string]int{softWinner: params.AlphaPreference}, max(params.AlphaConfidence, params.AlphaPreference+1)
+		}
+	}
+	return nil, params.AlphaConfidence
 }
 
 func (e *SnowmanEngine) reserveFinalization(height uint64, blockID string) (bool, []string) {

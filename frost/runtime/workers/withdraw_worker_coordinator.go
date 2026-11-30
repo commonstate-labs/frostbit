@@ -45,23 +45,6 @@ func (w *WithdrawWorker) shouldSkipJob(job *planning.Job) (bool, string, error) 
 		return false, "", err
 	}
 
-	                                                                       
-	                                                                       
-	                                                                         
-	                                                                       
-	                                                                            
-	                                                 
-	if cached == nil && claimApplied {
-		pending, err := w.findPendingWithdrawSignedTx(job.JobID)
-		if err != nil {
-			return false, "", err
-		}
-		if pending != nil {
-			w.rememberWithdrawSignedTx(pending)
-			return true, "withdraw tx already pending", nil
-		}
-	}
-
 	expectedStatus := "QUEUED"
 	if claimApplied {
 		expectedStatus = "SIGNING"
@@ -167,106 +150,13 @@ func (w *WithdrawWorker) pruneFinalizedWithdrawSignedTxs() {
 	}
 }
 
-func (w *WithdrawWorker) findPendingWithdrawSignedTx(jobID string) (*pb.FrostWithdrawSignedTx, error) {
-	if w == nil || w.stateReader == nil || jobID == "" {
-		return nil, nil
-	}
-	if _, checked := w.pendingRecoveryChecked.Load(jobID); checked {
-		return nil, nil
-	}
-	var found *pb.FrostWithdrawSignedTx
-	err := w.stateReader.Scan(keys.KeyPendingAnyTx(""), func(key string, value []byte) bool {
-		var anyTx pb.AnyTx
-		                                                                       
-		                                                                  
-		if err := proto.Unmarshal(value, &anyTx); err != nil {
-			return true
-		}
-		signed := anyTx.GetFrostWithdrawSignedTx()
-		if signed == nil || signed.JobId != jobID {
-			return true
-		}
-		txID := signed.GetBase().GetTxId()
-		if txID == "" || key != keys.KeyPendingAnyTx(txID) {
-			return true
-		}
-		found = proto.Clone(signed).(*pb.FrostWithdrawSignedTx)
-		return false
-	})
-	return found, err
-}
-
-                                                                                
-                                                                                
-func (w *WithdrawWorker) preparePendingWithdrawSignedTxs(jobs []*planning.Job) error {
-	if w == nil || w.stateReader == nil {
-		return nil
-	}
-	wanted := make(map[string]bool, len(jobs))
-	stateKeys := make([]string, 0, len(jobs))
-	for _, job := range jobs {
-		if job != nil && w.cachedWithdrawSignedTx(job.JobID) == nil {
-			if _, active := w.activeJobs.Load(job.JobID); !active {
-				wanted[job.JobID] = true
-				stateKeys = append(stateKeys, keys.KeyFrostWithdrawJob(job.JobID))
-			}
-		}
-	}
-	states, err := workerGetMany(w.stateReader, stateKeys)
-	if err != nil {
-		return err
-	}
-	for id := range wanted {
-		var state pb.FrostWithdrawJobState
-		if data := states[keys.KeyFrostWithdrawJob(id)]; len(data) == 0 || proto.Unmarshal(data, &state) != nil || state.Status != "CLAIMED" {
-			delete(wanted, id)
-		}
-	}
-	if len(wanted) == 0 {
-		return nil
-	}
-	err = w.stateReader.Scan(keys.KeyPendingAnyTx(""), func(key string, value []byte) bool {
-		var anyTx pb.AnyTx
-		if proto.Unmarshal(value, &anyTx) != nil {
-			return true
-		}
-		tx := anyTx.GetFrostWithdrawSignedTx()
-		if tx != nil && wanted[tx.JobId] && tx.GetBase().GetTxId() != "" && key == keys.KeyPendingAnyTx(tx.GetBase().GetTxId()) {
-			w.rememberWithdrawSignedTx(tx)
-		}
-		return true
-	})
-	if err == nil {
-		                                                                      
-		w.pendingRecoveryChecked.Range(func(key, _ any) bool {
-			if _, active := w.activeJobs.Load(key); !active {
-				w.pendingRecoveryChecked.Delete(key)
-			}
-			return true
-		})
-		for id := range wanted {
-			w.pendingRecoveryChecked.Store(id, true)
-		}
-	}
-	return err
-}
-
 func (w *WithdrawWorker) isJobCoordinator(job *planning.Job) (bool, string, error) {
-	committee, err := w.vaultProvider.VaultCommittee(job.Chain, job.VaultID, job.KeyEpoch)
+	coordinations, err := w.resolveWithdrawCoordinations([]*planning.Job{job})
 	if err != nil {
 		return false, "", err
 	}
-	if len(committee) == 0 {
-		return false, "", fmt.Errorf("empty committee for %s/%d/%d", job.Chain, job.VaultID, job.KeyEpoch)
-	}
-
-	coordIndex := computeJobCoordinatorIndex(job.JobID, job.KeyEpoch, committee)
-	if coordIndex < 0 || coordIndex >= len(committee) {
-		return false, "", fmt.Errorf("invalid coordinator index=%d", coordIndex)
-	}
-
-	coordAddr := string(committee[coordIndex].ID)
-	return w.localAddress == coordAddr, coordAddr, nil
+	coordinator := coordinations[job.JobID].coordinator
+	return w.localAddress == coordinator, coordinator, nil
 }
 
 func computeJobCoordinatorIndex(jobID string, keyEpoch uint64, committee []SignerInfo) int {

@@ -10,7 +10,7 @@ services:
         BUILD_TAG: dev
     environment:
       DEX_ENV: dev
-      DEX_MINER_ADDRESS: ${DEX_MINER_ADDRESS:?set DEX_MINER_ADDRESS to the canonical fbc miner address}
+      DEX_MINER_ADDRESS: ${DEX_MINER_ADDRESS:?set DEX_MINER_ADDRESS to the canonical lowercase 0x miner address}
       DEX_EXPLORER_SERVICE_TOKEN: ${DEX_EXPLORER_SERVICE_TOKEN:?set a 32..512 character Explorer service token}
     command:
       - --config-dir=/app/config/env/dev

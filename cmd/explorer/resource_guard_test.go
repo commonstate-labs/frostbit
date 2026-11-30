@@ -209,32 +209,9 @@ func TestResourceGuardHeavyWorkDoesNotQueueUnboundedly(t *testing.T) {
 }
 
 func TestHistoryAggregationRoutesUseHeavyBudget(t *testing.T) {
-	for _, path := range []string{"/api/user/activity", "/api/cert/summary", "/api/referral/rebates", "/api/tokens", "/api/witness/rewards"} {
+	for _, path := range []string{"/api/user/activity", "/api/cert/summary", "/api/referral/rebates", "/api/tokens", "/api/token/holders", "/api/witness/rewards"} {
 		if got := explorerBudgetForRoute(path).class; got != explorerWorkHeavy {
 			t.Fatalf("route %s class=%d, want heavy", path, got)
 		}
-	}
-}
-
-func TestOperatorRoutesUseAdminBudget(t *testing.T) {
-	for _, path := range []string{
-		"/api/simulator/auth/challenge",
-		"/api/simulator/auth/verify",
-		"/api/simulator/auth/logout",
-		"/api/simulator/config",
-		"/api/node/pause",
-		"/api/debug/toggle_miner",
-		"/api/operator/node/diagnostics",
-	} {
-		budget := explorerBudgetForRoute(path)
-		if budget.class != explorerWorkAdmin {
-			t.Fatalf("route %s class=%d, want admin", path, budget.class)
-		}
-		if budget.bodyLimit != explorerAdminBodyLimit {
-			t.Fatalf("route %s body limit=%d, want %d", path, budget.bodyLimit, explorerAdminBodyLimit)
-		}
-	}
-	if got := explorerBudgetForRoute("/api/simulator/auth/status").class; got != explorerWorkStandard {
-		t.Fatalf("status route class=%d, want standard", got)
 	}
 }

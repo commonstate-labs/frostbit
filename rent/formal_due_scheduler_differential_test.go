@@ -158,7 +158,7 @@ func TestFormalRentDueSchedulerRejectsUntrackedInsertion(t *testing.T) {
 				                                                                      
 				                                                                     
 				                                                    
-				base[keys.KeyRentExpiry(formalDueHeight, "fbc1qformalrogue")] = []byte("fbc1qformalrogue")
+				base[keys.KeyRentExpiry(formalDueHeight, "0xf1b0000000000000000000000000000000000038")] = []byte("0xf1b0000000000000000000000000000000000038")
 			}
 			return FundingResult{}, nil
 		}),
@@ -180,7 +180,7 @@ func TestFormalRentDueSchedulerRefreshesQueuedCanonicalValue(t *testing.T) {
 		                                                                            
 		                                                                              
 		                                                                
-		base[bobKey] = []byte("fbc1qformalwrongvalue")
+		base[bobKey] = []byte("0xf1b000000000000000000000000000000000003b")
 		processed := make([]string, 0, 2)
 		runtime := NewRuntime(&formalDueStore{memStore: base},
 			WithPolicy(formalDuePolicy()),
@@ -213,7 +213,7 @@ func TestFormalRentDueSchedulerRefreshesQueuedCanonicalValue(t *testing.T) {
 
 func TestFormalRentMarkerFastPathRequiresCompletenessProof(t *testing.T) {
 	const (
-		owner = "fbc1qformallegacymarker"
+		owner = "0xf1b0000000000000000000000000000000000036"
 		asset = "FORMAL.USDT"
 	)
 	base := memStore{
@@ -308,9 +308,9 @@ func TestFormalRentFundingProgressWitness(t *testing.T) {
 
 const (
 	formalDueHeight = uint64(10)
-	formalDueAlice  = "fbc1qformalduea"
-	formalDueBob    = "fbc1qformalduez"
-	formalDueCarol  = "fbc1qformalduec"
+	formalDueAlice  = "0xf1b0000000000000000000000000000000000033"
+	formalDueBob    = "0xf1b0000000000000000000000000000000000035"
+	formalDueCarol  = "0xf1b0000000000000000000000000000000000034"
 )
 
 func runFormalDueSchedulerProduction(t *testing.T, pageSize int) formalDueRun {

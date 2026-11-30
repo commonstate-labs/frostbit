@@ -2,6 +2,7 @@ package testharness_test
 
 import (
 	"bytes"
+	"dex/assetid"
 	"dex/config"
 	"dex/keys"
 	"dex/liveness"
@@ -231,7 +232,7 @@ func TestMinerExitUnlockBlockedByPendingHandover(t *testing.T) {
 	h.AdvanceHeight(liveness.DefaultFreezeBlocks)
 
 	                                                             
-	bal := mustGetTokenBalance(t, h, miner, "FB")
+	bal := mustGetTokenBalance(t, h, miner, assetid.FB)
 	if bal.MinerLockedBalance != "3200000000" {
 		t.Fatalf("expected stake still locked due to pending handover, got locked=%s", bal.MinerLockedBalance)
 	}
@@ -247,7 +248,7 @@ func TestMinerExitUnlockBlockedByPendingHandover(t *testing.T) {
 	                                                            
 	h.AdvanceHeight(1)
 
-	bal = mustGetTokenBalance(t, h, miner, "FB")
+	bal = mustGetTokenBalance(t, h, miner, assetid.FB)
 	if bal.MinerLockedBalance != "0" {
 		t.Fatalf("expected stake released after handover complete, got locked=%s", bal.MinerLockedBalance)
 	}
@@ -270,7 +271,7 @@ func TestKickedMinerCanRemoveToUnlockStake(t *testing.T) {
 		stakeFB   = "3200000000"
 	)
 	                                                                                          
-	h.SeedAccount(miner, "FB", initialFB)
+	h.SeedAccount(miner, assetid.FB, initialFB)
 	h.SubmitTxExpectSuccess(h.BuildMinerTx(miner, pb.OrderOp_ADD, stakeFB))
 
 	                                                                                           
@@ -283,7 +284,7 @@ func TestKickedMinerCanRemoveToUnlockStake(t *testing.T) {
 	h.RawSet(keys.KeyAccount(miner), accData)
 
 	                                                                    
-	bal := mustGetTokenBalance(t, h, miner, "FB")
+	bal := mustGetTokenBalance(t, h, miner, assetid.FB)
 	if bal.MinerLockedBalance != stakeFB {
 		t.Fatalf("prep: expected locked=%s, got %s", stakeFB, bal.MinerLockedBalance)
 	}
@@ -299,7 +300,7 @@ func TestKickedMinerCanRemoveToUnlockStake(t *testing.T) {
 
 	                                                      
 	h.AdvanceHeight(liveness.DefaultFreezeBlocks)
-	bal = mustGetTokenBalance(t, h, miner, "FB")
+	bal = mustGetTokenBalance(t, h, miner, assetid.FB)
 	if bal.MinerLockedBalance != "0" {
 		t.Fatalf("expected locked=0 after freeze period, got %s", bal.MinerLockedBalance)
 	}
@@ -335,7 +336,7 @@ func TestKickedGenesisMinerCanRemove(t *testing.T) {
 
 	                                 
 	h.AdvanceHeight(liveness.DefaultFreezeBlocks)
-	bal := mustGetTokenBalance(t, h, miner, "FB")
+	bal := mustGetTokenBalance(t, h, miner, assetid.FB)
 	if bal.MinerLockedBalance != "0" {
 		t.Fatalf("expected locked=0 after freeze, got %s", bal.MinerLockedBalance)
 	}
@@ -350,7 +351,7 @@ func TestNonMinerRemoveRejected(t *testing.T) {
 	addr := h.Committee[0]
 
 	                                                      
-	h.SeedAccount(addr, "FB", "5000")
+	h.SeedAccount(addr, assetid.FB, "5000")
 
 	removeTx := testharness.BuildMinerTx(addr, pb.OrderOp_REMOVE, "")
 	if err := h.QueueTx(removeTx); err != nil {
@@ -378,7 +379,7 @@ func TestKickedMinerRemoveBlockedByPendingHandover(t *testing.T) {
 		initialFB = "3200005000"
 		stakeFB   = "3200000000"
 	)
-	h.SeedAccount(miner, "FB", initialFB)
+	h.SeedAccount(miner, assetid.FB, initialFB)
 	h.SubmitTxExpectSuccess(h.BuildMinerTx(miner, pb.OrderOp_ADD, stakeFB))
 
 	              

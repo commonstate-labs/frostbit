@@ -2,6 +2,7 @@ package statedb
 
 import (
 	"bufio"
+	"bytes"
 	"dex/keys"
 	"fmt"
 	"os"
@@ -69,31 +70,28 @@ func (s *DB) dumpStateEvidenceTagged(height uint64, fileName string) (string, er
 	}
 	unknownRoll := &prefixRoll{}
 	var keyRows []keyRow
-	var totalKeys int64
-	var totalBytes int64
-	var aggXor uint64
+	var diskAcc StateRootAccumulator
+	sc := newLtHashScratch()
 
 	err := s.store.View(func(tx kvReader) error {
 		for _, shard := range s.shards {
 			prefix := kStatePrefix(shard)
-			prefixStr := string(prefix)
+			prefixLen := len(prefix)
 			sh := shardRolls[shard]
 			err := tx.IteratePrefix(prefix, nil, func(key []byte, value []byte) error {
-				k := string(key)
-				bizKey := k
-				if len(k) > len(prefixStr) {
-					bizKey = k[len(prefixStr):]
+				bizKey := string(key)
+				if len(key) > prefixLen {
+					bizKey = string(key[prefixLen:])
 				}
-				xx := xxHashKV(bizKey, value)
+				raw := sc.hashLeafRaw(bizKey, value)
+				addLtHashFromLE(&sh.LtHash, raw)
+				leaf := decodeLtHashFromLE(raw)
+				xx := leaf.DiagHash64()
 				vLen := len(value)
 				bkLen := int64(len(bizKey))
 				sh.KeyCount++
 				sh.TotalKeyBytes += bkLen
 				sh.TotalValueBytes += int64(vLen)
-				sh.XorHash ^= xx
-				totalKeys++
-				totalBytes += int64(vLen)
-				aggXor ^= xx
 
 				matched := false
 				for _, p := range prefixList {
@@ -121,6 +119,10 @@ func (s *DB) dumpStateEvidenceTagged(height uint64, fileName string) (string, er
 			if err != nil {
 				return err
 			}
+			diskAcc.KeyCount += sh.KeyCount
+			diskAcc.TotalKeyBytes += sh.TotalKeyBytes
+			diskAcc.TotalValueBytes += sh.TotalValueBytes
+			diskAcc.Digest.Add(&sh.LtHash)
 		}
 		return nil
 	})
@@ -138,15 +140,13 @@ func (s *DB) dumpStateEvidenceTagged(height uint64, fileName string) (string, er
 	bw := bufio.NewWriter(f)
 	defer bw.Flush()
 
-	                                                                                                         
-	var memKeys int64
-	var memXor uint64
-	for _, fp := range s.liveFingerprints {
-		memKeys += fp.KeyCount
-		memXor ^= fp.XorHash
-	}
-	fmt.Fprintf(bw, "# height=%d ts=%d disk_keys=%d disk_bytes=%d disk_xor=%016x mem_keys=%d mem_xor=%016x drift=%v\n",
-		height, time.Now().UnixNano(), totalKeys, totalBytes, aggXor, memKeys, memXor, memKeys != totalKeys || memXor != aggXor)
+	diskRoot := diskAcc.RootBytes()
+	memAcc := s.getLiveAccumulatorLocked()
+	memRoot := memAcc.RootBytes()
+	headerDrift := memAcc.KeyCount != diskAcc.KeyCount || !bytes.Equal(memRoot, diskRoot)
+	fmt.Fprintf(bw, "# height=%d ts=%d disk_keys=%d disk_bytes=%d disk_fp=%016x mem_keys=%d mem_fp=%016x drift=%v\n",
+		height, time.Now().UnixNano(), diskAcc.KeyCount, diskAcc.TotalValueBytes,
+		ParseFingerprintFromBytes(diskRoot), memAcc.KeyCount, ParseFingerprintFromBytes(memRoot), headerDrift)
 	sortedPrefixes := make([]string, 0, len(prefixRolls))
 	for p := range prefixRolls {
 		sortedPrefixes = append(sortedPrefixes, p)
@@ -154,10 +154,10 @@ func (s *DB) dumpStateEvidenceTagged(height uint64, fileName string) (string, er
 	sort.Strings(sortedPrefixes)
 	for _, p := range sortedPrefixes {
 		r := prefixRolls[p]
-		fmt.Fprintf(bw, "P prefix=%s keys=%d bytes=%d xor=%016x\n", p, r.keys, r.bytes, r.xor)
+		fmt.Fprintf(bw, "P prefix=%s keys=%d bytes=%d diag=%016x\n", p, r.keys, r.bytes, r.xor)
 	}
 	if unknownRoll.keys > 0 {
-		fmt.Fprintf(bw, "P prefix=<unknown> keys=%d bytes=%d xor=%016x\n", unknownRoll.keys, unknownRoll.bytes, unknownRoll.xor)
+		fmt.Fprintf(bw, "P prefix=<unknown> keys=%d bytes=%d diag=%016x\n", unknownRoll.keys, unknownRoll.bytes, unknownRoll.xor)
 	}
 	shardIDs := make([]string, 0, len(shardRolls))
 	for sh := range shardRolls {
@@ -167,16 +167,19 @@ func (s *DB) dumpStateEvidenceTagged(height uint64, fileName string) (string, er
 	for _, sh := range shardIDs {
 		r := shardRolls[sh]
 		mem := s.liveFingerprints[sh]
-		memCount, memXX := int64(0), uint64(0)
+		var memCount int64
+		var memDiag uint64
+		drift := true
 		if mem != nil {
-			memCount, memXX = mem.KeyCount, mem.XorHash
+			memCount, memDiag = mem.KeyCount, mem.DiagHash64()
+			drift = mem.KeyCount != r.KeyCount || mem.TotalKeyBytes != r.TotalKeyBytes ||
+				mem.TotalValueBytes != r.TotalValueBytes || mem.LtHash != r.LtHash
 		}
-		drift := memCount != r.KeyCount || memXX != r.XorHash
-		fmt.Fprintf(bw, "S shard=%s disk_keys=%d disk_xor=%016x mem_keys=%d mem_xor=%016x drift=%v\n",
-			r.Shard, r.KeyCount, r.XorHash, memCount, memXX, drift)
+		fmt.Fprintf(bw, "S shard=%s disk_keys=%d disk_diag=%016x mem_keys=%d mem_diag=%016x drift=%v\n",
+			r.Shard, r.KeyCount, r.DiagHash64(), memCount, memDiag, drift)
 	}
 	for _, kr := range keyRows {
-		fmt.Fprintf(bw, "K shard=%s key=%s len=%d xx=%016x\n", kr.shard, kr.bizKey, kr.vLen, kr.xx)
+		fmt.Fprintf(bw, "K shard=%s key=%s len=%d diag=%016x\n", kr.shard, kr.bizKey, kr.vLen, kr.xx)
 	}
 	return outPath, nil
 }

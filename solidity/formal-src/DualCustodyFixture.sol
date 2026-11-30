@@ -36,16 +36,34 @@ abstract contract FormalDualCustodyFixture {
     function _certificates(uint256 from, uint256 to, uint256 cutoff)
         internal view returns (SchnorrVaultV3.HandoverCertificate[] memory certificates)
     {
-        certificates = new SchnorrVaultV3.HandoverCertificate[](1);
-        SchnorrVaultV3.HandoverCertificate memory c;
-        c.fromEpoch = from; c.toEpoch = to; c.newPx = 1; c.newPy = 2;
-        c.frozenNextBatchSeq = cutoff;
-        bytes32 digest = vault.handoverDigest(c);
-        SchnorrVault.Signature memory op = _op(digest);
-        SchnorrVault.Signature memory guardian = _guard(digest);
-        c.rx = op.rx; c.ry = op.ry; c.s = op.s;
-        c.guardianRx = guardian.rx; c.guardianRy = guardian.ry; c.guardianS = guardian.s;
-        certificates[0] = c;
+        require(to == from + 1, "single certificate requires adjacent epoch");
+        return _certificateChain(from, 1, cutoff);
+    }
+
+    function _certificateChain(uint256 startEpoch, uint256 count, uint256 cutoff)
+        internal view returns (SchnorrVaultV3.HandoverCertificate[] memory certificates)
+    {
+        return _certificateChainFor(vault, startEpoch, count, cutoff);
+    }
+
+    function _certificateChainFor(SchnorrVaultV3 target, uint256 startEpoch, uint256 count, uint256 cutoff)
+        internal view returns (SchnorrVaultV3.HandoverCertificate[] memory certificates)
+    {
+        certificates = new SchnorrVaultV3.HandoverCertificate[](count);
+        for (uint256 i; i < count; ++i) {
+            SchnorrVaultV3.HandoverCertificate memory c;
+            c.fromEpoch = startEpoch + i;
+            c.toEpoch = startEpoch + i + 1;
+            c.newPx = 1;
+            c.newPy = 2;
+            c.frozenNextBatchSeq = cutoff;
+            bytes32 digest = target.handoverDigest(c);
+            SchnorrVault.Signature memory op = _op(digest);
+            SchnorrVault.Signature memory guardian = _guard(digest);
+            c.rx = op.rx; c.ry = op.ry; c.s = op.s;
+            c.guardianRx = guardian.rx; c.guardianRy = guardian.ry; c.guardianS = guardian.s;
+            certificates[i] = c;
+        }
     }
 
     function _batch(uint256 epoch, uint256 seq, bytes32 id, uint256 gross, address recipient)

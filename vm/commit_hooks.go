@@ -3,6 +3,7 @@ package vm
 import (
 	"bytes"
 	"crypto/sha256"
+	"dex/assetid"
 	"dex/config"
 	dbpkg "dex/db"
 	"dex/frost/artifact"
@@ -13,7 +14,9 @@ import (
 	"dex/liveness"
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
 	"dex/rent"
+	statedb "dex/stateDB"
 	"dex/utils"
 	"encoding/binary"
 	"encoding/json"
@@ -376,6 +379,9 @@ func (x *Executor) processLivenessHooks(b *pb.Block, sv StateView) (*pb.FrostAct
 	if x.LivenessTracker == nil || b.Header == nil {
 		return nil, false, nil
 	}
+	if err := x.applyChainProbationPolicy(); err != nil {
+		return nil, false, err
+	}
 	                                                                        
 	                                                                         
 	                                                                          
@@ -459,7 +465,7 @@ func (x *Executor) processLivenessHooks(b *pb.Block, sv StateView) (*pb.FrostAct
 		if unmarshalProtoCompat(accountData, &account) != nil {
 			continue
 		}
-		locked, parseErr := parseBalanceStrict("liveness reconciliation miner stake", GetBalance(sv, address, "FB").MinerLockedBalance)
+		locked, parseErr := parseBalanceStrict("liveness reconciliation miner stake", GetBalance(sv, address, assetid.FB).MinerLockedBalance)
 		if parseErr != nil {
 			continue
 		}
@@ -487,7 +493,7 @@ func (x *Executor) processLivenessHooks(b *pb.Block, sv StateView) (*pb.FrostAct
 			logs.Warn("[VM][Liveness] failed to reconcile protocol-slashed miner %s: %v", address, err)
 			continue
 		}
-		if err := ensureMinerExitRecord(sv, address, b.Header.Height); err != nil {
+		if err := ensureMinerExitRecord(sv, address, b.Header.Height, false); err != nil {
 			logs.Warn("[VM][Liveness] failed to persist protocol exit for miner %s: %v", address, err)
 			continue
 		}
@@ -564,7 +570,7 @@ func (x *Executor) processLivenessHooks(b *pb.Block, sv StateView) (*pb.FrostAct
 				}
 			}
 		}
-		if err := ensureMinerExitRecord(sv, addr, b.Header.Height); err != nil {
+		if err := ensureMinerExitRecord(sv, addr, b.Header.Height, true); err != nil {
 			logs.Warn("[VM][Liveness] failed to persist kicked-miner exit for %s: %v", addr, err)
 		}
 		logs.Info("[VM][Liveness] height=%d kicked miner %d (%s), Account.IsMiner=false", b.Header.Height, idx, addr)
@@ -759,7 +765,7 @@ func (x *Executor) processLivenessHooks(b *pb.Block, sv StateView) (*pb.FrostAct
 				continue
 			}
 			                                                           
-			balKey := keys.KeyBalance(addr, "FB")
+			balKey := keys.KeyBalance(addr, assetid.FB)
 			balData, svOk, err := sv.Get(balKey)
 			if err != nil || !svOk || len(balData) == 0 {
 				if debugEnabled {
@@ -816,7 +822,7 @@ func (x *Executor) processLivenessHooks(b *pb.Block, sv StateView) (*pb.FrostAct
 
 func minerLockedStakeForLiveness(sv StateView, mtx *pb.MinerTx, hot string) uint64 {
 	if hot != "" {
-		bal := GetBalance(sv, hot, "FB")
+		bal := GetBalance(sv, hot, assetid.FB)
 		if bal != nil {
 			locked, err := parseBalanceStrict("miner locked balance", bal.MinerLockedBalance)
 			if err == nil && locked.Sign() > 0 && locked.BitLen() <= 64 {
@@ -834,14 +840,30 @@ func minerLockedStakeForLiveness(sv StateView, mtx *pb.MinerTx, hot string) uint
 	return stake.Uint64()
 }
 
-func ensureMinerExitRecord(sv StateView, hot string, exitHeight uint64) error {
+func ensureMinerExitRecord(sv StateView, hot string, exitHeight uint64, kicked bool) error {
 	if hot == "" {
 		return fmt.Errorf("empty miner address")
 	}
 	key := keys.KeyMinerExitRecord(hot)
-	if _, exists, err := sv.Get(key); err != nil {
+	if raw, exists, err := sv.Get(key); err != nil {
 		return err
 	} else if exists {
+		if !kicked || len(raw) == 0 {
+			return nil
+		}
+		var existing pb.MinerExitRecord
+		if err := unmarshalProtoCompat(raw, &existing); err != nil {
+			return err
+		}
+		if existing.Kicked {
+			return nil
+		}
+		existing.Kicked = true
+		updated, err := MarshalProto(&existing)
+		if err != nil {
+			return err
+		}
+		sv.Set(key, updated)
 		return nil
 	}
 	reward := RewardAddressOf(sv, hot)
@@ -852,6 +874,7 @@ func ensureMinerExitRecord(sv StateView, hot string, exitHeight uint64) error {
 		MinerAddress:  hot,
 		ExitHeight:    exitHeight,
 		RewardAddress: reward,
+		Kicked:        kicked,
 	})
 	if err != nil {
 		return err
@@ -945,7 +968,7 @@ func (x *Executor) applyLivenessSlashes(b *pb.Block, events []iface.LivenessSlas
 	total := new(big.Int)
 	for _, owner := range order {
 		a := byOwner[owner]
-		balKey := keys.KeyBalance(owner, "FB")
+		balKey := keys.KeyBalance(owner, assetid.FB)
 		balData, ok, err := sv.Get(balKey)
 		if err != nil || !ok || len(balData) == 0 {
 			continue
@@ -967,13 +990,13 @@ func (x *Executor) applyLivenessSlashes(b *pb.Block, events []iface.LivenessSlas
 		}
 		locked.Sub(locked, actual)
 		balRec.Balance.MinerLockedBalance = locked.String()
-		SetBalance(sv, owner, "FB", balRec.Balance)
+		SetBalance(sv, owner, assetid.FB, balRec.Balance)
 		total.Add(total, actual)
 		logs.Info("[VM][Liveness] height=%d slashed %s FB from hot=%s (miners=%v new MinerLocked=%s)",
 			b.Header.Height, actual.String(), owner, a.miners, locked.String())
 		recordUserActivity(sv, owner, &UserActivityRecord{
 			Kind: ActKindSlashPenalty, Height: b.Header.Height,
-			Amount: actual.String(), Token: "FB",
+			Amount: actual.String(), Token: assetid.FB,
 			Ref: fmt.Sprintf("offline_report miners=%v", a.miners),
 		})
 	}
@@ -1085,7 +1108,7 @@ func (x *Executor) distributeSlashedFB(b *pb.Block, slashedTotal *big.Int, slash
 		}
 		recordUserActivity(sv, rewardAddr, &UserActivityRecord{
 			Kind: ActKindSlashDividend, Height: b.Header.Height,
-			Amount: c.amount.String(), Token: "FB",
+			Amount: c.amount.String(), Token: assetid.FB,
 			Note: note,
 			Ref:  fmt.Sprintf("hots=%v", c.hots),
 		})
@@ -1100,14 +1123,14 @@ func addFBBalanceToView(sv StateView, addr string, amount *big.Int) {
 	if amount == nil || amount.Sign() <= 0 {
 		return
 	}
-	bal := GetBalance(sv, addr, "FB")
+	bal := GetBalance(sv, addr, assetid.FB)
 	cur, _ := new(big.Int).SetString(bal.Balance, 10)
 	if cur == nil {
 		cur = new(big.Int)
 	}
 	cur.Add(cur, amount)
 	bal.Balance = cur.String()
-	SetBalance(sv, addr, "FB", bal)
+	SetBalance(sv, addr, assetid.FB, bal)
 }
 
                                                                                   
@@ -1148,8 +1171,8 @@ func (x *Executor) processCertChainHooks(b *pb.Block, sv StateView, checkpointSt
 	if !isCheckpoint {
 		return
 	}
-	if len(checkpointStateRoot) < 8 {
-		logs.Error("[VM][CertChain] checkpoint=%d missing post-state fingerprint (source=%s len=%d), skip cert cycle", b.Header.Height, stateRootSource, len(checkpointStateRoot))
+	if len(checkpointStateRoot) != statedb.StateRootSize || statedb.IsZeroFingerprintBytes(checkpointStateRoot) {
+		logs.Error("[VM][CertChain] checkpoint=%d missing/invalid post-state fingerprint (source=%s len=%d), skip cert cycle", b.Header.Height, stateRootSource, len(checkpointStateRoot))
 		return
 	}
 	activeMiners, err := BuildCertificateActiveMiners(x.LivenessTracker, sv)
@@ -1859,7 +1882,7 @@ func applyDkgTimeoutSlashPlan(sv StateView, plan *dkgTimeoutSlashPlan, height ui
 		sv.Set(key, plan.accountUpdates[key])
 	}
 	for _, dealer := range plan.dealers {
-		if err := ensureMinerExitRecord(sv, dealer, height); err != nil {
+		if err := ensureMinerExitRecord(sv, dealer, height, false); err != nil {
 			if revertErr := sv.Revert(snapshot); revertErr != nil {
 				return fmt.Errorf("persist timed-out dealer exit for %s: %v (rollback failed: %w)", dealer, err, revertErr)
 			}
@@ -2180,6 +2203,23 @@ func (x *Executor) minerExitFreezeBlocks() uint64 {
 	return MinerExitFreezeBlocks
 }
 
+func (x *Executor) minerExitFreezeBlocksFor(kicked bool) uint64 {
+	if provider, ok := x.LivenessTracker.(interface{ FreezeBlocksFor(bool) uint64 }); ok {
+		if blocks := provider.FreezeBlocksFor(kicked); blocks > 0 {
+			return blocks
+		}
+	}
+	voluntary := x.minerExitFreezeBlocks()
+	if !kicked {
+		return voluntary
+	}
+	kickedBlocks := protocol.MinerExitFreezeBlocks(x.networkChainID, true)
+	if kickedBlocks < voluntary {
+		return voluntary
+	}
+	return kickedBlocks
+}
+
 type minerExitUnlockPlan struct {
 	exitKey     string
 	hot         string
@@ -2343,8 +2383,12 @@ func (x *Executor) processMinerExitUnlocks(b *pb.Block, sv StateView) error {
 		return err
 	}
 
+	if x.LivenessTracker != nil {
+		if err := x.applyChainProbationPolicy(); err != nil {
+			return err
+		}
+	}
 	height := b.Header.Height
-	freezeBlocks := x.minerExitFreezeBlocks()
 	exitKeys := make([]string, 0, len(kvs))
 	for exitKey := range kvs {
 		exitKeys = append(exitKeys, exitKey)
@@ -2367,6 +2411,15 @@ func (x *Executor) processMinerExitUnlocks(b *pb.Block, sv StateView) error {
 		if record.MinerAddress == "" || exitKey != keys.KeyMinerExitRecord(record.MinerAddress) {
 			return fmt.Errorf("invalid miner exit record key=%s miner=%q", exitKey, record.MinerAddress)
 		}
+		                                                                         
+		                                                                             
+		isKicked := record.Kicked
+		if !isKicked && x.LivenessTracker != nil {
+			if snap := x.LivenessTracker.GetMinerSnapshot(record.MinerAddress); snap != nil && snap.Kicked {
+				isKicked = true
+			}
+		}
+		freezeBlocks := x.minerExitFreezeBlocksFor(isKicked)
 		if height < record.ExitHeight || height-record.ExitHeight < freezeBlocks {
 			continue
 		}
@@ -2376,7 +2429,7 @@ func (x *Executor) processMinerExitUnlocks(b *pb.Block, sv StateView) error {
 		return nil
 	}
 
-	protected, err := pendingHandoverMembers(sv)
+	protected, err := minerCustodyProtectedMembers(sv)
 	if err != nil {
 		return err
 	}
@@ -2393,7 +2446,7 @@ func (x *Executor) processMinerExitUnlocks(b *pb.Block, sv StateView) error {
 
 	firstKeys := make([]string, 0, len(candidates)*2)
 	for _, item := range candidates {
-		firstKeys = append(firstKeys, keys.KeyAccount(item.record.MinerAddress), keys.KeyBalance(item.record.MinerAddress, "FB"))
+		firstKeys = append(firstKeys, keys.KeyAccount(item.record.MinerAddress), keys.KeyBalance(item.record.MinerAddress, assetid.FB))
 	}
 	firstValues, err := getStateMany(sv, uniqueSortedStateKeys(firstKeys))
 	if err != nil {
@@ -2422,7 +2475,7 @@ func (x *Executor) processMinerExitUnlocks(b *pb.Block, sv StateView) error {
 			logs.Warn("[VM][MinerExit] invalid reward address for miner=%s", hot)
 			continue
 		}
-		secondKeys = append(secondKeys, keys.KeyAccount(item.reward), keys.KeyBalance(item.reward, "FB"))
+		secondKeys = append(secondKeys, keys.KeyAccount(item.reward), keys.KeyBalance(item.reward, assetid.FB))
 		if exists {
 			secondKeys = append(secondKeys, keys.KeyIndexToAccount(account.Index))
 		}
@@ -2450,7 +2503,7 @@ func (x *Executor) processMinerExitUnlocks(b *pb.Block, sv StateView) error {
 		allAddresses = append(allAddresses, item.record.MinerAddress, item.reward)
 	}
 	for _, address := range uniqueSortedStateKeys(allAddresses) {
-		balanceKey := keys.KeyBalance(address, "FB")
+		balanceKey := keys.KeyBalance(address, assetid.FB)
 		raw, exists := batchValue(secondValues, firstValues, balanceKey)
 		balance, err := decodeMinerExitBalance(raw, exists, address)
 		if err != nil {
@@ -2501,13 +2554,16 @@ func (x *Executor) processMinerExitUnlocks(b *pb.Block, sv StateView) error {
 				indexRemovals[item.hotAccount.Index] = struct{}{}
 			}
 		}
-		activityRaw, err := json.Marshal(&UserActivityRecord{
-			Kind: ActKindMinerExitUnlock, Height: height,
-			Amount: actual.String(), Token: "FB",
-			Ref: fmt.Sprintf("miner=%s exit_height=%d", hot, item.record.ExitHeight),
-		})
-		if err != nil {
-			return fmt.Errorf("encode miner exit activity %s: %w", hot, err)
+		var activityRaw []byte
+		if activityObservationEnabled(sv) {
+			activityRaw, err = json.Marshal(&UserActivityRecord{
+				Kind: ActKindMinerExitUnlock, Height: height,
+				Amount: actual.String(), Token: assetid.FB,
+				Ref: fmt.Sprintf("miner=%s exit_height=%d", hot, item.record.ExitHeight),
+			})
+			if err != nil {
+				return fmt.Errorf("encode miner exit activity %s: %w", hot, err)
+			}
 		}
 		plans = append(plans, minerExitUnlockPlan{
 			exitKey: item.exitKey, hot: hot, reward: item.reward,
@@ -2518,11 +2574,11 @@ func (x *Executor) processMinerExitUnlocks(b *pb.Block, sv StateView) error {
 	balanceWrites := make([]minerExitBalanceWrite, 0, len(dirtyBalances))
 	for _, address := range uniqueSortedStateKeys(mapKeys(dirtyBalances)) {
 		balance := balances[address]
-		write := minerExitBalanceWrite{key: keys.KeyBalance(address, "FB")}
+		write := minerExitBalanceWrite{key: keys.KeyBalance(address, assetid.FB)}
 		if rent.TokenBalanceTotal(balance).Sign() == 0 {
 			write.del = true
 		} else {
-			encoded, err := MarshalProto(&pb.TokenBalanceRecord{Address: address, Token: "FB", Balance: balance})
+			encoded, err := MarshalProto(&pb.TokenBalanceRecord{Address: address, Token: assetid.FB, Balance: balance})
 			if err != nil {
 				return fmt.Errorf("encode miner exit balance %s: %w", address, err)
 			}

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"dex/protocol"
 	"fmt"
 	"net"
 	"os"
@@ -101,7 +102,7 @@ func LoadOperatorIdentityManifest(path string, trusted *PeerManifest) (*Operator
 		if node.Slot != index {
 			return nil, fmt.Errorf("operator identity nodes[%d].slot=%d, want %d", index, node.Slot, index)
 		}
-		if !isCanonicalOperatorAddress(node.Address) {
+		if !protocol.IsCanonicalAccountAddress(node.Address) {
 			return nil, fmt.Errorf("operator identity nodes[%d] has invalid address", index)
 		}
 		if _, exists := addresses[node.Address]; exists {
@@ -137,19 +138,6 @@ func LoadOperatorIdentityManifest(path string, trusted *PeerManifest) (*Operator
 		}
 	}
 	return &document, nil
-}
-
-func isCanonicalOperatorAddress(address string) bool {
-	if len(address) != 43 || !strings.HasPrefix(address, "fbc1") || strings.TrimSpace(address) != address {
-		return false
-	}
-	const charset = "023456789acdefghjklmnpqrstuvwxyz"
-	for _, char := range address[4:] {
-		if !strings.ContainsRune(charset, char) {
-			return false
-		}
-	}
-	return true
 }
 
 func canonicalOperatorEndpoint(endpoint string) (string, error) {

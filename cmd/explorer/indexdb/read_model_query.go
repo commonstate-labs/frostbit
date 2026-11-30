@@ -2,6 +2,8 @@ package indexdb
 
 import (
 	"encoding/json"
+	"sort"
+	"strings"
 
 	"dex/keys"
 )
@@ -87,81 +89,65 @@ func (idb *IndexDB) GetUserActivities(address, kind string, limit, offset int) (
                                                                                
                                              
 func (idb *IndexDB) ScanSpotAccountOrders(address, pair, status string, limit int) (map[string][]byte, error) {
-	limit = boundedReadModelLimit(limit, defaultReadModelOrderLimit)
-	statuses := keys.SpotAccountOrderStatusKeys()
-	if status != "" && status != "all" {
-		statuses = []string{status}
-	}
-	out := make(map[string][]byte)
-	for _, statusKey := range statuses {
-		if pair == "" {
-			refs, err := idb.ScanPrefix(keys.KeySpotAccountOrderRecentPrefix(address, statusKey), limit)
-			if err != nil {
-				return nil, err
-			}
-			if err := idb.hydrateOrderPointers(out, refs); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		rows, err := idb.ScanPrefix(keys.KeySpotAccountOrderPrefix(address, pair, statusKey), limit)
-		if err != nil {
-			return nil, err
-		}
-		appendRawRows(out, rows)
-	}
-	return out, nil
+	return idb.scanAccountOrders(address, pair, status, limit, keys.SpotAccountOrderStatusKeys(), keys.KeySpotAccountOrderPrefix, keys.KeySpotAccountOrderRecentPrefix)
 }
 
-                                                        
-                                                                      
 func (idb *IndexDB) ScanFutureAccountOrders(address, pair, status string, limit int) (map[string][]byte, error) {
+	return idb.scanAccountOrders(address, pair, status, limit, keys.FutureAccountOrderStatusKeys(), keys.KeyFutureAccountOrderPrefix, keys.KeyFutureAccountOrderRecentPrefix)
+}
+
+                                                                            
+                                                                        
+func (idb *IndexDB) scanAccountOrders(address, pair, status string, limit int, statuses []string, primary func(string, string, string) string, recent func(string, string) string) (map[string][]byte, error) {
 	limit = boundedReadModelLimit(limit, defaultReadModelOrderLimit)
-	statuses := keys.FutureAccountOrderStatusKeys()
 	if status != "" && status != "all" {
 		statuses = []string{status}
 	}
+	snapshot := idb.db.NewSnapshot()
+	defer snapshot.Close()
+	history, err := historyMetadata(snapshot)
+	if err != nil {
+		return nil, err
+	}
 	out := make(map[string][]byte)
-	for _, statusKey := range statuses {
-		if pair == "" {
-			refs, err := idb.ScanPrefix(keys.KeyFutureAccountOrderRecentPrefix(address, statusKey), limit)
-			if err != nil {
-				return nil, err
-			}
-			if err := idb.hydrateOrderPointers(out, refs); err != nil {
-				return nil, err
-			}
-			continue
+	var targets []KV
+	for _, bucket := range statuses {
+		ns := ""
+		if bucket == "open" && history != nil && history.GapCount > 0 {
+			ns = segmentOpenPrefix
 		}
-		rows, err := idb.ScanPrefix(keys.KeyFutureAccountOrderPrefix(address, pair, statusKey), limit)
+		prefix := primary(address, pair, bucket)
+		if pair == "" {
+			prefix = recent(address, bucket)
+		}
+		rows, err := scanSnapshotPrefixAfter(snapshot, ns+prefix, "", limit)
 		if err != nil {
 			return nil, err
 		}
-		appendRawRows(out, rows)
-	}
-	return out, nil
-}
-
-func (idb *IndexDB) hydrateOrderPointers(out map[string][]byte, refs []KV) error {
-	for _, ref := range refs {
-		if ref.Value == "" {
-			continue
-		}
-		raw, err := idb.Get(ref.Value)
-		if err != nil {
-			return err
-		}
-		if raw != "" {
-			out[ref.Key] = []byte(raw)
+		for _, row := range rows {
+			key := strings.TrimPrefix(row.Key, ns)
+			if pair != "" {
+				out[key] = []byte(row.Value)
+			} else if row.Value != "" {
+				targets = append(targets, KV{Key: key, Value: ns + row.Value})
+			}
 		}
 	}
-	return nil
-}
-
-func appendRawRows(out map[string][]byte, rows []KV) {
-	for _, row := range rows {
-		out[row.Key] = []byte(row.Value)
+	if len(targets) == 0 {
+		return out, nil
 	}
+	sort.Slice(targets, func(i, j int) bool { return targets[i].Value < targets[j].Value })
+	iter, err := snapshot.NewIter(nil)
+	if err != nil {
+		return nil, err
+	}
+	defer iter.Close()
+	for _, target := range targets {
+		if iter.SeekGE([]byte(target.Value)) && string(iter.Key()) == target.Value {
+			out[target.Key] = append([]byte(nil), iter.Value()...)
+		}
+	}
+	return out, iter.Error()
 }
 
 func offsetRows(rows []KV, offset int) []KV {

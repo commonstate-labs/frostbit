@@ -121,10 +121,13 @@ func validateEVMWithdrawAdmission(
 	if len(cfg.VaultRefs) < int(cfg.VaultCount) {
 		return "", fmt.Errorf("missing EVM vault references for %s", chainName)
 	}
+	vaults := make([]string, cfg.VaultCount)
 	for vaultID := uint32(0); vaultID < cfg.VaultCount; vaultID++ {
-		if _, err := evm.NormalizeAccountAddress(chainName, cfg.VaultRefs[vaultID], false); err != nil {
+		ref, err := evm.NormalizeAccountAddress(chainName, cfg.VaultRefs[vaultID], false)
+		if err != nil {
 			return "", fmt.Errorf("invalid EVM vault reference %d for %s: %w", vaultID, chainName, err)
 		}
+		vaults[vaultID] = ref
 	}
 
 	contract := strings.TrimSpace(token.NativeContract)
@@ -136,6 +139,11 @@ func validateEVMWithdrawAdmission(
 	canonical, err := evm.NormalizeAccountAddress(chainName, destination, false)
 	if err != nil {
 		return "", err
+	}
+	for _, vault := range vaults {
+		if canonical == vault {
+			return "", fmt.Errorf("withdrawal destination must not be a %s Vault contract", chainName)
+		}
 	}
 	return canonical, nil
 }

@@ -41,10 +41,10 @@ func TestWithdrawResultGatewayPreservesIdentityAndArchiveErrors(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.WithdrawID != "w" || result.Calldata != "0x1234" || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("result=%d %s", w.Code, w.Body)
 	}
-	response = `{"version":1,"status":"CANCELLED","withdraw_id":"w","request_tx_id":"request","requester":"fbc-alice","original_request_tx":"0x0a04deadbeef","chain":"ETH"}`
+	response = `{"version":1,"status":"CANCELLED","withdraw_id":"w","request_tx_id":"request","requester":"0x1111111111111111111111111111111111111111","original_request_tx":"0x0a04deadbeef","chain":"ETH"}`
 	w = query(path)
 	var cancelled withdrawresult.Result
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &cancelled) != nil || cancelled.Status != "CANCELLED" || cancelled.Requester != "fbc-alice" || cancelled.OriginalRequestTx != "0x0a04deadbeef" {
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &cancelled) != nil || cancelled.Status != "CANCELLED" || cancelled.Requester != "0x1111111111111111111111111111111111111111" || cancelled.OriginalRequestTx != "0x0a04deadbeef" {
 		t.Fatalf("cancelled result=%d %s", w.Code, w.Body)
 	}
 	response = `{"version":1,"status":"SIGNED","withdraw_id":"w","request_tx_id":"request","chain":"ETH","calldata":"0x1234"}`

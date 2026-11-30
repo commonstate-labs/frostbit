@@ -377,6 +377,41 @@ func (m *ConsensusNodeManager) GetFinalizedBlockID(height uint64) (string, bool)
 	return "", false
 }
 
+                                                                         
+                                                                          
+func (m *ConsensusNodeManager) PeekRecentFinalizedMeta(count int) (uint64, map[uint64]string, map[uint64]int64) {
+	if m == nil {
+		return 0, nil, nil
+	}
+	m.mu.RLock()
+	store := m.store
+	m.mu.RUnlock()
+	if store == nil {
+		return 0, nil, nil
+	}
+	if realStore, ok := store.(*RealBlockStore); ok {
+		return realStore.PeekRecentFinalizedMeta(count)
+	}
+	_, tip := store.GetLastAccepted()
+	if tip == 0 || count <= 0 {
+		return tip, nil, nil
+	}
+	low := uint64(1)
+	if tip >= uint64(count) {
+		low = tip - uint64(count) + 1
+	}
+	blockIDs := make(map[uint64]string, count)
+	for h := tip; h >= low; h-- {
+		if b, ok := store.GetFinalizedAtHeight(h); ok && b != nil && b.ID != "" {
+			blockIDs[h] = b.ID
+		}
+		if h == 1 {
+			break
+		}
+	}
+	return tip, blockIDs, nil
+}
+
                                                                            
                                                                                 
 func (m *ConsensusNodeManager) SetVerifiedSyncObserver(observer func(VerifiedSyncPoint) error) {

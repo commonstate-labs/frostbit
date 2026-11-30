@@ -3,6 +3,7 @@ package vm
 import (
 	"bytes"
 	"crypto/sha256"
+	"dex/assetid"
 	"math/big"
 	"strconv"
 	"strings"
@@ -217,7 +218,7 @@ func TestFrostWithdrawSignedDryRun_InvalidSignatureNoPanic(t *testing.T) {
 		TxId:       "tx_withdraw_invalid_sig",
 		Seq:        1,
 		Chain:      "btc",
-		Asset:      "BTC",
+		Asset:      assetid.BTC,
 		To:         testBTCTaprootAddress,
 		Amount:     "20000",
 		Status:     "QUEUED",
@@ -228,7 +229,7 @@ func TestFrostWithdrawSignedDryRun_InvalidSignatureNoPanic(t *testing.T) {
 		t.Fatalf("marshal withdraw failed: %v", err)
 	}
 	sv.Set(keys.KeyFrostWithdraw(withdrawID), withdrawData)
-	sv.Set(keys.KeyFrostWithdrawFIFOHead("btc", "BTC"), []byte("1"))
+	sv.Set(keys.KeyFrostWithdrawFIFOHead("btc", assetid.BTC), []byte("1"))
 
 	vaultState := &pb.FrostVaultState{
 		VaultId:          vaultID,
@@ -246,7 +247,7 @@ func TestFrostWithdrawSignedDryRun_InvalidSignatureNoPanic(t *testing.T) {
 	sv.Set(keys.KeyFrostVaultState("btc", vaultID), vaultStateData)
 	utxoData, _ := proto.Marshal(&pb.FrostUtxo{Txid: template.Inputs[0].TxID, Vout: 0, Amount: "20000", VaultId: vaultID, ScriptPubkey: scriptPubKey})
 	sv.Set(keys.KeyFrostBtcUtxo(vaultID, template.Inputs[0].TxID, 0), utxoData)
-	jobID = claimBTCWithdrawForTest(t, sv, "BTC", template)
+	jobID = claimBTCWithdrawForTest(t, sv, assetid.BTC, template)
 
 	_, guardianPrivate := btcDualTestKeys()
 	validHashes, err := template.ComputeTaprootSighash([][]byte{scriptPubKey}, btc.SighashDefault)
@@ -268,7 +269,7 @@ func TestFrostWithdrawSignedDryRun_InvalidSignatureNoPanic(t *testing.T) {
 				VaultId:            vaultID,
 				KeyEpoch:           1,
 				Chain:              "btc",
-				Asset:              "BTC",
+				Asset:              assetid.BTC,
 				TemplateData:       templateData,
 				TemplateHash:       template.TemplateHash(),
 				InputSigs:          [][]byte{wrongSig.Serialize()},
@@ -357,7 +358,7 @@ func TestDiagnoseSignatureMismatch_AllZeroSignatureHint(t *testing.T) {
 
 func TestFrostWithdrawSignedDryRun_MultiInput_AllValid(t *testing.T) {
 	fixture := buildBTCTwoInputFixture(t)
-	fixture.sv.Set(keys.KeyFrostVaultAvailableBalance("btc", "BTC", fixture.vaultID), []byte("50000"))
+	fixture.sv.Set(keys.KeyFrostVaultAvailableBalance("btc", assetid.BTC, fixture.vaultID), []byte("50000"))
 
 	tx := fixture.newTx([][]byte{
 		fixture.sigForInput[0],
@@ -511,7 +512,7 @@ func (f *btcTwoInputFixture) newTx(inputSigs [][]byte) *pb.AnyTx {
 				VaultId:            f.vaultID,
 				KeyEpoch:           1,
 				Chain:              "btc",
-				Asset:              "BTC",
+				Asset:              assetid.BTC,
 				TemplateData:       f.templateData,
 				TemplateHash:       append([]byte(nil), f.templateHash...),
 				InputSigs:          inputSigs,
@@ -603,7 +604,7 @@ func buildBTCTwoInputFixture(t *testing.T) *btcTwoInputFixture {
 		TxId:       "tx_withdraw_multi_input",
 		Seq:        1,
 		Chain:      "btc",
-		Asset:      "BTC",
+		Asset:      assetid.BTC,
 		To:         testBTCTaprootAddress,
 		Amount:     "50000",
 		Status:     "QUEUED",
@@ -614,7 +615,7 @@ func buildBTCTwoInputFixture(t *testing.T) *btcTwoInputFixture {
 		t.Fatalf("marshal withdraw failed: %v", err)
 	}
 	sv.Set(keys.KeyFrostWithdraw(withdrawID), withdrawData)
-	sv.Set(keys.KeyFrostWithdrawFIFOHead("btc", "BTC"), []byte("1"))
+	sv.Set(keys.KeyFrostWithdrawFIFOHead("btc", assetid.BTC), []byte("1"))
 
 	vaultState := &pb.FrostVaultState{
 		VaultId:          vaultID,
@@ -634,7 +635,7 @@ func buildBTCTwoInputFixture(t *testing.T) *btcTwoInputFixture {
 		utxoData, _ := proto.Marshal(&pb.FrostUtxo{Txid: input.TxID, Vout: input.Vout, Amount: strconv.FormatUint(input.Amount, 10), VaultId: vaultID, ScriptPubkey: scriptPubKey})
 		sv.Set(keys.KeyFrostBtcUtxo(vaultID, input.TxID, input.Vout), utxoData)
 	}
-	jobID := claimBTCWithdrawForTest(t, sv, "BTC", template)
+	jobID := claimBTCWithdrawForTest(t, sv, assetid.BTC, template)
 
 	_, guardianPrivate := btcDualTestKeys()
 	guardian0, _ := schnorr.Sign(guardianPrivate, sighashes[0])

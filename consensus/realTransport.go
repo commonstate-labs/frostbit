@@ -227,6 +227,55 @@ func (t *RealTransport) Send(to types.NodeID, msg types.Message) error {
 	return t.doSend(to, msg)
 }
 
+                                                                             
+                                                                             
+                                                                            
+func (t *RealTransport) SendProbationProbe(to types.NodeID, msg types.Message, onComplete func(error)) error {
+	var once sync.Once
+	complete := func(err error) {
+		once.Do(func() {
+			if onComplete != nil {
+				onComplete(err)
+			}
+		})
+	}
+	fail := func(err error) error { complete(err); return err }
+	if msg.Type != types.MsgPullQuery || msg.BlockID != "" {
+		return fail(fmt.Errorf("probation probe must be an empty PullQuery"))
+	}
+	if t.paused.Load() == 1 {
+		return fail(fmt.Errorf("probation probe transport paused"))
+	}
+	if t.packetLossRate > 0 && rand.Float64() < t.packetLossRate {
+		return fail(fmt.Errorf("probation probe dropped by local simulation"))
+	}
+	send := func() error {
+		if t.paused.Load() == 1 {
+			return fail(fmt.Errorf("probation probe transport paused"))
+		}
+		if t.Stats != nil {
+			t.Stats.RecordAPICall(string(msg.Type))
+		}
+		targetIP, err := t.resolveMessageEndpoint(to, msg)
+		if err != nil {
+			return fail(err)
+		}
+		t.mu.RLock()
+		address := t.address
+		t.mu.RUnlock()
+		base := &pb.PullQuery{RequestId: msg.RequestID, Address: address,
+			RequestedHeight: msg.Height, VrfSeed: msg.VRFSeed, SeqId: msg.SeqID,
+			Nonce: append([]byte(nil), msg.QueryNonce...)}
+		return t.sendPreparedPullQueryWithCompletion(to, targetIP, base, complete)
+	}
+	if t.maxLatency > 0 && t.maxLatency > t.minLatency {
+		delay := t.minLatency + time.Duration(rand.Int63n(int64(t.maxLatency-t.minLatency)))
+		time.AfterFunc(delay, func() { _ = send() })
+		return nil
+	}
+	return send()
+}
+
                                   
 func (t *RealTransport) doSend(to types.NodeID, msg types.Message) error {
 	start := time.Now()
@@ -481,9 +530,17 @@ func (t *RealTransport) sendPreparedPullQuery(
 	base *pb.PullQuery,
 	onFailure func(error),
 ) error {
+	return t.sendPreparedPullQueryCallbacks(target, targetIP, base, onFailure, false)
+}
+
+func (t *RealTransport) sendPreparedPullQueryWithCompletion(target types.NodeID, targetIP string, base *pb.PullQuery, onComplete func(error)) error {
+	return t.sendPreparedPullQueryCallbacks(target, targetIP, base, onComplete, true)
+}
+
+func (t *RealTransport) sendPreparedPullQueryCallbacks(target types.NodeID, targetIP string, base *pb.PullQuery, onResult func(error), notifySuccess bool) error {
 	fail := func(err error) error {
-		if onFailure != nil {
-			onFailure(err)
+		if onResult != nil {
+			onResult(err)
 		}
 		return err
 	}
@@ -507,7 +564,10 @@ func (t *RealTransport) sendPreparedPullQuery(
 		pq.Signature = signature
 	}
 
-	return t.senderManager.PullQueryWithFailure(targetIP, pq, onFailure)
+	if notifySuccess {
+		return t.senderManager.PullQueryWithCompletion(targetIP, pq, onResult)
+	}
+	return t.senderManager.PullQueryWithFailure(targetIP, pq, onResult)
 }
 
 func (t *RealTransport) sendChits(target types.NodeID, targetIP string, msg types.Message) error {

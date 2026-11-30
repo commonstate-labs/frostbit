@@ -5,9 +5,11 @@ package roast
 
 import (
 	"bytes"
+	chainpkg "dex/frost/chain"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"dex/frost/runtime/session"
@@ -55,6 +57,14 @@ func (p *Participant) HandleRoastNonceRequest(env *Envelope) error {
 		return errors.New("nonce request missing signing messages")
 	}
 	messages := decodedMsgs
+	if strings.HasPrefix(env.SessionID, chainpkg.WithdrawSigningSessionPrefix) {
+		p.mu.RLock()
+		validatorMissing := p.requestValidator == nil
+		p.mu.RUnlock()
+		if validatorMissing {
+			return errors.New("withdraw signing validator unavailable")
+		}
+	}
 	if err := p.validateSigningRequest(env, messages); err != nil {
 		return err
 	}
@@ -97,6 +107,29 @@ func (p *Participant) getOrCreateSession(jobID, chain string, vaultID uint32, ep
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	if strings.HasPrefix(jobID, chainpkg.WithdrawSigningSessionPrefix) {
+		canonical, attempt, err := chainpkg.ParseWithdrawSigningSessionID(jobID)
+		if err != nil {
+			return nil, err
+		}
+		if p.withdrawAttempts == nil {
+			p.withdrawAttempts = make(map[string]string)
+		}
+		if oldID := p.withdrawAttempts[canonical]; oldID != "" && oldID != jobID {
+			_, previous, err := chainpkg.ParseWithdrawSigningSessionID(oldID)
+			if err != nil || previous > attempt {
+				return nil, ErrStaleRoastRound
+			}
+			if old := p.sessions[oldID]; old != nil {
+				old.mu.Lock()
+				p.releaseParticipantSessionNoncesLocked(old)
+				old.GeneratedShares = nil
+				old.mu.Unlock()
+				delete(p.sessions, oldID)
+			}
+		}
+		p.withdrawAttempts[canonical] = jobID
+	}
 	if sess, exists := p.sessions[jobID]; exists {
 		sess.mu.Lock()
 		defer sess.mu.Unlock()

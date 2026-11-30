@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"dex/future"
 	"dex/keys"
 	"dex/pb"
@@ -13,11 +14,12 @@ import (
 
 func TestRentSweepRecyclesFuturePositionMargin(t *testing.T) {
 	sv := NewMockStateView()
-	owner := "fbc1qfutureowner0000000000000000000000000000"
+	owner := "0xf1b0000000000000000000000000000000000041"
 	pos := &future.Position{
-		ID: "pos_rent_1", Owner: owner, Pair: "BTC_FB", Side: future.Long,
+		ID: "pos_rent_1", Owner: owner, Pair: "BTC_" + assetid.FB, Side: future.Long,
 		Margin: big.NewInt(500), Status: future.StatusOpen,
 	}
+	sv.Set(keys.KeyFutureMarketConfig(pos.Pair), futureMarketFixture(t, pos.Pair))
 	if err := (&svPositionStore{sv: sv}).SetPosition(pos); err != nil {
 		t.Fatalf("set position: %v", err)
 	}
@@ -52,7 +54,7 @@ func TestRentSweepRecyclesFuturePositionMargin(t *testing.T) {
 
 func TestRentSweepRecyclesChallengeContribution(t *testing.T) {
 	sv := NewMockStateView()
-	owner := "fbc1qchallenger000000000000000000000000000"
+	owner := "0xf1b000000000000000000000000000000000001e"
 	challengeID := "challenge_rent_1"
 	txID := "challenge_tx_1"
 
@@ -110,7 +112,7 @@ func TestRentSweepRecyclesChallengeContribution(t *testing.T) {
 
 func TestRentSweepClearsReferralBinding(t *testing.T) {
 	sv := NewMockStateView()
-	owner, referrer := "fbc1qinvitee", "fbc1qreferrer"
+	owner, referrer := "0xf1b0000000000000000000000000000000000043", "0xf1b000000000000000000000000000000000005f"
 	sv.Set(keys.KeyReferrer(owner), []byte(referrer))
 	sv.Set(keys.KeyReferralInvitee(referrer, owner), []byte{1})
 
@@ -127,7 +129,7 @@ func TestRentSweepClearsReferralBinding(t *testing.T) {
 
 func TestStateViewSetClaimRetainsMarkers(t *testing.T) {
 	sv := NewMockStateView()
-	owner := "fbc1qclaimcleanup000000000000000000000000"
+	owner := "0xf1b000000000000000000000000000000000001f"
 	if err := rent.SetClaim(sv, owner, FeeToken, rentClaimFuturePositionMargin, "pos1", big.NewInt(10)); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +152,7 @@ func TestStateViewSetClaimRetainsMarkers(t *testing.T) {
 
 func TestClearFinalizedChallengeContributionRetainsClaimMarkers(t *testing.T) {
 	sv := NewMockStateView()
-	owner := "fbc1qchallengecleanup0000000000000000000000"
+	owner := "0xf1b000000000000000000000000000000000001d"
 	challengeID := "challenge_cleanup"
 	txID := "challenge_cleanup_tx"
 	contrib := &pb.WitnessChallengeTx{Base: &pb.BaseMessage{TxId: txID, FromAddress: owner}, StakeAmount: "50"}
@@ -176,7 +178,7 @@ func TestClearFinalizedChallengeContributionRetainsClaimMarkers(t *testing.T) {
 
 func TestSetBalanceMarksPositiveNonFBOnly(t *testing.T) {
 	sv := NewMockStateView()
-	owner := "fbc1qbalancecleanup00000000000000000000000"
+	owner := "0xf1b0000000000000000000000000000000000019"
 	SetBalance(sv, owner, "USDT", &pb.TokenBalance{Balance: "7"})
 	SetBalance(sv, owner, "BTC", &pb.TokenBalance{Balance: "3"})
 	if _, exists, _ := sv.Get(keys.KeyRentOwnerMarker(owner, rent.OwnerMarkerNonFBBalance)); !exists {
@@ -204,9 +206,9 @@ func TestSetBalanceMarksPositiveNonFBOnly(t *testing.T) {
 
 func TestSpotOrderMarkerRetainsOwnerMarkerWithLastOpenOrder(t *testing.T) {
 	sv := NewMockStateView()
-	owner := "fbc1qspotcleanup0000000000000000000000000"
+	owner := "0xf1b000000000000000000000000000000000007a"
 	open := &pb.OrderState{
-		OrderId: "spot_open_1", Owner: owner, BaseToken: "BTC", QuoteToken: "FB",
+		OrderId: "spot_open_1", Owner: owner, BaseToken: "BTC", QuoteToken: assetid.FB,
 		Status: pb.OrderStateStatus_ORDER_OPEN, CreateHeight: 1,
 	}
 	data, err := proto.Marshal(open)
@@ -236,9 +238,9 @@ func TestSpotOrderMarkerRetainsOwnerMarkerWithLastOpenOrder(t *testing.T) {
 
 func TestFutureOrderMarkerRetainsOwnerMarkerWithLastOpenOrder(t *testing.T) {
 	sv := NewMockStateView()
-	owner := "fbc1qfuturecleanup00000000000000000000000"
+	owner := "0xf1b0000000000000000000000000000000000040"
 	open := &pb.FutureOrderState{
-		OrderId: "future_open_1", OwnerAddress: owner, Pair: "BTC_FB", Price: "100", Amount: "1",
+		OrderId: "future_open_1", OwnerAddress: owner, Pair: "BTC_" + assetid.FB, Price: "100", Amount: "1",
 		Status: pb.FutureOrderStatus_FUTURE_ORDER_OPEN, CreateHeight: 1,
 	}
 	if err := writeFutureOrderSnapshot(sv, open); err != nil {

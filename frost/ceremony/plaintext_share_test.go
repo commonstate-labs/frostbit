@@ -69,10 +69,15 @@ func TestPlaintextNodeBundleRejectsFormatMixAndTampering(t *testing.T) {
 	}
 }
 
-func TestPlaintextBundleOnlyFor51025(t *testing.T) {
+func TestPlaintextBundleOnlyForDevChain51520AndRejectsProduction51025(t *testing.T) {
 	fixture := newNodeBundleFixture(t)
 	if err := WriteNodeBundleWithFormat(filepath.Join(t.TempDir(), "bad"), fixture.manifest, fixture.nodeID, fixture.source, NodeBundlePlaintextGenesis51025, utils.VerifyECDSASignature); err == nil {
 		t.Fatal("plaintext bundle accepted unrelated DEX chain")
+	}
+	prodFixture := newNodeBundleFixtureWithFormat(t, NodeBundleSealed)
+	prodFixture.manifest.Plan.NetworkChainID = 51025
+	if err := validateNodeBundleFormat(prodFixture.manifest, NodeBundlePlaintextGenesis51025); err == nil {
+		t.Fatal("plaintext bundle format accepted production chain 51025")
 	}
 }
 

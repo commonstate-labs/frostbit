@@ -97,7 +97,8 @@ func emitPollNetworkTrace(ctx *QueryContext) {
 	}
 	hard := false
 	for id, weight := range ctx.poll.votes {
-		if _, known := ctx.poll.startCandidates[id]; known && weight >= ctx.params.AlphaConfidence {
+		if _, known := ctx.poll.startCandidates[id]; known && weight >= ctx.params.AlphaConfidence &&
+			(ctx.poll.selfWeight == 0 || ctx.poll.remoteVotesFor(id) > 0) {
 			hard = true
 		}
 	}

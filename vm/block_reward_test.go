@@ -1,12 +1,21 @@
 package vm
 
 import (
+	"dex/assetid"
+	"dex/db"
 	"dex/keys"
+	"dex/liveness"
+	"dex/logs"
+	"dex/pb"
+	"dex/protocol"
 	"dex/rent"
+	"math"
 	"math/big"
 	"testing"
+	"time"
 
 	"github.com/shopspring/decimal"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestCalculateBlockReward_FirstYear(t *testing.T) {
@@ -188,7 +197,7 @@ func TestParseBalance_Valid(t *testing.T) {
 }
 
 func TestEnsureAccountExistsReadFailureDoesNotWriteInit(t *testing.T) {
-	owner := "fbc1qrewardreaderror000000000000000000000"
+	owner := "0xf1b0000000000000000000000000000000000075"
 	base := newMemStateView()
 	sv := keyedReadErrorStateView{StateView: base, key: keys.KeyAccount(owner)}
 	if err := ensureAccountExists(sv, owner); err == nil {
@@ -207,11 +216,11 @@ func TestEnsureAccountExistsReadFailureDoesNotWriteInit(t *testing.T) {
 }
 
 func TestAddBalanceReadFailureDoesNotOverwrite(t *testing.T) {
-	owner := "fbc1qrewardbalanceerror0000000000000000000"
+	owner := "0xf1b0000000000000000000000000000000000074"
 	base := newMemStateView()
-	key := keys.KeyBalance(owner, "FB")
+	key := keys.KeyBalance(owner, assetid.FB)
 	sv := keyedReadErrorStateView{StateView: base, key: key}
-	if err := addBalance(sv, owner, "FB", big.NewInt(1)); err == nil {
+	if err := addBalance(sv, owner, assetid.FB, big.NewInt(1)); err == nil {
 		t.Fatal("balance read failure must fail closed")
 	}
 	if _, exists, err := base.Get(key); err != nil {
@@ -219,4 +228,182 @@ func TestAddBalanceReadFailureDoesNotOverwrite(t *testing.T) {
 	} else if exists {
 		t.Fatal("balance read failure wrote a replacement balance")
 	}
+}
+
+func TestCalculateBlockRewardForChainIsolation(t *testing.T) {
+	if got := CalculateBlockRewardForChain(protocol.ProductionChainID, 0); got.Sign() != 0 {
+		t.Fatalf("51025 h=0 got=%s want=0", got)
+	}
+	if got := CalculateBlockRewardForChain(protocol.ProductionChainID, 1); got.Cmp(big.NewInt(100_000_000)) != 0 {
+		t.Fatalf("51025 h=1 got=%s want=100000000", got)
+	}
+	if got := CalculateBlockRewardForChain(protocol.ProductionChainID, 25_000_000); got.Cmp(big.NewInt(100_000_000)) != 0 {
+		t.Fatalf("51025 h=25M got=%s want=100000000", got)
+	}
+	if got := CalculateBlockRewardForChain(protocol.ProductionChainID, 25_000_001); got.Cmp(big.NewInt(50_000_000)) != 0 {
+		t.Fatalf("51025 h=25M+1 got=%s want=50000000", got)
+	}
+	if got := CalculateBlockRewardForChain(protocol.ProductionChainID, 675_000_000); got.Cmp(big.NewInt(1)) != 0 {
+		t.Fatalf("51025 h=675M got=%s want=1", got)
+	}
+	if got := CalculateBlockRewardForChain(protocol.ProductionChainID, 675_000_001); got.Sign() != 0 {
+		t.Fatalf("51025 h=675M+1 got=%s want=0", got)
+	}
+	if got := CalculateBlockRewardForChain(protocol.ProductionChainID, math.MaxUint64); got.Sign() != 0 {
+		t.Fatalf("51025 h=MaxUint64 got=%s want=0", got)
+	}
+	for _, chainID := range []uint64{0, 1, protocol.Local20ChainID, 51520, 99999} {
+		if got := CalculateBlockRewardForChain(chainID, 1); got.Cmp(DefaultBlockRewardParams.InitialReward) != 0 {
+			t.Fatalf("chain=%d h=1 got=%s want=%s", chainID, got, DefaultBlockRewardParams.InitialReward)
+		}
+		if got := CalculateBlockRewardForChain(chainID, 675_000_001); got.Cmp(DefaultBlockRewardParams.MinReward) != 0 {
+			t.Fatalf("chain=%d h=675M+1 got=%s want=%s", chainID, got, DefaultBlockRewardParams.MinReward)
+		}
+	}
+}
+
+func TestSplitBlockRewardHalfFastPathMatchesDecimal(t *testing.T) {
+	ratio := decimal.NewFromFloat(0.5)
+	for _, total := range []*big.Int{
+		big.NewInt(1), big.NewInt(2), big.NewInt(3), big.NewInt(99), big.NewInt(100),
+		big.NewInt(100_000_001), new(big.Int).SetUint64(math.MaxUint64),
+	} {
+		for _, others := range []int{0, 1, 2, 3, 19} {
+			p, o, per := SplitBlockReward(total, others, ratio)
+			sum := new(big.Int).Add(p, o)
+			if sum.Cmp(total) != 0 {
+				t.Fatalf("total=%s others=%d sum=%s", total, others, sum)
+			}
+			expectedOtherTarget := decimal.NewFromBigInt(total, 0).Mul(ratio).BigInt()
+			if others > 0 {
+				expectedPer := new(big.Int).Div(expectedOtherTarget, big.NewInt(int64(others)))
+				if expectedPer.Sign() > 0 && (per == nil || per.Cmp(expectedPer) != 0) {
+					t.Fatalf("total=%s others=%d per=%v want=%s", total, others, per, expectedPer)
+				}
+			}
+		}
+	}
+}
+
+func TestMainnet51025ZeroBlockRewardConservationAndEmptyBlock(t *testing.T) {
+	const (
+		proposer = "0x1111111111111111111111111111111111111111"
+		peer1    = "0x2222222222222222222222222222222222222222"
+		peer2    = "0x3333333333333333333333333333333333333333"
+		sender   = "0x4444444444444444444444444444444444444444"
+		receiver = "0x5555555555555555555555555555555555555555"
+	)
+	const zeroRewardHeight uint64 = 675_000_001
+	const initialSupply = "15000000000000000"
+
+	setup := func(t *testing.T) *Executor {
+		t.Helper()
+		manager, err := db.NewManager(t.TempDir(), logs.NewNodeLogger("zero-reward-test", 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { manager.Close() })
+		manager.InitWriteQueue(256, time.Hour)
+
+		tr := liveness.NewTracker(liveness.DefaultConfig())
+		for _, m := range []string{proposer, peer1, peer2} {
+			if _, err := tr.RegisterMiner(nil, m, protocol.MinMinerStakeRaw); err != nil {
+				t.Fatalf("register miner %s: %v", m, err)
+			}
+		}
+		seed := NewStateView(nil, nil)
+		seed.Set(keys.KeyToken(assetid.FB), mustMarshalProto(t, &pb.Token{
+			Address: assetid.FB, TotalSupply: initialSupply, Owner: "0x0", Type: pb.TokenType_TOKEN_SYSTEM,
+		}))
+		seed.Set(keys.KeyTokenMetadataUpgradeReceipt(), []byte(protocol.TokenMetadataReceiptValue(protocol.ProductionChainID)))
+		for _, addr := range []string{proposer, peer1, peer2, sender, receiver} {
+			seed.Set(keys.KeyAccount(addr), mustMarshalProto(t, &pb.Account{Address: addr}))
+			rent.MarkOwnerInitialized(seed, addr)
+			SetBalance(seed, addr, assetid.FB, &pb.TokenBalance{Balance: "10000000000"})
+		}
+		if _, err := manager.SyncStateUpdates(1, writeOpsAsInterfaces(seed.Diff())); err != nil {
+			t.Fatal(err)
+		}
+		if err := manager.ForceFlush(); err != nil {
+			t.Fatal(err)
+		}
+		reg := NewHandlerRegistry()
+		reg.Register(&TransferTxHandler{})
+		exec := NewExecutor(manager, reg, nil)
+		exec.LivenessTracker = tr
+		exec.SetNetworkChainID(protocol.ProductionChainID)
+		return exec
+	}
+
+	diffValue := func(diff []WriteOp, key string) ([]byte, bool) {
+		for _, op := range diff {
+			if op.Key == key && !op.Del {
+				return op.Value, true
+			}
+		}
+		return nil, false
+	}
+
+	t.Run("zero block reward with tx fees preserves total supply and distributes fees", func(t *testing.T) {
+		exec := setup(t)
+		fee := "1001"
+		tx := &pb.AnyTx{Content: &pb.AnyTx_Transaction{Transaction: &pb.Transaction{
+			Base: &pb.BaseMessage{
+				TxId: "tx-zero-reward-fee", FromAddress: sender, Nonce: 0, Fee: fee,
+				ExecutedHeight: zeroRewardHeight, ChainId: protocol.ProductionChainID,
+			},
+			To: receiver, TokenAddress: assetid.FB, Amount: "5000",
+		}}}
+		blk := &pb.Block{
+			BlockHash: "blk-zero-reward-fee",
+			Header:    &pb.BlockHeader{Height: zeroRewardHeight, Miner: proposer, Timestamp: 1700000000},
+			Body:      []*pb.AnyTx{tx},
+		}
+		res, err := exec.buildSpecResultWithView(blk, false, false)
+		if err != nil {
+			t.Fatalf("execute block: %v", err)
+		}
+		if !res.Valid {
+			t.Fatalf("expected valid block, reason=%s", res.Reason)
+		}
+		for _, op := range res.Diff {
+			if op.Key == keys.KeyToken(assetid.FB) {
+				t.Fatalf("zero-reward block with fees must not write FB token key")
+			}
+		}
+		rawRec, ok := diffValue(res.Diff, keys.KeyBlockReward(zeroRewardHeight))
+		if !ok {
+			t.Fatalf("missing block reward record in diff")
+		}
+		var rec pb.BlockReward
+		if err := proto.Unmarshal(rawRec, &rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.BlockReward != "0" || rec.TotalFees != fee || rec.MinerReward != "501" || rec.OtherMinersReward != "500" {
+			t.Fatalf("unexpected block reward record: %+v", &rec)
+		}
+	})
+
+	t.Run("zero block reward empty block writes nothing", func(t *testing.T) {
+		exec := setup(t)
+		blk := &pb.Block{
+			BlockHash: "blk-zero-reward-empty",
+			Header:    &pb.BlockHeader{Height: zeroRewardHeight, Miner: proposer, Timestamp: 1700000005},
+		}
+		res, err := exec.buildSpecResultWithView(blk, false, false)
+		if err != nil {
+			t.Fatalf("execute empty block: %v", err)
+		}
+		if !res.Valid {
+			t.Fatalf("expected valid empty block, reason=%s", res.Reason)
+		}
+		if _, ok := diffValue(res.Diff, keys.KeyBlockReward(zeroRewardHeight)); ok {
+			t.Fatalf("expected no KeyBlockReward write on zero-reward empty block")
+		}
+		for _, op := range res.Diff {
+			if op.Key == keys.KeyToken(assetid.FB) {
+				t.Fatalf("zero-reward empty block must not write FB token key")
+			}
+		}
+	})
 }

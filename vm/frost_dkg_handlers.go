@@ -5,6 +5,7 @@ package vm
 
 import (
 	"bytes"
+	"dex/assetid"
 	chainpkg "dex/frost/chain"
 	"dex/frost/chain/evm"
 	"dex/frost/core/curve"
@@ -1154,7 +1155,7 @@ func slashBond(sv StateView, address string, bondAmount *big.Int, reason string)
 	}
 
 	                                                           
-	tokenAddr := "FB"
+	tokenAddr := assetid.FB
 
 	                                                             
 	fbBal := GetBalance(sv, address, tokenAddr)
@@ -1189,7 +1190,7 @@ func slashBond(sv StateView, address string, bondAmount *big.Int, reason string)
                                                                                                                                                            
                                
 func slashMinerStake(sv StateView, address string, exitHeight uint64, reason string) ([]WriteOp, error) {
-	tokenAddr := "FB"
+	tokenAddr := assetid.FB
 	accountKey := keys.KeyAccount(address)
 	accountData, exists, err := sv.Get(accountKey)
 	if err != nil {
@@ -1219,7 +1220,7 @@ func slashMinerStake(sv StateView, address string, exitHeight uint64, reason str
 	if wasMiner {
 		ws = append(ws, WriteOp{Key: accountKey, Value: updatedAccountData, Category: "account"})
 	}
-	if err := ensureMinerExitRecord(sv, address, exitHeight); err != nil {
+	if err := ensureMinerExitRecord(sv, address, exitHeight, false); err != nil {
 		return nil, fmt.Errorf("persist slashed miner exit: %w", err)
 	}
 	if exitData, exitExists, readErr := sv.Get(keys.KeyMinerExitRecord(address)); readErr == nil && exitExists {

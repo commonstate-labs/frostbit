@@ -22,11 +22,17 @@ Usage:
     --image REGISTRY/IMAGE:VERSION@sha256:DIGEST \
     --network-dir DIR --private-key-file FILE \
     [--frost-wrap-key-file FILE] \
-    --reward-address fbc1... --explorer-url https://... \
+    --reward-address 0x... \
     [--advertise-endpoint PUBLIC_IPV4:PORT] \
     [--container-network publish|host]
 
   sudo ./frostbit-node register --confirm-ready [--resubmit-unresolved]
+  sudo ./frostbit-node status [--json] [--watch] [--wait=2m] [--tx-id=0x...]
+  sudo ./frostbit-node exit [--json] [--wait=2m]
+
+Exit waits for the on-chain result and keeps the node running. Repeat the same
+command to reconcile or resend the recorded transaction. Custody duties may
+continue after mining ends; status reports them separately from locked stake.
 
 The private key and optional FROST wrap key are read from files and passed to
 the container only through inherited descriptors. Their values must never be
@@ -123,21 +129,16 @@ validate_endpoint() {
         die '--advertise-endpoint port must be in 1..65535'
 }
 
-validate_reward_address() {
-    case "$1" in fbc1*) ;; *) die '--reward-address must be a canonical lowercase fbc1 address' ;; esac
-    [ "${#1}" -eq 43 ] || die '--reward-address must be a canonical lowercase fbc1 address'
-    quick_reward_payload=${1#fbc1}
-    case "$quick_reward_payload" in
-        *[!023456789acdefghjklmnpqrstuvwxyz]*) die '--reward-address must be a canonical lowercase fbc1 address' ;;
+is_canonical_account_address() {
+    [ "${#1}" -eq 42 ] || return 1
+    case "$1" in 0x*) ;; *) return 1 ;; esac
+    case "${1#0x}" in
+        *[!0123456789abcdef]*) return 1 ;;
     esac
 }
 
-validate_explorer_url() {
-    case "$1" in
-        https://*|http://127.0.0.1:*|http://localhost:*) ;;
-        *) die '--explorer-url must use HTTPS, except for an explicit loopback development URL' ;;
-    esac
-    case "$1" in *[!A-Za-z0-9:/._?%+=\&-]*) die '--explorer-url contains unsupported characters' ;; esac
+validate_reward_address() {
+    is_canonical_account_address "$1" || die '--reward-address must be a canonical lowercase 0x address'
 }
 
 cleanup_config_stage() {
@@ -146,6 +147,10 @@ cleanup_config_stage() {
             rm -f -- "$CONFIG_STAGE/$quick_name"
         done
         rmdir -- "$CONFIG_STAGE" 2>/dev/null || true
+    fi
+    if [ -n "${CLI_STAGE:-}" ] && [ -d "$CLI_STAGE" ]; then
+        rm -f -- "$CLI_STAGE/miner-cli.json"
+        rmdir -- "$CLI_STAGE" 2>/dev/null || true
     fi
 }
 
@@ -231,16 +236,14 @@ write_metadata_value() {
 write_public_metadata() {
     quick_state_dir=$1
     quick_reward=$2
-    quick_explorer=$3
-    quick_endpoint=$4
-    quick_chain=$5
-    quick_image=$6
-    quick_config_digest=$7
-    quick_image_id=$8
-    quick_container_network=$9
+    quick_endpoint=$3
+    quick_chain=$4
+    quick_image=$5
+    quick_config_digest=$6
+    quick_image_id=$7
+    quick_container_network=$8
     install -d -o root -g root -m 0755 "$quick_state_dir"
     write_metadata_value "$quick_state_dir/reward_address" "$quick_reward"
-    write_metadata_value "$quick_state_dir/explorer_url" "$quick_explorer"
     write_metadata_value "$quick_state_dir/endpoint" "$quick_endpoint"
     write_metadata_value "$quick_state_dir/chain_id" "$quick_chain"
     write_metadata_value "$quick_state_dir/image" "$quick_image"
@@ -267,7 +270,6 @@ command_up() {
     quick_private=
     quick_wrap=
     quick_reward=
-    quick_explorer=
     quick_endpoint=
     quick_image=
     quick_container_network=publish
@@ -277,20 +279,18 @@ command_up() {
             --private-key-file) [ "$#" -ge 2 ] || usage; quick_private=$2; shift 2 ;;
             --frost-wrap-key-file) [ "$#" -ge 2 ] || usage; quick_wrap=$2; shift 2 ;;
             --reward-address) [ "$#" -ge 2 ] || usage; quick_reward=$2; shift 2 ;;
-            --explorer-url) [ "$#" -ge 2 ] || usage; quick_explorer=$2; shift 2 ;;
             --advertise-endpoint) [ "$#" -ge 2 ] || usage; quick_endpoint=$2; shift 2 ;;
             --image) [ "$#" -ge 2 ] || usage; quick_image=$2; shift 2 ;;
             --container-network) [ "$#" -ge 2 ] || usage; quick_container_network=$2; shift 2 ;;
             *) usage ;;
         esac
     done
-    [ -n "$quick_image" ] && [ -n "$quick_network" ] && [ -n "$quick_private" ] && [ -n "$quick_reward" ] && [ -n "$quick_explorer" ] || usage
+    [ -n "$quick_image" ] && [ -n "$quick_network" ] && [ -n "$quick_private" ] && [ -n "$quick_reward" ] || usage
     [ -d "$quick_network" ] && [ ! -L "$quick_network" ] || die '--network-dir must be a real directory'
     case "$quick_network$quick_private$quick_wrap" in *,*) die 'input paths must not contain commas' ;; esac
     validate_secret_file "$quick_private"
     if [ -n "$quick_wrap" ]; then validate_secret_file "$quick_wrap"; fi
     validate_reward_address "$quick_reward"
-    validate_explorer_url "$quick_explorer"
     require_digest_image "$quick_image"
     case "$quick_container_network" in
         publish|host) ;;
@@ -307,8 +307,7 @@ command_up() {
     quick_address=$(docker run --rm --user 0:0 \
         --mount "type=bind,src=$quick_private,dst=/run/secrets/dex-miner/private_key,readonly" \
         "$quick_image_id" identity | tail -n 1)
-    case "$quick_address" in fbc1*) ;; *) die 'failed to derive a canonical miner address' ;; esac
-    [ "${#quick_address}" -eq 43 ] || die 'derived miner address has an invalid length'
+    is_canonical_account_address "$quick_address" || die 'failed to derive a canonical miner address'
 
     quick_chain=$(docker_config_value "$quick_image_id" "$quick_network" --print-chain-id)
     quick_port=$(docker_config_value "$quick_image_id" "$quick_network" --print-node-port)
@@ -335,7 +334,7 @@ command_up() {
     fi
 
     quick_state_dir="$STATE_ROOT/$quick_address"
-    write_public_metadata "$quick_state_dir" "$quick_reward" "$quick_explorer" "$quick_endpoint" "$quick_chain" "$quick_image" "$quick_config_digest" "$quick_image_id" "$quick_container_network"
+    write_public_metadata "$quick_state_dir" "$quick_reward" "$quick_endpoint" "$quick_chain" "$quick_image" "$quick_config_digest" "$quick_image_id" "$quick_container_network"
 
     if docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
         quick_existing_address=$(docker inspect --format '{{index .Config.Labels "org.frostbit.miner-address"}}' "$CONTAINER_NAME")
@@ -409,6 +408,21 @@ read_metadata() {
     printf '%s\n' "$quick_metadata_value"
 }
 
+                                                                           
+                                                                          
+prepare_local_cli_config() {
+    [ "$(docker inspect --format '{{.State.Status}}' "$CONTAINER_NAME")" = running ] || die 'frostbit-node must be running for local status and miner commands'
+    [ -d "$quick_state_dir" ] && [ ! -L "$quick_state_dir" ] || die 'deployment metadata directory is unavailable'
+    CLI_STAGE=$(mktemp -d "$quick_state_dir/.miner-cli.XXXXXX")
+    chmod 0700 "$CLI_STAGE"
+    docker cp "$CONTAINER_NAME:/data/$quick_address/miner-cli.json" "$CLI_STAGE/miner-cli.json" >/dev/null || \
+        die 'local miner configuration is unavailable; wait for node startup or use a release with local miner RPC'
+    require_real_file "$CLI_STAGE/miner-cli.json"
+    chown 65532:65532 "$CLI_STAGE/miner-cli.json"
+    chmod 0600 "$CLI_STAGE/miner-cli.json"
+    quick_cli_config="$CLI_STAGE/miner-cli.json"
+}
+
 command_register() {
     quick_confirm=0
     quick_resubmit=0
@@ -424,11 +438,12 @@ command_register() {
     docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1 || die 'frostbit-node container does not exist'
     [ "$(docker inspect --format '{{.State.Status}}' "$CONTAINER_NAME")" = running ] || die 'frostbit-node is not running'
     quick_address=$(docker inspect --format '{{index .Config.Labels "org.frostbit.miner-address"}}' "$CONTAINER_NAME")
+    is_canonical_account_address "$quick_address" || die 'container has no canonical miner identity'
     quick_endpoint=$(docker inspect --format '{{index .Config.Labels "org.frostbit.advertise-endpoint"}}' "$CONTAINER_NAME")
     quick_chain=$(docker inspect --format '{{index .Config.Labels "org.frostbit.chain-id"}}' "$CONTAINER_NAME")
+    case "$quick_chain" in ''|*[!0-9]*|0) die 'container has no valid chain ID' ;; esac
     quick_state_dir="$STATE_ROOT/$quick_address"
     quick_reward=$(read_metadata "$quick_state_dir/reward_address")
-    quick_explorer=$(read_metadata "$quick_state_dir/explorer_url")
     quick_image_ref=$(read_metadata "$quick_state_dir/image")
     quick_recorded_image_id=$(read_metadata "$quick_state_dir/image_id")
     quick_config_digest=$(read_metadata "$quick_state_dir/config_digest")
@@ -449,17 +464,66 @@ command_register() {
     validate_secret_file "$quick_secret_dir/private_key"
     quick_resubmit_arg=
     if [ "$quick_resubmit" -eq 1 ]; then quick_resubmit_arg=--resubmit-unresolved; fi
+    prepare_local_cli_config
 
     docker run --rm --name "frostbit-miner-register-$quick_address" \
+        --network "container:$CONTAINER_NAME" \
+        --mount "type=bind,src=$quick_cli_config,dst=/run/miner/miner-cli.json,readonly" \
         --mount "type=bind,src=$quick_secret_dir/private_key,dst=/run/secrets/dex-miner/private_key,readonly" \
         --mount "type=bind,src=$quick_state_dir/attempt,dst=/state" \
         "$quick_image" register --confirm-ready \
-        "--explorer-url=$quick_explorer" \
+        "--address=$quick_address" \
         "--endpoint=$quick_endpoint" \
         "--reward-address=$quick_reward" \
         "--expected-chain-id=$quick_chain" \
         --amount=3200000000 --fee=1000 \
         ${quick_resubmit_arg:+$quick_resubmit_arg}
+}
+
+command_lifecycle() {
+    quick_mode=$1
+    shift
+    for quick_arg in "$@"; do
+        case "$quick_arg" in
+            --json|--wait=*) ;;
+            --watch) [ "$quick_mode" = status ] || usage ;;
+            --tx-id=*) [ "$quick_mode" = status ] || usage ;;
+            *) usage ;;
+        esac
+    done
+    docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1 || die 'frostbit-node container does not exist'
+    quick_address=$(docker inspect --format '{{index .Config.Labels "org.frostbit.miner-address"}}' "$CONTAINER_NAME")
+    is_canonical_account_address "$quick_address" || die 'container has no canonical miner identity'
+    quick_chain=$(docker inspect --format '{{index .Config.Labels "org.frostbit.chain-id"}}' "$CONTAINER_NAME")
+    case "$quick_chain" in ''|*[!0-9]*|0) die 'container has no valid chain ID' ;; esac
+    quick_state_dir="$STATE_ROOT/$quick_address"
+    quick_image_id=$(read_metadata "$quick_state_dir/image_id")
+    [ "$quick_image_id" = "$(docker inspect --format '{{.Image}}' "$CONTAINER_NAME")" ] && \
+        [ "$quick_image_id" = "$(docker inspect --format '{{index .Config.Labels "org.frostbit.image-id"}}' "$CONTAINER_NAME")" ] || \
+        die 'container image no longer matches the recorded deployment intent'
+    [ -d "$quick_state_dir/attempt" ] && [ ! -L "$quick_state_dir/attempt" ] || die 'lifecycle journal directory is unavailable'
+    prepare_local_cli_config
+    if [ "$quick_mode" = status ]; then
+                                                                                   
+        docker run --rm \
+            --network "container:$CONTAINER_NAME" \
+            --mount "type=bind,src=$quick_cli_config,dst=/run/miner/miner-cli.json,readonly" \
+            --mount "type=bind,src=$quick_state_dir/attempt,dst=/state,readonly" \
+            "$quick_image_id" status \
+            "--address=$quick_address" \
+            "--expected-chain-id=$quick_chain" "$@"
+    else
+        quick_secret_dir="$SECRET_ROOT/$quick_address"
+        validate_secret_file "$quick_secret_dir/private_key"
+        docker run --rm --name "frostbit-miner-exit-$quick_address" \
+            --network "container:$CONTAINER_NAME" \
+            --mount "type=bind,src=$quick_cli_config,dst=/run/miner/miner-cli.json,readonly" \
+            --mount "type=bind,src=$quick_secret_dir/private_key,dst=/run/secrets/dex-miner/private_key,readonly" \
+            --mount "type=bind,src=$quick_state_dir/attempt,dst=/state" \
+            "$quick_image_id" exit \
+            "--address=$quick_address" \
+            "--expected-chain-id=$quick_chain" "$@"
+    fi
 }
 
 require_root
@@ -471,8 +535,10 @@ require_command mktemp
 require_command stat
 require_command tail
 require_command sha256sum
+require_command chown
 docker info >/dev/null 2>&1 || die 'Docker daemon is unavailable'
 CONFIG_STAGE=
+CLI_STAGE=
 trap cleanup_config_stage EXIT HUP INT TERM
 
 [ "$#" -ge 1 ] || usage
@@ -481,6 +547,7 @@ shift
 case "$quick_command" in
     up) command_up "$@" ;;
     register) command_register "$@" ;;
+    status|exit) command_lifecycle "$quick_command" "$@" ;;
     -h|--help|help) usage ;;
     *) usage ;;
 esac

@@ -1,4 +1,4 @@
-import { hexlify } from 'ethers'
+import { hexlify, sha256 } from 'ethers'
 import type { FrostMigrationArtifactBundle, FrostMigrationDetail } from './api'
 import { bitcoinTransactionID } from './withdrawClaim'
 
@@ -20,10 +20,7 @@ function bytesFromBase64(value: string): Uint8Array {
   return out
 }
 
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer)
-  return hexlify(new Uint8Array(digest)).slice(2)
-}
+const sha256Hex = (bytes: Uint8Array): string => sha256(bytes).slice(2)
 
 export async function verifyMigrationBundle(
   detail: FrostMigrationDetail,
@@ -48,7 +45,7 @@ export async function verifyMigrationBundle(
     for (const parent of meta.parent_ids || []) if (!seen.has(parent.toLowerCase())) throw new Error('Migration artifact dependency order is invalid')
     const raw = bytesFromBase64(record.raw_tx)
     total += raw.length
-    if (total > 4 * 1024 * 1024 || await sha256Hex(raw) !== meta.raw_hash.toLowerCase()) throw new Error('Migration artifact hash mismatch')
+    if (total > 4 * 1024 * 1024 || sha256Hex(raw) !== meta.raw_hash.toLowerCase()) throw new Error('Migration artifact hash mismatch')
     const rawHex = hexlify(raw).slice(2).toLowerCase()
     const expectedID = bitcoinTransactionID(rawHex)
     if (expectedID !== meta.artifact_id.toLowerCase()) throw new Error('Migration artifact ID mismatch')

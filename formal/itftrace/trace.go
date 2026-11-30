@@ -133,3 +133,76 @@ func (s State) SetInts(name string) (map[int64]struct{}, error) {
 	}
 	return result, nil
 }
+
+func (s State) Raw(name string) (json.RawMessage, error) {
+	raw, ok := s.Values[name]
+	if !ok {
+		return nil, fmt.Errorf("ITF state has no %q field", name)
+	}
+	return raw, nil
+}
+
+func DecodeBigInt(raw json.RawMessage) (int64, error) {
+	var encoded struct {
+		BigInt string `json:"#bigint"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return 0, fmt.Errorf("decode ITF bigint: %w", err)
+	}
+	if encoded.BigInt == "" {
+		return 0, fmt.Errorf("ITF value is not a bigint")
+	}
+	return strconv.ParseInt(encoded.BigInt, 10, 64)
+}
+
+func (s State) MapIntInt(name string) (map[int64]int64, error) {
+	raw, err := s.Raw(name)
+	if err != nil {
+		return nil, err
+	}
+	var encoded struct {
+		Pairs [][2]json.RawMessage `json:"#map"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, fmt.Errorf("decode ITF map %q: %w", name, err)
+	}
+	out := make(map[int64]int64, len(encoded.Pairs))
+	for _, pair := range encoded.Pairs {
+		k, err := DecodeBigInt(pair[0])
+		if err != nil {
+			return nil, fmt.Errorf("map %q key: %w", name, err)
+		}
+		v, err := DecodeBigInt(pair[1])
+		if err != nil {
+			return nil, fmt.Errorf("map %q val: %w", name, err)
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (s State) MapIntBool(name string) (map[int64]bool, error) {
+	raw, err := s.Raw(name)
+	if err != nil {
+		return nil, err
+	}
+	var encoded struct {
+		Pairs [][2]json.RawMessage `json:"#map"`
+	}
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, fmt.Errorf("decode ITF map %q: %w", name, err)
+	}
+	out := make(map[int64]bool, len(encoded.Pairs))
+	for _, pair := range encoded.Pairs {
+		k, err := DecodeBigInt(pair[0])
+		if err != nil {
+			return nil, fmt.Errorf("map %q key: %w", name, err)
+		}
+		var v bool
+		if err := json.Unmarshal(pair[1], &v); err != nil {
+			return nil, fmt.Errorf("map %q bool val: %w", name, err)
+		}
+		out[k] = v
+	}
+	return out, nil
+}

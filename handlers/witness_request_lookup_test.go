@@ -21,7 +21,7 @@ func TestWitnessRequestPointLookupFindsOldArchivedRequest(t *testing.T) {
 	marker := &pb.RechargeRequest{RequestId: oldID, Status: pb.RechargeRequestStatus_RECHARGE_FINALIZED, FinalizeHeight: 1}
 	archived := &pb.RechargeRequest{
 		RequestId: oldID, Status: pb.RechargeRequestStatus_RECHARGE_FINALIZED, FinalizeHeight: 1,
-		ReceiverAddress: "fbc1qreceiver", Amount: "12345", NativeChain: "eth", DepositProtocol: 1, DepositEventIndex: 7,
+		ReceiverAddress: "0xf1b000000000000000000000000000000000005b", Amount: "12345", NativeChain: "eth", DepositProtocol: 1, DepositEventIndex: 7,
 	}
 	enqueueProto(t, dbMgr, keys.KeyRechargeRequest(oldID), marker)
 	enqueueProto(t, dbMgr, keys.KeyArchiveRechargeRequest(oldID), archived)

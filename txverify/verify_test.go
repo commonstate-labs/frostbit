@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/sha256"
+	"dex/assetid"
 	"dex/pb"
 	"dex/utils"
 	"strings"
@@ -35,7 +36,7 @@ func buildSignedTransfer(t *testing.T) *pb.AnyTx {
 				},
 				To:           bob.Address,
 				Amount:       "100",
-				TokenAddress: "FB",
+				TokenAddress: assetid.FB,
 			},
 		},
 	}
@@ -79,7 +80,7 @@ func TestSignWithPrivateKey_RecomputesTxIDAfterPublicKey(t *testing.T) {
 				},
 				To:           bob.Address,
 				Amount:       "100",
-				TokenAddress: "FB",
+				TokenAddress: assetid.FB,
 			},
 		},
 	}
@@ -120,7 +121,7 @@ func TestVerify_ExecutionGuardFieldsAreCanonicalIntent(t *testing.T) {
 		mutate func(*pb.BaseMessage)
 	}{
 		{name: "target height", mutate: func(base *pb.BaseMessage) { base.TargetHeight = 42 }},
-		{name: "only proposer", mutate: func(base *pb.BaseMessage) { base.OnlyProposer = "fbc1qotherminer" }},
+		{name: "only proposer", mutate: func(base *pb.BaseMessage) { base.OnlyProposer = "0xf1b000000000000000000000000000000000004d" }},
 	}
 
 	for _, tc := range tests {

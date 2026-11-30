@@ -101,7 +101,7 @@ func loadWindowsPrivateKeyFromDir(secretDir, expectedAddress string) ([]byte, er
 		return nil, fmt.Errorf("read Windows local secret directory: %w", err)
 	}
 	if len(entries) != 1 {
-		return nil, fmt.Errorf("Windows local secret directory must contain exactly one canonical <fbc-address>.key file; found %d entries", len(entries))
+		return nil, fmt.Errorf("Windows local secret directory must contain exactly one canonical <0x-address>.key file; found %d entries", len(entries))
 	}
 	entry := entries[0]
 	if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
@@ -109,11 +109,11 @@ func loadWindowsPrivateKeyFromDir(secretDir, expectedAddress string) ([]byte, er
 	}
 	name := entry.Name()
 	if !strings.HasSuffix(name, ".key") {
-		return nil, fmt.Errorf("Windows local secret filename must be canonical <fbc-address>.key")
+		return nil, fmt.Errorf("Windows local secret filename must be canonical <0x-address>.key")
 	}
 	filenameAddress := strings.TrimSuffix(name, ".key")
 	if !utils.IsDexAddress(filenameAddress) || name != filenameAddress+".key" {
-		return nil, fmt.Errorf("Windows local secret filename must be canonical <fbc-address>.key")
+		return nil, fmt.Errorf("Windows local secret filename must be canonical <0x-address>.key")
 	}
 
 	keyPath := filepath.Join(secretDir, name)

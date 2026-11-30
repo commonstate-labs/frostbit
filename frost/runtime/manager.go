@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -247,6 +248,9 @@ func NewManager(config ManagerConfig, deps ManagerDeps) *Manager {
 
                        
 func (m *Manager) Start(ctx context.Context) error {
+	if types.NetworkChainID(m.stateReader) == 0 {
+		return fmt.Errorf("FROST runtime requires a trusted network identity")
+	}
 	if m.running.Swap(true) {
 		return nil                   
 	}

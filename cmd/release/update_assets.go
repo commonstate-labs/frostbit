@@ -46,26 +46,12 @@ func requireCleanPublishTree(root string) error {
 	return nil
 }
 
-func stageFrontendAssets(staging, explorerDist, walletDist string) error {
-	if err := copyTreeChecked(explorerDist, filepath.Join(staging, "explorer_web", "dist")); err != nil {
-		return err
-	}
-	return copyTreeChecked(walletDist, filepath.Join(staging, "wallet"))
-}
-
-func walletArchiveName(tag string) string {
-	return "frostbit-wallet-" + tag + ".zip"
+func stageFrontendAssets(staging, explorerDist string) error {
+	return copyTreeChecked(explorerDist, filepath.Join(staging, "explorer_web", "dist"))
 }
 
 func sourceArchiveName(tag string) string {
 	return "frostbit-" + tag + "-source.zip"
-}
-
-func packageWalletArchive(root, walletDir, output string) error {
-	if err := stageReleaseLegalFiles(root, walletDir); err != nil {
-		return err
-	}
-	return zipTree(walletDir, output, "wallet")
 }
 
 func archiveReleaseSource(root, output, tag, commit string) error {

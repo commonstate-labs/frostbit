@@ -2,6 +2,7 @@ package vm
 
 import (
 	"crypto/sha256"
+	"dex/assetid"
 	bridgeasset "dex/frost/asset"
 	"dex/keys"
 	"dex/logs"
@@ -286,7 +287,7 @@ func applyRechargeRejected(sv StateView, req *pb.RechargeRequest, mix uint64) er
 	requestKey := keys.KeyRechargeRequest(req.RequestId)
 	requestData, exists, err := sv.Get(requestKey)
 	if err != nil || !exists {
-		return nil
+		return err
 	}
 
 	var stored pb.RechargeRequest
@@ -904,7 +905,7 @@ func applySlashAndRefundToState(sv StateView, o *witness.ArbitrationVoteOutcome)
 		if err != nil || amt.Sign() <= 0 {
 			continue
 		}
-		bal := GetBalance(sv, addr, "FB")
+		bal := GetBalance(sv, addr, assetid.FB)
 		locked, err := parseBalanceStrict("witness locked balance", bal.WitnessLockedBalance)
 		if err != nil {
 			continue
@@ -921,8 +922,8 @@ func applySlashAndRefundToState(sv StateView, o *witness.ArbitrationVoteOutcome)
 			continue
 		}
 		bal.WitnessLockedBalance = newLocked.String()
-		SetBalance(sv, addr, "FB", bal)
-		ws = append(ws, balanceWriteOp(sv, addr, "FB"))
+		SetBalance(sv, addr, assetid.FB, bal)
+		ws = append(ws, balanceWriteOp(sv, addr, assetid.FB))
 		actualSlashTotal.Add(actualSlashTotal, actual)
 	}
 
@@ -937,15 +938,15 @@ func applySlashAndRefundToState(sv StateView, o *witness.ArbitrationVoteOutcome)
 			if addr == "" || addr == "system" || err != nil || refund.Sign() <= 0 {
 				continue
 			}
-			bal := GetBalance(sv, addr, "FB")
+			bal := GetBalance(sv, addr, assetid.FB)
 			cur, err := parseBalanceStrict("balance", bal.Balance)
 			if err != nil {
 				continue
 			}
 			if newBal, aErr := SafeAdd(cur, refund); aErr == nil {
 				bal.Balance = newBal.String()
-				SetBalance(sv, addr, "FB", bal)
-				ws = append(ws, balanceWriteOp(sv, addr, "FB"))
+				SetBalance(sv, addr, assetid.FB, bal)
+				ws = append(ws, balanceWriteOp(sv, addr, assetid.FB))
 				refundTotal.Add(refundTotal, refund)
 			}
 		}
@@ -953,13 +954,13 @@ func applySlashAndRefundToState(sv StateView, o *witness.ArbitrationVoteOutcome)
 		o.ChallengerRefund != "" && o.ChallengerRefund != "0" {
 		refund, err := ParseBalance(o.ChallengerRefund)
 		if err == nil && refund.Sign() > 0 {
-			bal := GetBalance(sv, o.ChallengerAddr, "FB")
+			bal := GetBalance(sv, o.ChallengerAddr, assetid.FB)
 			cur, err := parseBalanceStrict("balance", bal.Balance)
 			if err == nil {
 				if newBal, aErr := SafeAdd(cur, refund); aErr == nil {
 					bal.Balance = newBal.String()
-					SetBalance(sv, o.ChallengerAddr, "FB", bal)
-					ws = append(ws, balanceWriteOp(sv, o.ChallengerAddr, "FB"))
+					SetBalance(sv, o.ChallengerAddr, assetid.FB, bal)
+					ws = append(ws, balanceWriteOp(sv, o.ChallengerAddr, assetid.FB))
 					refundTotal.Add(refundTotal, refund)
 				}
 			}

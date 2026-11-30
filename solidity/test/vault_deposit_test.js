@@ -6,7 +6,7 @@ const {
 } = require('./helpers/schnorr');
 
 const DEX_CHAIN_ID = 51025n;
-const receiver = 'fbc1qdepositreceiver';                                                               
+const receiver = '0x1111111111111111111111111111111111111111';                                                               
 const reentryError = ethers.id('Error(string)').slice(0, 10)
   + ethers.AbiCoder.defaultAbiCoder().encode(['string'], ['Vault: reentrant call']).slice(2);
 async function deploy(name, ...args) {
@@ -103,14 +103,14 @@ for (const name of ['SchnorrExampleV3', 'SchnorrExampleTronV3']) {
     });
 
     it('cannot use another wallet allowance or replace its beneficiary with a copied call', async function () {
-      await expect(vault.connect(attacker).depositToken(token.target, 100n, 'fbc1qattacker'))
+      await expect(vault.connect(attacker).depositToken(token.target, 100n, '0x2222222222222222222222222222222222222222'))
         .to.be.revertedWith('Vault: token call failed');
       expect(await token.balanceOf(user.address)).to.equal(1000n);
       expect(await token.allowance(user.address, vault.target)).to.equal(1000n);
       await token.mint(attacker.address, 100n);
       await token.connect(attacker).approve(vault.target, 100n);
-      await expect(vault.connect(attacker).depositToken(token.target, 100n, 'fbc1qattacker'))
-        .to.emit(vault, 'Deposited').withArgs(DEX_CHAIN_ID, vault.target, token.target, 'fbc1qattacker', 100n);
+      await expect(vault.connect(attacker).depositToken(token.target, 100n, '0x2222222222222222222222222222222222222222'))
+        .to.emit(vault, 'Deposited').withArgs(DEX_CHAIN_ID, vault.target, token.target, '0x2222222222222222222222222222222222222222', 100n);
       await expect(vault.depositToken(token.target, 100n, receiver))
         .to.emit(vault, 'Deposited').withArgs(DEX_CHAIN_ID, vault.target, token.target, receiver, 100n);
       expect(await token.balanceOf(user.address)).to.equal(900n);
@@ -195,10 +195,10 @@ for (const name of ['SchnorrExampleV3', 'SchnorrExampleTronV3']) {
 }
 
 describe('Integrated TRON Vault fixed false-return deposit token (local EVM)', function () {
-  it('allows exact configured deposits while the strict batch payout reports false-return failure', async function () {
+  it('allows exact configured deposits and exact pinned false-return payouts', async function () {
     const [user, payee] = await ethers.getSigners();
     const token = await deploy('DepositTokenMock');
-    const vault = await deploy('SchnorrExampleTron', ...await point(SECRET_A), ...await guardianPoint(), 7n, DEX_CHAIN_ID, token.target);
+    const vault = await deploy('SchnorrExampleTronV3', ...await point(SECRET_A), ...await guardianPoint(), 7n, DEX_CHAIN_ID, token.target);
     await token.mint(user.address, 1000n);
     await token.approve(vault.target, 1000n);
     await token.setMode(2);
@@ -210,12 +210,12 @@ describe('Integrated TRON Vault fixed false-return deposit token (local EVM)', f
     });
     await expect(vault.withdrawBatch(value, await batchSignature(value), await guardianSignature(value)))
       .to.emit(vault, 'WithdrawalAttempted')
-      .withArgs(ethers.id('test-request-1'), payee.address, token.target, 101n, 1n, 100n, false);
-    expect(await token.balanceOf(payee.address)).to.equal(0n);
+      .withArgs(ethers.id('test-request-1'), payee.address, token.target, 101n, 1n, 100n, true);
+    expect(await token.balanceOf(payee.address)).to.equal(100n);
     for (const mode of [3, 4, 7]) {
       await token.setMode(mode);
       await expect(vault.depositToken(token.target, 100n, receiver)).to.be.revertedWith('Vault: inexact token receipt');
-      expect(await token.balanceOf(vault.target)).to.equal(100n);
+      expect(await token.balanceOf(vault.target)).to.equal(0n);
       expect(await token.balanceOf(user.address)).to.equal(900n);
       expect(await token.allowance(user.address, vault.target)).to.equal(900n);
     }

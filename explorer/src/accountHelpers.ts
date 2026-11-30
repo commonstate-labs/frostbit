@@ -1,5 +1,19 @@
+import { FB_ASSET_ID } from '../../shared/assetMetadata.mjs'
                                                                               
-import type { AccountInfo, TokenBalance } from './types'
+import type { AccountInfo, RentStatus, TokenBalance } from './types'
+
+export function isUnmanagedRentStatus(status?: RentStatus): boolean {
+  return status?.managed === false && status.state === 'unmanaged'
+}
+
+export function rentLedgerAvailableFB(account?: AccountInfo | null): string | undefined {
+  if (!account || account.exists === false) return undefined
+  const status = account.rent_status
+  if (isUnmanagedRentStatus(status)) {
+    return account.balances?.[FB_ASSET_ID]?.balance ?? (account.fb_balance_buckets === '0' ? '0' : undefined)
+  }
+  return status?.available_fb
+}
 
                                                                   
 export function livenessLabel(state?: number): string {

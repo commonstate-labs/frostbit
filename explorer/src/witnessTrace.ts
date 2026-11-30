@@ -37,16 +37,33 @@ function voteDirection(vote: WitnessVote): number | undefined {
   return vote.vote_type === 0 || vote.vote_type === 1 || vote.vote_type === 2 ? vote.vote_type : undefined
 }
 
+function isOriginalBallot(vote: WitnessVote): boolean {
+  if (vote.ballot_round == null) return true
+  const raw = String(vote.ballot_round).trim()
+  return raw === '' || raw === '0'
+}
+
                                                                                    
-function retainedPositions(source: WitnessVote[], requestID: string): WitnessVote[] {
+function retainedPositions(source: WitnessVote[], requestID: string, originalOnly = false): WitnessVote[] {
   const positions = new Map<string, WitnessVote>()
   for (const vote of source) {
-    if (!vote.witness_address || vote.request_id !== requestID || voteDirection(vote) === undefined) continue
-    const previous = positions.get(vote.witness_address)
+    const address = vote.witness_address
+    if (!address || vote.request_id !== requestID || (originalOnly && !isOriginalBallot(vote))) continue
+    const direction = voteDirection(vote)
+    if (direction === undefined) continue
+    const previous = positions.get(address)
                                                                          
-    if (voteDirection(vote) !== 2 || !previous || voteDirection(previous) === 2) positions.set(vote.witness_address, vote)
+    if (direction !== 2 || !previous || voteDirection(previous) === 2) positions.set(address, vote)
   }
   return Array.from(positions.values())
+}
+
+                                                                                                      
+export function selectOriginalVotes(req: WitnessRequest): WitnessVote[] {
+  const source = req.original_votes?.length ? req.original_votes
+    : req.original_positions?.length ? req.original_positions
+      : req.votes || []
+  return retainedPositions(source, req.request_id, true)
 }
 
 function countVotes(votes: WitnessVote[]) {
@@ -66,7 +83,7 @@ export function buildWitnessTrace(req: WitnessRequest): WitnessTrace {
   const status = String(req.status || '').toUpperCase()
   const challengeStatus = String(req.challenge_status || '').toUpperCase()
   const terminal = status === 'RECHARGE_FINALIZED' || status === 'RECHARGE_REJECTED'
-  const originalVotes = retainedPositions(req.original_votes?.length ? req.original_votes : req.original_positions?.length ? req.original_positions : req.votes || [], req.request_id)
+  const originalVotes = selectOriginalVotes(req)
   const currentVotes = currentArbitrationVotes(req)
   const ordinaryVotes = retainedPositions(req.ordinary_votes || [], req.request_id)
   const originalCounts = countVotes(originalVotes)

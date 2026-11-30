@@ -2,6 +2,7 @@ package utils_test
 
 import (
 	"bytes"
+	"dex/assetid"
 	"dex/utils"
 	"encoding/hex"
 	"strings"
@@ -11,9 +12,9 @@ import (
 )
 
 func TestGeneratePairKeyPreservesBaseQuoteOrder(t *testing.T) {
-	got := utils.GeneratePairKey("FB", "ETH.USDT")
-	if got != "FB_ETH.USDT" {
-		t.Fatalf("GeneratePairKey() = %q, want %q", got, "FB_ETH.USDT")
+	got := utils.GeneratePairKey(assetid.FB, assetid.ETHUSDT)
+	if got != assetid.FB+"_"+assetid.ETHUSDT {
+		t.Fatalf("GeneratePairKey() = %q, want %q", got, assetid.FB+"_"+assetid.ETHUSDT)
 	}
 }
 
@@ -106,10 +107,6 @@ func TestDeriveDexAddress(t *testing.T) {
 
 	t.Logf("Derived DEX account address: %s", btcAddr)
 
-	                                       
-	if len(btcAddr) < len(utils.DEXAddressPrefix) || btcAddr[:len(utils.DEXAddressPrefix)] != utils.DEXAddressPrefix {
-		t.Errorf("Expected %s prefix, got=%s", utils.DEXAddressPrefix, btcAddr)
-	}
 	if !utils.IsDexAddress(btcAddr) {
 		t.Fatalf("derived address was rejected: %s", btcAddr)
 	}
@@ -127,7 +124,7 @@ func TestDeriveDexAddressKnownVector(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeriveDexAddress failed: %v", err)
 	}
-	if addr != "fbc1qw508d6qejxtdg4y5r3zarvary0c5xw7kng2fs8" {
+	if addr != "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf" {
 		t.Fatalf("derived address mismatch: got=%s", addr)
 	}
 }
@@ -177,7 +174,7 @@ func TestComputeTweakedPubkeyUsesXOnlyInternalKey(t *testing.T) {
 
 	groupPubCompressed := privKey.PubKey().SerializeCompressed()
 	groupPubXOnly := append([]byte(nil), groupPubCompressed[1:33]...)
-	tweak := utils.ComputeUserTweak(groupPubXOnly, "fbc1q8ra2f338djg0pzgms35tpkdxjx9lr39mkyw84y")
+	tweak := utils.ComputeUserTweak(groupPubXOnly, "0xf1b0000000000000000000000000000000000013")
 
 	fromCompressed, err := utils.ComputeTweakedPubkey(groupPubCompressed, tweak)
 	if err != nil {

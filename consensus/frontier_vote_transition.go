@@ -19,12 +19,20 @@ const (
                                                                             
                                             
 type frontierVoteTransitionInput struct {
-	query        AcceptedFrontierQuery
-	alpha        int
-	roundStarted bool
-	dispatched   map[types.NodeID]struct{}
-	responses    map[types.NodeID]AcceptedFrontierVote
-	vote         AcceptedFrontierVote
+	query         AcceptedFrontierQuery
+	alpha         int
+	roundStarted  bool
+	dispatched    map[types.NodeID]struct{}
+	sampleWeights map[types.NodeID]int                                                
+	responses     map[types.NodeID]AcceptedFrontierVote
+	vote          AcceptedFrontierVote
+}
+
+func frontierPeerWeight(weights map[types.NodeID]int, peer types.NodeID) int {
+	if weights == nil {
+		return 1
+	}
+	return weights[peer]
 }
 
                                                                         
@@ -62,6 +70,9 @@ func applyVerifiedFrontierVote(input frontierVoteTransitionInput) frontierVoteTr
 	if _, ok := input.dispatched[input.vote.Peer]; !ok {
 		return result
 	}
+	if frontierPeerWeight(input.sampleWeights, input.vote.Peer) <= 0 {
+		return result
+	}
 	if _, duplicate := result.responses[input.vote.Peer]; duplicate {
 		return result
 	}
@@ -69,19 +80,25 @@ func applyVerifiedFrontierVote(input frontierVoteTransitionInput) frontierVoteTr
 	result.responses[input.vote.Peer] = input.vote
 
 	supportByID := make(map[string][]types.NodeID)
+	supportWeightByID := make(map[string]int)
 	anchorConflictByID := make(map[string]int)
 	for peer, response := range result.responses {
+		w := frontierPeerWeight(input.sampleWeights, peer)
+		if w <= 0 {
+			continue
+		}
 		if response.Status == AcceptedFrontierStatusOK &&
 			response.AcceptedHeight >= input.query.TargetHeight &&
 			response.TargetHeight == input.query.TargetHeight &&
 			response.ObservedAnchorID == input.query.AnchorBlockID && response.TargetBlockID != "" {
 			supportByID[response.TargetBlockID] = append(supportByID[response.TargetBlockID], peer)
+			supportWeightByID[response.TargetBlockID] += w
 			continue
 		}
 		if response.Status == AcceptedFrontierStatusAnchorMismatch && response.ObservedAnchorID != "" &&
 			response.ObservedAnchorID != input.query.AnchorBlockID {
-			anchorConflictByID[response.ObservedAnchorID]++
-			result.conflictTotal++
+			anchorConflictByID[response.ObservedAnchorID] += w
+			result.conflictTotal += w
 		}
 	}
 
@@ -106,10 +123,10 @@ func applyVerifiedFrontierVote(input frontierVoteTransitionInput) frontierVoteTr
 	}
 	sort.Strings(targetIDs)
 	for _, targetID := range targetIDs {
-		peers := supportByID[targetID]
-		if len(peers) < input.alpha {
+		if supportWeightByID[targetID] < input.alpha {
 			continue
 		}
+		peers := supportByID[targetID]
 		sort.Slice(peers, func(i, j int) bool { return peers[i] < peers[j] })
 		result.decision = frontierVoteQuorum
 		result.targetID = targetID

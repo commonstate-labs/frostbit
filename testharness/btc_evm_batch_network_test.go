@@ -113,7 +113,7 @@ func (n *batchRoastNetwork) run(ctx context.Context) {
 					Tweaks:    env.Tweaks,
 				}
 				err := manager.HandleRoastEnvelope(message)
-				// Model the production sender's retry when a share arrives before the coordinator is ready.
+				                                                                                            
 				for retry := 0; retry < 20 && env.Kind == "SigShare" && errors.Is(err, roast.ErrRoastStateNotReady); retry++ {
 					select {
 					case <-time.After(10 * time.Millisecond):

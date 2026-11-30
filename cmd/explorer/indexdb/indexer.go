@@ -1,6 +1,7 @@
 package indexdb
 
 import (
+	"dex/assetid"
 	"dex/db"
 	"dex/keys"
 	"dex/pb"
@@ -9,6 +10,7 @@ import (
 	"log"
 	"sort"
 	"strconv"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -34,7 +36,8 @@ func (idb *IndexDB) SetNodeDB(nodeDB *db.Manager) {
 }
 
 func (idb *IndexDB) IndexBlock(block *pb.Block) error {
-	return idb.indexBlock(block, nil)
+	_, err := idb.indexBlock(block, nil, 0, 0)
+	return err
 }
 
                                                                               
@@ -42,31 +45,60 @@ func (idb *IndexDB) IndexBlock(block *pb.Block) error {
                                                                          
                                                                           
 func (idb *IndexDB) IndexBlockWithReadModel(block *pb.Block, readModel *pb.BlockReadModel) error {
-	if readModel == nil {
-		return fmt.Errorf("cannot advance finalized Explorer index without a read model")
-	}
-	return idb.indexBlock(block, readModel)
+	_, err := idb.IndexBlockWithReadModelDirty(block, readModel, 0)
+	return err
 }
 
-func (idb *IndexDB) indexBlock(block *pb.Block, readModel *pb.BlockReadModel) error {
+                                                                             
+                                                                        
+func (idb *IndexDB) IndexBlockAfterGap(block *pb.Block, model *pb.BlockReadModel, gapStart uint64) error {
+	if model == nil || gapStart < 2 || block.GetHeader().GetHeight() <= gapStart || block.GetHeader().GetPrevBlockHash() == "" {
+		return fmt.Errorf("invalid gap start %d for segment head %d", gapStart, block.GetHeader().GetHeight())
+	}
+	_, err := idb.IndexBlockWithReadModelDirty(block, model, gapStart)
+	return err
+}
+
+                                                                                
+                                                                              
+func (idb *IndexDB) IndexBlockWithReadModelDirty(block *pb.Block, model *pb.BlockReadModel, gapStart uint64) (*BlockDirtySet, error) {
+	return idb.IndexBlockWithReadModelDirtyObserved(block, model, gapStart, 0)
+}
+
+                                                                                
+                                                                              
+func (idb *IndexDB) IndexBlockWithReadModelDirtyObserved(block *pb.Block, model *pb.BlockReadModel, gapStart uint64, observedAtMs int64) (*BlockDirtySet, error) {
+	if model == nil {
+		return nil, fmt.Errorf("cannot advance finalized Explorer index without a read model")
+	}
+	if gapStart != 0 && (gapStart < 2 || block.GetHeader().GetHeight() <= gapStart || block.GetHeader().GetPrevBlockHash() == "") {
+		return nil, fmt.Errorf("invalid gap start %d for segment head %d", gapStart, block.GetHeader().GetHeight())
+	}
+	return idb.indexBlock(block, model, gapStart, observedAtMs)
+}
+
+func (idb *IndexDB) indexBlock(block *pb.Block, readModel *pb.BlockReadModel, gapStart uint64, observedAtMs int64) (*BlockDirtySet, error) {
+	start := time.Now()
 	if block == nil {
 		if readModel != nil {
-			return fmt.Errorf("cannot index read model without block")
+			return nil, fmt.Errorf("cannot index read model without block")
 		}
-		return nil
+		return nil, nil
 	}
 	if block.Header == nil {
-		return fmt.Errorf("cannot index block without header")
+		return nil, fmt.Errorf("cannot index block without header")
 	}
 	height := block.Header.Height
 	if readModel != nil {
 		if err := validateBlockReadModel(block, readModel); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
+	validated := time.Now()
 	idb.writeMu.Lock()
 	defer idb.writeMu.Unlock()
+	locked := time.Now()
 
 	                                                                             
 	                                                                           
@@ -74,45 +106,51 @@ func (idb *IndexDB) indexBlock(block *pb.Block, readModel *pb.BlockReadModel) er
 	                                                 
 	existingManifestRaw, err := idb.Get(KeyHeightManifest(height))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if existingManifestRaw != "" {
 		existingHash, hashErr := idb.GetBlockHash(height)
 		if hashErr != nil {
-			return hashErr
+			return nil, hashErr
 		}
 		if existingHash != "" && block.BlockHash != "" && existingHash != block.BlockHash {
-			return fmt.Errorf("height %d is already indexed with a different block hash", height)
+			return nil, fmt.Errorf("height %d is already indexed with a different block hash", height)
 		}
 		if readModel != nil {
 			var existingManifest heightManifest
 			if err := json.Unmarshal([]byte(existingManifestRaw), &existingManifest); err != nil {
-				return fmt.Errorf("decode height %d manifest: %w", height, err)
+				return nil, fmt.Errorf("decode height %d manifest: %w", height, err)
 			}
 			digest := readModelDigestHex(readModel)
 			if existingManifest.ReadModelSchemaVersion != readModel.SchemaVersion || existingManifest.ReadModelDigest != digest {
-				return fmt.Errorf("height %d is already indexed with a different read model", height)
+				return nil, fmt.Errorf("height %d is already indexed with a different read model", height)
+			}
+			if gapStart != 0 && existingManifest.GapStart != gapStart {
+				return nil, fmt.Errorf("height %d replayed with different gap start", height)
 			}
 		}
-		return nil
+		return nil, nil
 	}
 	                                                                          
 	                                                                    
 	existingHash, err := idb.GetBlockHash(height)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if existingHash != "" {
 		if block.BlockHash != "" && existingHash != block.BlockHash {
-			return fmt.Errorf("height %d is already indexed with a different block hash", height)
+			return nil, fmt.Errorf("height %d is already indexed with a different block hash", height)
 		}
 		if readModel != nil {
-			return fmt.Errorf("height %d has a legacy index without a read-model manifest", height)
+			return nil, fmt.Errorf("height %d has a legacy index without a read-model manifest", height)
 		}
-		return nil
+		return nil, nil
 	}
 	batch := idb.NewBatch()
 	defer batch.Close()
+	batch.gapStart = gapStart
+	dirty := &BlockDirtySet{Height: height, FullRefresh: gapStart != 0}
+	dirty.addAddress(keys.MinerAddress(block.Header.Miner))
 	txCapacity := len(block.Body)
 	manifestKeyCapacity := txCapacity*6 + 1
 	if readModel != nil {
@@ -120,68 +158,144 @@ func (idb *IndexDB) indexBlock(block *pb.Block, readModel *pb.BlockReadModel) er
 	}
 	addressIncrements := make(map[string]int, txCapacity)
 	manifest := &heightManifest{
+		GapStart:      gapStart,
 		Keys:          make([]string, 0, manifestKeyCapacity),
 		TxIDs:         make([]string, 0, txCapacity),
 		AddressDeltas: make(map[string]int, txCapacity),
 		txIDSet:       make(map[string]struct{}, txCapacity),
 	}
+	prepared := time.Now()
+	references, refWork, err := idb.readBlockTransactionReferences(block.Body)
+	if err != nil {
+		return nil, err
+	}
 
+	refsRead := time.Now()
+	var issueTxIDs map[string]struct{}
 	for i, tx := range block.Body {
 		if tx == nil {
 			continue
 		}
-		if err := idb.indexTransaction(batch, addressIncrements, manifest, tx, height, i); err != nil {
-			return fmt.Errorf("failed to index tx at height %d index %d: %w", height, i, err)
+		recordTxDirty(dirty, tx)
+		if _, ok := tx.GetContent().(*pb.AnyTx_IssueTokenTx); ok {
+			if txID := tx.GetTxId(); txID != "" {
+				if readModel == nil {
+					dirty.addCandidateToken(txID)
+				} else {
+					if issueTxIDs == nil {
+						issueTxIDs = make(map[string]struct{}, 1)
+					}
+					issueTxIDs[txID] = struct{}{}
+				}
+			}
+		}
+		if err := idb.indexTransaction(batch, addressIncrements, manifest, references, tx, height, i); err != nil {
+			return nil, fmt.Errorf("failed to index tx at height %d index %d: %w", height, i, err)
 		}
 	}
+	rowsWritten := time.Now()
 	if err := idb.flushAddressIncrements(batch, addressIncrements); err != nil {
-		return err
+		return nil, err
 	}
+	countsWritten := time.Now()
 	if readModel != nil {
+		history, err := idb.GetHistoryMetadata()
+		if err != nil {
+			return nil, err
+		}
+		if err = idb.advanceReadModelCoverage(batch, readModel, history); err != nil {
+			return nil, err
+		}
 		manifest.ReadModelSchemaVersion = readModel.SchemaVersion
 		manifest.ReadModelDigest = readModelDigestHex(readModel)
-		if err := idb.applyReadModelMutations(batch, manifest, readModel); err != nil {
-			return err
+		if err := idb.SpotDepth().applyBlock(batch, readModel); err != nil {
+			return nil, fmt.Errorf("spot depth projection: %w", err)
 		}
-		if err := idb.advanceReadModelCoverage(batch, readModel); err != nil {
-			return err
+		if err := idb.FutureDepth().applyBlock(batch, readModel); err != nil {
+			return nil, fmt.Errorf("futures depth projection: %w", err)
+		}
+		if err := idb.applyReadModelMutations(batch, manifest, readModel, gapStart != 0 || (history != nil && history.GapCount != 0), dirty, observedAtMs, issueTxIDs); err != nil {
+			return nil, err
 		}
 	}
+	modelWritten := time.Now()
 	if block.BlockHash != "" {
+		if idb.notifications {
+			if err := idb.indexNotifications(batch, block, readModel); err != nil {
+				return nil, err
+			}
+		}
 		if err := batch.Set(KeyBlockHash(height), block.BlockHash); err != nil {
-			return err
+			return nil, err
 		}
 		manifest.add(KeyBlockHash(height))
 	}
+	notified := time.Now()
+	if _, err := idb.applyHolderBlock(batch, block, readModel); err != nil {
+		return nil, fmt.Errorf("%w at height %d: %v", ErrInvalidHolderProjection, height, err)
+	}
+	holdersWritten := time.Now()
+	if _, err := idb.applyAssetTransactions(batch, block, readModel); err != nil {
+		return nil, fmt.Errorf("asset transaction cache at height %d: %w", height, err)
+	}
+	assetsWritten := time.Now()
+	if _, err := idb.applyMinerEarnings(batch, block, readModel); err != nil {
+		return nil, fmt.Errorf("miner earnings at height %d: %w", height, err)
+	}
+	earningsWritten := time.Now()
 	for address, delta := range addressIncrements {
 		manifest.AddressDeltas[address] = delta
 	}
 	manifestRaw, err := json.Marshal(manifest)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := batch.Set(KeyHeightManifest(height), string(manifestRaw)); err != nil {
-		return err
+		return nil, err
 	}
 	if err := batch.Set(KeySyncHeight, strconv.FormatUint(height, 10)); err != nil {
-		return err
+		return nil, err
 	}
-	return batch.Commit()
+	manifestWritten := time.Now()
+	batchBytes, batchOps := batch.batch.Len(), batch.batch.Count()
+	err = batch.Commit()
+	end := time.Now()
+	if err == nil && end.Sub(manifestWritten) >= 3*time.Second {
+		stats := batch.batch.CommitStats()
+		log.Printf("[IndexCommitTiming] height=%d total_ms=%d memtable_stall_ms=%d l0_stall_ms=%d wal_rotation_ms=%d semaphore_ms=%d commit_wait_ms=%d",
+			height, stats.TotalDuration.Milliseconds(), stats.MemTableWriteStallDuration.Milliseconds(), stats.L0ReadAmpWriteStallDuration.Milliseconds(),
+			stats.WALRotationDuration.Milliseconds(), stats.SemaphoreWaitDuration.Milliseconds(), stats.CommitWaitDuration.Milliseconds())
+	}
+	if err == nil && (end.Sub(start) >= time.Second || height%20 == 0) {
+		log.Printf("[IndexBlockTiming] height=%d txs=%d mutations=%d addresses=%d ref_seeks=%d count_reads=%d notification_reads=%d batch_bytes=%d batch_ops=%d total_ms=%d validate_ms=%d lock_ms=%d setup_ms=%d refs_ms=%d rows_ms=%d counts_ms=%d model_ms=%d notifications_ms=%d holders_ms=%d assets_ms=%d earnings_ms=%d manifest_ms=%d commit_ms=%d",
+			height, len(block.Body), len(readModel.GetMutations()), len(addressIncrements), refWork.Seeks, batch.addressCountReads, batch.notificationGroupReads, batchBytes, batchOps, end.Sub(start).Milliseconds(),
+			validated.Sub(start).Milliseconds(), locked.Sub(validated).Milliseconds(), prepared.Sub(locked).Milliseconds(),
+			refsRead.Sub(prepared).Milliseconds(), rowsWritten.Sub(refsRead).Milliseconds(), countsWritten.Sub(rowsWritten).Milliseconds(),
+			modelWritten.Sub(countsWritten).Milliseconds(), notified.Sub(modelWritten).Milliseconds(), holdersWritten.Sub(notified).Milliseconds(),
+			assetsWritten.Sub(holdersWritten).Milliseconds(), earningsWritten.Sub(assetsWritten).Milliseconds(), manifestWritten.Sub(earningsWritten).Milliseconds(),
+			end.Sub(manifestWritten).Milliseconds())
+	}
+	if err != nil {
+		return nil, err
+	}
+	return dirty, nil
 }
 
-func (idb *IndexDB) indexTransaction(batch *IndexBatch, addressIncrements map[string]int, manifest *heightManifest, tx *pb.AnyTx, height uint64, txIndex int) error {
+func (idb *IndexDB) indexTransaction(batch *IndexBatch, addressIncrements map[string]int, manifest *heightManifest, references map[string]transactionReference, tx *pb.AnyTx, height uint64, txIndex int) error {
 	record := extractTxRecord(tx, height, txIndex)
 	if record == nil || record.TxID == "" {
 		return nil
 	}
 	if manifest.addTxID(record.TxID) {
 		refKey := KeyTxDetailRef(record.TxID)
-		refRaw, err := idb.Get(refKey)
-		if err != nil {
-			return err
+		reference, ok := references[record.TxID]
+		if !ok {
+			return fmt.Errorf("transaction reference workset omitted %s", record.TxID)
 		}
+		refRaw := reference.raw
 		refs := 0
 		if refRaw != "" {
+			var err error
 			refs, err = strconv.Atoi(refRaw)
 			if err != nil || refs <= 0 {
 				return fmt.Errorf("invalid transaction detail refcount for %s: %q", record.TxID, refRaw)
@@ -208,15 +322,16 @@ func (idb *IndexDB) indexTransaction(batch *IndexBatch, addressIncrements map[st
 			if err := batch.SetBytes(KeyTxDetail(record.TxID), data); err != nil {
 				return err
 			}
+			if !idb.notifications {
+				if err := indexTransferActivity(batch, manifest, tx, height, txIndex); err != nil {
+					return err
+				}
+			}
 		} else {
 			                                                                       
 			                                                                         
 			                                                                            
-			detailRaw, err := idb.Get(KeyTxDetail(record.TxID))
-			if err != nil {
-				return err
-			}
-			if detailRaw == "" {
+			if !reference.hasDetail {
 				return fmt.Errorf("transaction detail %s is missing for refcount %d", record.TxID, refs)
 			}
 		}
@@ -275,10 +390,19 @@ func (idb *IndexDB) flushAddressIncrements(batch *IndexBatch, increments map[str
 	for _, address := range addresses {
 		delta := increments[address]
 		key := KeyAddressCount(address)
-		val, _ := idb.Get(key)
 		count := 0
-		if val != "" {
-			count, _ = strconv.Atoi(val)
+		if idb.mayHaveIndexKey(key) {
+			batch.addressCountReads++
+			val, err := idb.Get(key)
+			if err != nil {
+				return err
+			}
+			if val != "" {
+				count, err = strconv.Atoi(val)
+				if err != nil {
+					return fmt.Errorf("invalid address transaction count for %s: %w", address, err)
+				}
+			}
 		}
 		if err := batch.Set(key, strconv.Itoa(count+delta)); err != nil {
 			return err
@@ -384,7 +508,7 @@ type BalanceSnapshot struct {
 }
 
 func (idb *IndexDB) queryFBBalanceJSON(nodeDB *db.Manager, addr string) string {
-	data, err := nodeDB.Get(keys.KeyBalance(addr, "FB"))
+	data, err := nodeDB.Get(keys.KeyBalance(addr, assetid.FB))
 	if err != nil || data == nil || len(data) == 0 {
 		return ""
 	}

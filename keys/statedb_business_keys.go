@@ -38,4 +38,5 @@ func init() {
 	statePrefixes = prefixesByCategory(CatState)
 	kvPrefixes = prefixesByCategory(CatKV)
 	excludeFromState = prefixesByCategory(CatExcluded)
+	rebuildCategoryIndex()
 }

@@ -1,24 +1,29 @@
 <script setup lang="ts">
+import { FB_ASSET_ID } from '../../../../shared/assetMetadata.mjs'
 import { ref, onMounted, onUnmounted, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { ChevronRight, ArrowUpRight, ListChecks } from 'lucide-vue-next'
 import type { WitnessRequest } from '../../types'
 import { arbitrationBallotRound, isFinalCourt, isChallengeFunding } from '../../witnessArbitration'
 import { buildWitnessTrace, type WitnessTraceStep } from '../../witnessTrace'
+import { formatRechargeStageProgress } from '../../rechargeStageProgress'
 import { fetchWitnessRequests } from '../../api'
-import { detailRouteHref, navigateToDetail } from '../../detailRoutes'
-import { wallet } from '../../walletStore'
+import { detailRouteHref } from '../../detailRoutes'
+import { openTxModal } from '../../txModal'
+import { sendWalletTransaction, wallet, walletAvailable } from '../../walletStore'
 import { subscribe, unsubscribe } from '../../useWebSocket'
 import { baseHttp } from '../../explorerStore'
 import { fmtAmt } from '../../utils'
 import { assetDisplayLabel, formatAssetAmount, resolveAssetAddress } from '../../assetMetadata'
 import { readChallengeStakeQuote, type ChallengeStakeAmounts } from '../../witnessChallenge'
+import WitnessPassEvidenceCard from '../WitnessPassEvidenceCard.vue'
 
 const props = defineProps<{
   node: string
   requestId?: string
 }>()
 
-const { t, locale } = useI18n()
+const { t, te, locale } = useI18n()
 const standalone = computed(() => !!props.requestId?.trim())
 const arbitrationPeriodBlocks = ref(10000)
 const arbitrationTimingProfile = ref('')
@@ -95,7 +100,7 @@ async function ensureChallengeStakeAmount(requestId: string, force = false) {
 
 function challengeStakeText(requestId?: string) {
   const info = challengeStakeState(requestId)
-  if (info.raw) return `${fmtAmt(info.raw, 'FB')} FB`
+  if (info.raw) return `${fmtAmt(info.raw, FB_ASSET_ID)} FB`
   if (info.loading) return t('witness.challengeStakeLoading')
   if (info.error) return t('witness.challengeStakeUnavailable')
   return '--'
@@ -105,7 +110,7 @@ function challengeStakeDetails(requestId?: string) {
   const info = challengeStakeState(requestId)
   if (!info.raw) return ''
   return t('witness.challengeStakeDetails', {
-    minimum: fmtAmt(info.minimum, 'FB'), required: fmtAmt(info.required, 'FB'), remaining: fmtAmt(info.remaining, 'FB'),
+    minimum: fmtAmt(info.minimum, FB_ASSET_ID), required: fmtAmt(info.required, FB_ASSET_ID), remaining: fmtAmt(info.remaining, FB_ASSET_ID),
   })
 }
 
@@ -120,25 +125,33 @@ async function refreshChallengeStakeQuotes(list: WitnessRequest[]) {
 }
 
 async function submitChallenge(req: WitnessRequest) {
-  if (!window.frostbit) return alert(t('witness.installWallet'))
+  if (!walletAvailable()) return alert(t('witness.connectFirst'))
   if (!wallet.connected) return alert(t('witness.connectFirst'))
   const rid = req.request_id || ''
+  if (!rid || challengingId.value) return
+  const owner = wallet.address
+  const node = props.node
+  const backend = baseHttp()
+  const detailID = props.requestId
+  const current = () => !disposed && wallet.address === owner && props.node === node && baseHttp() === backend && props.requestId === detailID
   challengingId.value = rid
   challengeResult.value[rid] = ''
   try {
     const stakeAmount = await ensureChallengeStakeAmount(rid, true)
+    if (!current()) return
     if (!stakeAmount || stakeAmount === '0') throw new Error('invalid challenge stake quote')
-    await window.frostbit.sendTransaction({
+    await sendWalletTransaction(node, {
       type: 'witness_challenge',
       requestId: rid,
       stakeAmount,
       reason: t('witness.challengeReason'),
     })
+    if (!current()) return
                                                                                               
     challengeResult.value[rid] = t('witness.challengeBroadcast')
-    setTimeout(loadRequests, 2000)
+    setTimeout(() => { if (current()) void loadRequests() }, 2000)
   } catch (e: any) {
-    challengeResult.value[rid] = t('witness.errorPrefix') + ': ' + (e.message || e)
+    if (current()) challengeResult.value[rid] = t('witness.errorPrefix') + ': ' + (e.message || e)
   } finally {
     challengingId.value = ''
   }
@@ -147,10 +160,19 @@ async function submitChallenge(req: WitnessRequest) {
 const requests = ref<WitnessRequest[]>([])
 const loading = ref(false)
 const error = ref('')
-const statusFilter = ref<'ALL' | 'PENDING_SELECTION' | 'PENDING' | 'VOTING' | 'CHALLENGE_PERIOD' | 'CHALLENGED' | 'FINALIZED' | 'REJECTED' | 'SHELVED'>('ALL')
-const chainFilter = ref<string>('ALL')
+const STATUS_FILTERS = ['ALL', 'PENDING_SELECTION', 'PENDING', 'VOTING', 'CONSENSUS_PASS', 'CHALLENGE_PERIOD', 'CHALLENGED', 'FINALIZED', 'REJECTED', 'SHELVED'] as const
 
-const STATUS_FILTERS = ['ALL', 'PENDING_SELECTION', 'PENDING', 'VOTING', 'CHALLENGE_PERIOD', 'CHALLENGED', 'FINALIZED', 'REJECTED', 'SHELVED'] as const
+type StatusFilter = typeof STATUS_FILTERS[number]
+const statusFilter = ref<StatusFilter>('ALL')
+const chainFilter = ref('ALL')
+
+function statusGroup(status: string) {
+  const phase = getStatusStr(status)
+  if (phase.includes('ARBITRATION')) return 'CHALLENGED'
+  if (phase.includes('CONSENSUS_FAIL')) return 'REJECTED'
+                                                            
+  return STATUS_FILTERS.find(key => key !== 'ALL' && phase.includes(key))
+}
 
 const chainOptions = computed(() => {
   const set = new Set<string>()
@@ -217,14 +239,7 @@ const filteredRequests = computed(() => {
   const chain = chainFilter.value
   return requests.value.filter(r => {
     if (chain !== 'ALL' && r.native_chain !== chain) return false
-    if (key === 'ALL') return true
-    const s = getStatusStr(r.status)
-    if (key === 'CHALLENGED') return s.includes('CHALLENGED') || s.includes('ARBITRATION')
-    if (key === 'REJECTED') return s.includes('REJECTED') || s.includes('CONSENSUS_FAIL')
-    if (key === 'PENDING_SELECTION') return s.includes('PENDING_SELECTION')
-                                                                                        
-    if (key === 'PENDING') return s.includes('PENDING') && !s.includes('PENDING_SELECTION')
-    return s.includes(key)
+    return key === 'ALL' || statusGroup(r.status) === key
   })
 })
 
@@ -276,6 +291,12 @@ function truncate(str: string | undefined, start = 8, end = 8) {
   return `${str.substring(0, start)}...${str.slice(-end)}`
 }
 
+function statusLabel(status: string) {
+  const key = getStatusStr(status).replace(/^RECHARGE_/, '')
+  if (te(`witness.phase.${key}`)) return t(`witness.phase.${key}`)
+  return te(`witness.filter.${key}`) ? t(`witness.filter.${key}`) : key.replace(/_/g, ' ')
+}
+
 function getProgress(status: any) {
   const s = getStatusStr(status)
   if (s.includes('FINALIZED')) return { percent: 100, color: 'linear-gradient(90deg, #10b981, #34d399)' }
@@ -302,6 +323,18 @@ function hasArbitrationContext(req: WitnessRequest) {
   return !!req.challenge_id || !!req.challenge_status || s.includes('CHALLENGE_PERIOD') || s.includes('CHALLENGED') || s.includes('ARBITRATION')
 }
 
+function selectionReadyHeight(req: WitnessRequest) {
+  return req.selection_ready_height || req.selection_height || 0
+}
+
+function challengeSelectionReadyHeight(req: WitnessRequest) {
+  return req.challenge_selection_ready_height || req.challenge_selection_height || 0
+}
+
+function stageProgressText(req: WitnessRequest) {
+  return formatRechargeStageProgress(req, undefined, t)
+}
+
 function arbitrationDeadline(req: WitnessRequest) {
   if (req.challenge_status === 'CHALLENGE_PENDING_SELECTION') return 0
   return isChallengeFunding(req) ? (req.challenge_publicity_deadline_height || req.deadline_height || 0) : (req.challenge_deadline_height || 0)
@@ -325,6 +358,9 @@ function getArbitrationState(req: WitnessRequest) {
     { label: t('witness.arbitrationStatus.deadline'), value: deadline ? `H:${deadline}` : t('witness.none') },
     { label: req.challenge_finalized ? traceText('finalVotes') : traceText('currentVotes'), value: voteCountsText(req) },
   ]
+  if (req.challenge_status === 'CHALLENGE_PENDING_SELECTION' && challengeSelectionReadyHeight(req)) {
+    meta.push({ label: t('witness.arbitratorSelectionReadyHeight'), value: `H:${challengeSelectionReadyHeight(req)}` })
+  }
   if (req.arbitration_required_votes) {
     meta.push({ label: t('witness.arbitrationStatus.threshold'), value: t('witness.arbitrationStatus.thresholdValue', { n: req.arbitration_required_votes }) })
   }
@@ -357,16 +393,14 @@ function getArbitrationState(req: WitnessRequest) {
   return { tone: 'watch', title: t('witness.arbitrationStatus.unknownTitle'), body: t('witness.arbitrationStatus.unknownBody'), meta }
 }
 
-const stats = computed(() => ({
-  total: requests.value.length,
-                                                                              
-  pending: requests.value.filter(r => {
-    const s = getStatusStr(r.status)
-    return s.includes('PENDING') && !s.includes('PENDING_SELECTION')
-  }).length,
-  voting: requests.value.filter(r => getStatusStr(r.status).includes('VOTING')).length,
-  finalized: requests.value.filter(r => getStatusStr(r.status).includes('FINALIZED')).length,
-}))
+const statusCounts = computed(() => {
+  const counts = new Map<StatusFilter, number>()
+  for (const request of requests.value) {
+    const key = statusGroup(request.status)
+    if (key) counts.set(key, (counts.get(key) || 0) + 1)
+  }
+  return STATUS_FILTERS.filter(key => counts.has(key)).map(key => ({ key, count: counts.get(key)! }))
+})
 
 const getVoteLabel = (vote: any) => {
                                   
@@ -468,198 +502,142 @@ const copyText = async (text: string, key: string) => {
 }
 
 const handleSelectTx = (txId: string) => {
-  if (txId) navigateToDetail('tx', txId, props.node)
+  if (txId) openTxModal(txId, props.node)
 }
 </script>
 
 <template>
   <div class="witness-dashboard" :class="{ 'standalone-request': standalone }">
-                           
     <header v-if="!standalone" class="header-section">
-      <div class="header-left">
-        <div class="icon-orb teal">
-          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-        </div>
-        <div class="title-meta">
-          <h3 class="premium-title">{{ t('witness.title') }}</h3>
-          <p class="premium-subtitle">{{ t('witness.subtitle') }}</p>
-        </div>
-      </div>
-      <div v-if="requests.length > 0" class="inline-stats">
-        <div class="stat-chip"><em>{{ t('witness.total') }}</em><b>{{ stats.total }}</b></div>
-        <div class="stat-chip amber"><em>{{ t('witness.pending') }}</em><b>{{ stats.pending }}</b></div>
-        <div class="stat-chip indigo"><em>{{ t('witness.voting') }}</em><b>{{ stats.voting }}</b></div>
-        <div class="stat-chip emerald"><em>{{ t('witness.finalized') }}</em><b>{{ stats.finalized }}</b></div>
-      </div>
+      <h2 class="request-list-title"><ListChecks :size="18" aria-hidden="true" />{{ t('witness.title') }}</h2>
+      <dl v-if="requests.length" class="inline-stats">
+        <div><dt>{{ t('witness.total') }}</dt><dd>{{ requests.length }}</dd></div>
+        <div v-for="item in statusCounts" :key="item.key"><dt>{{ t(`witness.filter.${item.key}`) }}</dt><dd>{{ item.count }}</dd></div>
+      </dl>
       <div class="filter-group">
-        <label>{{ t('witness.chainLabel') }}</label>
-        <select v-model="chainFilter" class="filter-select">
-          <option value="ALL">{{ t('witness.filter.ALL') }}</option>
-          <option v-for="c in chainOptions" :key="c" :value="c">{{ c }}</option>
-        </select>
-        <label>{{ t('witness.filterLabel') }}</label>
-        <select v-model="statusFilter" class="filter-select">
-          <option v-for="k in STATUS_FILTERS" :key="k" :value="k">{{ t(`witness.filter.${k}`) }}</option>
-        </select>
+        <label>{{ t('witness.chainLabel') }}
+          <select v-model="chainFilter" class="filter-select">
+            <option value="ALL">{{ t('witness.filter.ALL') }}</option>
+            <option v-for="c in chainOptions" :key="c" :value="c">{{ c }}</option>
+          </select>
+        </label>
+        <label>{{ t('witness.filterLabel') }}
+          <select v-model="statusFilter" class="filter-select">
+            <option v-for="k in STATUS_FILTERS" :key="k" :value="k">{{ t(`witness.filter.${k}`) }}</option>
+          </select>
+        </label>
       </div>
     </header>
 
-    <section v-if="!standalone" class="arbitration-rule-strip" :aria-label="t('witness.arbitrationRules.title')">
-      <div class="rule-title-block">
-        <span class="rule-kicker">{{ t('witness.arbitrationRules.kicker') }}</span>
-        <strong>{{ t('witness.arbitrationRules.title') }}</strong>
-        <p>{{ t('witness.arbitrationRules.summary', { blocks: arbitrationPeriodText }) }}</p>
-        <p v-if="arbitrationTimingProfile">{{ t('witness.arbitrationRules.timingProfile', { profile: arbitrationTimingProfile }) }}</p>
-      </div>
-      <div class="rule-steps">
-        <div v-for="(step, idx) in arbitrationRuleSteps" :key="step.title" class="rule-step">
-          <span class="rule-index">{{ idx + 1 }}</span>
-          <div>
+    <details v-if="!standalone" class="arbitration-rule-strip">
+      <summary><ChevronRight :size="14" aria-hidden="true" /><strong>{{ t('witness.arbitrationRules.kicker') }}</strong><span>{{ t('witness.arbitrationRules.title') }}</span></summary>
+      <div class="rule-content">
+        <p>{{ t('witness.arbitrationRules.summary', { blocks: arbitrationPeriodText }) }}
+          <span v-if="arbitrationTimingProfile">{{ t('witness.arbitrationRules.timingProfile', { profile: arbitrationTimingProfile }) }}</span>
+        </p>
+        <ol class="rule-steps">
+          <li v-for="step in arbitrationRuleSteps" :key="step.title">
             <b>{{ step.title }}</b>
             <p>{{ step.body }}</p>
             <small>{{ step.detail }}</small>
-          </div>
-        </div>
+          </li>
+        </ol>
       </div>
-    </section>
+    </details>
 
-                      
-    <div v-if="filteredRequests.length > 0" class="requests-list">
-      <div v-for="req in filteredRequests" :key="req.request_id || Math.random()"
-           :class="['request-card', { expanded: expandedRequests.has(req.request_id || '') }]">
-        
-        <div class="card-main-content" @click="standalone ? undefined : toggleTrace(req.request_id || '')">
-                                            
-          <div class="card-top-row">
-            <div class="id-badge-group">
-              <a v-if="!standalone" class="req-id-short" :href="detailRouteHref('recharge', req.request_id, node)" @click.stop>#{{ req.request_id }}</a>
-              <span v-else class="req-id-short">#{{ req.request_id }}</span>
-              <span v-if="req.vault_id !== undefined" class="meta-label">{{ t('witness.vault', { id: req.vault_id }) }}</span>
-              <span v-if="req.create_height" class="meta-label height">H:{{ req.create_height }}</span>
-              <span v-if="arbitrationDeadline(req) && hasArbitrationContext(req)" class="meta-label deadline">D:{{ arbitrationDeadline(req) }}</span>
-              <a v-if="!standalone" class="flow-entry-link" :href="detailRouteHref('recharge', req.request_id, node)" @click.stop>
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
-                <span>{{ t('witness.flowBtn') }}</span>
-              </a>
+    <table v-if="filteredRequests.length" class="requests-list" :aria-label="t('witness.title')">
+      <colgroup>
+        <col class="col-id" /><col class="col-amount" /><col class="col-receiver" />
+        <col class="col-status" /><col class="col-votes" /><col v-if="!standalone" class="col-actions" />
+      </colgroup>
+      <thead v-if="!standalone">
+        <tr>
+          <th scope="col">{{ t('witness.requestId') }}</th>
+          <th scope="col">{{ t('witness.assetAmount') }}</th>
+          <th scope="col">{{ t('witness.targetReceiver') }}</th>
+          <th scope="col">{{ t('witness.filterLabel') }}</th>
+          <th scope="col">{{ t('witness.witnessVotes') }}</th>
+          <th scope="col" class="action-heading">{{ t('witness.actions') }}</th>
+        </tr>
+      </thead>
+      <tbody v-for="req in filteredRequests" :key="req.request_id" :class="['request-card', { expanded: standalone || expandedRequests.has(req.request_id) }]">
+        <tr class="card-main-content" @click="!standalone && toggleTrace(req.request_id)">
+          <td class="id-cell">
+            <a v-if="!standalone" class="req-id-short" :href="detailRouteHref('recharge', req.request_id, node)" :title="req.request_id" @click.stop>#{{ truncate(req.request_id, 9, 7) }}</a>
+            <span v-else class="req-id-short">#{{ req.request_id }}</span>
+            <div class="row-meta">
+              <span v-if="req.create_height">H:{{ req.create_height }}</span>
+              <span v-if="req.vault_id !== undefined">{{ t('witness.vault', { id: req.vault_id }) }}</span>
             </div>
-            
-            <div class="progress-cell">
-              <div class="progress-info">
-                <span class="progress-status">{{ getStatusStr(req.status).replace(/_/g, ' ') }}</span>
-                <span class="progress-percent">{{ getProgress(req.status).percent }}%</span>
-              </div>
-              <div class="progress-track">
-                <div class="progress-fill" 
-                     :style="{ 
-                        width: getProgress(req.status).percent + '%',
-                        background: getProgress(req.status).color 
-                     }">
-                  <div class="progress-glow" :style="{ background: getProgress(req.status).color }"></div>
-                </div>
-              </div>
+          </td>
+          <td class="amount-cell">
+            <span class="cell-caption">{{ t('witness.assetAmount') }}</span>
+            <b class="amount-val">{{ formatRequestAmount(req) }}</b>
+            <div class="row-meta asset-meta" :title="requestAsset(req) || req.native_contract">
+              <span>{{ req.native_chain || t('witness.protocol') }}</span>
+              <span v-if="requestAssetLabel(req) && requestAssetLabel(req).toUpperCase() !== req.native_chain?.toUpperCase()">{{ requestAssetLabel(req) }}</span>
             </div>
-          </div>
-
-                                        
-          <div class="asset-flow-row">
-            <div class="chain-display">
-              <div :class="['chain-icon', (req.native_chain || '').toLowerCase()]">
-                {{ (req.native_chain || '?').charAt(0).toUpperCase() }}
-              </div>
-              <div class="chain-detail">
-                <div class="chain-name">{{ req.native_chain || t('witness.protocol') }}</div>
-                <div class="asset-symbol" :title="requestAsset(req) || req.native_contract">{{ requestAssetLabel(req) }}</div>
-              </div>
+          </td>
+          <td class="receiver-cell">
+            <span class="cell-caption">{{ t('witness.targetReceiver') }}</span>
+            <span class="recipient-addr" :title="req.receiver_address">{{ truncate(req.receiver_address, 7, 6) }}</span>
+          </td>
+          <td class="status-cell" :title="req.status">
+            <span class="cell-caption">{{ t('witness.filterLabel') }}</span>
+            <span class="progress-status">{{ statusLabel(req.status) }}</span>
+            <div v-if="getProgress(req.status).percent" class="progress-line">
+              <div class="progress-track"><i :style="{ width: getProgress(req.status).percent + '%', background: getProgress(req.status).color }"></i></div>
+              <small>{{ getProgress(req.status).percent }}%</small>
             </div>
-
-            <div class="flow-arrow">
-              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
-            </div>
-
-            <div class="amount-display">
-              <div class="amount-val">{{ formatRequestAmount(req) }}</div>
-              <div class="recipient-addr">{{ truncate(req.receiver_address) }}</div>
-            </div>
-          </div>
-
-          <div v-if="isShelved(req)" class="shelved-current">
-            <span class="shelved-state-dot"></span>
-            <div>
-              <b>{{ t('witness.shelvedTitle') }}</b>
-              <p>{{ shelveReasonText(req) }}</p>
-              <div class="shelved-meta">
-                <span>{{ t('witness.previousDeadlineHeight') }}: <b>H:{{ req.last_voting_deadline_height || req.deadline_height || '—' }}</b></span>
-                <span>{{ t('witness.shelveHeight') }}: <b>H:{{ req.shelve_height || '—' }}</b></span>
-              </div>
-            </div>
-          </div>
-
-          <div v-if="hasArbitrationContext(req)" :class="['arbitration-current', getArbitrationState(req).tone]">
-            <div class="arb-current-main">
-              <span class="arb-state-dot"></span>
-              <div>
-                <b>{{ getArbitrationState(req).title }}</b>
-                <p>{{ getArbitrationState(req).body }}</p>
-              </div>
-            </div>
-            <div class="arb-current-meta">
-              <span>{{ t('witness.arbitrationStatus.round') }}: <b>{{ req.challenge_id ? arbitrationRoundDisplay(req) : '--' }}</b></span>
-              <span>{{ t('witness.arbitrationStatus.deadline') }}: <b>{{ arbitrationDeadline(req) ? 'H:' + arbitrationDeadline(req) : '--' }}</b></span>
-              <span>{{ req.challenge_finalized ? traceText('finalVotes') : traceText('currentVotes') }}: <b>{{ voteCountsText(req) }}</b></span>
-              <span v-if="req.arbitration_required_votes">{{ traceText('threshold') }}: <b>{{ req.arbitration_required_votes }}</b></span>
-            </div>
-          </div>
-
-                                     
-          <div class="card-action-bar">
+            <div v-if="stageProgressText(req)" class="status-stage-hint">{{ stageProgressText(req) }}</div>
+          </td>
+          <td class="votes-cell">
+            <span class="cell-caption">{{ t('witness.witnessVotes') }}</span>
             <div class="vote-summary">
-              <div class="v-dot pass"></div>
-              <span>{{ traceText('witness') }} · {{ t('witness.pass', { n: req.pass_count || 0 }) }}</span>
-              <div class="v-sep"></div>
-              <div class="v-dot fail"></div>
-              <span>{{ t('witness.fail', { n: req.fail_count || 0 }) }}</span>
-              <div class="v-sep" v-if="req.abstain_count"></div>
-              <div class="v-dot abstain" v-if="req.abstain_count"></div>
+              <span class="pass">{{ t('witness.pass', { n: req.pass_count || 0 }) }}</span>
+              <span class="fail">{{ t('witness.fail', { n: req.fail_count || 0 }) }}</span>
               <span v-if="req.abstain_count">{{ t('witness.abstain', { n: req.abstain_count }) }}</span>
             </div>
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-                                                           
-              <div
-                v-if="req.status && req.status.includes('CHALLENGE_PERIOD')"
-                class="challenge-stake-chip"
-                :class="{ loading: challengeStakeState(req.request_id).loading, error: !!challengeStakeState(req.request_id).error }"
-                :title="challengeStakeDetails(req.request_id) || challengeStakeState(req.request_id).error"
-              >
-                <span>{{ t('witness.challengeStake') }}</span>
-                <b>{{ challengeStakeText(req.request_id) }}</b>
-              </div>
-              <span v-if="req.status?.includes('CHALLENGE_PERIOD') && challengeStakeState(req.request_id).raw" class="challenge-stake-details">
-                {{ challengeStakeDetails(req.request_id) }}
-              </span>
-              <button
-                v-if="req.status && req.status.includes('CHALLENGE_PERIOD')"
-                class="challenge-btn"
-                :disabled="challengingId === req.request_id"
-                @click.stop="submitChallenge(req)"
-              >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                {{ challengingId === req.request_id ? t('witness.challenging') : '🚨 ' + t('witness.challenge') }}
-              </button>
-              <div v-if="!standalone" class="details-toggle">
-                {{ t('witness.traceBreakdown') }}
-                <svg :class="{ 'rotated': expandedRequests.has(req.request_id || '') }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m9 18 6-6-6-6"/></svg>
-              </div>
+          </td>
+          <td v-if="!standalone" class="actions-cell">
+            <div class="row-actions">
+              <a class="flow-entry-link" :href="detailRouteHref('recharge', req.request_id, node)" :title="traceText('detail')" :aria-label="traceText('detail') + ' ' + req.request_id" @click.stop><ArrowUpRight :size="16" aria-hidden="true" /></a>
+              <button type="button" class="details-toggle" :aria-expanded="expandedRequests.has(req.request_id)" :aria-controls="'trace-' + req.request_id" :aria-label="t('witness.traceBreakdown') + ' ' + req.request_id" :title="t('witness.traceBreakdown')" @click.stop="toggleTrace(req.request_id)"><ChevronRight :size="16" aria-hidden="true" /></button>
             </div>
-          </div>
-                                     
-          <div v-if="challengeResult[req.request_id || '']" class="challenge-result" :class="{ error: challengeResult[req.request_id || '']?.startsWith(t('witness.errorPrefix')) }">
-            {{ challengeResult[req.request_id || ''] }}
-          </div>
-        </div>
+          </td>
+        </tr>
 
-                                 
-        <Transition name="expand">
-          <div v-if="standalone || expandedRequests.has(req.request_id || '')" class="details-pane">
+        <tr v-if="isShelved(req) || hasArbitrationContext(req) || challengeResult[req.request_id]" class="context-row">
+          <td :colspan="standalone ? 5 : 6">
+            <div v-if="isShelved(req)" class="shelved-current">
+              <strong>{{ t('witness.shelvedTitle') }}</strong>
+              <span>{{ t('witness.previousDeadlineHeight') }} <b>H:{{ req.last_voting_deadline_height || req.deadline_height || '—' }}</b></span>
+              <span>{{ t('witness.shelveHeight') }} <b>H:{{ req.shelve_height || '—' }}</b></span>
+              <p>{{ shelveReasonText(req) }}</p>
+            </div>
+            <div v-if="hasArbitrationContext(req)" :class="['arbitration-current', getArbitrationState(req).tone]">
+              <strong>{{ getArbitrationState(req).title }}</strong>
+              <span v-if="req.challenge_id">{{ t('witness.arbitrationStatus.round') }} <b>{{ arbitrationRoundDisplay(req) }}</b></span>
+              <span v-if="arbitrationDeadline(req)">{{ t('witness.arbitrationStatus.deadline') }} <b>H:{{ arbitrationDeadline(req) }}</b></span>
+              <span v-else-if="req.challenge_status === 'CHALLENGE_PENDING_SELECTION' && challengeSelectionReadyHeight(req)">{{ t('witness.arbitratorSelectionReadyHeight') }} <b>H:{{ challengeSelectionReadyHeight(req) }}</b></span>
+              <span v-if="req.challenge_id">{{ req.challenge_finalized ? traceText('finalVotes') : traceText('currentVotes') }} <b>{{ voteCountsText(req) }}</b></span>
+              <span v-if="req.arbitration_required_votes">{{ traceText('threshold') }} <b>{{ req.arbitration_required_votes }}</b></span>
+            </div>
+            <div v-if="req.status?.includes('CHALLENGE_PERIOD')" class="challenge-actions">
+              <div class="challenge-stake-chip" :class="{ loading: challengeStakeState(req.request_id).loading, error: !!challengeStakeState(req.request_id).error }" :title="challengeStakeDetails(req.request_id) || challengeStakeState(req.request_id).error">
+                {{ t('witness.challengeStake') }} <b>{{ challengeStakeText(req.request_id) }}</b>
+              </div>
+              <span v-if="challengeStakeState(req.request_id).raw" class="challenge-stake-details">{{ challengeStakeDetails(req.request_id) }}</span>
+              <button type="button" class="challenge-btn" :disabled="!!challengingId" @click.stop="submitChallenge(req)">
+                {{ challengingId === req.request_id ? t('witness.challenging') : t('witness.challenge') }}
+              </button>
+            </div>
+            <div v-if="challengeResult[req.request_id]" role="status" class="challenge-result" :class="{ error: challengeResult[req.request_id]?.startsWith(t('witness.errorPrefix')) }">{{ challengeResult[req.request_id] }}</div>
+          </td>
+        </tr>
+
+        <tr v-if="standalone || expandedRequests.has(req.request_id)" :id="'trace-' + req.request_id" class="expanded-row">
+          <td :colspan="standalone ? 5 : 6" class="details-pane">
                                                                                           
             <div class="embedded-flow-section">
               <div class="timeline-header">{{ traceText('title') }}</div>
@@ -719,6 +697,10 @@ const handleSelectTx = (txId: string) => {
                 <span class="m-label">{{ t('witness.consensusRound') }}</span>
                 <span class="m-value bold">{{ consensusRoundText(req) }}</span>
               </div>
+              <div v-if="selectionReadyHeight(req)" class="meta-item">
+                <span class="m-label">{{ t('witness.selectionReadyHeight') }}</span>
+                <span class="m-value bold highlight">H:{{ selectionReadyHeight(req) }}</span>
+              </div>
               <div class="meta-item">
                 <span class="m-label">{{ isShelved(req) ? t('witness.previousDeadlineHeight') : t('witness.deadlineHeight') }}</span>
                 <span class="m-value bold highlight">{{ (isShelved(req) ? (req.last_voting_deadline_height || req.deadline_height) : req.deadline_height) || 'N/A' }}</span>
@@ -747,6 +729,8 @@ const handleSelectTx = (txId: string) => {
                 </div>
               </div>
             </div>
+
+            <WitnessPassEvidenceCard :request="req" />
 
                                             
             <div v-if="req.selected_witnesses?.length" class="participants-section">
@@ -854,44 +838,42 @@ const handleSelectTx = (txId: string) => {
                 </div>
               </div>
             </div>
-          </div>
-        </Transition>
-      </div>
-    </div>
+          </td>
+        </tr>
+      </tbody>
+    </table>
 
                         
     <div v-else-if="!loading" class="empty-state">
-      <div class="empty-icon">
-        <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2H2v10c0 5.5 4.5 10 10 10s10-4.5 10-10V2h-10z"/><path d="m9 12 2 2 4-4"/></svg>
-      </div>
-      <h3>{{ standalone ? traceText(error ? 'unavailable' : 'notFound') : t('witness.noFlows') }}</h3>
-      <p>{{ error || (standalone ? requestId : t('witness.noFlowsDesc')) }}</p>
+      <h3>{{ standalone ? traceText(error ? 'unavailable' : 'notFound') : t(requests.length ? 'witness.noMatch' : 'witness.noFlows') }}</h3>
+      <p v-if="standalone || !requests.length">{{ error || (standalone ? requestId : t('witness.noFlowsDesc')) }}</p>
     </div>
-    <div v-else class="request-loading" role="status">{{ traceText('loading') }}</div>
+    <div v-else class="request-loading" role="status">{{ standalone ? traceText('loading') : t('witness.syncing') }}</div>
   </div>
 </template>
 
 <style scoped>
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-
 .witness-dashboard {
-  font-family: 'Outfit', sans-serif;
-  color: #e2e8f0;
+  container-type: inline-size;
+  min-width: 0;
+  color: #d6dfeb;
+  background: #101720;
+  border: 1px solid #29323f;
+  border-radius: 10px;
+  font-variant-numeric: tabular-nums;
 }
-
-.standalone-request .card-main-content { cursor: default; }
-.standalone-request .req-id-short { white-space: normal; overflow-wrap: anywhere; }
-.request-loading { padding: 48px 20px; color: #94a3b8; text-align: center; }
-.req-id-short, .flow-entry-link { text-decoration: none; }
+.request-loading, .empty-state { padding: 26px 14px; text-align: center; color: #96a4b8; font-size: 0.82rem; }
+.empty-state h3 { margin: 0; color: #d6dfeb; font-size: 0.9rem; }
+.empty-state p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .evidence-trace {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 14px;
+  gap: 8px;
   padding: 0;
-  margin: 20px 0 16px;
+  margin: 6px 0 8px;
   list-style: none;
 }
-.evidence-step { display: flex; gap: 10px; padding: 14px; border: 1px solid #244238; border-radius: 12px; background: #0d201d; }
+.evidence-step { display: flex; gap: 8px; padding: 9px; border: 1px solid #244238; border-radius: 6px; background: #0d201d; }
 .evidence-marker { display: grid; place-items: center; width: 24px; height: 24px; flex-shrink: 0; color: #6ee7b7; border: 1px solid #27614d; border-radius: 50%; font-size: 12px; }
 .evidence-body { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .evidence-body strong { font-size: 13px; color: #c7f4e5; }
@@ -906,302 +888,102 @@ const handleSelectTx = (txId: string) => {
 
 .header-section {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 16px;
-  margin-bottom: 16px;
   flex-wrap: wrap;
+  gap: 8px 20px;
+  padding: 12px 16px;
 }
+.request-list-title { display: flex; align-items: center; gap: 9px; margin: 0; font-size: 1rem; font-weight: 650; color: #f1f5f9; }
+.request-list-title svg { color: #5eead4; }
+.inline-stats, .inline-stats div, .filter-group, .filter-group label { display: flex; align-items: center; }
+.inline-stats { flex-wrap: wrap; gap: 4px 12px; margin: 0; font-size: 0.76rem; }
+.inline-stats div { gap: 5px; }
+.inline-stats dt, .filter-group label { color: #a1afc0; }
+.inline-stats dd { margin: 0; font-weight: 650; color: #eef2f8; }
+.filter-group { margin-left: auto; flex-wrap: wrap; gap: 6px 12px; }
+.filter-group label { gap: 5px; font-size: 0.75rem; }
+.filter-select { min-width: 72px; max-width: 100%; height: 30px; padding: 2px 6px; border: 1px solid #354255; border-radius: 5px; background: #17202c; color: #e2e8f0; font: inherit; cursor: pointer; }
+.witness-dashboard :is(button, a, select, summary):focus-visible { outline: 2px solid #67e8f9; outline-offset: 2px; }
 
-.header-left { display: flex; align-items: center; gap: 12px; }
+.arbitration-rule-strip { padding: 0 16px; border-top: 1px solid #29323f; font-size: 0.75rem; }
+.arbitration-rule-strip summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 30px; color: #a8b5c5; cursor: pointer; list-style: none; }
+.arbitration-rule-strip summary::-webkit-details-marker { display: none; }
+.arbitration-rule-strip summary strong { color: #d1dbe8; font-weight: 600; }
+.arbitration-rule-strip[open] summary svg { transform: rotate(90deg); }
+.rule-content { padding: 0 0 12px; line-height: 1.5; }
+.rule-content > p { margin: 2px 0 10px; color: #c4cfdd; }
+.rule-content > p span { color: #9caec3; }
+.rule-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.rule-steps li { border-left: 2px solid #335548; padding-left: 9px; }
+.rule-steps b { color: #dce5f1; }
+.rule-steps p, .rule-steps small { display: block; margin: 3px 0 0; color: #9dabbe; font-size: inherit; }
 
-.icon-orb {
-  width: 34px; height: 34px;
-  background: rgba(45, 212, 191, 0.1);
-  border: 1px solid rgba(45, 212, 191, 0.2);
-  border-radius: 10px;
-  display: flex; align-items: center; justify-content: center;
-  color: #2dd4bf;
-}
+.requests-list { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; }
+.col-id { width: 22%; }
+.col-amount { width: 17%; }
+.col-receiver { width: 17%; }
+.col-status { width: 16%; }
+.col-votes { width: 17%; }
+.col-actions { width: 11%; }
+.requests-list th { background: #18212d; color: #a5b5c9; font-weight: 550; font-size: 0.72rem; }
+.requests-list th, .card-main-content td { padding: 6px 9px; }
+.requests-list th:first-child, .card-main-content td:first-child { padding-left: 16px; }
+.requests-list th:last-child, .card-main-content td:last-child { padding-right: 16px; }
+.action-heading { text-align: right; }
+.card-main-content { height: 51px; border-top: 1px solid #28313e; cursor: pointer; }
+.card-main-content:hover, .request-card.expanded { background: #151e2a; }
+.card-main-content td { vertical-align: middle; line-height: 1.35; }
+.standalone-request .card-main-content { cursor: default; }
+.req-id-short, .recipient-addr, .amount-val { font-family: var(--font-mono, monospace); font-size: 0.78rem; }
+.req-id-short, .recipient-addr, .amount-val, .asset-meta { display: block; overflow-wrap: anywhere; }
+.req-id-short { text-decoration: none; color: #a8b9ff; }
+a.req-id-short:hover { color: #c8d3ff; text-decoration: underline; }
+.amount-val { font-weight: 650; color: #eff4fa; }
+.row-meta { display: flex; flex-wrap: wrap; gap: 0 7px; margin-top: 3px; color: #a0afc2; font-size: 0.68rem; }
+.asset-meta { text-transform: uppercase; }
+.recipient-addr { color: #c0ccda; }
+.cell-caption { display: none; }
+.progress-status { display: block; font-size: 0.75rem; color: #e1e9f2; }
+.progress-line { display: flex; gap: 5px; align-items: center; max-width: 108px; margin-top: 3px; }
+.progress-line small { font-size: 0.65rem; color: #a6b4c7; }
+.progress-track { flex: 1; height: 3px; background: #334054; border-radius: 1em; overflow: hidden; }
+.progress-track i { display: block; height: 100%; }
+.vote-summary { display: flex; flex-wrap: wrap; gap: 3px 9px; font-size: 0.72rem; color: #a2b1c4; }
+.vote-summary span { white-space: nowrap; }
+.vote-summary .pass { color: #79d8b6; }
+.vote-summary .fail { color: #efabb0; }
+.row-actions { display: flex; justify-content: flex-end; gap: 3px; }
+.row-actions :is(a, button) { display: inline-grid; place-items: center; flex-shrink: 0; width: 29px; height: 29px; padding: 0; color: #bdcadd; background: transparent; border: 1px solid transparent; border-radius: 5px; cursor: pointer; }
+.row-actions :is(a, button):hover, .details-toggle[aria-expanded="true"] { color: #c9d5ff; background: #202e41; border-color: #374861; }
+.details-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
 
-.premium-title { font-size: 1rem; font-weight: 700; margin: 0; color: #fff; }
-.premium-subtitle { font-size: 0.72rem; color: #94a3b8; margin: 2px 0 0; }
-
-.filter-group { display: flex; align-items: center; gap: 8px; }
-.filter-group label {
-  font-size: 0.62rem; font-weight: 800; color: #475569;
-  text-transform: uppercase; letter-spacing: 0.05em; white-space: nowrap;
-}
-.filter-select {
-  background: #000;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 8px;
-  color: #e2e8f0;
-  font-size: 0.78rem;
-  padding: 6px 10px;
-  outline: none;
-  cursor: pointer;
-  min-width: 170px;
-  transition: border-color 0.2s;
-}
-.filter-select:hover { border-color: rgba(45, 212, 191, 0.4); }
-
-.arbitration-rule-strip {
-  display: grid;
-  grid-template-columns: minmax(180px, 0.7fr) minmax(0, 2.3fr);
-  gap: 14px;
-  margin-bottom: 16px;
-  padding: 14px;
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  border-radius: 12px;
-  background: rgba(2, 6, 23, 0.36);
-}
-.rule-title-block { display: flex; flex-direction: column; gap: 4px; justify-content: center; }
-.rule-title-block strong { font-size: 0.92rem; color: #f8fafc; line-height: 1.25; }
-.rule-title-block p { margin: 4px 0 0; color: #94a3b8; font-size: 0.72rem; line-height: 1.45; }
-.rule-kicker {
-  font-size: 0.62rem;
-  font-weight: 800;
-  color: #38bdf8;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-.rule-steps {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-}
-.rule-step {
-  display: flex;
-  gap: 8px;
-  min-width: 0;
-  padding: 10px;
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.45);
-  border: 1px solid rgba(255, 255, 255, 0.05);
-}
-.rule-index {
-  flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  background: rgba(56, 189, 248, 0.14);
-  color: #7dd3fc;
-  font-size: 0.68rem;
-  font-weight: 800;
-}
-.rule-step b { display: block; color: #e2e8f0; font-size: 0.74rem; line-height: 1.2; }
-.rule-step p { margin: 4px 0 0; color: #94a3b8; font-size: 0.68rem; line-height: 1.35; }
-.rule-step small { display: block; margin-top: 6px; color: #64748b; font-size: 0.64rem; line-height: 1.35; }
-
-                              
-.inline-stats { display: flex; gap: 8px; flex-wrap: wrap; }
-.stat-chip {
-  display: inline-flex; align-items: baseline; gap: 6px;
-  background: rgba(15, 23, 42, 0.4);
-  border: 1px solid rgba(255, 255, 255, 0.05);
-  padding: 6px 12px; border-radius: 8px;
-}
-.stat-chip em {
-  font-style: normal; font-size: 0.6rem; font-weight: 700;
-  color: #64748b; text-transform: uppercase; letter-spacing: 0.05em;
-}
-.stat-chip b { font-size: 0.95rem; font-weight: 700; color: #fff; }
-.stat-chip.amber b { color: #fbbf24; }
-.stat-chip.indigo b { color: #818cf8; }
-.stat-chip.emerald b { color: #34d399; }
-
-                          
-.requests-list { display: flex; flex-direction: column; gap: 16px; }
-
-.request-card {
-  background: rgba(30, 41, 59, 0.3);
-  border: 1px solid rgba(255, 255, 255, 0.04);
-  border-radius: 16px;
-  overflow: hidden;
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.request-card:hover { 
-  background: rgba(30, 41, 59, 0.5); 
-  border-color: rgba(99, 102, 241, 0.3);
-}
-
-.card-main-content { padding: 20px; cursor: pointer; }
-
-                    
-.card-top-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
-
-.id-badge-group { display: flex; align-items: center; gap: 8px; }
-.req-id-short { font-family: 'JetBrains Mono', monospace; font-size: 0.85rem; font-weight: 600; color: #818cf8; word-break: break-all; }
-.meta-label { 
-  font-size: 0.65rem; font-weight: 700; 
-  background: rgba(255, 255, 255, 0.05); 
-  padding: 2px 8px; border-radius: 4px; color: #94a3b8; 
-}
-.meta-label.height { background: rgba(52, 211, 153, 0.1); color: #34d399; }
-.meta-label.deadline { background: rgba(239, 68, 68, 0.1); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.2); }
-
-                         
-.progress-cell {
-  width: 180px;
-}
-
-.progress-info {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 6px;
-}
-
-.progress-status {
-  font-size: 0.65rem;
-  font-weight: 800;
-  color: #94a3b8;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.progress-percent {
-  font-size: 0.7rem;
-  font-weight: 700;
-  color: #fff;
-}
-
-.progress-track {
-  height: 6px;
-  background: rgba(0, 0, 0, 0.4);
-  border-radius: 99px;
-  overflow: hidden;
-  position: relative;
-}
-
-.progress-fill {
-  height: 100%;
-  border-radius: 99px;
-  transition: width 1s cubic-bezier(0.4, 0, 0.2, 1);
-  position: relative;
-  overflow: hidden;
-}
-
-.progress-fill::after {
-  content: '';
-  position: absolute;
-  top: 0; left: -100%; width: 100%; height: 100%;
-  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.2), transparent);
-  animation: shimmer 2s infinite;
-}
-
-@keyframes shimmer {
-  0% { left: -100%; }
-  100% { left: 100%; }
-}
-
-.progress-glow {
-  position: absolute;
-  top: 0; right: 0; bottom: 0;
-  width: 20px;
-  filter: blur(8px);
-  opacity: 0.6;
-}
-@keyframes pulse { 0% { opacity: 0.4; } 50% { opacity: 1; } 100% { opacity: 0.4; } }
-
-                    
-.asset-flow-row {
-  display: flex; align-items: center; justify-content: space-between;
-  background: rgba(0, 0, 0, 0.2);
-  padding: 16px; border-radius: 12px;
-  margin-bottom: 16px;
-}
-
-.chain-display { display: flex; align-items: center; gap: 12px; }
-.chain-icon {
-  width: 32px; height: 32px; border-radius: 8px;
-  display: flex; align-items: center; justify-content: center;
-  font-weight: 800; font-size: 1rem;
-}
-.chain-icon.btc { background: #f7931a22; color: #f7931a; }
-.chain-icon.eth { background: #627eea22; color: #627eea; }
-
-.chain-name { font-size: 0.9rem; font-weight: 700; color: #fff; }
-.asset-symbol { font-size: 0.7rem; color: #64748b; font-weight: 600; }
-
-.flow-arrow { color: #334155; }
-
-.amount-display { text-align: right; }
-.amount-val { font-family: 'JetBrains Mono', monospace; font-size: 1.1rem; font-weight: 700; color: #fbbf24; }
-.recipient-addr { font-size: 0.7rem; color: #64748b; font-family: 'JetBrains Mono', monospace; margin-top: 2px; }
-
-.arbitration-current {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 14px;
-  padding: 12px 14px;
-  margin-bottom: 16px;
-  border-radius: 10px;
-  border: 1px solid rgba(148, 163, 184, 0.12);
-  background: rgba(15, 23, 42, 0.34);
-}
-.arb-current-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.arb-current-main b { display: block; color: #f8fafc; font-size: 0.78rem; line-height: 1.2; }
-.arb-current-main p { margin: 3px 0 0; color: #94a3b8; font-size: 0.7rem; line-height: 1.35; }
-.arb-state-dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; background: #38bdf8; box-shadow: 0 0 10px rgba(56, 189, 248, 0.5); }
-.arb-current-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
-.arb-current-meta span {
-  color: #64748b;
-  font-size: 0.68rem;
-  font-weight: 700;
-  white-space: nowrap;
-}
-.arb-current-meta b { color: #e2e8f0; font-family: 'JetBrains Mono', monospace; font-weight: 700; }
-.arbitration-current.draw .arb-state-dot { background: #a78bfa; box-shadow: 0 0 10px rgba(167, 139, 250, 0.5); }
-.arbitration-current.active .arb-state-dot { background: #38bdf8; }
-.shelved-current { display: flex; align-items: flex-start; gap: 12px; margin: 14px 0; padding: 13px 15px; border: 1px solid rgba(245,158,11,0.24); border-radius: 12px; background: rgba(245,158,11,0.06); color: #fbbf24; }
-.shelved-state-dot { width: 9px; height: 9px; margin-top: 5px; flex: 0 0 auto; border-radius: 50%; background: #f59e0b; box-shadow: 0 0 10px rgba(245,158,11,0.5); }
-.shelved-current b { color: #fde68a; }
-.shelved-current p { margin: 4px 0 8px; color: #cbd5e1; font-size: 0.78rem; line-height: 1.5; }
-.shelved-meta { display: flex; flex-wrap: wrap; gap: 8px 18px; color: #94a3b8; font-size: 0.72rem; }
-.arbitration-current.final-round { border-color: rgba(245, 158, 11, 0.22); background: rgba(245, 158, 11, 0.06); }
-.arbitration-current.final-round .arb-state-dot { background: #f59e0b; box-shadow: 0 0 10px rgba(245, 158, 11, 0.55); }
-.arbitration-current.closed .arb-state-dot { background: #22c55e; box-shadow: 0 0 10px rgba(34, 197, 94, 0.5); }
-.arbitration-current.closed-warn .arb-state-dot { background: #ef4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.5); }
-
-                
-.card-action-bar { display: flex; justify-content: space-between; align-items: center; }
-.vote-summary { display: flex; align-items: center; gap: 8px; font-size: 0.75rem; color: #94a3b8; font-weight: 600; }
-.v-dot { width: 6px; height: 6px; border-radius: 50%; }
-.v-dot.pass { background: #10b981; box-shadow: 0 0 8px #10b98166; }
-.v-dot.fail { background: #ef4444; box-shadow: 0 0 8px #ef444466; }
-.v-dot.abstain { background: #64748b; }
-.v-sep { width: 1px; height: 10px; background: rgba(255,255,255,0.05); }
-
-.details-toggle {
-  font-size: 0.75rem; font-weight: 700; color: #818cf8;
-  display: flex; align-items: center; gap: 6px;
-}
-.details-toggle svg { transition: transform 0.25s; }
-.details-toggle svg.rotated { transform: rotate(90deg); }
+.context-row td { padding: 0 16px 7px; }
+.shelved-current, .arbitration-current, .challenge-actions { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 15px; padding: 4px 10px; border-left: 2px solid #648abd; color: #a6b6ca; background: #172331; font-size: 0.75rem; }
+.shelved-current, .arbitration-current.final-round, .challenge-actions { border-left-color: #be954b; background: #242119; }
+.shelved-current strong, .arbitration-current.final-round strong { color: #efd29c; }
+.arbitration-current.closed { border-left-color: #4d9b7c; }
+.arbitration-current.closed-warn { border-left-color: #ca7f86; }
+.shelved-current p { flex-basis: 100%; margin: 0; }
+.arbitration-current b, .shelved-current b { color: #d7e1ee; font-weight: 550; }
+.arbitration-current strong { color: #c9d9ec; }
+.challenge-actions { align-items: center; gap: 4px 10px; }
 
                       
 .details-pane {
   background: rgba(0, 0, 0, 0.25);
   border-top: 1px solid rgba(255, 255, 255, 0.03);
-  padding: 24px;
+  padding: 12px 16px;
 }
 
 .meta-explorer {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 16px;
-  margin-bottom: 24px;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px;
+  margin-bottom: 14px;
 }
 
 .meta-item { display: flex; flex-direction: column; gap: 4px; }
 .meta-item.full { grid-column: span 2; }
 .m-label { font-size: 0.6rem; font-weight: 700; color: #475569; text-transform: uppercase; letter-spacing: 0.05em; }
-.m-value { font-size: 0.75rem; font-weight: 500; color: #94a3b8; }
+.m-value { overflow-wrap: anywhere; font-size: 0.75rem; font-weight: 500; color: #94a3b8; }
 .m-value.mono { font-family: 'JetBrains Mono', monospace; }
 .m-value.highlight { color: #818cf8; }
 .m-value.clickable { cursor: pointer; color: #38bdf8; text-decoration: underline; text-underline-offset: 4px; word-break: break-all; }
@@ -1274,7 +1056,7 @@ const handleSelectTx = (txId: string) => {
 
                    
 .vote-timeline { margin-top: 24px; }
-.timeline-header { font-size: 0.7rem; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 16px; }
+.timeline-header { font-size: 0.7rem; font-weight: 800; color: #a3b2c6; text-transform: uppercase; margin-bottom: 8px; }
 
 .vote-entries { display: flex; flex-direction: column; gap: 12px; }
 
@@ -1308,70 +1090,14 @@ const handleSelectTx = (txId: string) => {
 .v-tx-line { font-size: 0.65rem; color: #475569; font-style: italic; }
 
 .embedded-flow-section {
-  margin-top: 32px;
+  margin: 0 0 14px;
   background: rgba(0, 0, 0, 0.2);
   border-radius: 12px;
-  padding: 20px;
+  padding: 12px;
   border: 1px solid rgba(255, 255, 255, 0.02);
 }
 
-.flow-container-inner {
-  width: 100%;
-  display: flex;
-  justify-content: center;
-  padding-top: 10px;
-}
-
-:deep(.flow-container-inner svg) {
-  max-width: 100%;
-  height: auto;
-}
-
-.flow-loading-box {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding: 40px 0;
-  color: #475569;
-  font-size: 0.8rem;
-}
-
-.spinner-mini {
-  width: 16px;
-  height: 16px;
-  border: 2px solid rgba(255, 255, 255, 0.1);
-  border-top-color: #6366f1;
-  border-radius: 50%;
-  animation: spin 1s linear infinite;
-}
-
-.flow-entry-link {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.65rem;
-  font-weight: 800;
-  color: #6366f1;
-  text-transform: uppercase;
-  background: rgba(99, 102, 241, 0.1);
-  padding: 2px 8px;
-  border-radius: 4px;
-  cursor: pointer;
-  transition: all 0.2s;
-  border: 1px solid transparent;
-}
-
-.flow-entry-link:hover {
-  background: #6366f1;
-  color: #fff;
-}
-
-.mono { font-family: 'JetBrains Mono', monospace; }
-
-                 
-.expand-enter-active, .expand-leave-active { transition: all 0.35s cubic-bezier(0.4, 0, 0.2, 1); max-height: 1000px; overflow: hidden; }
-.expand-enter-from, .expand-leave-to { max-height: 0; opacity: 0; }
+.mono { font-family: var(--font-mono, monospace); }
 
 .challenge-btn {
   display: flex; align-items: center; gap: 6px;
@@ -1394,12 +1120,6 @@ const handleSelectTx = (txId: string) => {
 .challenge-result { font-size: 0.75rem; color: #34d399; padding: 6px 12px; background: rgba(16,185,129,0.08); border-radius: 8px; margin-top: 8px; }
 .challenge-result.error { color: #f87171; background: rgba(239,68,68,0.08); }
 
-
-.empty-state { text-align: center; padding: 80px 20px; color: #64748b; }
-.empty-icon { margin-bottom: 16px; opacity: 0.5; }
-
-.spin { animation: spin 1s linear infinite; }
-@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
                                                              
 .participants-section {
@@ -1456,21 +1176,41 @@ const handleSelectTx = (txId: string) => {
 .p-marker.voted-fail { background: #ef4444; box-shadow: 0 0 6px #ef444466; }
 .p-marker.voted-abstain { background: #64748b; box-shadow: 0 0 6px #64748b66; }
 
-@media (max-width: 768px) {
-  .arbitration-rule-strip { grid-template-columns: 1fr; }
-  .rule-steps { grid-template-columns: 1fr 1fr; }
-  .arbitration-current { align-items: flex-start; flex-direction: column; }
-  .arb-current-meta { justify-content: flex-start; }
+@container (max-width: 780px) {
+  .header-section { gap: 8px 14px; }
+  .filter-group { margin-left: 0; }
+  .rule-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .arb-detail-body { grid-template-columns: 1fr; }
-  .arb-detail-grid { grid-template-columns: 1fr 1fr; }
-  .meta-explorer { grid-template-columns: 1fr; }
-  .meta-item.full { grid-column: auto; }
 }
-
-@media (max-width: 520px) {
-  .rule-steps,
-  .arb-detail-grid {
-    grid-template-columns: 1fr;
+@container (max-width: 690px) {
+  .header-section { padding: 10px 12px; }
+  .arbitration-rule-strip { padding-inline: 12px; }
+  .requests-list, .request-card, .expanded-row, .context-row, .expanded-row > td, .context-row > td { display: block; }
+  .requests-list thead, .requests-list colgroup { display: none; }
+  .card-main-content {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas: "id amount" "receiver status" "votes actions";
+    align-items: center; gap: 4px 10px; height: auto; padding: 6px 12px;
   }
+  .card-main-content td, .card-main-content td:first-child, .card-main-content td:last-child { min-width: 0; padding: 0; }
+  .id-cell { grid-area: id; }
+  .amount-cell { grid-area: amount; }
+  .receiver-cell { grid-area: receiver; }
+  .status-cell { grid-area: status; }
+  .votes-cell { grid-area: votes; }
+  .actions-cell { grid-area: actions; align-self: end; }
+  .row-actions { justify-content: flex-end; }
+  .row-actions :is(a, button) { width: 36px; height: 36px; background: #1b2634; }
+  .cell-caption { display: block; font-size: 0.68rem; color: #a1b0c2; margin-bottom: 3px; }
+  .amount-cell .cell-caption, .status-cell .cell-caption { display: none; }
+  .receiver-cell, .votes-cell { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 5px; }
+  .receiver-cell .cell-caption, .votes-cell .cell-caption { margin: 0; }
+  .status-cell .progress-line { margin-top: 1px; }
+  .context-row > td { padding-inline: 12px; }
+  .rule-steps, .meta-explorer, .arb-detail-grid { grid-template-columns: minmax(0, 1fr); }
+  .meta-item.full { grid-column: auto; }
+  .standalone-request .card-main-content { grid-template-areas: "id id" "amount receiver" "status votes"; }
 }
+.standalone-request .cell-caption { display: block; font-size: 0.68rem; color: #a1b0c2; margin-bottom: 3px; }
+.status-stage-hint { margin-top: 3px; font-size: 0.7rem; color: #fbbf24; line-height: 1.35; }
 </style>

@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"testing"
 
 	"dex/keys"
@@ -22,7 +23,7 @@ func seedStateSelectionWitnesses(t *testing.T, sv StateView, addresses ...string
 			t.Fatal(err)
 		}
 		sv.Set(keys.KeyWitnessInfo(address), data)
-		SetBalance(sv, address, "FB", &pb.TokenBalance{Balance: "0", WitnessLockedBalance: info.StakeAmount})
+		SetBalance(sv, address, assetid.FB, &pb.TokenBalance{Balance: "0", WitnessLockedBalance: info.StakeAmount})
 	}
 }
 

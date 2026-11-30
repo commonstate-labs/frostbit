@@ -91,7 +91,11 @@ func (s *server) handleSpotOrdersReadModel(w http.ResponseWriter, r *http.Reques
 		writeReadModelError(w, err)
 		return
 	}
-	writeExplorerJSON(w, http.StatusOK, map[string]any{"orders": materializeSpotOrders(rows, address, pair, status, limit)})
+	view := s.historyView()
+	writeExplorerJSON(w, http.StatusOK, orderHistoryPage[explorerSpotOrderEntry]{
+		historyView: view, Orders: materializeSpotOrders(rows, address, pair, status, limit),
+		Partial: view.partial(), OpenOrdersUnverified: view.catchingUp(),
+	})
 }
 
 func (s *server) handleFutureOrdersReadModel(w http.ResponseWriter, r *http.Request) {
@@ -109,7 +113,21 @@ func (s *server) handleFutureOrdersReadModel(w http.ResponseWriter, r *http.Requ
 		writeReadModelError(w, err)
 		return
 	}
-	writeExplorerJSON(w, http.StatusOK, map[string]any{"orders": materializeFutureOrders(rows, address, pair, status, limit)})
+	view := s.historyView()
+	page := orderHistoryPage[explorerFutureOrderEntry]{historyView: view,
+		Orders: materializeFutureOrders(rows, address, pair, status, limit), Partial: view.partial()}
+	if page.Partial && pair != "" {
+		live, err := s.nodeFutureOrderPage(r.Context(), r.URL.Query().Get("node"), address, pair, status, limit)
+		if err == nil {
+			page.Orders = mergePartialFutureOrders(page.Orders, live, limit)
+		} else {
+			page.OpenOrdersUnverified = true
+			page.NodeOrdersUnavailable = true
+		}
+	} else {
+		page.OpenOrdersUnverified = view.catchingUp()
+	}
+	writeExplorerJSON(w, http.StatusOK, page)
 }
 
                                                                               
@@ -160,10 +178,13 @@ func (s *server) handleFuturePositionsReadModel(w http.ResponseWriter, r *http.R
 		positions = append(positions, materializeFuturePosition(state))
 	}
 	writeExplorerJSON(w, http.StatusOK, map[string]any{
-		"positions":   positions,
-		"limit":       page.Limit,
-		"has_more":    page.HasMore,
-		"next_cursor": page.NextCursor,
+		"positions":            positions,
+		"history_sync":         s.historyView().HistorySync,
+		"complete_from_height": page.CompleteFromHeight,
+		"history_coverage":     page.HistoryCoverage,
+		"limit":                page.Limit,
+		"has_more":             page.HasMore,
+		"next_cursor":          page.NextCursor,
 	})
 }
 
@@ -186,6 +207,18 @@ func (s *server) handleUserActivity(w http.ResponseWriter, r *http.Request) {
 		writeReadModelUnavailable(w)
 		return
 	}
+	if s.indexDB.NotificationsEnabled() {
+		page, err := s.indexDB.GetNotifications(address, kind, query.Get("cursor"), limit, offset, query.Get("catalog") == "1")
+		if err != nil {
+			writeReadModelError(w, err)
+			return
+		}
+		writeExplorerJSON(w, http.StatusOK, struct {
+			*indexdb.NotificationPage
+			historyView
+		}{page, s.historyView()})
+		return
+	}
 	page, err := s.indexDB.GetUserActivities(address, kind, limit, offset)
 	if err != nil {
 		writeReadModelError(w, err)
@@ -203,12 +236,13 @@ func (s *server) handleUserActivity(w http.ResponseWriter, r *http.Request) {
 		items = items[:limit]
 	}
 	writeExplorerJSON(w, http.StatusOK, map[string]any{
-		"address":  address,
-		"total":    page.Total,
-		"has_more": page.HasMore,
-		"offset":   offset,
-		"limit":    limit,
-		"items":    items,
+		"address":      address,
+		"total":        page.Total,
+		"has_more":     page.HasMore,
+		"offset":       offset,
+		"limit":        limit,
+		"items":        items,
+		"history_sync": s.historyView().HistorySync,
 	})
 }
 

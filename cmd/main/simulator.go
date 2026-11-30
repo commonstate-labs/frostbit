@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"dex/assetid"
 	"dex/config"
 	bridgeasset "dex/frost/asset"
 	frostchain "dex/frost/chain"
@@ -12,6 +13,7 @@ import (
 	"dex/keys"
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
 	"dex/txverify"
 	"dex/utils"
 	"dex/vm"
@@ -22,6 +24,7 @@ import (
 	"math/big"
 	mrand "math/rand"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +34,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/btcutil"
+	"github.com/btcsuite/btcd/btcutil/base58"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -90,6 +94,7 @@ const simMaxRateBlockSeconds = 60
 const simDefaultTargetTxsPerBlock = int64(250)
 const simMaxTargetTxsPerBlock = int64(5000)
 const simTransferTargetTxsPerBlock = int64(1000)
+const simLocalTransferTarget = 40
 const simTransferAttemptTick = 100 * time.Millisecond
 const simSpotAttemptTick = 100 * time.Millisecond
 const simFutureAttemptTick = 10 * time.Millisecond
@@ -213,23 +218,45 @@ func simEffectiveTargetTxPerSecond(targetTxsPerBlock, rateBlockSeconds int64) fl
 	return float64(targetTxsPerBlock) / float64(simNormalizeRateBlockSeconds(rateBlockSeconds))
 }
 
-func simAttemptsPerTick(targetTxsPerBlock, sharePermille int64, tick time.Duration, rateBlockSeconds int64) int {
-	if targetTxsPerBlock <= 0 || sharePermille <= 0 || tick <= 0 {
+                                                                           
+                                                                             
+                                                                         
+type simOrderAttemptBudget struct {
+	target, share, rate, remainder int64
+	tick                           time.Duration
+	carry                          int
+}
+
+func (b *simOrderAttemptBudget) next(target, share int64, tick time.Duration, rate int64, enabled bool) int {
+	if !enabled || target <= 0 || share <= 0 || tick <= 0 {
+		*b = simOrderAttemptBudget{}
 		return 0
 	}
-	if sharePermille > simThrottleFullPermille {
-		sharePermille = simThrottleFullPermille
+	target = simNormalizeTargetTxsPerBlock(target)
+	rate = simNormalizeRateBlockSeconds(rate)
+	if share > simThrottleFullPermille {
+		share = simThrottleFullPermille
 	}
-	numerator := simNormalizeTargetTxsPerBlock(targetTxsPerBlock) * sharePermille * int64(tick)
-	denominator := simNormalizeRateBlockSeconds(rateBlockSeconds) * int64(time.Second) * simThrottleFullPermille
-	attempts := (numerator + denominator - 1) / denominator
-	if attempts < 1 {
-		return 1
+	if target != b.target || share != b.share || rate != b.rate || tick != b.tick {
+		*b = simOrderAttemptBudget{target: target, share: share, rate: rate, tick: tick}
 	}
-	if attempts > 256 {
-		return 256
+	denominator := rate * int64(time.Second) * simThrottleFullPermille
+	numerator := b.remainder + target*share*int64(tick)
+	attempts := int(numerator/denominator) + b.carry
+	b.remainder, b.carry = numerator%denominator, 0
+	return min(attempts, 256)
+}
+
+func (b *simOrderAttemptBudget) keepSpotPairCredit(unused int) {
+	b.carry = min(max(unused, 0), 1)
+}
+
+func takeSimOrderAttempts(remaining *int, count int) bool {
+	if remaining == nil || count <= 0 || *remaining < count {
+		return false
 	}
-	return int(attempts)
+	*remaining -= count
+	return true
 }
 
 func simAttemptsForBlockTarget(targetTxsPerBlock int64, tick time.Duration, rateBlockSeconds int64) int {
@@ -416,10 +443,13 @@ var defaultSimExternalAssets = []struct {
 	{Chain: "trx", Decimals: 6},
 	{Chain: "eth", Contract: "0xdAC17F958D2ee523a2206206994597C13D831ec7", Decimals: 6},
 	{Chain: "eth", Contract: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", Decimals: 6},
+	{Chain: "eth", Contract: "0x6B175474E89094C44Da98b954EedeAC495271d0F", Decimals: 18},
 	{Chain: "eth", Contract: "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984", Decimals: 18},
 	{Chain: "bnb", Contract: "0x55d398326f99059fF775485246999027B3197955", Decimals: 18},
+	{Chain: "bnb", Contract: "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d", Decimals: 18},
 	{Chain: "base", Contract: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", Decimals: 6},
 	{Chain: "arb", Contract: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", Decimals: 6},
+	{Chain: "arb", Contract: "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9", Decimals: 6},
 	{Chain: "trx", Contract: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", Decimals: 6},
 }
 
@@ -444,18 +474,6 @@ type simPendingSpotCross struct {
 	buyOrder  simTrackedSpotOrder
 }
 
-                                                                           
-                                                                        
-                                                                      
-type simPendingFutureCross struct {
-	node     *NodeInstance
-	pair     simTradingPair
-	holdID   string
-	amount   *big.Int
-	buyPrice *big.Int
-	leverage uint64
-}
-
 type simTrackedSpotOrder struct {
 	orderID     string
 	nonce       uint64
@@ -474,6 +492,29 @@ type simSpotLiquidityState struct {
 
 func (p simTradingPair) pairKey() string {
 	return utils.GeneratePairKey(p.BaseToken, p.QuoteToken)
+}
+
+                                                                           
+                                                              
+func (p simTradingPair) canonical() (simTradingPair, error) {
+	market, err := protocol.CanonicalMarketIdentity(p.BaseToken, p.QuoteToken,
+		protocol.MarketAssetDecimals(p.BaseToken, nil), protocol.MarketAssetDecimals(p.QuoteToken, nil))
+	if err != nil || market.BaseToken == p.BaseToken {
+		return p, err
+	}
+	scale := big.NewInt(simUnit)
+	square := new(big.Int).Mul(scale, scale)
+	quoteAmount := func(amount, price int64) int64 {
+		return new(big.Int).Quo(new(big.Int).Mul(big.NewInt(amount), big.NewInt(price)), scale).Int64()
+	}
+	return simTradingPair{
+		BaseToken: market.BaseToken, QuoteToken: market.QuoteToken,
+		BaseDecimals: p.QuoteDecimals, QuoteDecimals: p.BaseDecimals,
+		MinPrice:  new(big.Int).Quo(square, big.NewInt(p.MaxPrice)).Int64(),
+		MaxPrice:  new(big.Int).Quo(square, big.NewInt(p.MinPrice)).Int64(),
+		MinAmount: quoteAmount(p.MinAmount, p.MinPrice),
+		MaxAmount: quoteAmount(p.MaxAmount, p.MaxPrice),
+	}, nil
 }
 
 func (p simTradingPair) randomPrice() *big.Int {
@@ -811,14 +852,14 @@ func (s *TxSimulator) withdrawIntervalDuration() time.Duration {
 func buildSimTradingPairs(_ *config.GenesisConfig) []simTradingPair {
 	                                                                         
 	                                                            
-	tokenDecimals := map[string]uint32{"FB": 8}
+	tokenDecimals := map[string]uint32{assetid.FB: 8}
 	contractAssets := make([]string, 0, len(defaultSimExternalAssets))
 	profiles := []struct {
 		base                 string
 		minPrice, maxPrice   int64
 		minAmount, maxAmount int64
 	}{
-		{base: "FB", minPrice: 10 * simUnit, maxPrice: 20 * simUnit, minAmount: simUnit, maxAmount: 10 * simUnit},
+		{base: assetid.FB, minPrice: 10 * simUnit, maxPrice: 20 * simUnit, minAmount: simUnit, maxAmount: 10 * simUnit},
 	}
 	for _, configured := range defaultSimExternalAssets {
 		identity, err := bridgeasset.Resolve(configured.Chain, configured.Contract)
@@ -837,6 +878,7 @@ func buildSimTradingPairs(_ *config.GenesisConfig) []simTradingPair {
 		}{base: identity.ID, minPrice: simUnit, maxPrice: 100 * simUnit, minAmount: simUnit / 100, maxAmount: 10 * simUnit})
 	}
 	pairs := make([]simTradingPair, 0, len(profiles)*len(contractAssets))
+	seen := make(map[string]struct{}, cap(pairs))
 	for _, profile := range profiles {
 		baseDecimals, hasBase := tokenDecimals[profile.base]
 		if !hasBase {
@@ -853,9 +895,15 @@ func buildSimTradingPairs(_ *config.GenesisConfig) []simTradingPair {
 				MinPrice: profile.minPrice, MaxPrice: profile.maxPrice,
 				MinAmount: profile.minAmount, MaxAmount: profile.maxAmount,
 			}
-			if !pair.hasValidEncoding() {
+			pair, err := pair.canonical()
+			if err != nil || !pair.hasValidEncoding() {
 				continue
 			}
+			key := pair.pairKey()
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
 			pairs = append(pairs, pair)
 		}
 	}
@@ -887,13 +935,19 @@ func buildSimRechargeAssets(frostCfg config.FrostConfig, _ *config.GenesisConfig
 			continue
 		}
 		seen[key] = true
+		withdrawAmount := simDefaultWithdrawRawAmount
+		if identity.Chain == frostchain.ChainBTC {
+			                                                                  
+			                                                             
+			withdrawAmount = "100000"
+		}
 		assets = append(assets, simRechargeAsset{
 			Chain:          identity.Chain,
 			Token:          identity.ID,
 			NativeContract: identity.Contract,
 			Decimals:       configured.Decimals,
 			Amount:         simRechargeAmount(configured.Decimals),
-			WithdrawAmount: simDefaultWithdrawRawAmount,
+			WithdrawAmount: withdrawAmount,
 			Fee:            "5",
 		})
 	}
@@ -924,7 +978,7 @@ func buildSimWithdrawAssets(rechargeAssets []simRechargeAsset) []simRechargeAsse
 
 func simWithdrawSupportedChain(chainName string) bool {
 	switch frostchain.NormalizeChain(chainName) {
-	case frostchain.ChainBTC, frostchain.ChainETH, frostchain.ChainBNB, frostchain.ChainBASE, frostchain.ChainARB:
+	case frostchain.ChainBTC, frostchain.ChainETH, frostchain.ChainBNB, frostchain.ChainBASE, frostchain.ChainARB, frostchain.ChainTRX:
 		return true
 	default:
 		return false
@@ -954,7 +1008,7 @@ func simWithdrawAmountForAsset(asset simRechargeAsset) *big.Int {
 }
 
 type simWithdrawQueueReader interface {
-	Get(key string) ([]byte, error)
+	GetKVs(keys []string) (map[string][]byte, error)
 }
 
 func (s *TxSimulator) simWithdrawQueueReader() simWithdrawQueueReader {
@@ -983,29 +1037,27 @@ func (s *TxSimulator) simOpenWithdrawQueueLen() (uint64, bool) {
 		return 0, false
 	}
 	seen := make(map[string]bool, len(s.withdrawAssets))
-	var total uint64
+	queueKeys := make([]string, 0, len(s.withdrawAssets)*2)
 	for _, asset := range s.withdrawAssets {
 		chain := frostchain.NormalizeChain(asset.Chain)
-		token := strings.ToUpper(strings.TrimSpace(asset.Token))
-		key := chain + ":" + token
-		if chain == "" || token == "" || seen[key] {
+		if chain == "" || !assetid.Valid(asset.Token) {
 			continue
 		}
-		seen[key] = true
-		seqRaw, err := reader.Get(keys.KeyFrostWithdrawFIFOSeq(chain, token))
-		if err != nil {
+		seqKey := keys.KeyFrostWithdrawFIFOSeq(chain, asset.Token)
+		if seen[seqKey] {
 			continue
 		}
-		seq := simParseUint64Bytes(seqRaw)
-		if seq == 0 {
-			continue
-		}
-		head := uint64(1)
-		if headRaw, err := reader.Get(keys.KeyFrostWithdrawFIFOHead(chain, token)); err == nil {
-			if parsed := simParseUint64Bytes(headRaw); parsed > 0 {
-				head = parsed
-			}
-		}
+		seen[seqKey] = true
+		queueKeys = append(queueKeys, seqKey, keys.KeyFrostWithdrawFIFOHead(chain, asset.Token))
+	}
+	rows, err := reader.GetKVs(queueKeys)
+	if err != nil {
+		return 0, false
+	}
+	var total uint64
+	for i := 0; i < len(queueKeys); i += 2 {
+		seq := simParseUint64Bytes(rows[queueKeys[i]])
+		head := max(uint64(1), simParseUint64Bytes(rows[queueKeys[i+1]]))
 		if seq >= head {
 			total += seq - head + 1
 		}
@@ -1099,15 +1151,203 @@ func (s *TxSimulator) Start() {
 		logs.Error("SIMULATOR: TxSimulator is nil, skip start")
 		return
 	}
-	go s.monitorTxPool()                         
+	s.startOrderStreams(s.tradingPairs, s.tradingPairs)
 	go s.runRandomTransfers()
 	go s.runWitnessRegistration(context.Background())                         
-	go s.runRechargeScenario()                                                
-	go s.runWitnessVoteWorker()                                                  
-	go s.runWithdrawScenario()
-	go s.runOrderScenario()                            
-	go s.runFutureOrderScenario()                      
-	go s.runArbitrationWorker()                        
+	go s.runRechargeScenario(false)                                           
+	go s.runWitnessVoteWorker("")                                                
+	go s.runWithdrawScenario(false)
+	go s.runArbitrationWorker("")                      
+}
+
+func (s *TxSimulator) startOrderStreams(spotMarkets, futureMarkets []simTradingPair) {
+	go s.monitorTxPool()
+	go s.runOrderScenario(spotMarkets)
+	go s.runFutureOrderScenario(futureMarkets)
+}
+
+                                                                             
+                                                                
+func localSimulatorMarkets(pairs []simTradingPair) ([]simTradingPair, error) {
+	wanted := [...][2]string{
+		{assetid.BTC, assetid.ETHUSDT},
+		{assetid.BTC, assetid.ETHUSDC},
+		{assetid.TRX, assetid.ETHUSDT},
+		{assetid.TRX, assetid.ETHUSDC},
+		{assetid.BTC, assetid.BASEUSDC},
+		{assetid.TRX, assetid.TRXUSDT},
+		{assetid.ETH, assetid.ETHDAI},
+		{assetid.BNB, assetid.BNBUSDT},
+	}
+	index := make(map[[2]string]int, len(wanted))
+	for i, market := range wanted {
+		index[market] = i
+	}
+	markets := make([]simTradingPair, len(wanted))
+	for _, pair := range pairs {
+		if i, ok := index[[2]string{pair.BaseToken, pair.QuoteToken}]; ok {
+			markets[i] = pair
+		}
+	}
+	for i, market := range markets {
+		if market.BaseToken == "" {
+			return nil, fmt.Errorf("missing local simulator market profile for %s/%s", wanted[i][0], wanted[i][1])
+		}
+	}
+	return markets, nil
+}
+
+                                                                             
+                                                          
+func localSimulatorSpotMarkets(markets []simTradingPair, nodeID, validators int) []simTradingPair {
+	groups := min(len(markets), validators/2)
+	var assigned []simTradingPair
+	for i := nodeID % groups; i < len(markets); i += groups {
+		assigned = append(assigned, markets[i])
+	}
+	return assigned
+}
+
+func (s *TxSimulator) startLocalMix(ctx context.Context, node *NodeInstance, addresses []string, cfg *config.Config) error {
+	markets, err := localSimulatorMarkets(s.tradingPairs)
+	if err != nil {
+		return err
+	}
+	s.tradingPairs = markets
+	steadyMarkets := markets[1:]
+	spotMarkets := localSimulatorSpotMarkets(steadyMarkets, node.ID, len(addresses))
+	                                                                     
+	                                                              
+	s.rechargeAssets = localBridgeAssets(s.rechargeAssets, s.btcNetwork)
+	s.withdrawAssets = buildSimWithdrawAssets(s.rechargeAssets)
+	s.startOrderStreams(spotMarkets, steadyMarkets)
+	go s.runLocalTransfers(ctx, node, addresses)
+	switch node.ID {
+	case 0, 1:
+		go s.runLocalAssetScenario(ctx, node, addresses)
+	case 2, 3:
+		go s.runLocalFutureScenario(ctx, node, node.ID == 2)
+	}
+
+	                                                                    
+	                                                                     
+	if !cfg.Witness.Enabled {
+		s.disableWitnessReg.Store(true)
+	}
+	if cfg.Witness.Enabled {
+		if !s.disableWitnessReg.Load() {
+			go s.runWitnessRegistration(ctx)
+		}
+		if len(s.rechargeAssets) > 0 && cfg.Frost.Enabled {
+			s.disableWitnessVote.Store(false)
+			go s.runLocalProtocolScenario(ctx, node, addresses)
+			go s.runWitnessVoteWorker(addresses[0])
+		}
+	}
+	if node.ID == 0 && cfg.Frost.Enabled && len(s.withdrawAssets) > 0 {
+		s.disableWithdraw.Store(false)
+		go s.runWithdrawScenario(true)
+		if cfg.Witness.Enabled {
+			s.disableRecharge.Store(false)
+			s.disableArbitration.Store(false)
+			go s.runRechargeScenario(true)
+			go s.runArbitrationWorker(addresses[0])
+		}
+	}
+	logs.Info("Local simulator mix: partition=%d/%d markets=%d local_spot_markets=%d order_attempts_per_interval=%d transfers_per_interval=%d interval_seconds=%d", node.ID, len(addresses), len(markets), len(spotMarkets), s.targetTxsPerBlock.Load(), simLocalTransferTarget, s.rateBlockSecondsValue())
+	return nil
+}
+
+func localBridgeAssets(assets []simRechargeAsset, btcNetwork string) []simRechargeAsset {
+	if btcNetwork == "regtest" {
+		for _, a := range assets {
+			if a.Chain == frostchain.ChainBTC && a.NativeContract == "" {
+				return []simRechargeAsset{a}
+			}
+		}
+	}
+	return nil
+}
+
+                                                                            
+                                                                                 
+type localRechargeFilter struct {
+	issuer string
+	known  map[string]bool
+}
+
+func (f *localRechargeFilter) selectRequests(active []*pb.RechargeRequest, status pb.RechargeRequestStatus, witnessAddr string, getMany func([]string) (map[string][]byte, error)) []*pb.RechargeRequest {
+	known := make(map[string]bool)
+	candidates := make([]*pb.RechargeRequest, 0)
+	missing := make(map[string]*pb.RechargeRequest)
+	var rawKeys []string
+	for _, req := range active {
+		if req == nil || req.Status != status || req.RequestId == "" || req.NativeChain != frostchain.ChainBTC ||
+			req.RequesterAddress != f.issuer || req.ReceiverAddress != f.issuer ||
+			(witnessAddr != "" && !slices.Contains(req.SelectedWitnesses, witnessAddr)) {
+			continue
+		}
+		if _, seen := missing[req.RequestId]; seen {
+			continue
+		}
+		if _, seen := known[req.RequestId]; seen {
+			continue
+		}
+		candidates = append(candidates, req)
+		if valid, found := f.known[req.RequestId]; found {
+			known[req.RequestId] = valid
+		} else {
+			missing[req.RequestId] = req
+			rawKeys = append(rawKeys, keys.KeyTxRaw(req.RequestId))
+		}
+	}
+	if len(rawKeys) > 0 {
+		if raw, err := getMany(rawKeys); err == nil {
+			for id, req := range missing {
+				if data := raw[keys.KeyTxRaw(id)]; len(data) > 0 {
+					var tx pb.AnyTx
+					known[id] = proto.Unmarshal(data, &tx) == nil && isLocalProtocolRecharge(req, &tx, f.issuer)
+				}
+			}
+		}
+	}
+	f.known = known
+	return slices.DeleteFunc(candidates, func(req *pb.RechargeRequest) bool { return !known[req.RequestId] })
+}
+
+                                                                              
+                                                                          
+func nextLocalTransferDelay(now time.Time, partition, partitions int, rateSeconds int64) time.Duration {
+	slot := time.Duration(rateSeconds) * time.Second / simLocalTransferTarget
+	cycle := slot * time.Duration(partitions)
+	offset := time.Duration(now.UnixNano()) % cycle
+	delay := time.Duration(partition)*slot - offset
+	if delay <= 0 {
+		delay += cycle
+	}
+	return delay
+}
+
+func (s *TxSimulator) runLocalTransfers(ctx context.Context, node *NodeInstance, addresses []string) {
+	to := addresses[(node.ID+1)%len(addresses)]
+	var credit int64
+	timer := time.NewTimer(nextLocalTransferDelay(time.Now(), node.ID, len(addresses), s.rateBlockSecondsValue()))
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		if !s.disableTransfers.Load() && !s.paused.Load() && isActiveSimNode(node) {
+			credit += s.submitThrottle.Load()
+			if credit >= simThrottleFullPermille {
+				credit -= simThrottleFullPermille
+				s.submitTransfer(node, to)
+			}
+		}
+		timer.Reset(nextLocalTransferDelay(time.Now(), node.ID, len(addresses), s.rateBlockSecondsValue()))
+	}
 }
 
 func isActiveSimNode(node *NodeInstance) bool {
@@ -1625,14 +1865,18 @@ func (s *TxSimulator) runRandomTransfers() {
 				continue
 			}
 
-			amount := simRandomTransferAmount()
-			nonce, tx, ok := s.submitGeneratedTxWithOptions(fromNode, simSubmitOptions{bypassLimiter: true}, func(nonce uint64) *pb.AnyTx {
-				return generateTransferTx(fromNode.Address, toAddress, "FB", amount, "1000", nonce)
-			})
-			if ok {
-				logs.Trace("Simulator: Added random transfer %s from %s to %s amount=%s (nonce=%d)", tx.GetBase().TxId, fromNode.Address, toAddress, amount, nonce)
-			}
+			s.submitTransfer(fromNode, toAddress)
 		}
+	}
+}
+
+func (s *TxSimulator) submitTransfer(from *NodeInstance, to string) {
+	amount := simRandomTransferAmount()
+	nonce, tx, ok := s.submitGeneratedPriorityTx(from, func(nonce uint64) *pb.AnyTx {
+		return generateTransferTx(from.Address, to, assetid.FB, amount, "1000", nonce)
+	})
+	if ok {
+		logs.Trace("Simulator: Added transfer %s from %s to %s amount=%s (nonce=%d)", tx.GetTxId(), from.Address, to, amount, nonce)
 	}
 }
 
@@ -1746,7 +1990,7 @@ func (s *TxSimulator) registerWitnessIfNeeded(node *NodeInstance) (bool, error) 
 	if !ok || amount.Sign() <= 0 {
 		return false, fmt.Errorf("invalid minimum witness stake %q", s.witnessStakeAmount)
 	}
-	available, ok := finalizedSimAvailableBalance(node, "FB")
+	available, ok := finalizedSimAvailableBalance(node, assetid.FB)
 	feeTx := generateWitnessStakeTx(node.Address, pb.OrderOp_ADD, s.witnessStakeAmount, 0)
 	fee, _ := new(big.Int).SetString(feeTx.GetBase().Fee, 10)
 	if !ok || available.Cmp(new(big.Int).Add(amount, fee)) < 0 {
@@ -1806,7 +2050,7 @@ func (s *TxSimulator) maxAcceptedHeight() uint64 {
 	return maxHeight
 }
 
-func (s *TxSimulator) runRechargeScenario() {
+func (s *TxSimulator) runRechargeScenario(localMix bool) {
 	                        
 	if len(s.nodes) > 0 && s.nodes[0] != nil {
 		cleanupLogger := logs.SetThreadNodeContext(s.nodes[0].Address)
@@ -1829,20 +2073,27 @@ func (s *TxSimulator) runRechargeScenario() {
 
 		submitted := 0
 		userNode := s.nodes[0]
+		vaults := s.scanUsableVaultStates()
 		for attempts := 0; attempts < len(s.rechargeAssets) && submitted < simRechargeBatchPerTick; attempts++ {
 			asset := s.rechargeAssets[nextAsset%len(s.rechargeAssets)]
 			nextAsset++
-			if !s.checkVaultActive(asset.Chain) {
+			chainVaults := vaults[asset.Chain]
+			if len(chainVaults) == 0 {
 				logs.Trace("Simulator: No ACTIVE vault for chain=%s yet, waiting to send recharge request...", asset.Chain)
 				continue
 			}
 
 			nonce, reqTx, ok := s.submitGeneratedPriorityTx(userNode, func(nonce uint64) *pb.AnyTx {
-				nativeTxHashRaw := sha256.Sum256([]byte(fmt.Sprintf("sim_recharge:%s:%s:%d:%d", asset.Chain, asset.Token, time.Now().UnixNano(), nonce)))
-				nativeTxHash := fmt.Sprintf("%x", nativeTxHashRaw)
+				var nativeTxHash string
+				if localMix {
+					nativeTxHash = localProtocolRechargeHash(userNode.Address, asset.Chain, asset.Token, nonce)
+				} else {
+					digest := sha256.Sum256([]byte(fmt.Sprintf("sim_recharge:%s:%s:%d:%d", asset.Chain, asset.Token, time.Now().UnixNano(), nonce)))
+					nativeTxHash = simulatedExternalTxHash(asset.Chain, digest)
+				}
 				var script []byte
 				if frostchain.NormalizeChain(asset.Chain) == frostchain.ChainBTC {
-					script = s.buildRechargeTaprootScriptPubKey(asset.Chain, nativeTxHash, userNode.Address)
+					script = s.buildRechargeTaprootScriptPubKey(chainVaults, nativeTxHash, userNode.Address)
 				}
 				return generateWitnessRequestTx(
 					userNode.Address,
@@ -1867,10 +2118,22 @@ func (s *TxSimulator) runRechargeScenario() {
 	}
 }
 
+                                                                         
+                                                                  
+func simulatedExternalTxHash(chainName string, digest [32]byte) string {
+	encoded := fmt.Sprintf("%x", digest)
+	switch frostchain.NormalizeChain(chainName) {
+	case frostchain.ChainETH, frostchain.ChainBNB, frostchain.ChainBASE, frostchain.ChainARB:
+		return "0x" + encoded
+	default:
+		return encoded
+	}
+}
+
                                                                                                   
                                                                                                    
                                                          
-func (s *TxSimulator) scanUsableVaultStates() []*pb.FrostVaultState {
+func (s *TxSimulator) scanUsableVaultStates() map[string][]*pb.FrostVaultState {
 	if len(s.nodes) == 0 || s.nodes[0] == nil || s.nodes[0].DBManager == nil {
 		return nil
 	}
@@ -1878,14 +2141,15 @@ func (s *TxSimulator) scanUsableVaultStates() []*pb.FrostVaultState {
 	if err != nil || len(raw) == 0 {
 		return nil
 	}
-	out := make([]*pb.FrostVaultState, 0, len(raw))
+	out := make(map[string][]*pb.FrostVaultState)
 	for _, data := range raw {
 		state := &pb.FrostVaultState{}
 		if err := proto.Unmarshal(data, state); err != nil {
 			continue
 		}
 		if state.Status == vm.VaultStatusActive || state.Status == vm.VaultStatusKeyReady {
-			out = append(out, state)
+			chain := frostchain.NormalizeChain(state.Chain)
+			out[chain] = append(out[chain], state)
 		}
 	}
 	return out
@@ -1901,42 +2165,49 @@ func buildTweakedTaprootScriptPubKey(groupPubKey []byte, receiverAddress string,
 	return utils.BuildTweakedDualCustodyTaprootScriptPubKey(groupPubKey, receiverAddress, guardian)
 }
 
-func (s *TxSimulator) buildRechargeTaprootScriptPubKey(chain, nativeTxHash, receiverAddress string) []byte {
-	chainName := frostchain.NormalizeChain(chain)
-	for _, state := range s.scanUsableVaultStates() {
-		if frostchain.NormalizeChain(state.Chain) != chainName {
-			continue
+func (s *TxSimulator) buildRechargeTaprootScriptPubKey(vaults []*pb.FrostVaultState, nativeTxHash, receiverAddress string) []byte {
+	rawConfig, err := s.nodes[0].DBManager.Get(keys.KeyFrostVaultConfig(frostchain.ChainBTC, 0))
+	var cfg pb.FrostVaultConfig
+	if err == nil && proto.Unmarshal([]byte(rawConfig), &cfg) == nil {
+		for _, state := range vaults {
+			scriptPubKey, err := buildTweakedTaprootScriptPubKey(state.GroupPubkey, receiverAddress, cfg.GuardianPubkey)
+			if err == nil {
+				return scriptPubKey
+			}
 		}
-		if _, err := utils.NormalizeSecp256k1XOnlyPubKey(state.GroupPubkey); err != nil {
-			continue
-		}
-		rawConfig, err := s.nodes[0].DBManager.Get(keys.KeyFrostVaultConfig(chainName, 0))
-		if err != nil {
-			continue
-		}
-		var cfg pb.FrostVaultConfig
-		if proto.Unmarshal([]byte(rawConfig), &cfg) != nil {
-			continue
-		}
-		scriptPubKey, err := buildTweakedTaprootScriptPubKey(state.GroupPubkey, receiverAddress, cfg.GuardianPubkey)
-		if err != nil {
-			continue
-		}
-		return scriptPubKey
 	}
-	return mockTaprootScriptPubKey("sim-p2tr:" + chain + ":" + nativeTxHash + ":" + receiverAddress)
+	return mockTaprootScriptPubKey("sim-p2tr:" + frostchain.ChainBTC + ":" + nativeTxHash + ":" + receiverAddress)
 }
 
-                                                   
+                                                                             
+func activeSimulatorVotes(requests []*pb.RechargeRequest, address string, previous map[string]uint32) map[string]uint32 {
+	next := make(map[string]uint32)
+	for _, req := range requests {
+		if req == nil || req.Status != pb.RechargeRequestStatus_RECHARGE_VOTING || !slices.Contains(req.SelectedWitnesses, address) {
+			continue
+		}
+		if round, found := previous[req.RequestId]; found && round == req.Round {
+			next[req.RequestId] = round
+			continue
+		}
+		for _, vote := range req.Votes {
+			if vote != nil && vote.WitnessAddress == address && vote.Round == req.Round {
+				next[req.RequestId] = req.Round
+				break
+			}
+		}
+	}
+	return next
+}
+
                                                                            
-func (s *TxSimulator) runWitnessVoteWorker() {
+func (s *TxSimulator) runWitnessVoteWorker(localIssuer string) {
 	                                             
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
-	                                                      
-	                                                                    
-	votedRequests := make(map[string]bool)
+	votesByWitness := make(map[string]map[string]uint32)
+	fixtures := localRechargeFilter{issuer: localIssuer}
 
 	for range ticker.C {
 		if len(s.nodes) == 0 || s.disableWitnessVote.Load() {
@@ -1962,6 +2233,11 @@ func (s *TxSimulator) runWitnessVoteWorker() {
 
 			                           
 			activeRequests := node.WitnessService.GetActiveRequests()
+			voted := activeSimulatorVotes(activeRequests, node.Address, votesByWitness[node.Address])
+			votesByWitness[node.Address] = voted
+			if localIssuer != "" {
+				activeRequests = fixtures.selectRequests(activeRequests, pb.RechargeRequestStatus_RECHARGE_VOTING, node.Address, node.DBManager.GetKVs)
+			}
 			for _, req := range activeRequests {
 				if req.Status != pb.RechargeRequestStatus_RECHARGE_VOTING {
 					continue
@@ -1984,8 +2260,7 @@ func (s *TxSimulator) runWitnessVoteWorker() {
 				tickTargetedRequests++
 
 				                                       
-				voteKey := fmt.Sprintf("%s:%d:%s", req.RequestId, req.Round, node.Address)
-				if votedRequests[voteKey] {
+				if _, found := voted[req.RequestId]; found {
 					tickAlreadyVoted++
 					continue
 				}
@@ -1995,6 +2270,7 @@ func (s *TxSimulator) runWitnessVoteWorker() {
 					return generateWitnessVoteTx(
 						node.Address,
 						req.RequestId,
+						req.NativeChain,
 						req.Round,
 						pb.WitnessVoteType_VOTE_PASS,
 						nonce,
@@ -2007,7 +2283,7 @@ func (s *TxSimulator) runWitnessVoteWorker() {
 					defer cleanupLogger()
 					if ok {
 						logs.Info("SIMULATOR: Witness %s auto-voted PASS for request %s (nonce=%d)", node.Address, req.RequestId, nonce)
-						votedRequests[voteKey] = true
+						voted[req.RequestId] = req.Round
 						tickSubmittedVotes++
 					}
 				}()
@@ -2038,16 +2314,43 @@ func (s *TxSimulator) runWitnessVoteWorker() {
 	}
 }
 
+                                                                             
+                                                                    
+type simulatorChallenges struct {
+	pending map[string]bool
+	modulo  int
+}
+
+func (c *simulatorChallenges) retain(requests []*pb.RechargeRequest) {
+	next := make(map[string]bool)
+	for _, req := range requests {
+		if req != nil && req.Status == pb.RechargeRequestStatus_RECHARGE_CHALLENGE_PERIOD {
+			if pending, found := c.pending[req.RequestId]; found {
+				next[req.RequestId] = pending
+			}
+		}
+	}
+	c.pending = next
+}
+
+func (c *simulatorChallenges) due(id string) bool {
+	if pending, found := c.pending[id]; found {
+		return pending
+	}
+	c.modulo = (c.modulo + 1) % 3
+	c.pending[id] = c.modulo == 0
+	return c.pending[id]
+}
+
                                                 
                                                                                                                
                                                                                  
-func (s *TxSimulator) runArbitrationWorker() {
+func (s *TxSimulator) runArbitrationWorker(localIssuer string) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
-	seen := make(map[string]bool)                                               
-	challenged := make(map[string]bool)                           
-	counter := 0
+	var challenges simulatorChallenges
+	fixtures := localRechargeFilter{issuer: localIssuer}
 
 	for range ticker.C {
 		if len(s.nodes) == 0 || s.disableArbitration.Load() || s.paused.Load() {
@@ -2078,16 +2381,16 @@ func (s *TxSimulator) runArbitrationWorker() {
 			continue
 		}
 
-		for _, req := range scanner.WitnessService.GetActiveRequests() {
+		requests := scanner.WitnessService.GetActiveRequests()
+		challenges.retain(requests)
+		if localIssuer != "" {
+			requests = fixtures.selectRequests(requests, pb.RechargeRequestStatus_RECHARGE_CHALLENGE_PERIOD, "", scanner.DBManager.GetKVs)
+		}
+		for _, req := range requests {
 			if req.Status != pb.RechargeRequestStatus_RECHARGE_CHALLENGE_PERIOD {
 				continue
 			}
-			if seen[req.RequestId] || challenged[req.RequestId] {
-				continue
-			}
-			seen[req.RequestId] = true
-			counter++
-			if counter%3 != 0 {
+			if !challenges.due(req.RequestId) {
 				continue
 			}
 
@@ -2105,9 +2408,9 @@ func (s *TxSimulator) runArbitrationWorker() {
 					)
 				})
 				if ok {
-					challenged[req.RequestId] = true
-					logs.Info("[SIMULATOR][Arbitration] challenge_submitted request=%s challenger=%s counter=%d nonce=%d",
-						req.RequestId, challenger.Address, counter, nonce)
+					challenges.pending[req.RequestId] = false
+					logs.Info("[SIMULATOR][Arbitration] challenge_submitted request=%s challenger=%s nonce=%d",
+						req.RequestId, challenger.Address, nonce)
 				}
 			}()
 		}
@@ -2134,25 +2437,14 @@ func quoteSimulatorChallengeStake(svc *witness.Service, req *pb.RechargeRequest)
 	return quote.RequiredChallengeStake
 }
 
-func (s *TxSimulator) checkVaultActive(chainName string) bool {
-	chainName = frostchain.NormalizeChain(chainName)
-	for _, v := range s.scanUsableVaultStates() {
-		if v == nil || frostchain.NormalizeChain(v.Chain) != chainName {
-			continue
-		}
-		logs.Info("Simulator: Found usable vault: chain=%s, vault_id=%d, epoch=%d, status=%s",
-			v.Chain, v.VaultId, v.KeyEpoch, v.Status)
-		return true
-	}
-	return false
-}
-
                                                                                  
 func (s *TxSimulator) buildSimWithdrawAddress(chainName, seed string) (string, error) {
 	digest := sha256.Sum256([]byte("sim-withdraw:" + chainName + ":" + seed))
 	switch frostchain.NormalizeChain(chainName) {
 	case frostchain.ChainETH, frostchain.ChainBNB, frostchain.ChainBASE, frostchain.ChainARB:
 		return fmt.Sprintf("0x%x", digest[12:]), nil
+	case frostchain.ChainTRX:
+		return base58.CheckEncode(digest[12:], 0x41), nil
 	case frostchain.ChainBTC:
 		                                                                         
 	default:
@@ -2175,7 +2467,7 @@ func (s *TxSimulator) buildSimWithdrawAddress(chainName, seed string) (string, e
 	return addr.EncodeAddress(), nil
 }
 
-func (s *TxSimulator) runWithdrawScenario() {
+func (s *TxSimulator) runWithdrawScenario(requireActiveVault bool) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
@@ -2209,13 +2501,27 @@ func (s *TxSimulator) runWithdrawScenario() {
 		}
 		asset := s.withdrawAssets[nextAsset%len(s.withdrawAssets)]
 		nextAsset++
+		if requireActiveVault && len(s.scanUsableVaultStates()[asset.Chain]) == 0 {
+			continue
+		}
 		withdrawAmount := simWithdrawAmountForAsset(asset)
 		withdrawAddr, err := s.buildSimWithdrawAddress(asset.Chain, userNode.Address)
 		if err != nil {
 			logs.Warn("Simulator: Withdraw Request skipped chain=%s asset=%s: %v", asset.Chain, asset.Token, err)
 			continue
 		}
+		localBTC := requireActiveVault && asset.Chain == frostchain.ChainBTC
+		var isolated bool
+		if localBTC {
+			isolated, err = frostchain.BTCIsolationActive(userNode.DBManager.GetState)
+			if err != nil {
+				continue
+			}
+		}
 		nonce, withdrawTx, ok := s.submitGeneratedPriorityTx(userNode, func(nonce uint64) *pb.AnyTx {
+			if localBTC {
+				return localProtocolBTCWithdrawal(userNode.Address, withdrawAddr, asset.Token, nonce, isolated)
+			}
 			return generateWithdrawRequestTx(
 				userNode.Address,
 				asset.Chain,
@@ -2260,202 +2566,163 @@ func randomDexAddress() (string, error) {
 	return utils.DeriveDexAddress(privKey)
 }
 
-func (s *TxSimulator) hasSpotLastPrice(pair string) bool {
-	for _, node := range s.nodes {
-		if node == nil || node.DBManager == nil {
+                                                                              
+                                                                           
+type simFutureMarketSelector struct {
+	nodes     []*NodeInstance
+	pairs     []simTradingPair
+	decks     [][]int
+	cursors   []int
+	nextOwner int
+	rng       *mrand.Rand
+}
+
+type simFutureOrderAttempt struct {
+	node      *NodeInstance
+	pair      simTradingPair
+	side      future.Side
+	spotReady bool
+}
+
+func newSimFutureMarketSelector(nodes []*NodeInstance, pairs []simTradingPair, rng *mrand.Rand) *simFutureMarketSelector {
+	return &simFutureMarketSelector{
+		nodes: nodes, pairs: pairs, decks: make([][]int, len(nodes)),
+		cursors: make([]int, len(nodes)), rng: rng,
+	}
+}
+
+func (s *simFutureMarketSelector) next() (simFutureOrderAttempt, bool) {
+	if len(s.nodes) == 0 || len(s.pairs) == 0 {
+		return simFutureOrderAttempt{}, false
+	}
+	owner := s.nextOwner
+	s.nextOwner = (owner + 1) % len(s.nodes)
+	if len(s.decks[owner]) == 0 {
+		s.decks[owner] = s.rng.Perm(len(s.pairs))
+	} else if s.cursors[owner] == len(s.pairs) {
+		s.rng.Shuffle(len(s.pairs), func(i, j int) {
+			s.decks[owner][i], s.decks[owner][j] = s.decks[owner][j], s.decks[owner][i]
+		})
+		s.cursors[owner] = 0
+	}
+	pair := s.pairs[s.decks[owner][s.cursors[owner]]]
+	s.cursors[owner]++
+	side := future.Short
+	if s.rng.Intn(2) == 0 {
+		side = future.Long
+	}
+	return simFutureOrderAttempt{node: s.nodes[owner], pair: pair, side: side}, true
+}
+
+type simSpotPriceReader interface {
+	GetKVs([]string) (map[string][]byte, error)
+}
+
+                                                                             
+                                                         
+func loadSimSpotPriceBatches(work map[simSpotPriceReader][]string) map[simSpotPriceReader]map[string][]byte {
+	result := make(map[simSpotPriceReader]map[string][]byte, len(work))
+	for reader, candidates := range work {
+		seen := make(map[string]struct{}, len(candidates))
+		wanted := make([]string, 0, len(candidates))
+		for _, key := range candidates {
+			if _, exists := seen[key]; !exists {
+				seen[key] = struct{}{}
+				wanted = append(wanted, key)
+			}
+		}
+		values, err := reader.GetKVs(wanted)
+		if err == nil {
+			result[reader] = values
+		}
+	}
+	return result
+}
+
+func prepareSimFutureAttempts(attempts []simFutureOrderAttempt) {
+	work := make(map[simSpotPriceReader][]string)
+	for _, attempt := range attempts {
+		if attempt.node == nil || attempt.node.DBManager == nil || !isActiveSimNode(attempt.node) {
 			continue
 		}
-		if raw, err := node.DBManager.Get(keys.KeySpotLastPrice(pair)); err == nil && len(raw) > 0 {
-			return true
+		reader := attempt.node.DBManager
+		work[reader] = append(work[reader], keys.KeySpotLastPrice(attempt.pair.pairKey()))
+	}
+	values := loadSimSpotPriceBatches(work)
+	for i := range attempts {
+		attempt := &attempts[i]
+		if attempt.node == nil || attempt.node.DBManager == nil {
+			continue
 		}
+		raw := values[attempt.node.DBManager][keys.KeySpotLastPrice(attempt.pair.pairKey())]
+		attempt.spotReady = new(big.Int).SetBytes(raw).Sign() > 0
 	}
-	return false
 }
 
-func partitionSimTradingPairs(pairs []simTradingPair, partitions, partitionID int64) []simTradingPair {
-	if len(pairs) == 0 || partitions <= 1 {
-		return pairs
-	}
-	slot := partitionID % partitions
-	if slot < 0 {
-		slot += partitions
-	}
-	out := make([]simTradingPair, 0, (len(pairs)+int(partitions)-1)/int(partitions))
-	for i, pair := range pairs {
-		if int64(i)%partitions == slot {
-			out = append(out, pair)
-		}
-	}
-	return out
-}
-
-func simFutureCrossHoldID(node *NodeInstance, pairKey, leg string) string {
-	if node == nil {
-		return ""
-	}
-	return "future:" + node.Address + ":" + pairKey + ":" + leg
-}
-
-                                                                              
-                                                                             
-                                                                             
                                                                             
-func (s *TxSimulator) submitGeneratedFutureCross(
-	node *NodeInstance,
-	pair simTradingPair,
-	amount, sellPrice, buyPrice *big.Int,
-	leverage uint64,
-) (simGeneratedSubmission, simGeneratedSubmission, *simPendingFutureCross) {
-	if node == nil || amount == nil || sellPrice == nil || buyPrice == nil ||
-		amount.Sign() <= 0 || sellPrice.Sign() <= 0 || buyPrice.Cmp(sellPrice) <= 0 || leverage == 0 {
-		return simGeneratedSubmission{}, simGeneratedSubmission{}, nil
-	}
-	pairKey := pair.pairKey()
-	sellMargin := future.CalcRequiredMargin(amount, sellPrice, leverage)
-	buyMargin := future.CalcRequiredMargin(amount, buyPrice, leverage)
-	if sellMargin.Sign() <= 0 || buyMargin.Sign() <= 0 {
-		return simGeneratedSubmission{}, simGeneratedSubmission{}, nil
-	}
-	sellHoldID := simFutureCrossHoldID(node, pairKey, "sell")
-	buyHoldID := simFutureCrossHoldID(node, pairKey, "buy")
-	if !s.holdSimCapital(sellHoldID, node, map[string]*big.Int{pair.QuoteToken: sellMargin}) {
-		return simGeneratedSubmission{}, simGeneratedSubmission{}, nil
-	}
-	if !s.holdSimCapital(buyHoldID, node, map[string]*big.Int{pair.QuoteToken: buyMargin}) {
-		s.releaseSimCapitalHold(sellHoldID)
-		return simGeneratedSubmission{}, simGeneratedSubmission{}, nil
-	}
-
-	sell, buy := s.submitGeneratedOrderPair(
-		node,
-		func(nonce uint64) *pb.AnyTx {
-			return generateFutureOrderTx(
-				node.Address, pairKey, amount.String(), sellPrice.String(), leverage,
-				int32(future.Short), false, nonce,
-			)
-		},
-		func(nonce uint64) *pb.AnyTx {
-			return generateFutureOrderTx(
-				node.Address, pairKey, amount.String(), buyPrice.String(), leverage,
-				int32(future.Long), false, nonce,
-			)
-		},
-	)
-	if !sell.ok {
-		s.releaseSimCapitalHold(sellHoldID)
-		s.releaseSimCapitalHold(buyHoldID)
-		return sell, buy, nil
-	}
-	if !s.commitSimCapitalHold(sellHoldID, pair.QuoteToken, sell.nonce) {
-		s.releaseSimCapitalHold(sellHoldID)
-	}
-	if buy.ok {
-		if !s.commitSimCapitalHold(buyHoldID, pair.QuoteToken, buy.nonce) {
-			s.releaseSimCapitalHold(buyHoldID)
-		}
-		return sell, buy, nil
-	}
-
-	return sell, buy, &simPendingFutureCross{
-		node: node, pair: pair, holdID: buyHoldID,
-		amount: new(big.Int).Set(amount), buyPrice: new(big.Int).Set(buyPrice), leverage: leverage,
-	}
-}
-
-func (s *TxSimulator) retryPendingFutureCross(pending *simPendingFutureCross) (simGeneratedSubmission, bool) {
-	if pending == nil || pending.node == nil || !isActiveSimNode(pending.node) {
-		if pending != nil {
-			s.releaseSimCapitalHold(pending.holdID)
-		}
-		return simGeneratedSubmission{}, true
-	}
-	pairKey := pending.pair.pairKey()
-	nonce, tx, ok := s.submitGeneratedTx(pending.node, func(nonce uint64) *pb.AnyTx {
-		return generateFutureOrderTx(
-			pending.node.Address, pairKey, pending.amount.String(), pending.buyPrice.String(), pending.leverage,
-			int32(future.Long), false, nonce,
-		)
-	})
-	if !ok {
-		return simGeneratedSubmission{nonce: nonce, tx: tx}, false
-	}
-	if !s.commitSimCapitalHold(pending.holdID, pending.pair.QuoteToken, nonce) {
-		s.releaseSimCapitalHold(pending.holdID)
-	}
-	return simGeneratedSubmission{nonce: nonce, tx: tx, ok: true}, true
-}
-
                                                                                
-func (s *TxSimulator) runFutureOrderScenario() {
-	time.Sleep(8 * time.Second)                      
+func (s *TxSimulator) submitGeneratedFutureOrder(
+	node *NodeInstance, pair simTradingPair, amount, price *big.Int,
+	leverage uint64, side future.Side,
+) simGeneratedSubmission {
+	if node == nil || amount == nil || price == nil || amount.Sign() <= 0 ||
+		price.Sign() <= 0 || leverage == 0 || (side != future.Long && side != future.Short) {
+		return simGeneratedSubmission{}
+	}
+	margin := future.CalcRequiredMargin(amount, price, leverage)
+	if margin.Sign() <= 0 {
+		return simGeneratedSubmission{}
+	}
+	nonce, tx, ok := s.submitGeneratedTxWithCapital(node, pair.QuoteToken, margin, func(nonce uint64) *pb.AnyTx {
+		return generateFutureOrderTx(node.Address, pair.pairKey(), amount.String(), price.String(), leverage, int32(side), false, nonce)
+	})
+	return simGeneratedSubmission{nonce: nonce, tx: tx, ok: ok}
+}
 
-	pairs := partitionSimTradingPairs(s.tradingPairs, s.targetPartitions.Load(), s.targetPartitionID.Load())
-	if len(pairs) == 0 {
-		logs.Warn("SIMULATOR: No future trading pairs assigned to partition, skip future order scenario")
-		return
-	}
+                                                                           
+                                                                                
+func (s *TxSimulator) runFutureOrderScenario(pairs []simTradingPair) {
+	time.Sleep(8 * time.Second)                      
 	nodes := s.usableSimNodes()
-	if len(nodes) == 0 {
-		logs.Warn("SIMULATOR: No active nodes available, skip future order scenario")
+	if len(pairs) == 0 || len(nodes) == 0 {
+		logs.Warn("SIMULATOR: No markets or active nodes available, skip future order scenario")
 		return
 	}
-	nextPair := 0
-	pending := make(map[string]*simPendingFutureCross)
+	selector := newSimFutureMarketSelector(nodes, pairs, mrand.New(mrand.NewSource(mrand.Int63())))
 	priceOffsets := make(map[string]int64, len(pairs))
+	attempts := make([]simFutureOrderAttempt, 0, 256)
+	var budget simOrderAttemptBudget
 	ticker := time.NewTicker(simFutureAttemptTick)
 	defer ticker.Stop()
-
 	for range ticker.C {
-		if s.paused.Load() || s.disableFutureOrders.Load() || len(s.nodes) == 0 {
-			continue
+		enabled := !s.paused.Load() && !s.disableFutureOrders.Load() && len(s.nodes) > 0
+		count := budget.next(s.effectiveTargetTxsPerBlock(), simFutureTargetSharePermille, simFutureAttemptTick, s.rateBlockSecondsValue(), enabled)
+		attempts = attempts[:0]
+		for n := 0; n < count; n++ {
+			if attempt, ok := selector.next(); ok {
+				attempts = append(attempts, attempt)
+			}
 		}
-
-		orderAttempts := simAttemptsPerTick(s.effectiveTargetTxsPerBlock(), simFutureTargetSharePermille, simFutureAttemptTick, s.rateBlockSecondsValue())
-		crossAttempts := (orderAttempts + 1) / 2
-		for n := 0; n < crossAttempts; n++ {
+		prepareSimFutureAttempts(attempts)
+		for _, attempt := range attempts {
 			if s.paused.Load() {
 				break
 			}
-			pairIndex := nextPair % len(pairs)
-			pair := pairs[pairIndex]
-			nextPair++
-			pairKey := pair.pairKey()
-			if !s.hasSpotLastPrice(pairKey) {
-				                                                                   
-				                                                             
-				                                          
+			if !attempt.spotReady || !isActiveSimNode(attempt.node) {
 				continue
 			}
-			if retry := pending[pairKey]; retry != nil {
-				buy, done := s.retryPendingFutureCross(retry)
-				if done {
-					delete(pending, pairKey)
-				}
-				if buy.ok {
-					logs.Trace("Simulator: Added crossed Future LONG %s pair=%s (nonce=%d) %dx qty=%s price=%s",
-						buy.tx.GetBase().TxId, pairKey, buy.nonce, retry.leverage, retry.amount.String(), retry.buyPrice.String())
-				}
-				continue
-			}
-
-			node := nodes[pairIndex%len(nodes)]
-			if !isActiveSimNode(node) {
-				continue
-			}
+			pairKey := attempt.pair.pairKey()
 			priceOffsets[pairKey] = simNextCrossPriceOffsetBPS(priceOffsets[pairKey])
-			sellPrice, buyPrice := pair.crossedPricesAtOffsetBPS(priceOffsets[pairKey])
-			qty := pair.randomAmount()
-			sell, buy, retry := s.submitGeneratedFutureCross(node, pair, qty, sellPrice, buyPrice, simFutureCrossLeverage)
-			if retry != nil {
-				pending[pairKey] = retry
+			sellPrice, buyPrice := attempt.pair.crossedPricesAtOffsetBPS(priceOffsets[pairKey])
+			price := sellPrice
+			if attempt.side == future.Long {
+				price = buyPrice
 			}
-			if sell.ok {
-				logs.Trace("Simulator: Added crossed Future SHORT %s pair=%s (nonce=%d) %dx qty=%s price=%s",
-					sell.tx.GetBase().TxId, pairKey, sell.nonce, simFutureCrossLeverage, qty.String(), sellPrice.String())
-			}
-			if buy.ok {
-				logs.Trace("Simulator: Added crossed Future LONG %s pair=%s (nonce=%d) %dx qty=%s price=%s",
-					buy.tx.GetBase().TxId, pairKey, buy.nonce, simFutureCrossLeverage, qty.String(), buyPrice.String())
+			qty := attempt.pair.randomAmount()
+			submitted := s.submitGeneratedFutureOrder(attempt.node, attempt.pair, qty, price, simFutureCrossLeverage, attempt.side)
+			if submitted.ok {
+				logs.Trace("Simulator: Added Future order %s pair=%s side=%d nonce=%d qty=%s price=%s",
+					submitted.tx.GetTxId(), pairKey, attempt.side, submitted.nonce, qty.String(), price.String())
 			}
 		}
 	}
@@ -2656,25 +2923,31 @@ func (s *TxSimulator) submitSimSpotRestingOrder(state *simSpotLiquidityState, si
 	return newSimTrackedSpotOrder(nonce, tx)
 }
 
-func (s *TxSimulator) maintainSimSpotLiquidity(state *simSpotLiquidityState, now time.Time) bool {
+func (s *TxSimulator) maintainSimSpotLiquidity(state *simSpotLiquidityState, now time.Time, remaining *int) bool {
 	if !s.reconcileSimSpotLiquidity(state, now) {
 		return false
 	}
-	submitted := 0
-	for level := 0; level < simSpotLiquidityLevels && submitted < simSpotLiquiditySeedOrdersPerTick; level++ {
+	attempted := 0
+	for level := 0; level < simSpotLiquidityLevels && attempted < simSpotLiquiditySeedOrdersPerTick; level++ {
 		if state.sellOrders[level].orderID == "" {
+			if !takeSimOrderAttempts(remaining, 1) {
+				break
+			}
+			attempted++
 			if order := s.submitSimSpotRestingOrder(state, pb.OrderSide_SELL, level); order.orderID != "" {
 				state.sellOrders[level] = order
-				submitted++
 			}
 		}
-		if submitted >= simSpotLiquiditySeedOrdersPerTick {
+		if attempted >= simSpotLiquiditySeedOrdersPerTick {
 			break
 		}
 		if state.buyOrders[level].orderID == "" {
+			if !takeSimOrderAttempts(remaining, 1) {
+				break
+			}
+			attempted++
 			if order := s.submitSimSpotRestingOrder(state, pb.OrderSide_BUY, level); order.orderID != "" {
 				state.buyOrders[level] = order
-				submitted++
 			}
 		}
 	}
@@ -2749,175 +3022,200 @@ func (s *TxSimulator) advancePendingSpotCrosses(crosses map[string]*simPendingSp
 	}
 }
 
-                                                                                                                        
-func (s *TxSimulator) runOrderScenario() {
-	                                             
-	time.Sleep(5 * time.Second)
+type simSpotOrderScenario struct {
+	pairs        []simTradingPair
+	nextPair     int
+	crosses      map[string]*simPendingSpotCross
+	liquidity    map[string]*simSpotLiquidityState
+	priceOffsets map[string]int64
+}
 
-	pairs := s.tradingPairs
+func newSimSpotOrderScenario(pairs []simTradingPair) *simSpotOrderScenario {
+	return &simSpotOrderScenario{
+		pairs: pairs, crosses: make(map[string]*simPendingSpotCross, len(pairs)),
+		liquidity:    make(map[string]*simSpotLiquidityState, len(pairs)),
+		priceOffsets: make(map[string]int64, len(pairs)),
+	}
+}
+
+                                                                          
+                                                                  
+func (s *TxSimulator) runSimSpotOrderAttempts(state *simSpotOrderScenario, now time.Time, remaining int) int {
+	if state == nil || len(state.pairs) == 0 {
+		return remaining
+	}
+	                                                                  
+	                                                                       
+	candidates := remaining
+	for n := 0; n < candidates && remaining > 0; n++ {
+		if s.paused.Load() {
+			break
+		}
+		pair := state.pairs[state.nextPair%len(state.pairs)]
+		state.nextPair++
+		pairKey := pair.pairKey()
+		liquidityState := state.liquidity[pairKey]
+		if liquidityState == nil || !isActiveSimNode(liquidityState.node) {
+			liquidityNode := s.randomSimNode()
+			if liquidityNode == nil {
+				continue
+			}
+			liquidityState = newSimSpotLiquidityState(liquidityNode, pair)
+			state.liquidity[pairKey] = liquidityState
+		}
+		if !s.maintainSimSpotLiquidity(liquidityState, now, &remaining) {
+			continue
+		}
+		if pending := state.crosses[pairKey]; pending != nil {
+			if !isActiveSimNode(pending.node) {
+				s.releaseSimCapitalHold(pending.holdID)
+				delete(state.crosses, pairKey)
+				continue
+			}
+			if pending.buyOrder.orderID != "" {
+				continue
+			}
+			if !takeSimOrderAttempts(&remaining, 1) {
+				continue
+			}
+			nonce, tx, ok := s.submitGeneratedTx(pending.node, func(nonce uint64) *pb.AnyTx {
+				return generateOrderTx(
+					pending.node.Address,
+					pending.pair.BaseToken,
+					pending.pair.QuoteToken,
+					pending.amount.String(),
+					pending.buyPrice.String(),
+					nonce,
+					pb.OrderSide_BUY,
+				)
+			})
+			if !ok {
+				continue
+			}
+			if !s.commitSimCapitalHold(pending.holdID, pending.pair.QuoteToken, nonce) {
+				s.releaseSimCapitalHold(pending.holdID)
+				logs.Warn("Simulator: crossed BUY capital hold disappeared pair=%s nonce=%d", pairKey, nonce)
+			}
+			pending.buyOrder = newSimTrackedSpotOrder(nonce, tx)
+			logs.Trace("Simulator: Added crossed BUY order %s pair=%s (nonce=%d) from %s, amount=%s price=%s",
+				tx.GetBase().TxId, pending.pair.pairKey(), nonce, pending.node.Address, pending.amount.String(), pending.buyPrice.String())
+			continue
+		}
+
+		if !takeSimOrderAttempts(&remaining, 2) {
+			continue
+		}
+		node := s.randomSimNode()
+		if node == nil {
+			continue
+		}
+		state.priceOffsets[pairKey] = simNextCrossPriceOffsetBPS(state.priceOffsets[pairKey])
+		sellPrice, buyPrice := pair.crossedPricesAtOffsetBPS(state.priceOffsets[pairKey])
+		if sellPrice.Sign() <= 0 || buyPrice.Cmp(sellPrice) <= 0 {
+			continue
+		}
+		amount := pair.randomAmount()
+		availableQuote, ok := s.availableSimCapital(node, pair.QuoteToken)
+		if !ok {
+			continue
+		}
+		amount = capSimSpotBuyAmount(amount, buyPrice, availableQuote)
+		availableBase, ok := s.availableSimCapital(node, pair.BaseToken)
+		if !ok {
+			continue
+		}
+		amount = capSimSpotSellAmount(amount, availableBase)
+		if amount.Sign() <= 0 {
+			continue
+		}
+		buyNeed, err := vm.QuoteFromBasePrice(amount, buyPrice)
+		if err != nil || buyNeed.Sign() <= 0 {
+			continue
+		}
+		holdID := "spot:" + pairKey
+		if !s.holdSimCapital(holdID, node, map[string]*big.Int{
+			pair.BaseToken:  amount,
+			pair.QuoteToken: buyNeed,
+		}) {
+			continue
+		}
+		sell, buy := s.submitGeneratedSpotCross(
+			node,
+			func(nonce uint64) *pb.AnyTx {
+				return generateOrderTx(
+					node.Address,
+					pair.BaseToken,
+					pair.QuoteToken,
+					amount.String(),
+					sellPrice.String(),
+					nonce,
+					pb.OrderSide_SELL,
+				)
+			},
+			func(nonce uint64) *pb.AnyTx {
+				return generateOrderTx(
+					node.Address,
+					pair.BaseToken,
+					pair.QuoteToken,
+					amount.String(),
+					buyPrice.String(),
+					nonce,
+					pb.OrderSide_BUY,
+				)
+			},
+		)
+		if !sell.ok {
+			s.releaseSimCapitalHold(holdID)
+			continue
+		}
+		if !s.commitSimCapitalHold(holdID, pair.BaseToken, sell.nonce) {
+			s.releaseSimCapitalHold(holdID)
+			logs.Warn("Simulator: crossed SELL capital hold disappeared pair=%s nonce=%d", pairKey, sell.nonce)
+		}
+		logs.Trace("Simulator: Added crossed SELL order %s pair=%s (nonce=%d) from %s, amount=%s price=%s",
+			sell.tx.GetBase().TxId, pairKey, sell.nonce, node.Address, amount.String(), sellPrice.String())
+		cross := &simPendingSpotCross{
+			node: node, pair: pair, holdID: holdID,
+			amount: amount, buyPrice: buyPrice,
+			sellOrder: newSimTrackedSpotOrder(sell.nonce, sell.tx),
+		}
+		if buy.ok {
+			if !s.commitSimCapitalHold(holdID, pair.QuoteToken, buy.nonce) {
+				s.releaseSimCapitalHold(holdID)
+				logs.Warn("Simulator: crossed BUY capital hold disappeared pair=%s nonce=%d", pairKey, buy.nonce)
+			}
+			cross.buyOrder = newSimTrackedSpotOrder(buy.nonce, buy.tx)
+			logs.Trace("Simulator: Added crossed BUY order %s pair=%s (nonce=%d) from %s, amount=%s price=%s",
+				buy.tx.GetBase().TxId, pairKey, buy.nonce, node.Address, amount.String(), buyPrice.String())
+		}
+		state.crosses[pairKey] = cross
+	}
+
+	return remaining
+}
+
+                                                                          
+                                                                           
+func (s *TxSimulator) runOrderScenario(pairs []simTradingPair) {
+	time.Sleep(5 * time.Second)
 	if len(pairs) == 0 {
 		logs.Warn("SIMULATOR: No spot trading pairs available, skip order scenario")
 		return
 	}
-	nextPair := 0
-	crosses := make(map[string]*simPendingSpotCross, len(pairs))
-	liquidity := make(map[string]*simSpotLiquidityState, len(pairs))
-	priceOffsets := make(map[string]int64, len(pairs))
+	state := newSimSpotOrderScenario(pairs)
 	lastCleanup := time.Now()
-	                                                                                                          
+	var budget simOrderAttemptBudget
 	ticker := time.NewTicker(simSpotAttemptTick)
 	defer ticker.Stop()
-
 	for now := range ticker.C {
 		if now.Sub(lastCleanup) >= simSpotOrderCleanupInterval {
-			s.advancePendingSpotCrosses(crosses)
+			s.advancePendingSpotCrosses(state.crosses)
 			lastCleanup = now
 		}
-		if s.paused.Load() || s.disableOrders.Load() {
-			continue
-		}
-		if len(s.nodes) == 0 {
-			continue
-		}
-
-		attempts := simAttemptsPerTick(s.effectiveTargetTxsPerBlock(), simSpotTargetSharePermille, simSpotAttemptTick, s.rateBlockSecondsValue())
-		for n := 0; n < attempts; n++ {
-			if s.paused.Load() {
-				break
-			}
-			pair := pairs[nextPair%len(pairs)]
-			nextPair++
-			pairKey := pair.pairKey()
-			liquidityState := liquidity[pairKey]
-			if liquidityState == nil || !isActiveSimNode(liquidityState.node) {
-				liquidityNode := s.randomSimNode()
-				if liquidityNode == nil {
-					continue
-				}
-				liquidityState = newSimSpotLiquidityState(liquidityNode, pair)
-				liquidity[pairKey] = liquidityState
-			}
-			if !s.maintainSimSpotLiquidity(liquidityState, now) {
-				continue
-			}
-			if pending := crosses[pairKey]; pending != nil {
-				if !isActiveSimNode(pending.node) {
-					s.releaseSimCapitalHold(pending.holdID)
-					delete(crosses, pairKey)
-					continue
-				}
-				if pending.buyOrder.orderID != "" {
-					continue
-				}
-				nonce, tx, ok := s.submitGeneratedTx(pending.node, func(nonce uint64) *pb.AnyTx {
-					return generateOrderTx(
-						pending.node.Address,
-						pending.pair.BaseToken,
-						pending.pair.QuoteToken,
-						pending.amount.String(),
-						pending.buyPrice.String(),
-						nonce,
-						pb.OrderSide_BUY,
-					)
-				})
-				if !ok {
-					continue
-				}
-				if !s.commitSimCapitalHold(pending.holdID, pending.pair.QuoteToken, nonce) {
-					s.releaseSimCapitalHold(pending.holdID)
-					logs.Warn("Simulator: crossed BUY capital hold disappeared pair=%s nonce=%d", pairKey, nonce)
-				}
-				pending.buyOrder = newSimTrackedSpotOrder(nonce, tx)
-				logs.Trace("Simulator: Added crossed BUY order %s pair=%s (nonce=%d) from %s, amount=%s price=%s",
-					tx.GetBase().TxId, pending.pair.pairKey(), nonce, pending.node.Address, pending.amount.String(), pending.buyPrice.String())
-				continue
-			}
-
-			node := s.randomSimNode()
-			if node == nil {
-				continue
-			}
-			priceOffsets[pairKey] = simNextCrossPriceOffsetBPS(priceOffsets[pairKey])
-			sellPrice, buyPrice := pair.crossedPricesAtOffsetBPS(priceOffsets[pairKey])
-			if sellPrice.Sign() <= 0 || buyPrice.Cmp(sellPrice) <= 0 {
-				continue
-			}
-			amount := pair.randomAmount()
-			availableQuote, ok := s.availableSimCapital(node, pair.QuoteToken)
-			if !ok {
-				continue
-			}
-			amount = capSimSpotBuyAmount(amount, buyPrice, availableQuote)
-			availableBase, ok := s.availableSimCapital(node, pair.BaseToken)
-			if !ok {
-				continue
-			}
-			amount = capSimSpotSellAmount(amount, availableBase)
-			if amount.Sign() <= 0 {
-				continue
-			}
-			buyNeed, err := vm.QuoteFromBasePrice(amount, buyPrice)
-			if err != nil || buyNeed.Sign() <= 0 {
-				continue
-			}
-			holdID := "spot:" + pairKey
-			if !s.holdSimCapital(holdID, node, map[string]*big.Int{
-				pair.BaseToken:  amount,
-				pair.QuoteToken: buyNeed,
-			}) {
-				continue
-			}
-			sell, buy := s.submitGeneratedSpotCross(
-				node,
-				func(nonce uint64) *pb.AnyTx {
-					return generateOrderTx(
-						node.Address,
-						pair.BaseToken,
-						pair.QuoteToken,
-						amount.String(),
-						sellPrice.String(),
-						nonce,
-						pb.OrderSide_SELL,
-					)
-				},
-				func(nonce uint64) *pb.AnyTx {
-					return generateOrderTx(
-						node.Address,
-						pair.BaseToken,
-						pair.QuoteToken,
-						amount.String(),
-						buyPrice.String(),
-						nonce,
-						pb.OrderSide_BUY,
-					)
-				},
-			)
-			if !sell.ok {
-				s.releaseSimCapitalHold(holdID)
-				continue
-			}
-			if !s.commitSimCapitalHold(holdID, pair.BaseToken, sell.nonce) {
-				s.releaseSimCapitalHold(holdID)
-				logs.Warn("Simulator: crossed SELL capital hold disappeared pair=%s nonce=%d", pairKey, sell.nonce)
-			}
-			logs.Trace("Simulator: Added crossed SELL order %s pair=%s (nonce=%d) from %s, amount=%s price=%s",
-				sell.tx.GetBase().TxId, pairKey, sell.nonce, node.Address, amount.String(), sellPrice.String())
-			cross := &simPendingSpotCross{
-				node: node, pair: pair, holdID: holdID,
-				amount: amount, buyPrice: buyPrice,
-				sellOrder: newSimTrackedSpotOrder(sell.nonce, sell.tx),
-			}
-			if buy.ok {
-				if !s.commitSimCapitalHold(holdID, pair.QuoteToken, buy.nonce) {
-					s.releaseSimCapitalHold(holdID)
-					logs.Warn("Simulator: crossed BUY capital hold disappeared pair=%s nonce=%d", pairKey, buy.nonce)
-				}
-				cross.buyOrder = newSimTrackedSpotOrder(buy.nonce, buy.tx)
-				logs.Trace("Simulator: Added crossed BUY order %s pair=%s (nonce=%d) from %s, amount=%s price=%s",
-					buy.tx.GetBase().TxId, pairKey, buy.nonce, node.Address, amount.String(), buyPrice.String())
-			}
-			crosses[pairKey] = cross
-		}
+		enabled := !s.paused.Load() && !s.disableOrders.Load() && len(s.nodes) > 0
+		remaining := budget.next(s.effectiveTargetTxsPerBlock(), simSpotTargetSharePermille, simSpotAttemptTick, s.rateBlockSecondsValue(), enabled)
+		remaining = s.runSimSpotOrderAttempts(state, now, remaining)
+		budget.keepSpotPairCredit(remaining)
 	}
 }
 

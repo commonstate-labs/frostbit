@@ -205,6 +205,7 @@ func (h *FrostVaultTransitionSignedTxHandler) DryRun(tx *pb.AnyTx, sv StateView)
 		return transitionSignedFailure(txID, "marshal migration marker failed")
 	}
 	sv.Set(migrationKey, updatedMigration)
+	sv.Del(keys.KeyFrostGuardianSignature(chainName, intent.VaultId, intent.OldEpoch, intent.MigrationId, intent.TemplateHash))
 	if isSupportedAccountSigningChain(chainName) {
 		sv.Set(keys.KeyFrostVaultHandoverProof(chainName, intent.VaultId, intent.NewEpoch), append(append([]byte(nil), req.Signature...), guardianSignature...))
 	}

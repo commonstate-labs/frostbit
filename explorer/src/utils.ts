@@ -1,15 +1,32 @@
 import { reactive } from 'vue'
+import { builtinAssetForAddress } from '../../shared/assetMetadata.mjs'
 
-                                                                                    
+                                                                                
 
 const DEFAULT_DECIMALS = 8
 export const PRICE_SCALE_DECIMALS = 8
-const tokenDecimalsMap = reactive(new Map<string, number>())
+const tokenDecimalsMap = reactive(new Map<string, number | undefined>())
 
 function explicitDecimals(token?: string | number): number | undefined {
   if (typeof token === 'number' && Number.isFinite(token)) return Math.max(0, Math.trunc(token))
-  if (typeof token === 'string') return tokenDecimalsMap.get(token)
+  if (typeof token === 'string') return tokenDecimalsMap.has(token) ? tokenDecimalsMap.get(token) : builtinAssetForAddress(token)?.metadata.decimals
   return undefined
+}
+
+export function getKnownDecimals(token: string): number | undefined {
+  return explicitDecimals(token)
+}
+
+                                                                                     
+                                                                                
+export function registerAssetDecimals(address: string, decimals: unknown, authoritative = false) {
+  if (!address || (!authoritative && builtinAssetForAddress(address))) return
+  if (typeof decimals === 'number' && Number.isInteger(decimals) && decimals >= 0 && decimals <= 255) {
+    tokenDecimalsMap.set(address, decimals)
+  } else {
+    if (authoritative) tokenDecimalsMap.set(address, undefined)
+    else tokenDecimalsMap.delete(address)
+  }
 }
 
 function arithmeticDecimals(token?: string | number): number {
@@ -22,15 +39,15 @@ export function clearDecimals() {
   tokenDecimalsMap.clear()
 }
 
-                                                                                                                
+                                                                                
+                                                                                
 export function initDecimals(tokens: { symbol?: string; address?: string; decimals?: number }[]) {
 	tokenDecimalsMap.clear()
 	for (const t of tokens) {
 		const d = t.decimals
 		if (d === undefined) continue
     if (!Number.isInteger(d) || d < 0 || d > 255) throw new Error(`invalid token decimals: ${String(d)}`)
-    if (t.symbol) tokenDecimalsMap.set(t.symbol, d)
-    if (t.address && t.address !== t.symbol) tokenDecimalsMap.set(t.address, d)
+    if (t.address) registerAssetDecimals(t.address, d)
   }
 }
 

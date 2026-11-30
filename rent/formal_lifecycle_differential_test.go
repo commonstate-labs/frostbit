@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	formalRentOwner         = "fbc1qformalrent"
+	formalRentOwner         = "0xf1b0000000000000000000000000000000000037"
 	formalRentExternalToken = "USDT"
 )
 

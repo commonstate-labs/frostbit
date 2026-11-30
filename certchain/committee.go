@@ -9,20 +9,41 @@ import (
 
 	"dex/interfaces"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 )
 
 const (
-	                                                                       
-	                                                        
-	CommitteeVersionTopStakeV2 uint32 = 2
-	                                                                            
-	                                                                            
-	CommitteeVersionTopStakeV1 = CommitteeVersionTopStakeV2
+	                                                                             
+	                                                                              
+	                                                                  
+	CommitteeVersionWeightedTopStakeV3 uint32 = 3
+	                                                                               
+	CommitteeVersionTopStakeV2 = CommitteeVersionWeightedTopStakeV3
+	CommitteeVersionTopStakeV1 = CommitteeVersionWeightedTopStakeV3
 	MaxCommitteeSize           = 100
 )
 
-const validatorSetRootDomain = "dex/cert-validator-set/v2"
+const validatorSetRootDomain = "dex/cert-validator-set/v3"
+
+                                                                         
+                                                                
+func WeightedQuorumThreshold(totalWeight uint64) uint64 {
+	if totalWeight == 0 {
+		return 1
+	}
+	return (totalWeight*2)/3 + 1
+}
+
+func committeeTotalWeight(committee map[uint32]*MinerSnapshot) uint64 {
+	var total uint64
+	for _, m := range committee {
+		if m != nil {
+			total += m.EffectiveWeight
+		}
+	}
+	return total
+}
 
                                                                                
 type MinerSnapshot struct {
@@ -88,8 +109,8 @@ func validateMinerSetStructure(miners map[uint32]*MinerSnapshot) error {
 			return fmt.Errorf("duplicate active miner address %q at indexes %d and %d", m.Address, prior, idx)
 		}
 		addresses[m.Address] = idx
-		if m.EffectiveWeight == 0 {
-			return fmt.Errorf("active miner %d has zero effective weight", idx)
+		if m.EffectiveWeight == 0 || m.EffectiveWeight > protocol.MaxConsensusWeight {
+			return fmt.Errorf("active miner %d effective weight %d outside [1, %d]", idx, m.EffectiveWeight, protocol.MaxConsensusWeight)
 		}
 		if len(m.PubKey) == 0 {
 			return fmt.Errorf("active miner %d has empty BLS public key", idx)

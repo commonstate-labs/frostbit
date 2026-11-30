@@ -2,6 +2,7 @@ package vm
 
 import (
 	"bytes"
+	"dex/assetid"
 	"fmt"
 	"os"
 	"reflect"
@@ -37,10 +38,10 @@ func formalBTCBatchLimitFixture(t *testing.T, n int) (StateView, *pb.AnyTx) {
 		ids[i] = fmt.Sprintf("formal-btc-%03d", i+1)
 		amounts[i], scripts[i] = gross, script
 		base[keys.KeyFrostWithdraw(ids[i])] = mustBTCValidationMarshal(t, &pb.FrostWithdrawState{
-			WithdrawId: ids[i], Seq: uint64(i + 1), Chain: "btc", Asset: "BTC", To: testBTCTaprootAddress,
+			WithdrawId: ids[i], Seq: uint64(i + 1), Chain: "btc", Asset: assetid.BTC, To: testBTCTaprootAddress,
 			Amount: strconv.FormatUint(gross, 10), Status: "QUEUED", VaultId: vaultID, RequestHeight: 1,
 		})
-		base[keys.KeyFrostWithdrawFIFOIndex("btc", "BTC", uint64(i+1))] = []byte(ids[i])
+		base[keys.KeyFrostWithdrawFIFOIndex("btc", assetid.BTC, uint64(i+1))] = []byte(ids[i])
 	}
 	inputAmount := uint64(n)*gross + 1000
 	net, fee, change, err := btc.ExpectedUserPaidWithdrawAmounts(inputAmount, amounts, 1, scripts, custodyScript, btcTestFeeRateSatsPerVByte)
@@ -53,7 +54,7 @@ func formalBTCBatchLimitFixture(t *testing.T, n int) (StateView, *pb.AnyTx) {
 	}
 	inputTxID := strings.Repeat("ab", 32)
 	template, err := btc.NewBTCTemplate(chain.WithdrawTemplateParams{
-		Chain: "btc", Asset: "BTC", VaultID: vaultID, KeyEpoch: epoch, WithdrawIDs: ids, Outputs: outputs,
+		Chain: "btc", Asset: assetid.BTC, VaultID: vaultID, KeyEpoch: epoch, WithdrawIDs: ids, Outputs: outputs,
 		Inputs:         []chain.UTXO{{TxID: inputTxID, Vout: 0, Amount: inputAmount, ScriptPubKey: custodyScript}},
 		GuardianPubkey: btcDualTestGuardianPubkey(), BTCInputPubkeys: [][]byte{btcDualTestOperatorPubkey()},
 		Fee: fee, ChangeAmount: change, ChangeAddress: changeAddress,
@@ -65,16 +66,16 @@ func formalBTCBatchLimitFixture(t *testing.T, n int) (StateView, *pb.AnyTx) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jobID := chain.ComputeWithdrawJobID("btc", "BTC", vaultID, 1, template.TemplateHash(), epoch)
+	jobID := chain.ComputeWithdrawJobID("btc", assetid.BTC, vaultID, 1, template.TemplateHash(), epoch)
 	coordinator, err := chain.WithdrawCoordinator(jobID, epoch, committee)
 	if err != nil {
 		t.Fatal(err)
 	}
 	base[keys.KeyFrostVaultConfig("btc", 0)] = mustBTCValidationMarshal(t, &pb.FrostVaultConfig{Chain: "btc", VaultCount: 1, BtcNetwork: "mainnet", BtcFeeSatsPerVbyte: btcTestFeeRateSatsPerVByte, GuardianPubkey: btcDualTestGuardianPubkey(), AuthorityProtocol: 3})
 	base[keys.KeyFrostVaultState("btc", vaultID)] = mustBTCValidationMarshal(t, &pb.FrostVaultState{Chain: "btc", VaultId: vaultID, KeyEpoch: epoch, Status: "ACTIVE", GroupPubkey: btcDualTestOperatorPubkey(), SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340, CommitteeMembers: committee})
-	base[keys.KeyFrostWithdrawFIFOHead("btc", "BTC")] = []byte("1")
-	base[keys.KeyFrostWithdrawFIFOSeq("btc", "BTC")] = []byte(strconv.Itoa(n))
-	base[keys.KeyFrostVaultAvailableBalance("btc", "BTC", vaultID)] = []byte(strconv.FormatUint(inputAmount, 10))
+	base[keys.KeyFrostWithdrawFIFOHead("btc", assetid.BTC)] = []byte("1")
+	base[keys.KeyFrostWithdrawFIFOSeq("btc", assetid.BTC)] = []byte(strconv.Itoa(n))
+	base[keys.KeyFrostVaultAvailableBalance("btc", assetid.BTC, vaultID)] = []byte(strconv.FormatUint(inputAmount, 10))
 	utxo := mustBTCValidationMarshal(t, &pb.FrostUtxo{Txid: inputTxID, Amount: strconv.FormatUint(inputAmount, 10), VaultId: vaultID, ScriptPubkey: custodyScript, FinalizeHeight: 10})
 	base[keys.KeyFrostBtcUtxo(vaultID, inputTxID, 0)] = utxo
 	base[keys.KeyFrostBtcUtxoFIFOHead(vaultID)] = []byte("1")
@@ -84,7 +85,7 @@ func formalBTCBatchLimitFixture(t *testing.T, n int) (StateView, *pb.AnyTx) {
 	base[keys.KeyFrostBtcUtxoSeqRef(vaultID, inputTxID, 0)] = []byte("1")
 	return newMemoryStateView(base), &pb.AnyTx{Content: &pb.AnyTx_FrostWithdrawClaimTx{FrostWithdrawClaimTx: &pb.FrostWithdrawClaimTx{
 		Base:  &pb.BaseMessage{TxId: "claim-" + jobID, FromAddress: coordinator, ExecutedHeight: 200},
-		JobId: jobID, Chain: "btc", Asset: "BTC", VaultId: vaultID, KeyEpoch: epoch, WithdrawIds: ids,
+		JobId: jobID, Chain: "btc", Asset: assetid.BTC, VaultId: vaultID, KeyEpoch: epoch, WithdrawIds: ids,
 		TemplateData: templateData, TemplateHash: template.TemplateHash(),
 	}}}
 }
@@ -100,7 +101,7 @@ func formalBTCBatchLimitCase(t *testing.T, n, existing int, exact, contiguous, a
 			status = frostWithdrawJobStatusSigned
 		}
 		sv.Set(keys.KeyFrostWithdrawJob(claim.JobId), mustBTCValidationMarshal(t, &pb.FrostWithdrawJobState{
-			JobId: claim.JobId, Chain: "btc", Asset: "BTC", VaultId: claim.VaultId, KeyEpoch: claim.KeyEpoch,
+			JobId: claim.JobId, Chain: "btc", Asset: assetid.BTC, VaultId: claim.VaultId, KeyEpoch: claim.KeyEpoch,
 			WithdrawIds: append([]string(nil), claim.WithdrawIds...), FirstSeq: 1, LastSeq: uint64(n),
 			TemplateHash: bytes.Clone(claim.TemplateHash), TemplateData: bytes.Clone(claim.TemplateData), Status: status,
 		}))

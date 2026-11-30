@@ -1,6 +1,7 @@
 package statedb
 
 import (
+	"bytes"
 	"dex/blocktrace"
 	"dex/keys"
 	"dex/logs"
@@ -17,6 +18,7 @@ const (
 	stateDBApplyCheckpointInfoThreshold = 80 * time.Millisecond
 	stateDBApplyLockWaitWarnThreshold   = 20 * time.Millisecond
 	stateDBApplyCanonicalMinUpdates     = 4096
+	stateDBApplyPrepMinUpdates          = 256
 	stateDBApplyCanonicalMaxWork        = 8
 )
 
@@ -48,6 +50,7 @@ func (s *DB) ApplyAccountUpdateWithOptions(height uint64, opts ApplyOptions, kvs
 		durWriteBatch    time.Duration
 		durCheckpoint    time.Duration
 		statefulCount    int
+		noopSkipped      int
 		canonicalWorkers int
 		applyPrepWorkers int
 		oldMissFallbacks int
@@ -57,6 +60,7 @@ func (s *DB) ApplyAccountUpdateWithOptions(height uint64, opts ApplyOptions, kvs
 		total := time.Since(startAt)
 		blocktrace.Record(height, "", "StateDB.ApplyAccountUpdate", total,
 			blocktrace.F("updates", inputUpdateCount), blocktrace.F("stateful", statefulCount),
+			blocktrace.F("noopSkipped", noopSkipped),
 			blocktrace.F("canonical", durCanonical), blocktrace.F("canonicalWorkers", canonicalWorkers),
 			blocktrace.F("applyPrep", durApplyPrep), blocktrace.F("applyPrepWorkers", applyPrepWorkers),
 			blocktrace.F("lockWait", durLockWait),
@@ -81,13 +85,13 @@ func (s *DB) ApplyAccountUpdateWithOptions(height uint64, opts ApplyOptions, kvs
 	}()
 
 	canonicalAt := time.Now()
-	kvs, statefulCount, canonicalWorkers, err = canonicalStateUpdates(kvs)
+	kvs, statefulCount, noopSkipped, canonicalWorkers, err = canonicalStateUpdates(kvs)
 	durCanonical = time.Since(canonicalAt)
 	if err != nil {
 		return err
 	}
 	applyPrepAt := time.Now()
-	prepared, applyPrepWorkers := prepareStateApplyItems(kvs, s.conf.ShardHexWidth)
+	prepared, mergedDeltas, applyPrepWorkers := prepareStateApplyItems(kvs, s.conf.ShardHexWidth)
 	durApplyPrep = time.Since(applyPrepAt)
 
 	lockWaitAt := time.Now()
@@ -101,52 +105,35 @@ func (s *DB) ApplyAccountUpdateWithOptions(height uint64, opts ApplyOptions, kvs
 	}()
 
 	writeBatchAt := time.Now()
-	touchedShards := map[string]struct{}{}
-	type fingerprintMutation struct {
-		key, shard string
-		oldLeaf    preparedStateLeaf
-		newLeaf    preparedStateLeaf
-		deleted    bool
-	}
-	fingerprintMutations := make([]fingerprintMutation, 0, len(prepared))
+	shardCount := shardCountForWidth(s.conf.ShardHexWidth)
+	var fallbackDeltas []*shardDelta
+	var fallbackScratch *ltHashScratch
 	err = s.store.Update(func(tx kvWriter) error {
-		for _, item := range prepared {
-			kv := item.kv
-			touchedShards[item.shard] = struct{}{}
-
-			var oldVal []byte
-			oldLeaf := item.oldLeaf
-			if kv.HasOldValue {
-				if kv.OldExists {
-					oldLeaf.exists = true
-				} else if kv.OldValueAuthoritative {
-					oldVal = nil
-				} else {
-					var getErr error
-					oldVal, getErr = tx.Get(item.stateKey)
-					if getErr != nil && !s.store.IsNotFound(getErr) {
-						return getErr
-					}
-					if s.store.IsNotFound(getErr) {
-						oldVal = nil
-					} else {
-						oldLeaf = makePreparedStateLeaf(kv.Key, oldVal)
+		for i := range prepared {
+			item := &prepared[i]
+			kv := &item.kv
+			if item.needsOldLookup {
+				oldVal, getErr := tx.Get(item.stateKey)
+				if getErr != nil && !s.store.IsNotFound(getErr) {
+					return getErr
+				}
+				if getErr == nil {
+					if kv.HasOldValue {
 						oldMissFallbacks++
 						if oldMissSample == "" {
 							oldMissSample = kv.Key
 						}
 					}
-				}
-			} else {
-				var getErr error
-				oldVal, getErr = tx.Get(item.stateKey)
-				if getErr != nil && !s.store.IsNotFound(getErr) {
-					return getErr
-				}
-				if s.store.IsNotFound(getErr) {
-					oldVal = nil
-				} else {
-					oldLeaf = makePreparedStateLeaf(kv.Key, oldVal)
+					if fallbackDeltas == nil {
+						fallbackDeltas = make([]*shardDelta, shardCount)
+						sc := newLtHashScratch()
+						fallbackScratch = &sc
+					}
+					d := getShardDelta(fallbackDeltas, int(item.shardIdx))
+					subLtHashFromLE(&d.ltHash, fallbackScratch.hashLeafRaw(kv.Key, oldVal))
+					d.keyCount--
+					d.totalKeyBytes -= int64(len(kv.Key))
+					d.totalValueBytes -= int64(len(oldVal))
 				}
 			}
 
@@ -154,17 +141,11 @@ func (s *DB) ApplyAccountUpdateWithOptions(height uint64, opts ApplyOptions, kvs
 				if err := tx.Delete(item.stateKey); err != nil && !s.store.IsNotFound(err) {
 					return err
 				}
-				fingerprintMutations = append(fingerprintMutations, fingerprintMutation{
-					key: kv.Key, shard: item.shard, oldLeaf: oldLeaf, deleted: true,
-				})
 				continue
 			}
 			if err := tx.Set(item.stateKey, kv.Value); err != nil {
 				return err
 			}
-			fingerprintMutations = append(fingerprintMutations, fingerprintMutation{
-				key: kv.Key, shard: item.shard, oldLeaf: oldLeaf, newLeaf: item.newLeaf,
-			})
 		}
 
 		if height > 0 {
@@ -193,20 +174,24 @@ func (s *DB) ApplyAccountUpdateWithOptions(height uint64, opts ApplyOptions, kvs
 	if err != nil {
 		return err
 	}
-	                                                                      
+
+	                                                                             
+	                                                                            
+	                                                   
+	s.applyShardDeltasLocked(mergedDeltas)
+	s.applyShardDeltasLocked(fallbackDeltas)
+
 	                                                                           
-	                                                  
-	for _, mutation := range fingerprintMutations {
-		if mutation.deleted {
-			s.updateFingerprintForDeletePrepared(mutation.key, mutation.shard, mutation.oldLeaf)
-		} else {
-			s.updateFingerprintForPutPrepared(mutation.key, mutation.shard, mutation.oldLeaf, mutation.newLeaf)
+	                                                                           
+	                                                                         
+	if opts.BlockID != "" {
+		if err := s.store.Sync(); err != nil {
+			return fmt.Errorf("sync finalized StateDB height %d: %w", height, err)
 		}
 	}
 	if oldMissFallbacks > 0 {
 		logs.Warn("[StateDB][Apply] height=%d old-value-missing fallback used for %d keys (sample=%s)", height, oldMissFallbacks, oldMissSample)
 	}
-	_ = touchedShards
 
 	if checkpointBoundary {
 		checkpointAt := time.Now()
@@ -221,13 +206,72 @@ func (s *DB) ApplyAccountUpdateWithOptions(height uint64, opts ApplyOptions, kvs
 	return nil
 }
 
-func canonicalStateUpdates(kvs []KVUpdate) ([]KVUpdate, int, int, error) {
+func (s *DB) applyShardDeltasLocked(deltas []*shardDelta) {
+	for idx, d := range deltas {
+		if d == nil {
+			continue
+		}
+		fp := s.liveFingerprints[s.shards[idx]]
+		if fp == nil {
+			continue
+		}
+		fp.KeyCount += d.keyCount
+		fp.TotalKeyBytes += d.totalKeyBytes
+		fp.TotalValueBytes += d.totalValueBytes
+		fp.LtHash.Add(&d.ltHash)
+	}
+}
+
+func isNoopStateKVUpdate(kv KVUpdate) bool {
+	if !kv.HasOldValue || !kv.OldValueAuthoritative {
+		return false
+	}
+	if kv.Deleted {
+		return !kv.OldExists
+	}
+	return kv.OldExists && bytes.Equal(kv.Value, kv.OldValue)
+}
+
+func pruneNoopStateUpdatesInPlace(kvs []KVUpdate) ([]KVUpdate, int) {
+	w := 0
+	skipped := 0
+	for i := range kvs {
+		if isNoopStateKVUpdate(kvs[i]) {
+			skipped++
+			continue
+		}
+		if w != i {
+			kvs[w] = kvs[i]
+		}
+		w++
+	}
+	return kvs[:w], skipped
+}
+
+func canonicalStateUpdates(kvs []KVUpdate) ([]KVUpdate, int, int, int, error) {
 	if len(kvs) == 0 {
-		return nil, 0, 1, nil
+		return nil, 0, 0, 1, nil
 	}
 	prepared, workers, err := prepareCanonicalStateUpdates(kvs)
 	if err != nil {
-		return nil, 0, workers, err
+		return nil, 0, 0, workers, err
+	}
+	if len(prepared) <= 1 {
+		pruned, skipped := pruneNoopStateUpdatesInPlace(prepared)
+		return pruned, len(pruned), skipped, workers, nil
+	}
+	strictlyOrdered := prepared[0].Key != ""
+	if strictlyOrdered {
+		for i := 1; i < len(prepared); i++ {
+			if prepared[i].Key == "" || prepared[i-1].Key >= prepared[i].Key {
+				strictlyOrdered = false
+				break
+			}
+		}
+		if strictlyOrdered {
+			pruned, skipped := pruneNoopStateUpdatesInPlace(prepared)
+			return pruned, len(pruned), skipped, workers, nil
+		}
 	}
 	byKey := make(map[string]KVUpdate, len(prepared))
 	for _, kv := range prepared {
@@ -252,14 +296,20 @@ func canonicalStateUpdates(kvs []KVUpdate) ([]KVUpdate, int, int, error) {
 	}
 	sort.Strings(keysSorted)
 	out := make([]KVUpdate, 0, len(keysSorted))
+	skipped := 0
 	for _, key := range keysSorted {
-		out = append(out, byKey[key])
+		kv := byKey[key]
+		if isNoopStateKVUpdate(kv) {
+			skipped++
+			continue
+		}
+		out = append(out, kv)
 	}
-	return out, len(out), workers, nil
+	return out, len(out), skipped, workers, nil
 }
 
 func prepareCanonicalStateUpdates(kvs []KVUpdate) ([]KVUpdate, int, error) {
-	workers := stateDBApplyCanonicalWorkerCount(len(kvs))
+	workers := stateDBApplyWorkerCount(len(kvs), stateDBApplyCanonicalMinUpdates)
 	if workers <= 1 {
 		out := make([]KVUpdate, 0, len(kvs))
 		for _, kv := range kvs {
@@ -335,8 +385,8 @@ func prepareCanonicalStateUpdate(kv KVUpdate) (KVUpdate, bool, error) {
 	return kv, true, nil
 }
 
-func stateDBApplyCanonicalWorkerCount(items int) int {
-	if items < stateDBApplyCanonicalMinUpdates {
+func stateDBApplyWorkerCount(items, minItems int) int {
+	if items < minItems {
 		return 1
 	}
 	workers := runtime.GOMAXPROCS(0)
@@ -349,107 +399,140 @@ func stateDBApplyCanonicalWorkerCount(items int) int {
 	return workers
 }
 
-type preparedStateLeaf struct {
-	digest   [StateRootSize]byte
-	valueLen int
-	exists   bool
+type shardDelta struct {
+	keyCount        int64
+	totalKeyBytes   int64
+	totalValueBytes int64
+	ltHash          LtHash
+}
+
+func getShardDelta(deltas []*shardDelta, idx int) *shardDelta {
+	d := deltas[idx]
+	if d == nil {
+		d = &shardDelta{}
+		deltas[idx] = d
+	}
+	return d
 }
 
 type preparedStateApplyItem struct {
-	kv       KVUpdate
-	shard    string
-	stateKey []byte
-	oldLeaf  preparedStateLeaf
-	newLeaf  preparedStateLeaf
+	kv             KVUpdate
+	stateKey       []byte
+	shardIdx       uint16
+	needsOldLookup bool
 }
 
-func prepareStateApplyItems(kvs []KVUpdate, shardHexWidth int) ([]preparedStateApplyItem, int) {
-	workers := stateDBApplyCanonicalWorkerCount(len(kvs))
-	if workers <= 1 {
-		out := make([]preparedStateApplyItem, len(kvs))
-		for i := range kvs {
-			out[i] = prepareStateApplyItem(kvs[i], shardHexWidth)
-		}
-		return out, 1
+func prepareStateApplyItems(kvs []KVUpdate, shardHexWidth int) ([]preparedStateApplyItem, []*shardDelta, int) {
+	n := len(kvs)
+	shardCount := shardCountForWidth(shardHexWidth)
+	if n == 0 {
+		return nil, nil, 1
 	}
-	chunk := (len(kvs) + workers - 1) / workers
-	parts := make([][]preparedStateApplyItem, workers)
+	out := make([]preparedStateApplyItem, n)
+	workers := stateDBApplyWorkerCount(n, stateDBApplyPrepMinUpdates)
+	if workers <= 1 {
+		deltas := make([]*shardDelta, shardCount)
+		sc := newLtHashScratch()
+		prepareStateApplyRange(kvs, out, deltas, &sc, shardHexWidth)
+		return out, deltas, 1
+	}
+
+	chunk := (n + workers - 1) / workers
+	workerDeltas := make([][]*shardDelta, workers)
 	var wg sync.WaitGroup
+	activeWorkers := 0
 	for i := 0; i < workers; i++ {
 		start := i * chunk
-		if start >= len(kvs) {
-			parts = parts[:i]
+		if start >= n {
 			break
 		}
 		end := start + chunk
-		if end > len(kvs) {
-			end = len(kvs)
+		if end > n {
+			end = n
 		}
+		activeWorkers++
 		wg.Add(1)
 		go func(idx, start, end int) {
 			defer wg.Done()
-			part := make([]preparedStateApplyItem, end-start)
-			for j := start; j < end; j++ {
-				part[j-start] = prepareStateApplyItem(kvs[j], shardHexWidth)
-			}
-			parts[idx] = part
+			deltas := make([]*shardDelta, shardCount)
+			sc := newLtHashScratch()
+			prepareStateApplyRange(kvs[start:end], out[start:end], deltas, &sc, shardHexWidth)
+			workerDeltas[idx] = deltas
 		}(i, start, end)
 	}
 	wg.Wait()
-	out := make([]preparedStateApplyItem, 0, len(kvs))
-	for _, part := range parts {
-		out = append(out, part...)
+
+	merged := make([]*shardDelta, shardCount)
+	for i := 0; i < activeWorkers; i++ {
+		for sIdx, wd := range workerDeltas[i] {
+			if wd == nil {
+				continue
+			}
+			md := getShardDelta(merged, sIdx)
+			md.keyCount += wd.keyCount
+			md.totalKeyBytes += wd.totalKeyBytes
+			md.totalValueBytes += wd.totalValueBytes
+			md.ltHash.Add(&wd.ltHash)
+		}
 	}
-	return out, len(parts)
+	return out, merged, activeWorkers
 }
 
-func prepareStateApplyItem(kv KVUpdate, shardHexWidth int) preparedStateApplyItem {
-	sh := shardOf(kv.Key, shardHexWidth)
-	item := preparedStateApplyItem{kv: kv, shard: sh, stateKey: kState(sh, kv.Key)}
-	if kv.HasOldValue && kv.OldExists {
-		item.oldLeaf = makePreparedStateLeaf(kv.Key, kv.OldValue)
+func prepareStateApplyRange(kvs []KVUpdate, out []preparedStateApplyItem, deltas []*shardDelta, sc *ltHashScratch, shardHexWidth int) {
+	prefixBaseLen := len("v1_sdb_state_") + shardHexWidth + 1
+	totalKeyBytes := 0
+	for i := range kvs {
+		totalKeyBytes += prefixBaseLen + len(kvs[i].Key)
 	}
-	if !kv.Deleted {
-		item.newLeaf = makePreparedStateLeaf(kv.Key, kv.Value)
+	keySlab := make([]byte, 0, totalKeyBytes)
+	for i := range kvs {
+		kv := kvs[i]
+		sIdx := sc.shardIndexOf(kv.Key, shardHexWidth)
+		sh := shardNameForIndex(sIdx, shardHexWidth)
+		keyStart := len(keySlab)
+		keySlab = append(keySlab, "v1_sdb_state_"...)
+		keySlab = append(keySlab, sh...)
+		keySlab = append(keySlab, '_')
+		keySlab = append(keySlab, kv.Key...)
+		stateKey := keySlab[keyStart:len(keySlab):len(keySlab)]
+		needsOldLookup := !kv.HasOldValue || (!kv.OldExists && !kv.OldValueAuthoritative)
+		out[i] = preparedStateApplyItem{
+			kv:             kv,
+			stateKey:       stateKey,
+			shardIdx:       uint16(sIdx),
+			needsOldLookup: needsOldLookup,
+		}
+		if !needsOldLookup {
+			if !kv.Deleted {
+				d := getShardDelta(deltas, sIdx)
+				addLtHashFromLE(&d.ltHash, sc.hashLeafRaw(kv.Key, kv.Value))
+				d.totalValueBytes += int64(len(kv.Value))
+				if kv.OldExists {
+					subLtHashFromLE(&d.ltHash, sc.hashLeafRaw(kv.Key, kv.OldValue))
+					d.totalValueBytes -= int64(len(kv.OldValue))
+				} else {
+					d.keyCount++
+					d.totalKeyBytes += int64(len(kv.Key))
+				}
+			} else if kv.OldExists {
+				d := getShardDelta(deltas, sIdx)
+				subLtHashFromLE(&d.ltHash, sc.hashLeafRaw(kv.Key, kv.OldValue))
+				d.keyCount--
+				d.totalKeyBytes -= int64(len(kv.Key))
+				d.totalValueBytes -= int64(len(kv.OldValue))
+			}
+			continue
+		}
+		                                                                          
+		                                                                                    
+		if !kv.Deleted {
+			d := getShardDelta(deltas, sIdx)
+			addLtHashFromLE(&d.ltHash, sc.hashLeafRaw(kv.Key, kv.Value))
+			d.keyCount++
+			d.totalKeyBytes += int64(len(kv.Key))
+			d.totalValueBytes += int64(len(kv.Value))
+		}
 	}
-	return item
-}
-
-func makePreparedStateLeaf(key string, value []byte) preparedStateLeaf {
-	return preparedStateLeaf{digest: HashStateKVLeaf(key, value), valueLen: len(value), exists: true}
-}
-
-func (s *DB) updateFingerprintForPutPrepared(bizKey, shard string, oldLeaf, newLeaf preparedStateLeaf) {
-	fp := s.liveFingerprints[shard]
-	if fp == nil {
-		return
-	}
-	if oldLeaf.exists {
-		xorStateDigest(&fp.XorDigest, oldLeaf.digest)
-		fp.XorHash ^= digestLogID(oldLeaf.digest[:])
-		fp.TotalValueBytes -= int64(oldLeaf.valueLen)
-	} else {
-		fp.KeyCount++
-		fp.TotalKeyBytes += int64(len(bizKey))
-	}
-	xorStateDigest(&fp.XorDigest, newLeaf.digest)
-	fp.XorHash ^= digestLogID(newLeaf.digest[:])
-	fp.TotalValueBytes += int64(newLeaf.valueLen)
-}
-
-func (s *DB) updateFingerprintForDeletePrepared(bizKey, shard string, oldLeaf preparedStateLeaf) {
-	if !oldLeaf.exists {
-		return
-	}
-	fp := s.liveFingerprints[shard]
-	if fp == nil {
-		return
-	}
-	xorStateDigest(&fp.XorDigest, oldLeaf.digest)
-	fp.XorHash ^= digestLogID(oldLeaf.digest[:])
-	fp.KeyCount--
-	fp.TotalKeyBytes -= int64(len(bizKey))
-	fp.TotalValueBytes -= int64(oldLeaf.valueLen)
 }
 
 func cloneUpdateBytes(v []byte) []byte {

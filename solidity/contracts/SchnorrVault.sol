@@ -183,7 +183,7 @@ abstract contract SchnorrVault {
 
     function _validateDeposit(uint256 amount, string calldata receiver) private pure {
         require(amount != 0, "Vault: empty amount");
-                                                                                           
+                                                                                          
         require(bytes(receiver).length != 0 && bytes(receiver).length <= 90,
             "Vault: invalid receiver length");
     }
@@ -223,9 +223,9 @@ abstract contract SchnorrVault {
 
         bool paid;
         if (token == address(0)) {
-            (paid, ) = payable(to).call{value: amount, gas: NATIVE_CALL_GAS}("");
+            paid = _transferNative(to, amount);
         } else if (token.code.length != 0) {
-            paid = _safeTokenCall(token, to, amount);
+            paid = _tokenTransferAccepted(token, to, amount);
         }
         require(paid, "Vault: reward transfer failed");
         emit RewardClaimed(msg.sender, token, to, amount);
@@ -253,11 +253,7 @@ abstract contract SchnorrVault {
             WithdrawalItem calldata item = batch.items[i];
             require(item.requestId != bytes32(0), "Vault: empty request id");
             require(item.rewardIndex < tokenCount, "Vault: reward index out of range");
-            require(
-                item.token == batch.rewardTokens[item.rewardIndex] &&
-                item.to != address(0) && item.to != address(this),
-                "Vault: invalid payment"
-            );
+            require(item.token == batch.rewardTokens[item.rewardIndex], "Vault: invalid payment");
             uint256 fee = _withdrawalFee(item.grossAmount);
             require(item.grossAmount > fee, "Vault: invalid payment");
             require(!consumed[item.requestId], "Vault: already consumed");
@@ -313,10 +309,12 @@ abstract contract SchnorrVault {
             uint256 fee = _withdrawalFee(item.grossAmount);
             uint256 netAmount = item.grossAmount - fee;
             bool attemptSucceeded;
-            if (item.token == address(0)) {
-                (attemptSucceeded, ) = payable(item.to).call{value: netAmount, gas: NATIVE_CALL_GAS}("");
-            } else {
-                attemptSucceeded = _attemptTokenTransfer(item.token, item.to, netAmount);
+            if (item.to != address(0) && item.to != address(this)) {
+                if (item.token == address(0)) {
+                    attemptSucceeded = _transferNative(item.to, netAmount);
+                } else {
+                    attemptSucceeded = _attemptTokenTransfer(item.token, item.to, netAmount);
+                }
             }
             emit WithdrawalAttempted(
                 item.requestId,
@@ -329,6 +327,10 @@ abstract contract SchnorrVault {
             );
         }
         emit WithdrawalBatchExecuted(digest, batch.epoch, batch.batchSeq, msg.sender, length, tokenCount);
+    }
+
+    function _transferNative(address to, uint256 amount) private returns (bool ok) {
+        assembly { ok := call(NATIVE_CALL_GAS, to, amount, 0, 0, 0, 0) }
     }
 
     function _attemptTokenTransfer(address token, address to, uint256 amount) private returns (bool ok) {
@@ -344,14 +346,25 @@ abstract contract SchnorrVault {
                                                               
     function isolatedTokenTransfer(address token, address to, uint256 amount) external {
         require(msg.sender == address(this), "Vault: only self");
-        require(_safeTokenCall(token, to, amount), "Vault: token transfer failed");
+        require(_tokenTransferAccepted(token, to, amount), "Vault: token transfer failed");
     }
 
-    function _safeTokenCall(address token, address to, uint256 amount) private returns (bool accepted) {
+    function _acceptFalseWithdrawalReturn(address) internal view virtual returns (bool) { return false; }
+
+    function _tokenTransferAccepted(address token, address to, uint256 amount) private returns (bool) {
+        bool pinned = _acceptFalseWithdrawalReturn(token);
+        uint256 beforeBalance = pinned ? _balanceOf(token, to) : 0;
+        (bool callSucceeded, uint256 returnSize, uint256 returnWord) = _tokenTransferCall(token, to, amount);
+        if (!callSucceeded || (returnSize != 0 && returnSize != 32)) return false;
+        if (!pinned) return returnSize == 0 || returnWord == 1;
+        uint256 afterBalance = _balanceOf(token, to);
+        return returnWord <= 1 && afterBalance >= beforeBalance && afterBalance - beforeBalance == amount;
+    }
+
+    function _tokenTransferCall(address token, address to, uint256 amount)
+        private returns (bool callSucceeded, uint256 returnSize, uint256 returnWord)
+    {
         uint256 selector = uint32(TRANSFER_SELECTOR);
-        uint256 returnSize;
-        uint256 returnWord;
-        bool callSucceeded;
         assembly {
             let ptr := mload(0x40)
             mstore(ptr, shl(224, selector))
@@ -364,7 +377,6 @@ abstract contract SchnorrVault {
                 returnWord := mload(ptr)
             }
         }
-        accepted = callSucceeded && (returnSize == 0 || (returnSize == 32 && returnWord == 1));
     }
 
                                                                                       

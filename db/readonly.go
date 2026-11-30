@@ -45,6 +45,7 @@ func NewReadOnlyManagerWithConfig(path string, logger logs.Logger, cfg *config.C
 		PageSize:         stateCfg.PageSize,
 		TableCacheShards: tableCacheShards,
 		BlockCacheSize:   cfg.Database.BlockCacheSizeDB,
+		MaxOpenFiles:     100,
 		CheckpointKeep:   stateCfg.CheckpointKeep,
 		CheckpointEvery:  stateCfg.CheckpointEvery,
 		ReadOnly:         true,

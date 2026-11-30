@@ -1,18 +1,27 @@
 package syncer
 
 import (
+	"bytes"
 	"context"
 	"dex/config"
+	"dex/db"
 	"dex/pb"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"google.golang.org/protobuf/proto"
 )
 
 var errBlockNotFound = errors.New("block_not_found")
+var errReadModelNotFound = errors.New("finalized read model unavailable")
+
+func historyUnavailable(err error) bool {
+	return errors.Is(err, errBlockNotFound) || errors.Is(err, errReadModelNotFound)
+}
 
 const (
 	maxSyncHeightResponseBytes = 64 << 10
@@ -62,29 +71,11 @@ func (s *Syncer) getLatestHeight(ctx context.Context, node string) (uint64, erro
 	return heightResp.LastAcceptedHeight, nil
 }
 
-                               
-func (s *Syncer) syncBlock(ctx context.Context, node string, height uint64) error {
-	finalized, err := s.fetchFinalizedBlock(ctx, node, height)
-	if err != nil {
-		return err
-	}
-	if err := s.indexDB.IndexBlockWithReadModel(finalized.Block, finalized.ReadModel); err != nil {
-		return err
-	}
-	s.notifyBlockIndexed(finalized.Block.Header.Height)
-	return nil
-}
-
-                                   
-func (s *Syncer) fetchBlock(ctx context.Context, node string, height uint64) (*pb.Block, error) {
-	finalized, err := s.fetchFinalizedBlock(ctx, node, height)
-	if err != nil {
-		return nil, err
-	}
-	return finalized.Block, nil
-}
-
 func (s *Syncer) fetchFinalizedBlock(ctx context.Context, node string, height uint64) (*finalizedBlock, error) {
+	return s.fetchFinalizedBlockWithClient(ctx, s.httpClient, node, height)
+}
+
+func (s *Syncer) fetchFinalizedBlockWithClient(ctx context.Context, client *http.Client, node string, height uint64) (*finalizedBlock, error) {
 	url := fmt.Sprintf("%s/getblock", node)
 
 	                         
@@ -94,25 +85,38 @@ func (s *Syncer) fetchFinalizedBlock(ctx context.Context, node string, height ui
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(reqBody))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-protobuf")
 	req.Header.Set("X-Node-Address", "explorer-syncer")
 	setExplorerServiceHeaders(req.Header)
-	req.Body = io.NopCloser(bytesReader(reqBody))
 
-	resp, err := s.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := readSyncResponse(resp.Body, maxSyncErrorResponseBytes)
+		body, readErr := readSyncResponse(resp.Body, maxSyncErrorResponseBytes)
+		if readErr != nil {
+			return nil, fmt.Errorf("read getblock error at height %d: %w", height, readErr)
+		}
 		if resp.StatusCode == http.StatusNotFound {
-			return nil, errBlockNotFound
+			                                                                  
+			                                                               
+			                                                                
+			var missing pb.GetBlockResponse
+			if proto.Unmarshal(body, &missing) == nil && missing.Block == nil && missing.ReadModel == nil &&
+				missing.Error == fmt.Sprintf("Block not found at height %d", height) {
+				return nil, fmt.Errorf("%w at height %d", errBlockNotFound, height)
+			}
+			switch strings.TrimSpace(string(body)) {
+			case "Finalized Explorer read model unavailable on this node":
+				return nil, fmt.Errorf("%w at height %d", errReadModelNotFound, height)
+			}
 		}
 		return nil, fmt.Errorf("getblock failed: %d - %s", resp.StatusCode, string(body))
 	}
@@ -131,19 +135,26 @@ func (s *Syncer) fetchFinalizedBlock(ctx context.Context, node string, height ui
 		return nil, fmt.Errorf("getblock error: %s", blockResp.Error)
 	}
 
-	if blockResp.Block == nil || blockResp.Block.Header == nil {
-		return nil, fmt.Errorf("getblock returned an empty block at height %d", height)
+	fb, err := validateFinalizedBlock(s.chainID, height, &blockResp)
+	if err != nil {
+		return nil, err
 	}
-	if blockResp.ReadModel == nil {
-		return nil, fmt.Errorf("getblock returned no read model at height %d", height)
+	if rawTs := strings.TrimSpace(resp.Header.Get("X-DEX-Block-Observed-At")); rawTs != "" {
+		if ts, parseErr := strconv.ParseInt(rawTs, 10, 64); parseErr == nil && ts > 0 {
+			fb.ObservedAtMs = ts
+		}
 	}
-	if err := pb.VerifyBlockReadModel(blockResp.ReadModel, blockResp.Block.Header.Height, blockResp.Block.BlockHash); err != nil {
-		return nil, fmt.Errorf("verify block read model at height %d: %w", height, err)
+	return fb, nil
+}
+
+func validateFinalizedBlock(chainID, height uint64, resp *pb.GetBlockResponse) (*finalizedBlock, error) {
+	if resp.GetBlock().GetHeader().GetHeight() != height {
+		return nil, fmt.Errorf("requested finalized block at height %d, received %d", height, resp.GetBlock().GetHeader().GetHeight())
 	}
-	if blockResp.ReadModel.ParentId != blockResp.Block.Header.PrevBlockHash {
-		return nil, fmt.Errorf("block read model parent %q does not match block parent %q at height %d", blockResp.ReadModel.ParentId, blockResp.Block.Header.PrevBlockHash, height)
+	if err := db.ValidateObserverBlock(chainID, resp); err != nil {
+		return nil, fmt.Errorf("invalid finalized block at height %d: %w", height, err)
 	}
-	return &finalizedBlock{Block: blockResp.Block, ReadModel: blockResp.ReadModel}, nil
+	return &finalizedBlock{Block: resp.Block, ReadModel: resp.ReadModel}, nil
 }
 
 func setExplorerServiceHeaders(header http.Header) {
@@ -162,26 +173,4 @@ func readSyncResponse(reader io.Reader, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("sync response exceeds %d-byte budget", limit)
 	}
 	return data, nil
-}
-
-type bytesReaderWrapper struct {
-	*bytesBuffer
-}
-
-type bytesBuffer struct {
-	data []byte
-	pos  int
-}
-
-func bytesReader(data []byte) io.Reader {
-	return &bytesBuffer{data: data}
-}
-
-func (b *bytesBuffer) Read(p []byte) (n int, err error) {
-	if b.pos >= len(b.data) {
-		return 0, io.EOF
-	}
-	n = copy(p, b.data[b.pos:])
-	b.pos += n
-	return n, nil
 }

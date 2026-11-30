@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"testing"
 
 	"dex/keys"
@@ -37,16 +38,15 @@ func TestBuildCertificateActiveMinersExcludesProbationAndUsesHotStake(t *testing
 	}
 	seedCertificateMinerAccount(t, sv, "active-hot", blsKey)
 	seedCertificateMinerAccount(t, sv, "probation-hot", blsKey)
-	SetBalance(sv, "active-hot", "FB", &pb.TokenBalance{Balance: "0", MinerLockedBalance: "70000"})
-	SetBalance(sv, "probation-hot", "FB", &pb.TokenBalance{Balance: "0", MinerLockedBalance: "90000"})
+	SetBalance(sv, "active-hot", assetid.FB, &pb.TokenBalance{Balance: "0", MinerLockedBalance: "9600000000"})                     
+	SetBalance(sv, "probation-hot", assetid.FB, &pb.TokenBalance{Balance: "0", MinerLockedBalance: "32000000000"})
 
 	livenessCfg := liveness.DefaultConfig()
-	livenessCfg.MinStake = 1                                      
 	tracker := liveness.NewTracker(livenessCfg)
-	if _, err := tracker.RegisterMinerAtHeight(sv, "active-hot", 70000, 0); err != nil {
+	if _, err := tracker.RegisterMinerAtHeight(sv, "active-hot", 9_600_000_000, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tracker.RegisterMinerAtHeight(sv, "probation-hot", 90000, 1); err != nil {
+	if _, err := tracker.RegisterMinerAtHeight(sv, "probation-hot", 32_000_000_000, 1); err != nil {
 		t.Fatal(err)
 	}
 	miners, err := BuildCertificateActiveMiners(tracker, sv)
@@ -56,7 +56,7 @@ func TestBuildCertificateActiveMinersExcludesProbationAndUsesHotStake(t *testing
 	if len(miners) != 1 {
 		t.Fatalf("certificate Active set size=%d want 1", len(miners))
 	}
-	if miners[0].Address != "active-hot" || miners[0].EffectiveWeight != 70000 {
+	if miners[0].Address != "active-hot" || miners[0].EffectiveWeight != 3 {
 		t.Fatalf("unexpected Active record: %+v", miners[0])
 	}
 }

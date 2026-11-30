@@ -7,9 +7,11 @@ import (
 	"strconv"
 	"testing"
 
+	"dex/assetid"
 	"dex/config"
 	"dex/protocol"
 	"dex/utils"
+
 	"github.com/btcsuite/btcd/btcec/v2"
 )
 
@@ -27,7 +29,7 @@ func formalGenesisStakeInput(t *testing.T) (config.FrostConfig, *config.PeerMani
 		peers.GenesisValidators = append(peers.GenesisValidators, config.GenesisValidatorConfig{Address: address, IsMiner: true})
 	}
 	genesis := &config.GenesisConfig{ChainID: 51025, Alloc: map[string]config.GenesisAlloc{
-		"default": {Balances: map[string]config.GenesisBalance{"FB": {MinerLockedBalance: strconv.FormatUint(protocol.MinMinerStakeRaw, 10)}}},
+		"default": {Balances: map[string]config.GenesisBalance{assetid.FB: {MinerLockedBalance: strconv.FormatUint(protocol.MinMinerStakeRaw, 10)}}},
 	}}
 	return frost, peers, genesis
 }
@@ -43,7 +45,7 @@ func TestFormalGenesisAlignmentStakePreflight(t *testing.T) {
 			(*g).Alloc[(*p).GenesisValidators[0].Address] = (*g).Alloc["default"]
 		}, true},
 		{"unequal-explicit-priority", func(_ *config.FrostConfig, p **config.PeerManifest, g **config.GenesisConfig) {
-			(*g).Alloc[(*p).GenesisValidators[0].Address] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{"FB": {MinerLockedBalance: strconv.FormatUint(protocol.MinMinerStakeRaw+1, 10)}}}
+			(*g).Alloc[(*p).GenesisValidators[0].Address] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{assetid.FB: {MinerLockedBalance: strconv.FormatUint(protocol.MinMinerStakeRaw+1, 10)}}}
 		}, false},
 		{"explicit-missing-fb-does-not-inherit", func(_ *config.FrostConfig, p **config.PeerManifest, g **config.GenesisConfig) {
 			(*g).Alloc[(*p).GenesisValidators[0].Address] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{}}
@@ -88,7 +90,7 @@ func TestFormalGenesisAlignmentStakePreflight(t *testing.T) {
 	for _, amount := range []string{"", "-1", "not-a-number", "18446744073709551616", "0", strconv.FormatUint(protocol.MinMinerStakeRaw-1, 10)} {
 		t.Run(fmt.Sprintf("invalid-%s", amount), func(t *testing.T) {
 			frost, peers, genesis := formalGenesisStakeInput(t)
-			genesis.Alloc["default"] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{"FB": {MinerLockedBalance: amount}}}
+			genesis.Alloc["default"] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{assetid.FB: {MinerLockedBalance: amount}}}
 			if err := config.ValidateFreshFrostGenesisStakePolicy(frost, peers, genesis); err == nil {
 				t.Fatal("invalid effective miner stake admitted")
 			}

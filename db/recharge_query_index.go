@@ -113,7 +113,10 @@ func (manager *Manager) rebuildActiveRechargeQueryIndexLocked() (err error) {
 	if err := flush(); err != nil {
 		return err
 	}
-	return manager.rebuildWitnessAssignmentIndexLocked()
+	if err := manager.rebuildWitnessAssignmentIndexLocked(); err != nil {
+		return err
+	}
+	return manager.rebuildWitnessHistoryLocked(false)
 }
 
                                                                              

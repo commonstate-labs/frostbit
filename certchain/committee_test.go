@@ -20,11 +20,17 @@ func committeeTestSet(t *testing.T, count int) map[uint32]*MinerSnapshot {
 			t.Fatal(err)
 		}
 		idx := uint32(i)
+		weight := uint64(1)
+		if i < MaxCommitteeSize {
+			                                                                      
+			                                                            
+			weight = uint64(9 - (i*8)/MaxCommitteeSize)
+		}
 		set[idx] = &MinerSnapshot{
 			Index:           idx,
 			Address:         fmt.Sprintf("miner-%03d", i),
 			PubKey:          append([]byte(nil), pub...),
-			EffectiveWeight: uint64(10_000 - i),
+			EffectiveWeight: weight,
 		}
 	}
 	return set
@@ -39,8 +45,8 @@ func TestSelectTopStakeCommitteeUsesAllBelowCap(t *testing.T) {
 	if len(committee) != 5 {
 		t.Fatalf("committee size=%d want 5", len(committee))
 	}
-	if got := quorumThresholdForMinerCount(len(committee), 0.667); got != 4 {
-		t.Fatalf("5-member quorum=%d want 4", got)
+	if got := WeightedQuorumThreshold(5); got != 4 {
+		t.Fatalf("5-weight quorum=%d want 4", got)
 	}
 }
 
@@ -63,8 +69,11 @@ func TestSelectTopStakeCommitteeCapsAt100(t *testing.T) {
 			t.Fatalf("lower-stake miner %d unexpectedly selected", index)
 		}
 	}
-	if got := quorumThresholdForMinerCount(len(committee), 0.667); got != 67 {
-		t.Fatalf("100-member quorum=%d want 67", got)
+	if got := WeightedQuorumThreshold(100); got != 67 {
+		t.Fatalf("100-weight quorum=%d want 67", got)
+	}
+	if got := WeightedQuorumThreshold(1000); got != 667 {
+		t.Fatalf("1000-weight quorum=%d want 667", got)
 	}
 }
 
@@ -103,9 +112,9 @@ func TestTrackerRequestsSignaturesOnlyFromTop100Committee(t *testing.T) {
 
 func TestSelectTopStakeCommitteeTreatsEachHotAsIndependent(t *testing.T) {
 	set := committeeTestSet(t, 3)
-	set[0].EffectiveWeight = 500
-	set[1].EffectiveWeight = 500
-	set[2].EffectiveWeight = 400
+	set[0].EffectiveWeight = 5
+	set[1].EffectiveWeight = 5
+	set[2].EffectiveWeight = 4
 	committee, _, err := SelectTopStakeCommittee(set)
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +130,7 @@ func TestSelectTopStakeCommitteeValidatesOnlySelectedKeys(t *testing.T) {
 	if _, _, err := SelectTopStakeCommittee(set); err != nil {
 		t.Fatalf("unselected key should not require repeated curve validation: %v", err)
 	}
-	set[100].EffectiveWeight = 1_000_000
+	set[100].EffectiveWeight = 10
 	if _, _, err := SelectTopStakeCommittee(set); err == nil {
 		t.Fatal("selected invalid BLS key was accepted")
 	}

@@ -48,6 +48,7 @@ func TestMatchFutureOrderUsesPriceIndexSnapshot(t *testing.T) {
 	}
 	indexKey := keys.KeyFutureOrderPriceIndex(pair, pb.OrderSide_SELL, false, priceKey, maker.OrderId)
 	sv.Set(indexKey, data)
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	SetBalance(sv, maker.Owner, "USDT", &pb.TokenBalance{OrderFrozenBalance: future.CalcRequiredMargin(makerQty, price, maker.Leverage).String()})
 
 	wrapped := failGetManyStateView{StateView: sv}
@@ -156,6 +157,7 @@ func TestMatchFutureOrderUsesCompactSnapshotScanner(t *testing.T) {
 		scanFuture,
 		scanFutureVisit,
 	)
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	SetBalance(sv, maker.Owner, "USDT", &pb.TokenBalance{OrderFrozenBalance: future.CalcRequiredMargin(big.NewInt(10), price, maker.Leverage).String()})
 
 	trades, err := MatchFutureOrder(sv, pair, pb.OrderSide_BUY, big.NewInt(4), price, false, 0, "taker")

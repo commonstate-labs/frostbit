@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"bytes"
+	"dex/assetid"
 	"dex/config"
 	"dex/db"
 	"dex/logs"
@@ -86,7 +87,7 @@ func TestBlockWithMassOrders(t *testing.T) {
 						FromAddress: fmt.Sprintf("addr%d", i%10),
 						Nonce:       uint64(i + 1),
 					},
-					BaseToken:  "FB",
+					BaseToken:  assetid.FB,
 					QuoteToken: "USDT",
 					Amount:     fmt.Sprintf("%d", 100+i%100),
 					Price:      fmt.Sprintf("%.2f", 1.0+float64(i%100)*0.01),

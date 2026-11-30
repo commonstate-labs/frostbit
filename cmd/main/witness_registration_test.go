@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"dex/assetid"
 	"dex/config"
 	"dex/keys"
 	"dex/pb"
@@ -113,7 +114,7 @@ func TestWitnessRegistrationAdmissionRecoveryAndFinalization(t *testing.T) {
 	if err != nil || !exists || proto.Unmarshal(raw, &info) != nil || info.Status != pb.WitnessStatus_WITNESS_ACTIVE || info.StakeAmount != s.witnessStakeAmount {
 		t.Fatalf("finalized witness = %v, exists=%v err=%v", &info, exists, err)
 	}
-	raw, _, err = node.DBManager.GetState(keys.KeyBalance(node.Address, "FB"))
+	raw, _, err = node.DBManager.GetState(keys.KeyBalance(node.Address, assetid.FB))
 	var balance pb.TokenBalanceRecord
 	if err != nil || proto.Unmarshal(raw, &balance) != nil || balance.GetBalance().GetWitnessLockedBalance() != s.witnessStakeAmount || balance.GetBalance().GetBalance() != "96699999000" {
 		t.Fatalf("registration balances = %v, err=%v", &balance, err)
@@ -147,11 +148,11 @@ func TestWitnessRegistrationPreservesExistingExitAndSlash(t *testing.T) {
 
 func TestWitnessRegistrationWaitsForFundingWithoutConsumingNonce(t *testing.T) {
 	s, node := newWitnessRegistrationFixture(t)
-	syncSimulatorCapitalState(t, node.DBManager, 2, 0, node.Address, "FB", s.witnessStakeAmount)
+	syncSimulatorCapitalState(t, node.DBManager, 2, 0, node.Address, assetid.FB, s.witnessStakeAmount)
 	if done, err := s.registerWitnessIfNeeded(node); err == nil || done || node.TxPool.PendingLen() != 0 {
 		t.Fatalf("stake without fee funding must wait: done=%v err=%v", done, err)
 	}
-	syncSimulatorCapitalState(t, node.DBManager, 3, 0, node.Address, "FB", "100000000000")
+	syncSimulatorCapitalState(t, node.DBManager, 3, 0, node.Address, assetid.FB, "100000000000")
 	if done, err := s.registerWitnessIfNeeded(node); err != nil || done {
 		t.Fatalf("funded registration = %v, %v", done, err)
 	}

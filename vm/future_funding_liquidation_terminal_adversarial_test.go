@@ -56,7 +56,7 @@ func TestProcessFutureBlockHooks_FundingExhaustionLiquidationTerminalMirror(t *t
 			sv := newMemStateView()
 			owner := "funding-terminal-owner"
 			positionID := "funding-terminal-position"
-			sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+			sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 			sv.Set(keys.KeyFutureSpotEMA(pair), entryPrice.Bytes())
 			sv.Set(keys.KeyFutureEMA(pair), tc.futureEMA.Bytes())
 			sv.Set(keys.KeyFutureMarkPrice(pair), entryPrice.Bytes())

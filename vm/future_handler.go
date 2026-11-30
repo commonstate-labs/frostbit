@@ -135,7 +135,14 @@ func (s *svPositionStore) ensureCacheFresh() {
 		return
 	}
 	if s.cacheSnap != snap {
-		for key := range stateViewChangedKeysSince(s.sv, s.cacheSnap) {
+		changed := stateViewChangedKeysSince(s.sv, s.cacheSnap)
+		if changed == nil {
+			                                                                                   
+			                                                                     
+			s.resetCaches()
+			return
+		}
+		for key := range changed {
 			if futurePositionCacheKeyTouched(key) {
 				s.resetCaches()
 				return
@@ -864,69 +871,81 @@ func (s *svLiquidationIndex) Remove(positionID, pair string, side future.Side, _
                                                                                               
                                                                                          
 func (s *svLiquidationIndex) FindLongsAtRisk(pair string, markPrice *big.Int) ([]string, error) {
-	prefix := keys.KeyFutureLiqIndexPrefix("long", pair)
-	markKey, err := db.PriceToKey128(markPrice.String())
-	if err != nil {
-		return nil, err
-	}
+	ids, _, err := s.findLongsAtRiskWithLimit(pair, markPrice, FutureLiqScanLimit, FutureLiqScanBuffer)
+	return ids, err
+}
 
-	entries, err := scanStateViewOrdered(s.sv, prefix, FutureLiqScanLimit+FutureLiqScanBuffer, true)
-	if err != nil {
-		return nil, err
-	}
-
-	var atRisk, buffer []string
-	for _, entry := range entries {
-		key := entry.Key
-		afterPrefix := key[len(prefix):]
-		if len(afterPrefix) < 67 {
-			continue
-		}
-		liqPrice67 := afterPrefix[:67]
-		if liqPrice67 >= markKey {
-			atRisk = append(atRisk, string(entry.Value))
-			continue
-		}
-		                                                                        
-		if len(buffer) >= FutureLiqScanBuffer {
-			break
-		}
-		buffer = append(buffer, string(entry.Value))
-	}
-	return append(atRisk, buffer...), nil
+func (s *svLiquidationIndex) findLongsAtRiskWithLimit(pair string, markPrice *big.Int, limit, bufferLimit int) ([]string, bool, error) {
+	return s.findSideAtRiskWithLimit("long", pair, markPrice, limit, bufferLimit, true)
 }
 
                                                                         
 func (s *svLiquidationIndex) FindShortsAtRisk(pair string, markPrice *big.Int) ([]string, error) {
-	prefix := keys.KeyFutureLiqIndexPrefix("short", pair)
+	ids, _, err := s.findShortsAtRiskWithLimit(pair, markPrice, FutureLiqScanLimit, FutureLiqScanBuffer)
+	return ids, err
+}
+
+func (s *svLiquidationIndex) findShortsAtRiskWithLimit(pair string, markPrice *big.Int, limit, bufferLimit int) ([]string, bool, error) {
+	return s.findSideAtRiskWithLimit("short", pair, markPrice, limit, bufferLimit, false)
+}
+
+func (s *svLiquidationIndex) findAtRiskPositionsWithTruncation(pair string, markPrice *big.Int, limit, bufferLimit int) ([]string, bool, error) {
+	longs, longTrunc, err := s.findLongsAtRiskWithLimit(pair, markPrice, limit, bufferLimit)
+	if err != nil {
+		return nil, false, err
+	}
+	shorts, shortTrunc, err := s.findShortsAtRiskWithLimit(pair, markPrice, limit, bufferLimit)
+	if err != nil {
+		return nil, false, err
+	}
+	return append(longs, shorts...), longTrunc || shortTrunc, nil
+}
+
+func (s *svLiquidationIndex) findSideAtRiskWithLimit(tag, pair string, markPrice *big.Int, limit, bufferLimit int, reverse bool) ([]string, bool, error) {
+	if limit <= 0 {
+		limit = FutureLiqScanLimit
+	}
+	if bufferLimit < 0 {
+		bufferLimit = 0
+	}
+	prefix := keys.KeyFutureLiqIndexPrefix(tag, pair)
 	markKey, err := db.PriceToKey128(markPrice.String())
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	entries, err := scanStateViewOrdered(s.sv, prefix, FutureLiqScanLimit+FutureLiqScanBuffer, false)
+	scanCount := limit + bufferLimit
+	if bufferLimit == 0 {
+		scanCount = limit + 1
+	}
+	entries, err := scanStateViewOrdered(s.sv, prefix, scanCount, reverse)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	var atRisk, buffer []string
+	truncated := false
 	for _, entry := range entries {
-		key := entry.Key
-		afterPrefix := key[len(prefix):]
+		afterPrefix := entry.Key[len(prefix):]
 		if len(afterPrefix) < 67 {
 			continue
 		}
 		liqPrice67 := afterPrefix[:67]
-		if liqPrice67 <= markKey {
+		isAtRisk := (reverse && liqPrice67 >= markKey) || (!reverse && liqPrice67 <= markKey)
+		if isAtRisk {
+			if len(atRisk) >= limit {
+				truncated = true
+				break
+			}
 			atRisk = append(atRisk, string(entry.Value))
 			continue
 		}
-		if len(buffer) >= FutureLiqScanBuffer {
+		if len(buffer) >= bufferLimit {
 			break
 		}
 		buffer = append(buffer, string(entry.Value))
 	}
-	return append(atRisk, buffer...), nil
+	return append(atRisk, buffer...), truncated, nil
 }
 
                                                           
@@ -944,7 +963,7 @@ func newFutureEngine(sv StateView, height uint64) *future.Engine {
 		&svLiquidationIndex{sv: sv},
 	)
 	eng.SetMarketConfigLoader(func(pair string) (*future.MarketConfig, error) {
-		return loadFutureMarketConfig(sv, pair)
+		return loadFutureMarketConfigAt(sv, pair, height)
 	})
 	eng.SetCurrentHeight(height)
 	return eng
@@ -978,18 +997,44 @@ func newFutureEngineWithActivity(sv StateView, height uint64) *future.Engine {
 
                                                                                            
 func ensureFutureMarket(sv StateView, pair string, height uint64) error {
+	ov, hasCache := sv.(*overlayStateView)
+	if hasCache {
+		if _, hit := ov.cachedFutureMarket(pair); hit {
+			return nil
+		}
+	}
 	key := keys.KeyFutureMarketConfig(pair)
 	if existing, exists, err := sv.Get(key); err != nil {
 		return fmt.Errorf("read future market config for %s: %w", pair, err)
 	} else if exists {
-		if _, decodeErr := protocol.DecodeMarketIdentity(pair, existing); decodeErr == nil || string(existing) == pair {
+		if identity, decodeErr := protocol.DecodeMarketIdentity(pair, existing); decodeErr == nil {
+			if hasCache {
+				gp := EffectiveGovParamsAt(sv, height)
+				ov.rememberFutureMarket(pair, future.MarketConfig{
+					Pair:                     pair,
+					BaseToken:                identity.BaseToken,
+					QuoteToken:               identity.QuoteToken,
+					MaxLeverage:              gp.FutureDefaultMaxLeverage,
+					MaintenanceMarginRateBps: gp.FutureDefaultMaintenanceMarginRateBPS,
+				})
+			}
 			return nil
 		}
 		return fmt.Errorf("decode future market config for %s", pair)
 	}
-	identity, err := loadSpotMarketIdentity(sv, pair)
+	identity, exists, err := readSpotMarketIdentity(sv, pair)
 	if err != nil {
 		return err
+	}
+	if !exists {
+		return fmt.Errorf("canonical spot market is not registered for %s", pair)
+	}
+	canonical, err := loadCanonicalMarketAssets(sv, identity.BaseToken, identity.QuoteToken)
+	if err != nil {
+		return err
+	}
+	if identity != canonical {
+		return fmt.Errorf("noncanonical spot market direction: use %s / %s", canonical.BaseToken, canonical.QuoteToken)
 	}
 	encoded, err := protocol.EncodeMarketIdentity(identity.BaseToken, identity.QuoteToken)
 	if err != nil {
@@ -999,7 +1044,7 @@ func ensureFutureMarket(sv StateView, pair string, height uint64) error {
 	heightBytes := make([]byte, 8)
 	binary.BigEndian.PutUint64(heightBytes, height)
 	sv.Set(keys.KeyFutureFundingHeight(pair), heightBytes)
-	scheduleFutureFundingDue(sv, pair, height+future.DefaultFundingInterval)
+	scheduleFutureFundingDue(sv, pair, height+EffectiveGovParamsAt(sv, height).FutureFundingIntervalBlocks)
 	return nil
 }
 
@@ -1021,7 +1066,12 @@ func (h *FutureOrderTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *R
 	pair := ftx.Pair
 
 	                                                                           
-	if _, spotExists, _ := sv.Get(keys.KeySpotLastPrice(pair)); !spotExists {
+	spotPrice, spotExists, readErr := sv.Get(keys.KeySpotLastPrice(pair))
+	if readErr != nil {
+		err := fmt.Errorf("read spot market price for %s: %w", pair, readErr)
+		return nil, failedReceipt(base, err.Error()), err
+	}
+	if !spotExists || new(big.Int).SetBytes(spotPrice).Sign() <= 0 {
 		err := fmt.Errorf("no spot market for pair: %s", pair)
 		return nil, failedReceipt(base, err.Error()), err
 	}
@@ -1288,8 +1338,7 @@ func cancelFutureOpenOrderState(sv StateView, state *pb.FutureOrderState, height
 		return nil, "", fmt.Errorf("invalid price")
 	}
 
-	eng := newFutureEngine(sv, height)
-	cfg, cfgErr := eng.GetMarketConfig(state.Pair)
+	cfg, cfgErr := loadFutureMarketConfig(sv, state.Pair)
 	if cfgErr != nil || cfg == nil || cfg.QuoteToken == "" {
 		if cfgErr == nil {
 			cfgErr = fmt.Errorf("missing quote token")

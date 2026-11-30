@@ -40,7 +40,7 @@ function vaultArtifactStore(directory) {
   return { artifacts: {
     readArtifact: async name => {
       const version = contractProtocol(name);
-      const source = version === 3 ? 'SchnorrVaultV3.sol' : isTronContract(name) ? 'schnorr_verify_tron.sol' : 'schnorr_verify.sol';
+      const source = version === 3 ? 'SchnorrVaultV3.sol' : 'schnorr_verify.sol';
       const filename = safeArtifactPath(path.join(root, 'contracts', source, name + '.json'));
       const debugFile = safeArtifactPath(filename.replace(/\.json$/, '.dbg.json'));
       const debug = JSON.parse(fs.readFileSync(debugFile, 'utf8'));
@@ -236,5 +236,60 @@ function writeVaultVerified(output, identity, details, existing) {
   }
 }
 
-module.exports = { guardianFromConfig, resolveVaultArtifactsDirectory, vaultArtifactStore, authorityProtocol, vaultContractName, contractProtocol, isTronContract, validateVaultCapabilities, DEPOSIT_PROTOCOL, WITHDRAW_PROTOCOL, validateVaultABI, uint64, validatePubkey, tokenHex, loadVaultArtifact, expectedVaultRuntime, deploymentBlockNumber,
+function ensureSafeArtifactDir(directory) {
+  if (!fs.existsSync(directory)) { ensureSafeArtifactDir(path.dirname(directory)); fs.mkdirSync(directory); }
+  safeArtifactPath(directory, true);
+}
+function readArtifactJSON(filename) {
+  safeArtifactPath(filename);
+  const stat = fs.lstatSync(path.resolve(filename));
+  if (stat.size === 0 || stat.size > 32 * 1024 * 1024) throw new Error('invalid public JSON size');
+  return JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
+}
+function saveFrozenJSON(filename, value) {
+  ensureSafeArtifactDir(path.dirname(filename));
+  if (fs.existsSync(filename)) {
+    if (!isDeepStrictEqual(readArtifactJSON(filename), value)) throw new Error(`frozen material differs; refusing overwrite: ${filename}`);
+  } else fs.writeFileSync(filename, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' });
+}
+function captureArtifacts(source, destination, names = ['SchnorrExampleV3', 'SchnorrExampleTronV3']) {
+  safeArtifactPath(source, true);
+  const frozenFiles = new Set();
+  for (const name of names) {
+    if (contractProtocol(name) !== 3) throw new Error('dual custody requires authority protocol 3');
+    const relative = path.join('contracts', 'SchnorrVaultV3.sol', name + '.json');
+    const debugRelative = relative.replace(/\.json$/, '.dbg.json');
+    const artifact = readArtifactJSON(path.join(source, relative)), debug = readArtifactJSON(path.join(source, debugRelative));
+    const build = path.resolve(source, path.dirname(relative), debug.buildInfo);
+    const buildRelative = path.relative(path.resolve(source), build);
+    if (path.isAbsolute(buildRelative) || buildRelative.startsWith('..')) throw new Error('build-info escapes artifacts');
+    const info = readArtifactJSON(build);
+    const compiled = info.output?.contracts?.[artifact.sourceName]?.[name];
+    if (artifact.contractName !== name || artifact._format !== 'hh-sol-artifact-1' ||
+        artifact.bytecode !== '0x' + compiled?.evm?.bytecode?.object || artifact.deployedBytecode !== '0x' + compiled?.evm?.deployedBytecode?.object) throw new Error('artifact/build-info mismatch');
+    for (const item of [relative, debugRelative, buildRelative]) frozenFiles.add(item);
+    saveFrozenJSON(path.join(destination, relative), artifact);
+    saveFrozenJSON(path.join(destination, debugRelative), debug);
+    saveFrozenJSON(path.join(destination, buildRelative), info);
+  }
+  const same = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
+  if (same(source) === same(destination)) {
+    const visit = relative => {
+      for (const entry of fs.readdirSync(path.join(destination, relative), { withFileTypes: true })) {
+        const child = path.join(relative, entry.name);
+        if (entry.isDirectory()) {
+          safeArtifactPath(path.join(destination, child), true);
+          if (![...frozenFiles].some(file => file.startsWith(child + path.sep))) throw new Error('unexpected file in frozen artifacts');
+          visit(child);
+        } else {
+          safeArtifactPath(path.join(destination, child));
+          if (!frozenFiles.has(child)) throw new Error('unexpected file in frozen artifacts');
+        }
+      }
+    };
+    visit('');
+  }
+}
+
+module.exports = { guardianFromConfig, resolveVaultArtifactsDirectory, vaultArtifactStore, captureArtifacts, authorityProtocol, vaultContractName, contractProtocol, isTronContract, validateVaultCapabilities, DEPOSIT_PROTOCOL, WITHDRAW_PROTOCOL, validateVaultABI, uint64, validatePubkey, tokenHex, loadVaultArtifact, expectedVaultRuntime, deploymentBlockNumber,
   resolveVaultOutput, vaultIdentity, canonicalTxHash, loadVaultJournal, writeVaultPending, writeVaultVerified };

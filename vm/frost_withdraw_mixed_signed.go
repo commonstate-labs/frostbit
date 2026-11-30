@@ -274,6 +274,7 @@ func (h *FrostWithdrawSignedTxHandler) dryRunMixedAccountSigned(signed *pb.Frost
 		archiveWriteOp(keys.KeyFrostPermanentSignedPackage(signed.JobId, 0), pkgData, "frost_permanent_package"),
 		deleteWriteOp(keys.KeyFrostWithdrawJob(signed.JobId), "frost_withdraw_job_prune"),
 		deleteWriteOp(keys.KeyFrostWithdrawActiveVaultJob(chainName, signed.VaultId), "frost_withdraw_active_vault"),
+		deleteWriteOp(keys.KeyFrostGuardianSignature(chainName, signed.VaultId, signed.KeyEpoch, signed.JobId, job.TemplateHash), "frost_guardian_sig_prune"),
 		WriteOp{Key: keys.KeyFrostWithdrawLiveHead(chainName, signed.VaultId), Value: []byte(strconv.FormatUint(nextHead, 10)), Category: "frost_withdraw_live"},
 		WriteOp{Key: keys.KeyFrostWithdrawLivePending(chainName, signed.VaultId), Value: []byte(strconv.FormatUint(pending-uint64(len(withdraws)), 10)), Category: "frost_withdraw_live"},
 		WriteOp{Key: nextSeqKey, Value: []byte(nextSeq.String()), Category: "frost_vault_batch_seq"},

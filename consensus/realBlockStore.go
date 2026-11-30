@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,15 +97,16 @@ type RealBlockStore struct {
 	finalizationChits map[uint64]*types.FinalizationChits
 
 	                                                                                    
-	forceFlushMu            sync.Mutex
-	forceFlushEveryN        int
-	forceFlushMaxInterval   time.Duration
-	finalizedSinceLastFlush uint64
-	lastForceFlushAt        time.Time
-	timingMu                sync.RWMutex
-	lastBlockTiming         BlockTimingSnapshot
-	diskPruneRunning        atomic.Bool
-	recoveryErr             error
+	forceFlushMu                 sync.Mutex
+	forceFlushEveryN             int
+	forceFlushMaxInterval        time.Duration
+	finalizedSinceLastFlush      uint64
+	lastForceFlushAt             time.Time
+	timingMu                     sync.RWMutex
+	lastBlockTiming              BlockTimingSnapshot
+	diskPruneRunning             atomic.Bool
+	recoveryErr                  error
+	historyRuntimeRecoveryNeeded bool                           
 }
 
                               
@@ -162,6 +164,7 @@ func NewRealBlockStore(nodeID types.NodeID, dbManager *db.Manager, pool *txpool.
 	cache := vm.NewSpecExecLRU(32)
 
 	vmExecutor := vm.NewExecutorWithWitnessService(dbManager, registry, cache, witnessSvc)
+	vmExecutor.SetExplorerObserver(cfg != nil && cfg.ExplorerObserver)
 	if cfg != nil {
 		vmExecutor.SetDumpCertEvidence(cfg.Diagnostics.DumpCertEvidence)
 		                                                                                                           
@@ -744,6 +747,41 @@ func (s *RealBlockStore) GetLastAccepted() (string, uint64) {
 	return "genesis", 0
 }
 
+                                                                           
+                                                                                    
+                                                      
+func (s *RealBlockStore) PeekRecentFinalizedMeta(count int) (uint64, map[uint64]string, map[uint64]int64) {
+	if s == nil {
+		return 0, nil, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.lastAccepted == nil || s.lastAcceptedHeight == 0 || count <= 0 {
+		return 0, nil, nil
+	}
+	tip := s.lastAcceptedHeight
+	low := uint64(1)
+	if tip >= uint64(count) {
+		low = tip - uint64(count) + 1
+	}
+	blockIDs := make(map[uint64]string, min(count, len(s.finalizedBlocks)))
+	observedAt := make(map[uint64]int64, min(count, len(s.finalizationChits)))
+	for h := tip; h >= low; h-- {
+		if b := s.finalizedBlocks[h]; b != nil && b.ID != "" {
+			blockIDs[h] = b.ID
+		}
+		if chits := s.finalizationChits[h]; chits != nil {
+			if ts := chits.ObservedAt(); ts > 0 {
+				observedAt[h] = ts
+			}
+		}
+		if h == 1 {
+			break
+		}
+	}
+	return tip, blockIDs, observedAt
+}
+
                                                             
 func (s *RealBlockStore) GetFinalizedAtHeight(height uint64) (*types.Block, bool) {
 	s.mu.RLock()
@@ -902,6 +940,9 @@ func (s *RealBlockStore) SetFinalized(height uint64, blockID string) (err error)
 		blocktrace.Flush(height, blockID, "RealBlockStore.SetFinalized", time.Since(traceStart), err, blocktrace.F("txs", txCount))
 	}()
 	defer s.finalizeMu.Unlock()
+	if err := s.recoverObserverIfNeeded(); err != nil {
+		return err
+	}
 
 	                                                      
 	prepareAt := time.Now()
@@ -1036,6 +1077,9 @@ func (s *RealBlockStore) SetFinalized(height uint64, blockID string) (err error)
 		durVMCommit += time.Since(vmCommitAt)
 		blocktrace.Record(height, blockID, "RealBlockStore.vmCommit", durVMCommit)
 		if commitErr != nil {
+			if s.vmExecutor.ExplorerObserverEnabled() {
+				s.historyRuntimeRecoveryNeeded = true
+			}
 			logs.Error("[RealBlockStore] VM CommitFinalizedBlock failed for block %s: %v", block.ID, commitErr)
 			return fmt.Errorf("vm commit failed: %w", commitErr)
 		}
@@ -1053,7 +1097,9 @@ func (s *RealBlockStore) SetFinalized(height uint64, blockID string) (err error)
 				appliedTxIDs = append(appliedTxIDs, base.TxId)
 			}
 		}
-		s.pool.RemoveAppliedAnyTxs(appliedTxIDs)
+		if s.pool != nil {
+			s.pool.RemoveAppliedAnyTxs(appliedTxIDs)
+		}
 		durPoolRemove += time.Since(poolRemoveAt)
 		blocktrace.Record(height, blockID, "RealBlockStore.poolRemove", durPoolRemove, blocktrace.F("txs", len(appliedTxIDs)))
 
@@ -1067,6 +1113,9 @@ func (s *RealBlockStore) SetFinalized(height uint64, blockID string) (err error)
 
 		saveBlockAt := time.Now()
 		if err := s.dbManager.SaveBlock(finalizedPBBlock); err != nil {
+			if s.vmExecutor.ExplorerObserverEnabled() {
+				s.historyRuntimeRecoveryNeeded = true
+			}
 			logs.Error("[RealBlockStore] Failed to save finalized block %s: %v", block.ID, err)
 			return fmt.Errorf("save finalized block failed: %w", err)
 		}
@@ -1080,7 +1129,14 @@ func (s *RealBlockStore) SetFinalized(height uint64, blockID string) (err error)
 		                                                                                                 
 		s.dbManager.ObserveFrostArchiveHeight(height)
 		finalizeFlushAt := time.Now()
-		s.maybeForceFlushAfterFinalize(height, blockID)
+		if s.vmExecutor.ExplorerObserverEnabled() {
+			if err := s.flushObserverBlock(height, blockID); err != nil {
+				s.historyRuntimeRecoveryNeeded = true
+				return fmt.Errorf("persist finalized observer block: %w", err)
+			}
+		} else {
+			s.maybeForceFlushAfterFinalize(height, blockID)
+		}
 		durFinalizeFlush += time.Since(finalizeFlushAt)
 		blocktrace.Record(height, blockID, "RealBlockStore.finalizeFlush", durFinalizeFlush)
 	} else {
@@ -1392,6 +1448,25 @@ func (s *RealBlockStore) validateVRF(block *types.Block) error {
 	return nil
 }
 
+const (
+	lightweightValidateParallelMinTxs = 64
+	lightweightValidateMaxWorkers     = 8
+)
+
+func lightweightValidateWorkers(n int) int {
+	if n < lightweightValidateParallelMinTxs {
+		return 1
+	}
+	workers := runtime.GOMAXPROCS(0)
+	if workers > lightweightValidateMaxWorkers {
+		workers = lightweightValidateMaxWorkers
+	}
+	if workers < 2 || n < workers*2 {
+		return 1
+	}
+	return workers
+}
+
                                                                       
                                                                                          
                                                                                   
@@ -1405,46 +1480,149 @@ func (s *RealBlockStore) lightweightValidateBlock(block *pb.Block) error {
 	}
 
 	chainID := pb.GetDefaultChainID()
-	seenTxIDs := make(map[string]struct{}, len(block.Body))
-	for i, tx := range block.Body {
+	minerAddr := keys.MinerAddress(block.Header.Miner)
+	body := block.Body
+	workers := 1
+	if chainID != 0 {
+		workers = lightweightValidateWorkers(len(body))
+	}
+	if workers <= 1 {
+		seenTxIDs := make(map[string]struct{}, len(body))
+		for i, tx := range body {
+			if tx == nil {
+				continue
+			}
+			if _, err := vm.DefaultKindFn(tx); err != nil {
+				return fmt.Errorf("tx %d has invalid structure: %v", i, err)
+			}
+			if err := pb.ValidateTxExecutionGuard(tx, block.Header.Height, minerAddr); err != nil {
+				return fmt.Errorf("tx %d execution guard rejected: %v", i, err)
+			}
+			if base := tx.GetBase(); base != nil && base.TxId != "" {
+				if _, exists := seenTxIDs[base.TxId]; exists {
+					return fmt.Errorf("duplicate tx_id in block: %s", base.TxId)
+				}
+				seenTxIDs[base.TxId] = struct{}{}
+			}
+			if chainID != 0 {
+				if err := txverify.VerifyAtHeight(tx, chainID, block.Header.Height); err != nil {
+					return fmt.Errorf("tx %d rejected: %v", i, err)
+				}
+			}
+		}
+		return validateBlockProposerSignature(block)
+	}
+
+	                                                                       
+	                                                                               
+	seenTxIDs := make(map[string]struct{}, len(body))
+	firstPreErrIdx := len(body)
+	var firstPreErr error
+	for i, tx := range body {
 		if tx == nil {
 			continue
 		}
-
-		                                    
-		kind, err := vm.DefaultKindFn(tx)
-		if err != nil {
-			return fmt.Errorf("tx %d has invalid structure: %v", i, err)
+		if _, err := vm.DefaultKindFn(tx); err != nil {
+			firstPreErrIdx = i
+			firstPreErr = fmt.Errorf("tx %d has invalid structure: %v", i, err)
+			break
 		}
-		_ = kind
-
-		                                                                       
-		                                                                         
-		                                                                    
-		if err := pb.ValidateTxExecutionGuard(tx, block.Header.Height, keys.MinerAddress(block.Header.Miner)); err != nil {
-			return fmt.Errorf("tx %d execution guard rejected: %v", i, err)
+		if err := pb.ValidateTxExecutionGuard(tx, block.Header.Height, minerAddr); err != nil {
+			firstPreErrIdx = i
+			firstPreErr = fmt.Errorf("tx %d execution guard rejected: %v", i, err)
+			break
 		}
-
-		                             
 		if base := tx.GetBase(); base != nil && base.TxId != "" {
 			if _, exists := seenTxIDs[base.TxId]; exists {
-				return fmt.Errorf("duplicate tx_id in block: %s", base.TxId)
+				firstPreErrIdx = i
+				firstPreErr = fmt.Errorf("duplicate tx_id in block: %s", base.TxId)
+				break
 			}
 			seenTxIDs[base.TxId] = struct{}{}
 		}
+	}
 
-		                                                                                                      
-		if chainID != 0 {
-			if err := txverify.Verify(tx, chainID); err != nil {
-				return fmt.Errorf("tx %d rejected: %v", i, err)
+	                                                                                    
+	                                                                           
+	if firstPreErrIdx > 0 {
+		verifyWorkers := lightweightValidateWorkers(firstPreErrIdx)
+		if verifyWorkers <= 1 {
+			for i := 0; i < firstPreErrIdx; i++ {
+				tx := body[i]
+				if tx == nil {
+					continue
+				}
+				if err := txverify.VerifyAtHeight(tx, chainID, block.Header.Height); err != nil {
+					return fmt.Errorf("tx %d rejected: %v", i, err)
+				}
+			}
+		} else {
+			type workerErr struct {
+				idx int
+				err error
+			}
+			errs := make([]workerErr, verifyWorkers)
+			for i := range errs {
+				errs[i].idx = -1
+			}
+			var earliestErrIdx atomic.Int64
+			earliestErrIdx.Store(int64(firstPreErrIdx))
+			chunk := (firstPreErrIdx + verifyWorkers - 1) / verifyWorkers
+			var wg sync.WaitGroup
+			for w := 0; w < verifyWorkers; w++ {
+				start := w * chunk
+				if start >= firstPreErrIdx {
+					break
+				}
+				end := start + chunk
+				if end > firstPreErrIdx {
+					end = firstPreErrIdx
+				}
+				wg.Add(1)
+				go func(w, start, end int) {
+					defer wg.Done()
+					for j := start; j < end; j++ {
+						if int64(j) >= earliestErrIdx.Load() {
+							break
+						}
+						tx := body[j]
+						if tx == nil {
+							continue
+						}
+						if err := txverify.VerifyAtHeight(tx, chainID, block.Header.Height); err != nil {
+							errs[w] = workerErr{idx: j, err: err}
+							for {
+								cur := earliestErrIdx.Load()
+								if int64(j) >= cur {
+									break
+								}
+								if earliestErrIdx.CompareAndSwap(cur, int64(j)) {
+									break
+								}
+							}
+							break
+						}
+					}
+				}(w, start, end)
+			}
+			wg.Wait()
+			minIdx := firstPreErrIdx
+			var minErr error
+			for _, we := range errs {
+				if we.idx >= 0 && we.idx < minIdx {
+					minIdx = we.idx
+					minErr = we.err
+				}
+			}
+			if minErr != nil {
+				return fmt.Errorf("tx %d rejected: %v", minIdx, minErr)
 			}
 		}
 	}
-	if err := validateBlockProposerSignature(block); err != nil {
-		return err
+	if firstPreErr != nil {
+		return firstPreErr
 	}
-
-	return nil
+	return validateBlockProposerSignature(block)
 }
 
 func (s *RealBlockStore) saveBlockToDB(block *types.Block) {
@@ -1526,6 +1704,11 @@ func (s *RealBlockStore) loadFinalizedBlockFromDB(height uint64) (*pb.Block, err
 }
 
 func (s *RealBlockStore) loadFromDB() error {
+	                                                                          
+	                                                                             
+	if err := s.dbManager.RecoverHistoryPending(pb.GetDefaultChainID()); err != nil {
+		return fmt.Errorf("recover observer history records: %w", err)
+	}
 	                                                                             
 	heightFromLatest := uint64(0)
 	hasLatestKey := false
@@ -1945,4 +2128,17 @@ func (s *RealBlockStore) GetFinalizationChits(height uint64) (*types.Finalizatio
 	s.mu.Unlock()
 
 	return &chits, true
+}
+
+func (s *RealBlockStore) flushObserverBlock(height uint64, blockID string) error {
+	if err := s.dbManager.ForceFlushTrace(height, blockID); err != nil {
+		return err
+	}
+	if err := s.dbManager.CommitBlockArchiveCoverage(); err != nil {
+		return err
+	}
+	if err := s.dbManager.CommitFrostArchiveCoverage(); err != nil {
+		return err
+	}
+	return s.dbManager.ClearHistoryPending(height, blockID)
 }

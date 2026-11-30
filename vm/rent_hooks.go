@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"dex/future"
 	iface "dex/interfaces"
 	"dex/keys"
@@ -16,6 +17,13 @@ import (
 
 type rentStateViewStore struct {
 	sv StateView
+}
+
+func (s rentStateViewStore) ObserveRentPayment(owner string, height uint64, paid string) {
+	if !activityObservationEnabled(s.sv) {
+		return
+	}
+	recordUserActivity(s.sv, owner, &UserActivityRecord{Kind: "RENT_PAID", Height: height, Amount: paid, Token: assetid.FB})
 }
 
 func (s rentStateViewStore) Get(key string) ([]byte, bool, error) {
@@ -82,19 +90,47 @@ type vmRentCleaner struct {
 	sv StateView
 }
 
+func rentPolicyFromGov(sv StateView, height uint64) rent.Policy {
+	gp, rawGP := EffectiveGovParamsAndScheduleAt(sv, height)
+	policy := rent.DefaultPolicy()
+	policy.ExemptMin = new(big.Int).SetUint64(gp.RentExemptMinRaw)
+	policy.RentPerBlock = new(big.Int).SetUint64(gp.RentPerBlockRaw)
+	policy.ActivationFee = new(big.Int).SetUint64(gp.RentActivationFeeRaw)
+	if rawGP != nil && len(rawGP.RentRateSchedule) > 0 {
+		pts := make([]rent.RentRatePoint, 0, len(rawGP.RentRateSchedule))
+		for _, p := range rawGP.RentRateSchedule {
+			if p == nil {
+				continue
+			}
+			rate, ok1 := new(big.Int).SetString(p.RatePerBlock, 10)
+			cum, ok2 := new(big.Int).SetString(p.CumulativeRent, 10)
+			if !ok1 || !ok2 || rate.Sign() < 0 || cum.Sign() < 0 {
+				pts = nil
+				break
+			}
+			pts = append(pts, rent.RentRatePoint{
+				EffectiveHeight: p.EffectiveHeight,
+				RatePerBlock:    rate,
+				CumulativeRent:  cum,
+			})
+		}
+		policy.RateSchedule = pts
+	}
+	return policy
+}
+
                                                                               
                                                                               
                         
 func settleRentOwner(sv StateView, owner string, height uint64) (*rent.RentSettlement, error) {
-	runtime := rent.NewRuntime(rentStateViewStore{sv: sv})
-	return runtime.SettleRent(owner, height)
+	return rent.SettleRentForTxWithPolicy(rentStateViewStore{sv: sv}, owner, height, rentPolicyFromGov(sv, height))
 }
 
                                                                                
                                                                                 
                                                         
 func refreshRentOwner(sv StateView, owner string, height uint64) (*rent.RentSettlement, error) {
-	runtime := rent.NewRuntime(rentStateViewStore{sv: sv})
+	runtime := rent.NewRuntime(rentStateViewStore{sv: sv}, rent.WithPolicy(rentPolicyFromGov(sv, height)))
 	return runtime.RefreshRentEligibility(owner, height)
 }
 
@@ -400,16 +436,45 @@ func (c vmRentCleaner) recycleActiveChallengeStake(challengeID string, amount *b
 	return nil
 }
 
+var (
+	rentAccountKeyPrefix             = keys.KeyAccount("")
+	rentBalanceOwnerKeyPrefix        = rentKeyPrefix(keys.KeyBalancePrefix, "__rent_owner__")
+	rentAssetClaimOwnerKeyPrefix     = rentKeyPrefix(keys.KeyAssetClaimOwnerPrefix, "__rent_owner__")
+	rentAssetClaimTotOwnerKeyPrefix  = rentKeyPrefix(keys.KeyAssetClaimTotalOwnerPrefix, "__rent_owner__")
+	rentOwnerMarkerKeyPrefix         = rentKeyPrefix(keys.KeyRentOwnerMarkerPrefix, "__rent_owner__")
+	rentAccountOrdersOwnerKeyPrefix  = rentKeyPrefix(keys.KeyAccountOrdersPrefix, "__rent_owner__")
+	rentFutureOwnerPosOwnerKeyPrefix = rentKeyPrefix(keys.KeyFutureOwnerPositionPrefix, "__rent_owner__")
+)
+
 func (x *Executor) processRentHooks(b *pb.Block, sv StateView, seedDiff []WriteOp) (int, rent.ProcessBlockStats, error) {
 	if b == nil || b.Header == nil {
 		return 0, rent.ProcessBlockStats{}, nil
 	}
 	                                                                        
 	                                                                         
-	owners := collectRentTouchedOwners(b, sv.Diff())
-	rt := rent.NewRuntime(rentStateViewStore{sv: sv}, rent.WithCleaner(vmRentCleaner{sv: sv}), rent.WithFundingAttempt(newRentFundingAttempt(sv, seedDiff)))
+	owners := collectRentTouchedOwnersFromStateView(b, sv)
+	rt := rent.NewRuntime(rentStateViewStore{sv: sv}, rent.WithPolicy(rentPolicyFromGov(sv, b.Header.Height)), rent.WithCleaner(vmRentCleaner{sv: sv}), rent.WithFundingAttempt(newRentFundingAttempt(sv, seedDiff)))
 	err := rt.ProcessBlock(b.Header.Height, owners)
 	return len(owners), rt.LastStats(), err
+}
+
+func collectRentTouchedOwnersFromStateView(b *pb.Block, sv StateView) []string {
+	if iter, ok := sv.(interface{ ForEachOverlayKey(func(string) bool) }); ok {
+		owners := make(map[string]struct{})
+		iter.ForEachOverlayKey(func(key string) bool {
+			if owner, ok := rentOwnerFromKey(key); ok {
+				owners[owner] = struct{}{}
+			}
+			return true
+		})
+		out := make([]string, 0, len(owners))
+		for owner := range owners {
+			out = append(out, owner)
+		}
+		sort.Strings(out)
+		return out
+	}
+	return collectRentTouchedOwners(b, sv.Diff())
 }
 
 func collectRentTouchedOwners(_ *pb.Block, diff []WriteOp) []string {
@@ -430,25 +495,25 @@ func collectRentTouchedOwners(_ *pb.Block, diff []WriteOp) []string {
 }
 
 func rentOwnerFromKey(key string) (string, bool) {
-	if strings.HasPrefix(key, keys.KeyAccount("")) {
-		return validRentOwner(strings.TrimPrefix(key, keys.KeyAccount("")))
+	if strings.HasPrefix(key, rentAccountKeyPrefix) {
+		return validRentOwner(strings.TrimPrefix(key, rentAccountKeyPrefix))
 	}
-	if owner, ok := rentOwnerAfterPrefix(key, rentKeyPrefix(keys.KeyBalancePrefix, "__rent_owner__")); ok {
+	if owner, ok := rentOwnerAfterPrefix(key, rentBalanceOwnerKeyPrefix); ok {
 		return validRentOwner(owner)
 	}
-	if owner, ok := rentOwnerAfterPrefix(key, rentKeyPrefix(keys.KeyAssetClaimOwnerPrefix, "__rent_owner__")); ok {
+	if owner, ok := rentOwnerAfterPrefix(key, rentAssetClaimOwnerKeyPrefix); ok {
 		return validRentOwner(owner)
 	}
-	if owner, ok := rentOwnerAfterPrefix(key, rentKeyPrefix(keys.KeyAssetClaimTotalOwnerPrefix, "__rent_owner__")); ok {
+	if owner, ok := rentOwnerAfterPrefix(key, rentAssetClaimTotOwnerKeyPrefix); ok {
 		return validRentOwner(owner)
 	}
-	if owner, ok := rentOwnerAfterPrefix(key, rentKeyPrefix(keys.KeyRentOwnerMarkerPrefix, "__rent_owner__")); ok {
+	if owner, ok := rentOwnerAfterPrefix(key, rentOwnerMarkerKeyPrefix); ok {
 		return validRentOwner(owner)
 	}
-	if owner, ok := rentOwnerAfterPrefix(key, rentKeyPrefix(keys.KeyAccountOrdersPrefix, "__rent_owner__")); ok {
+	if owner, ok := rentOwnerAfterPrefix(key, rentAccountOrdersOwnerKeyPrefix); ok {
 		return validRentOwner(owner)
 	}
-	if owner, ok := rentOwnerAfterPrefix(key, rentKeyPrefix(keys.KeyFutureOwnerPositionPrefix, "__rent_owner__")); ok {
+	if owner, ok := rentOwnerAfterPrefix(key, rentFutureOwnerPosOwnerKeyPrefix); ok {
 		return validRentOwner(owner)
 	}
 	return "", false

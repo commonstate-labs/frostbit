@@ -11,6 +11,7 @@ export {
   ExternalWalletConnectionError,
   externalWalletErrorMessage,
   type BTCBroadcastTransaction,
+  type EVMExchangeTransferParams,
   type ExternalWalletConnection,
   type ExternalWalletID,
   type ExternalWalletKind,
@@ -19,6 +20,7 @@ export {
   type ExternalWithdrawalCacheIdentity,
   type ExternalWithdrawalExecution,
   type ExternalWithdrawalExecutionState,
+  type TRONExchangeTransferParams,
 } from './externalWallet'
 
                                                                         

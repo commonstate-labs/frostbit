@@ -2,7 +2,7 @@
 
 # FrostBit DEX
 
-FrostBit 是一个完全去中心化的区块链与链上交易系统，特点是撮合系统的去中心化和托管资金的去中心化，以及大规模节点和高性能tps设计。系统提供现货、永续合约、FROST 跨链金库、Explorer 和浏览器钱包。
+FrostBit 是一个完全去中心化的区块链与链上交易系统，特点是撮合系统的去中心化和托管资金的去中心化，以及大规模节点和高性能tps设计。系统提供现货、永续合约、FROST 跨链金库、Explorer 及 MetaMask、OKX 钱包接入。
 
 [打开 Explorer](https://frostbit.io/) · [文档中心](https://frostbit.io/#docs_center/docs-home) · [下载正式发布](https://github.com/commonstate-labs/frostbit/releases/latest)
 
@@ -12,7 +12,7 @@ FrostBit 是一个完全去中心化的区块链与链上交易系统，特点�
 
 ### Docker 快速部署
 
-在 Linux 上准备 Docker、发布包里的 `frostbit-node`、目标网络发布的 `镜像:版本@sha256:摘要` 和五个配套配置文件（`config.json`、`genesis.json`、`frost_default.json`、`witness_default.json`、`peers.json`）。单独保管含 64 位十六进制私钥的文件，并准备一个独立、固定的 `fbc1` 奖励地址。镜像与配置齐备后，在解压目录里按实际值填写以下变量，一条命令启动同步。
+在 Linux 上准备 Docker、发布包里的 `frostbit-node`、目标网络发布的 `镜像:版本@sha256:摘要` 和五个配套配置文件（`config.json`、`genesis.json`、`frost_default.json`、`witness_default.json`、`peers.json`）。单独保管含 64 位十六进制私钥的文件，并准备一个独立、固定的 `0x` 奖励地址。镜像与配置齐备后，在解压目录里按实际值填写以下变量，一条命令启动同步。
 
 ```bash
 sudo ./frostbit-node up \
@@ -48,7 +48,7 @@ sudo ./frostbit-node register --confirm-ready
 
 ## Explorer 与钱包
 
-Linux 发布包带有 `explorer` 和 `explorer_web/dist/`。也可单独下载 `frostbit-wallet-<版本>.zip`，解压后在 Chrome 或 Edge 开发者模式加载含 `manifest.json` 的 `wallet/`。详见[运行 Explorer 后端](https://frostbit.io/#docs_center/explorer-backend)和[安装与使用钱包插件](https://frostbit.io/#docs_center/wallet-extension)。
+Linux 发布包带有 `explorer` 和 `explorer_web/dist/`。在 Explorer 钱包菜单中选择 MetaMask 或 OKX 钱包进行连接。详见[运行 Explorer 后端](https://frostbit.io/#docs_center/explorer-backend)和[连接与使用钱包](https://frostbit.io/#docs_center/wallet-setup)。
 
 ## 从源码开发
 

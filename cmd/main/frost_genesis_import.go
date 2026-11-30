@@ -271,7 +271,7 @@ func importFrostGenesisSharesFromDirWithFormat(
 	}
 	if plaintext {
 		if networkChainID != ceremony.PlaintextGenesisChainID || len(wrapKey) != 0 {
-			return errors.New("plaintext genesis share import requires DEX chain 51025 and no wrap key")
+			return fmt.Errorf("plaintext genesis share import requires dev chain %d and no wrap key", ceremony.PlaintextGenesisChainID)
 		}
 	} else if len(wrapKey) != 32 {
 		return errors.New("sealed genesis share import requires a 32-byte wrap key")

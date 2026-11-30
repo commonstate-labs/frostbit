@@ -26,9 +26,15 @@ type eventsStreamMsg struct {
 	Count     int    `json:"count,omitempty"`
 }
 
+const (
+	defaultMaxEventsClients = 32
+	eventsClientSendBuf     = 64
+)
+
 type eventsClient struct {
 	conn      *websocket.Conn
 	send      chan []byte
+	done      chan struct{}
 	closeOnce sync.Once
 }
 
@@ -37,24 +43,37 @@ func (c *eventsClient) close() {
 		return
 	}
 	c.closeOnce.Do(func() {
-		close(c.send)
+		                                                                                            
+		                                           
+		close(c.done)
 		_ = c.conn.Close()
 	})
 }
 
                                                                                                   
 type eventsHub struct {
-	mu       sync.RWMutex
-	client   *eventsClient
-	closed   bool
-	upgrader websocket.Upgrader
-	once     sync.Once
+	mu         sync.RWMutex
+	clients    map[*eventsClient]struct{}
+	reserved   int
+	maxClients int
+	closed     bool
+	upgrader   websocket.Upgrader
+	once       sync.Once
 }
 
 func newEventsHub() *eventsHub {
 	return &eventsHub{
-		upgrader: websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }},
+		clients:    make(map[*eventsClient]struct{}),
+		maxClients: defaultMaxEventsClients,
+		upgrader:   websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }},
 	}
+}
+
+func (h *eventsHub) effectiveMaxClients() int {
+	if h.maxClients > 0 {
+		return h.maxClients
+	}
+	return defaultMaxEventsClients
 }
 
                                                                                
@@ -104,40 +123,54 @@ func (h *eventsHub) broadcast(msg eventsStreamMsg) {
 		return
 	}
 	h.mu.RLock()
-	c := h.client
-	if c != nil {
+	for c := range h.clients {
 		select {
 		case c.send <- data:
-		default:                                                       
+		default:                                                                         
 		}
 	}
 	h.mu.RUnlock()
 }
 
-                                                                     
-                                                                              
-                                                                     
-func (h *eventsHub) replaceClient(c *eventsClient) bool {
+func (h *eventsHub) reserveSlot() bool {
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || len(h.clients)+h.reserved >= h.effectiveMaxClients() {
+		return false
+	}
+	h.reserved++
+	return true
+}
+
+func (h *eventsHub) releaseSlot() {
+	h.mu.Lock()
+	if h.reserved > 0 {
+		h.reserved--
+	}
+	h.mu.Unlock()
+}
+
+func (h *eventsHub) commitClient(c *eventsClient) bool {
+	h.mu.Lock()
+	if h.reserved > 0 {
+		h.reserved--
+	}
 	if h.closed {
 		h.mu.Unlock()
 		c.close()
 		return false
 	}
-	old := h.client
-	h.client = c
-	h.mu.Unlock()
-	if old != nil && old != c {
-		old.close()
+	if h.clients == nil {
+		h.clients = make(map[*eventsClient]struct{})
 	}
+	h.clients[c] = struct{}{}
+	h.mu.Unlock()
 	return true
 }
 
 func (h *eventsHub) unregister(c *eventsClient) {
 	h.mu.Lock()
-	if h.client == c {
-		h.client = nil
-	}
+	delete(h.clients, c)
 	h.mu.Unlock()
 	c.close()
 }
@@ -150,12 +183,22 @@ func (h *eventsHub) handleWS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *eventsHub) handleAuthenticatedWS(w http.ResponseWriter, r *http.Request) {
-	conn, err := h.upgrader.Upgrade(w, r, nil)
-	if err != nil {
+	if !h.reserveSlot() {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "event stream capacity reached", http.StatusServiceUnavailable)
 		return
 	}
-	c := &eventsClient{conn: conn, send: make(chan []byte, 128)}
-	if !h.replaceClient(c) {
+	conn, err := h.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		h.releaseSlot()
+		return
+	}
+	c := &eventsClient{
+		conn: conn,
+		send: make(chan []byte, eventsClientSendBuf),
+		done: make(chan struct{}),
+	}
+	if !h.commitClient(c) {
 		return
 	}
 	go h.writePump(c)
@@ -163,10 +206,7 @@ func (h *eventsHub) handleAuthenticatedWS(w http.ResponseWriter, r *http.Request
 }
 
 func (h *eventsHub) readPump(c *eventsClient) {
-	defer func() {
-		h.unregister(c)
-		c.conn.Close()
-	}()
+	defer h.unregister(c)
 	c.conn.SetReadLimit(1024)
 	c.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	c.conn.SetPongHandler(func(string) error {
@@ -184,15 +224,14 @@ func (h *eventsHub) writePump(c *eventsClient) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer func() {
 		ticker.Stop()
-		c.conn.Close()
+		h.unregister(c)
 	}()
 	for {
 		select {
-		case msg, ok := <-c.send:
-			if !ok {
-				c.conn.WriteMessage(websocket.CloseMessage, nil)
-				return
-			}
+		case <-c.done:
+			_ = c.conn.WriteMessage(websocket.CloseMessage, nil)
+			return
+		case msg := <-c.send:
 			c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
 				return
@@ -210,10 +249,13 @@ func (h *eventsHub) writePump(c *eventsClient) {
 func (h *eventsHub) closeAll() {
 	h.mu.Lock()
 	h.closed = true
-	c := h.client
-	h.client = nil
+	clients := make([]*eventsClient, 0, len(h.clients))
+	for c := range h.clients {
+		clients = append(clients, c)
+	}
+	clear(h.clients)
 	h.mu.Unlock()
-	if c != nil {
+	for _, c := range clients {
 		c.close()
 	}
 	logs.Info("[EventsStream] all subscribers closed")

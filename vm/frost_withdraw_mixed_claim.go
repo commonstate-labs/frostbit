@@ -153,7 +153,7 @@ func (h *FrostWithdrawClaimTxHandler) dryRunMixedAccountClaim(claim *pb.FrostWit
 	if jobID != expectedJobID {
 		return fail("mixed withdrawal job_id mismatch", nil)
 	}
-	if err := validateAccountWithdrawCoordinator(&vault, jobID, claim.KeyEpoch, claim.Base.FromAddress); err != nil {
+	if err := validateFirstAccountWithdrawCoordinator(sv, claim, &vault); err != nil {
 		return fail(err.Error(), err)
 	}
 	template, err := evm.FromJSON(canonical.TemplateData)

@@ -1,10 +1,12 @@
 package vm
 
 import (
+	"dex/assetid"
 	"strings"
 	"testing"
 
 	"dex/frost/chain/btc"
+	"dex/frost/custodyevidence"
 	"dex/keys"
 	"dex/pb"
 	statedb "dex/stateDB"
@@ -44,16 +46,16 @@ func seedBTCChangeTestState(t *testing.T, sv StateView, vaultID uint32, withdraw
 		CommitteeMembers: []string{"coordinator"},
 	})
 	sv.Set(keys.KeyFrostVaultState("btc", vaultID), vaultData)
-	sv.Set(keys.KeyFrostVaultAvailableBalance("btc", "BTC", vaultID), []byte("100000"))
-	sv.Set(keys.KeyFrostWithdrawFIFOHead("btc", "BTC"), []byte("1"))
-	sv.Set(keys.KeyFrostWithdrawFIFOSeq("btc", "BTC"), []byte("1"))
-	sv.Set(keys.KeyFrostWithdrawFIFOIndex("btc", "BTC", 1), []byte(withdrawID))
+	sv.Set(keys.KeyFrostVaultAvailableBalance("btc", assetid.BTC, vaultID), []byte("100000"))
+	sv.Set(keys.KeyFrostWithdrawFIFOHead("btc", assetid.BTC), []byte("1"))
+	sv.Set(keys.KeyFrostWithdrawFIFOSeq("btc", assetid.BTC), []byte("1"))
+	sv.Set(keys.KeyFrostWithdrawFIFOIndex("btc", assetid.BTC, 1), []byte(withdrawID))
 
 	withdrawData, _ := proto.Marshal(&pb.FrostWithdrawState{
 		WithdrawId: withdrawID,
 		Seq:        1,
 		Chain:      "btc",
-		Asset:      "BTC",
+		Asset:      assetid.BTC,
 		To:         testBTCTaprootAddress,
 		Amount:     "10000",
 		Status:     "QUEUED",
@@ -121,7 +123,17 @@ func TestFrostWithdrawSignedRecordsBTCChangeAsAvailable(t *testing.T) {
 	btcDualDecorateTemplate(t, template)
 	templateData, _ := template.ToJSON()
 	seedBTCChangeTestState(t, sv, vaultID, withdrawID, template)
-	jobID := claimBTCWithdrawForTest(t, sv, "BTC", template)
+	jobID := claimBTCWithdrawForTest(t, sv, assetid.BTC, template)
+	txid, err := template.TxID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner, exists, _ := sv.Get(keys.KeyFrostBtcPendingInternalTx(txid)); !exists || string(owner) != jobID {
+		t.Fatalf("claimed change marker=%q exists=%v want %q", owner, exists, jobID)
+	}
+	if outputs, err := custodyevidence.InternalBTCOutputs(sv.Get, txid); err != nil || !outputs.Pending || outputs.KnownArtifact || len(outputs.InternalVouts) != 1 || outputs.InternalVouts[0] != 1 {
+		t.Fatalf("claimed change must be internal before Signed: outputs=%+v err=%v", outputs, err)
+	}
 
 	oldVerify := verifySignatureFn
 	verifySignatureFn = func(pb.SignAlgo, []byte, []byte, []byte) (bool, error) { return true, nil }
@@ -136,13 +148,19 @@ func TestFrostWithdrawSignedRecordsBTCChangeAsAvailable(t *testing.T) {
 		KeyEpoch:           1,
 		TemplateHash:       template.TemplateHash(),
 		Chain:              "btc",
-		Asset:              "BTC",
+		Asset:              assetid.BTC,
 		TemplateData:       templateData,
 		InputSigs:          inputSigs, GuardianSigs: [][]byte{make([]byte, 64)},
 		ScriptPubkeys: [][]byte{scriptPubKey},
 	}}}
 	if _, receipt, err := (&FrostWithdrawSignedTxHandler{}).DryRun(tx, sv); err != nil || receipt.Status != "SUCCEED" {
 		t.Fatalf("signed failed: err=%v receipt=%+v", err, receipt)
+	}
+	if _, exists, _ := sv.Get(keys.KeyFrostBtcPendingInternalTx(txid)); exists {
+		t.Fatal("Signed must replace the pending marker with the permanent artifact")
+	}
+	if outputs, err := custodyevidence.InternalBTCOutputs(sv.Get, txid); err != nil || outputs.Pending || !outputs.KnownArtifact || len(outputs.InternalVouts) != 1 || outputs.InternalVouts[0] != 1 {
+		t.Fatalf("signed change must stay internal: outputs=%+v err=%v", outputs, err)
 	}
 	artifactID, found, err := sv.Get(keys.KeyFrostWithdrawArtifact(withdrawID))
 	assertPermanentWithdrawalDelivery(t, sv, withdrawID, jobID)
@@ -153,7 +171,7 @@ func TestFrostWithdrawSignedRecordsBTCChangeAsAvailable(t *testing.T) {
 		t.Fatalf("BTC signed result does not resolve its archived raw transaction: %v", err)
 	}
 
-	available, _, _ := sv.Get(keys.KeyFrostVaultAvailableBalance("btc", "BTC", vaultID))
+	available, _, _ := sv.Get(keys.KeyFrostVaultAvailableBalance("btc", assetid.BTC, vaultID))
 	if string(available) != "90000" {
 		t.Fatalf("expected available change 90000, got %s", string(available))
 	}
@@ -183,6 +201,44 @@ func TestFrostWithdrawSignedRecordsBTCChangeAsAvailable(t *testing.T) {
 	}
 }
 
+func TestFrostWithdrawSignedRejectsForeignBTCChangeRegistration(t *testing.T) {
+	sv := newMemoryStateView(map[string][]byte{})
+	vaultID := uint32(2)
+	withdrawID := "wd_btc_foreign_change"
+	scriptPubKey := btcDualTestScript(t)
+	template := &btc.BTCTemplate{
+		Version:     2,
+		Inputs:      []btc.TxInput{{TxID: strings.Repeat("11", 32), Vout: 0, Amount: 100000, Sequence: btc.DefaultSequence}},
+		Outputs:     exactSingleBTCWithdrawOutputsForTest(t, 100000, 10000, 1, testBTCTaprootAddress, btcChangeAddressForTest(t, scriptPubKey)),
+		VaultID:     vaultID,
+		KeyEpoch:    1,
+		WithdrawIDs: []string{withdrawID},
+	}
+	btcDualDecorateTemplate(t, template)
+	templateData, _ := template.ToJSON()
+	seedBTCChangeTestState(t, sv, vaultID, withdrawID, template)
+	jobID := claimBTCWithdrawForTest(t, sv, assetid.BTC, template)
+	txid, err := template.TxID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, _ := proto.Marshal(&pb.FrostUtxo{Txid: txid, Vout: 1, Amount: "90000", VaultId: vaultID, RequestId: "recharge_request"})
+	sv.Set(keys.KeyFrostBtcUtxo(vaultID, txid, 1), foreign)
+
+	oldVerify := verifySignatureFn
+	verifySignatureFn = func(pb.SignAlgo, []byte, []byte, []byte) (bool, error) { return true, nil }
+	defer func() { verifySignatureFn = oldVerify }()
+	tx := &pb.AnyTx{Content: &pb.AnyTx_FrostWithdrawSignedTx{FrostWithdrawSignedTx: &pb.FrostWithdrawSignedTx{
+		Base: &pb.BaseMessage{TxId: "tx_signed_btc_foreign_change", ExecutedHeight: 101}, JobId: jobID,
+		SignedPackageBytes: make([]byte, 64), WithdrawIds: []string{withdrawID}, VaultId: vaultID, KeyEpoch: 1,
+		TemplateHash: template.TemplateHash(), Chain: "btc", Asset: assetid.BTC, TemplateData: templateData,
+		InputSigs: [][]byte{make([]byte, 64)}, GuardianSigs: [][]byte{make([]byte, 64)}, ScriptPubkeys: [][]byte{scriptPubKey},
+	}}}
+	if _, receipt, err := (&FrostWithdrawSignedTxHandler{}).DryRun(tx, sv); err == nil || receipt == nil || receipt.Status == "SUCCEED" {
+		t.Fatalf("Signed must reject change already registered by another request: err=%v receipt=%+v", err, receipt)
+	}
+}
+
 func TestFrostWithdrawSignedRecordsBTCChangeWithStateDBNotFound(t *testing.T) {
 	sv := newStateDBNotFoundStateView(map[string][]byte{})
 	vaultID := uint32(4)
@@ -207,7 +263,7 @@ func TestFrostWithdrawSignedRecordsBTCChangeWithStateDBNotFound(t *testing.T) {
 	btcDualDecorateTemplate(t, template)
 	templateData, _ := template.ToJSON()
 	seedBTCChangeTestState(t, sv, vaultID, withdrawID, template)
-	jobID := claimBTCWithdrawForTest(t, sv, "BTC", template)
+	jobID := claimBTCWithdrawForTest(t, sv, assetid.BTC, template)
 
 	oldVerify := verifySignatureFn
 	verifySignatureFn = func(pb.SignAlgo, []byte, []byte, []byte) (bool, error) { return true, nil }
@@ -222,7 +278,7 @@ func TestFrostWithdrawSignedRecordsBTCChangeWithStateDBNotFound(t *testing.T) {
 		KeyEpoch:           1,
 		TemplateHash:       template.TemplateHash(),
 		Chain:              "btc",
-		Asset:              "BTC",
+		Asset:              assetid.BTC,
 		TemplateData:       templateData,
 		InputSigs:          inputSigs, GuardianSigs: [][]byte{make([]byte, 64)},
 		ScriptPubkeys: [][]byte{scriptPubKey},
@@ -269,12 +325,12 @@ func TestApplyFrostBtcChangeOutputsBackfillsSignedJob(t *testing.T) {
 	templateData, _ := template.ToJSON()
 	seedBTCChangeTestState(t, sv, vaultID, withdrawID, template)
 	sv.Set(keys.KeyFrostBtcLockedUtxo(vaultID, template.Inputs[0].TxID, template.Inputs[0].Vout), []byte("job_btc_change_repair"))
-	sv.Set(keys.KeyFrostVaultAvailableBalance("btc", "BTC", vaultID), []byte("0"))
+	sv.Set(keys.KeyFrostVaultAvailableBalance("btc", assetid.BTC, vaultID), []byte("0"))
 
 	jobData, _ := proto.Marshal(&pb.FrostWithdrawJobState{
 		JobId:        "job_btc_change_repair",
 		Chain:        "btc",
-		Asset:        "BTC",
+		Asset:        assetid.BTC,
 		VaultId:      vaultID,
 		KeyEpoch:     1,
 		WithdrawIds:  []string{withdrawID},
@@ -291,7 +347,7 @@ func TestApplyFrostBtcChangeOutputsBackfillsSignedJob(t *testing.T) {
 	sv.Set(keys.KeyFrostSignedPackage("job_btc_change_repair", 0), pkgData)
 
 	applyFrostBtcChangeOutputs(sv, 102)
-	available, _, _ := sv.Get(keys.KeyFrostVaultAvailableBalance("btc", "BTC", vaultID))
+	available, _, _ := sv.Get(keys.KeyFrostVaultAvailableBalance("btc", assetid.BTC, vaultID))
 	if string(available) != "89000" {
 		t.Fatalf("expected repaired available 89000, got %s", string(available))
 	}

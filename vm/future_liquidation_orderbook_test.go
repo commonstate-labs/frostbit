@@ -26,7 +26,7 @@ func TestTryOrderbookLiquidate_FullFill(t *testing.T) {
 	const height uint64 = 100
 
 	                                                                    
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeySpotLastPrice(pair), big.NewInt(50000*1e8).Bytes())
 	                                                                           
 	                                                          
@@ -166,13 +166,17 @@ func TestTryOrderbookLiquidate_ShortTwoLevelsDoesNotLoseVWAPShortfall(t *testing
 
 	scale := new(big.Int).Set(future.PriceScale)
 	entryPrice := new(big.Int).Mul(big.NewInt(100), scale)
-	lowPrice := new(big.Int).Mul(big.NewInt(101), scale)
+	                                                                             
+	                                                                         
+	                                                                          
+	lowPrice := new(big.Int).Add(entryPrice, new(big.Int).Mul(big.NewInt(6), new(big.Int).Quo(scale, big.NewInt(10))))
 	highPrice := new(big.Int).Add(lowPrice, big.NewInt(1))
+	beyondBankruptPrice := new(big.Int).Add(new(big.Int).Mul(big.NewInt(101), scale), big.NewInt(1))
 	fillQty := new(big.Int).Set(scale)
 	totalQty := new(big.Int).Mul(fillQty, big.NewInt(2))
 	margin := new(big.Int).Mul(big.NewInt(2), scale)
 
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeySpotLastPrice(pair), entryPrice.Bytes())
 	sv.Set(keys.KeyFutureMarkPrice(pair), lowPrice.Bytes())
 	writeFuturePosition(t, sv, &pb.FuturePositionState{
@@ -214,6 +218,7 @@ func TestTryOrderbookLiquidate_ShortTwoLevelsDoesNotLoseVWAPShortfall(t *testing
 	}
 	addMaker("bob", "bob_sell_low", lowPrice)
 	addMaker("carol", "carol_sell_high", highPrice)
+	addMaker("dave", "dave_sell_beyond", beyondBankruptPrice)
 
 	eng := newFutureEngine(sv, height)
 	cfg, err := eng.GetMarketConfig(pair)
@@ -226,31 +231,15 @@ func TestTryOrderbookLiquidate_ShortTwoLevelsDoesNotLoseVWAPShortfall(t *testing
 	}
 	result := tryOrderbookLiquidatePosition(sv, pair, height, eng, cfg, lowPrice, pos)
 	if result == nil {
-		t.Fatal("short liquidation did not consume the two maker levels")
+		t.Fatal("short liquidation did not consume the two in-band maker levels")
 	}
 	if result.ClosePrice.Cmp(highPrice) != 0 {
 		t.Fatalf("short liquidation close price = %s, want adverse ceil %s", result.ClosePrice, highPrice)
 	}
-	if !result.NeedsADL || result.ADLShortfall == nil || result.ADLShortfall.Cmp(big.NewInt(2)) != 0 {
-		t.Fatalf("short liquidation ADL shortfall = %v (needs=%v), want 2", result.ADLShortfall, result.NeedsADL)
+	if result.NeedsADL || (result.ADLShortfall != nil && result.ADLShortfall.Sign() != 0) {
+		t.Fatalf("in-bankruptcy orderbook liquidation must not create ADL: needs=%v shortfall=%v", result.NeedsADL, result.ADLShortfall)
 	}
-
-	                                                                         
-	                                                                          
-	                                                       
-	oldFloorPnL := future.CalcUnrealizedPnL(future.Short, entryPrice, lowPrice, totalQty)
-	if new(big.Int).Add(margin, oldFloorPnL).Sign() != 0 {
-		t.Fatalf("regression setup invalid: old floor equity = %s, want 0", new(big.Int).Add(margin, oldFloorPnL))
-	}
-	sumQuote := new(big.Int).Add(
-		new(big.Int).Mul(lowPrice, fillQty),
-		new(big.Int).Mul(highPrice, fillQty),
-	)
-	actualPnL := new(big.Int).Sub(new(big.Int).Mul(entryPrice, totalQty), sumQuote)
-	actualPnL.Quo(actualPnL, future.PriceScale)
-	if actualEquity := new(big.Int).Add(margin, actualPnL); actualEquity.Cmp(big.NewInt(-1)) != 0 {
-		t.Fatalf("regression setup invalid: actual fill equity = %s, want -1", actualEquity)
-	}
+	assertFutureMakerOpen(t, sv, "dave_sell_beyond", pb.OrderSide_SELL, beyondBankruptPrice, "0")
 
 	tradeData, err := sv.Scan(keys.KeyFutureTradeRecordPrefix(pair))
 	if err != nil {
@@ -273,7 +262,7 @@ func TestTryOrderbookLiquidate_MissingMakerInfoRevertsAttempt(t *testing.T) {
 	pair := "BTC_USDT"
 	const height uint64 = 100
 
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeySpotLastPrice(pair), big.NewInt(50000*1e8).Bytes())
 	markPrice := big.NewInt(49_100 * 1e8)
 	sv.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
@@ -328,7 +317,7 @@ func TestCheckFutureLiquidations_OrderbookShortfallRecordedWhenNoADL(t *testing.
 	pair := "BTC_USDT"
 	const height uint64 = 100
 
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeySpotLastPrice(pair), big.NewInt(50000*1e8).Bytes())
 	markPrice := big.NewInt(48_000 * 1e8)
 	sv.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
@@ -385,7 +374,7 @@ func TestTryOrderbookLiquidate_PartialFill(t *testing.T) {
 	pair := "BTC_USDT"
 	const height uint64 = 100
 
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeySpotLastPrice(pair), big.NewInt(50000*1e8).Bytes())
 	markPrice := big.NewInt(49_100 * 1e8)
 	sv.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
@@ -483,7 +472,7 @@ func TestCheckFutureLiquidations_PartialOrderbookThenMarkFallback(t *testing.T) 
 	pair := "BTC_USDT"
 	const height uint64 = 100
 
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeySpotLastPrice(pair), big.NewInt(50000*1e8).Bytes())
 	markPrice := big.NewInt(49_100 * 1e8)
 	sv.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
@@ -553,7 +542,7 @@ func TestTryOrderbookLiquidate_NoMatch(t *testing.T) {
 	pair := "BTC_USDT"
 	const height uint64 = 100
 
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeySpotLastPrice(pair), big.NewInt(50000*1e8).Bytes())
 	markPrice := big.NewInt(48_500 * 1e8)
 	sv.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
@@ -609,7 +598,7 @@ func TestCheckFutureLiquidations_OwnMakerTopsUpMargin(t *testing.T) {
 	pair := "BTC_USDT"
 	const height uint64 = 100
 
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeySpotLastPrice(pair), big.NewInt(50000*1e8).Bytes())
 	markPrice := big.NewInt(49_100 * 1e8)
 	sv.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
@@ -694,7 +683,7 @@ func TestApplyLiquidationSelfMarginTopups_CurrentHeightMakerIsIgnoredAndRemainsO
 	pair := selfTradePair
 	const height uint64 = 100
 	markPrice := big.NewInt(49_100 * 1e8)
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeySpotLastPrice(pair), big.NewInt(50_000*1e8).Bytes())
 	sv.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
 
@@ -782,14 +771,19 @@ func TestApplyLiquidationSelfMarginTopups_UnexecutableExternalMakersDoNotConsume
 	sv, eng, cfg, pos, markPrice := newLiquidationTopupScanFixture(t, "invalid_external_pos")
 	qty := new(big.Int).Set(pos.Quantity)
 
-	zeroNotionalPrice := big.NewInt(49_000_000)
+	                                                                              
+	                                                                            
+	                               
+	zeroNotionalPrice := big.NewInt(49_300_000)
 	placeLiquidationTopupScanMaker(t, sv, "zero_notional_external", "bob", zeroNotionalPrice, big.NewInt(1), 10, 1, big.NewInt(1))
-	insufficientPrice := big.NewInt(48_900_000)
+	insufficientPrice := big.NewInt(49_200_000)
 	placeLiquidationTopupScanMaker(t, sv, "insufficient_external", "carol", insufficientPrice, qty, 10, 1, big.NewInt(1))
-	deepOwnPrice := big.NewInt(48_800_000)
+	deepOwnPrice := big.NewInt(49_100_000)
 	placeLiquidationTopupScanMaker(t, sv, "own_after_invalid", pos.Owner, deepOwnPrice, qty, 100, 1, nil)
-	validExternalPrice := big.NewInt(48_700_000)
+	validExternalPrice := big.NewInt(49_000_000)
 	placeLiquidationTopupScanMaker(t, sv, "valid_external", "dave", validExternalPrice, qty, 10, 1, nil)
+	belowBankruptOwnPrice := big.NewInt(48_000_000)
+	placeLiquidationTopupScanMaker(t, sv, "own_below_bankrupt", pos.Owner, belowBankruptOwnPrice, qty, 100, 1, nil)
 
 	healthy, err := applyLiquidationSelfMarginTopupsLocked(sv, selfTradePair, 100, eng, cfg, markPrice, pos)
 	if err != nil {
@@ -802,18 +796,19 @@ func TestApplyLiquidationSelfMarginTopups_UnexecutableExternalMakersDoNotConsume
 	assertFutureMakerOpen(t, sv, "zero_notional_external", pb.OrderSide_BUY, zeroNotionalPrice, "0")
 	assertFutureMakerOpen(t, sv, "insufficient_external", pb.OrderSide_BUY, insufficientPrice, "0")
 	assertFutureMakerOpen(t, sv, "valid_external", pb.OrderSide_BUY, validExternalPrice, "0")
+	assertFutureMakerOpen(t, sv, "own_below_bankrupt", pb.OrderSide_BUY, belowBankruptOwnPrice, "0")
 }
 
 func TestApplyLiquidationSelfMarginTopups_ReachesDeeperOwnMakersAndRescues(t *testing.T) {
 	sv, eng, cfg, pos, markPrice := newLiquidationTopupScanFixture(t, "deep_own_rescue_pos")
 	qty := new(big.Int).Set(pos.Quantity)
 
-	                                                                           
-	                                                                           
-	                                                                      
+	                                                                             
+	                                                                                
+	                                                                        
 	halfQty := new(big.Int).Quo(new(big.Int).Set(qty), big.NewInt(2))
-	placeLiquidationTopupScanMaker(t, sv, "deep_external_half", "bob", big.NewInt(49_000_000), halfQty, 10, 1, nil)
-	placeLiquidationTopupScanMaker(t, sv, "deep_own_1", pos.Owner, big.NewInt(48_900_000), qty, 100, 1, nil)
+	placeLiquidationTopupScanMaker(t, sv, "deep_external_half", "bob", big.NewInt(49_100_000), halfQty, 10, 1, nil)
+	placeLiquidationTopupScanMaker(t, sv, "deep_own_1", pos.Owner, big.NewInt(49_000_000), qty, 100, 1, nil)
 	placeLiquidationTopupScanMaker(t, sv, "deep_own_2", pos.Owner, big.NewInt(48_800_000), qty, 100, 1, nil)
 	placeLiquidationTopupScanMaker(t, sv, "deep_own_3", pos.Owner, big.NewInt(48_700_000), qty, 100, 1, nil)
 
@@ -827,7 +822,7 @@ func TestApplyLiquidationSelfMarginTopups_ReachesDeeperOwnMakersAndRescues(t *te
 	for _, orderID := range []string{"deep_own_1", "deep_own_2", "deep_own_3"} {
 		assertLiquidationTopupMakerConsumed(t, sv, orderID)
 	}
-	assertFutureMakerOpen(t, sv, "deep_external_half", pb.OrderSide_BUY, big.NewInt(49_000_000), "0")
+	assertFutureMakerOpen(t, sv, "deep_external_half", pb.OrderSide_BUY, big.NewInt(49_100_000), "0")
 	persisted, err := (&svPositionStore{sv: sv}).GetPosition("deep_own_rescue_pos")
 	if err != nil || persisted == nil {
 		t.Fatalf("read persisted rescued position: pos=%+v err=%v", persisted, err)
@@ -844,7 +839,7 @@ func newLiquidationTopupScanFixture(t *testing.T, positionID string) (StateView,
 	entryPrice := big.NewInt(50_000_000)
 	markPrice := big.NewInt(48_000_000)
 	qty := big.NewInt(1e8)
-	sv.Set(keys.KeyFutureMarketConfig(selfTradePair), []byte(selfTradePair))
+	sv.Set(keys.KeyFutureMarketConfig(selfTradePair), futureMarketFixture(t, selfTradePair))
 	sv.Set(keys.KeySpotLastPrice(selfTradePair), entryPrice.Bytes())
 	sv.Set(keys.KeyFutureMarkPrice(selfTradePair), markPrice.Bytes())
 	writeFuturePosition(t, sv, &pb.FuturePositionState{
@@ -919,7 +914,7 @@ func TestTryOrderbookLiquidate_BufferPositionLastCumUntouched(t *testing.T) {
 	pair := "BTC_USDT"
 	const height uint64 = 100
 
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeySpotLastPrice(pair), big.NewInt(50000*1e8).Bytes())
 	                                                                      
 	markPrice := big.NewInt(50_000 * 1e8)
@@ -977,19 +972,17 @@ func TestTryOrderbookLiquidate_LostMarginFundsProfitableMakerClose(t *testing.T)
 	scale := new(big.Int).Set(future.PriceScale)
 	qty := new(big.Int).Set(scale)
 	entryPrice := new(big.Int).Mul(big.NewInt(100), scale)
-	closePrice := new(big.Int).Mul(big.NewInt(98), scale)
+	                                                                             
+	                                                                               
+	                          
+	closePrice := new(big.Int).Mul(big.NewInt(99), scale)
 	liquidatedMargin := new(big.Int).Set(scale)
 	makerMargin := new(big.Int).Mul(big.NewInt(10), scale)
-	wantMakerPnL := new(big.Int).Mul(big.NewInt(2), scale)
+	wantMakerPnL := new(big.Int).Set(scale)
 
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeySpotLastPrice(pair), entryPrice.Bytes())
 	sv.Set(keys.KeyFutureMarkPrice(pair), closePrice.Bytes())
-	                                                                           
-	                                                                           
-	                                                                            
-	                  
-	sv.Set(keys.KeyFutureInsuranceFund(pair), new(big.Int).Set(scale).Bytes())
 	writeFuturePosition(t, sv, &pb.FuturePositionState{
 		PositionId: "alice_liquidated_long", Owner: "alice", Pair: pair,
 		Side: int32(future.Long), EntryPrice: entryPrice.String(),
@@ -1036,10 +1029,10 @@ func TestTryOrderbookLiquidate_LostMarginFundsProfitableMakerClose(t *testing.T)
 	}
 	result := tryOrderbookLiquidatePosition(sv, pair, height, eng, cfg, closePrice, pos)
 	if result == nil {
-		t.Fatal("expected orderbook liquidation")
+		t.Fatal("expected orderbook liquidation at exact bankrupt price")
 	}
-	if result.NeedsADL || result.ADLShortfall == nil || result.ADLShortfall.Sign() != 0 {
-		t.Fatalf("maker payout already absorbed liquidation gap, got needsADL=%v shortfall=%v", result.NeedsADL, result.ADLShortfall)
+	if result.NeedsADL || (result.ADLShortfall != nil && result.ADLShortfall.Sign() != 0) {
+		t.Fatalf("bankruptcy-bounded orderbook fill must not need ADL: needs=%v shortfall=%v", result.NeedsADL, result.ADLShortfall)
 	}
 
 	bob := readFuturePositionHistory(t, sv, "bob_profitable_short")
@@ -1058,159 +1051,12 @@ func TestTryOrderbookLiquidate_LostMarginFundsProfitableMakerClose(t *testing.T)
 	}
 }
 
-func TestTryOrderbookLiquidate_SeizedMarginPayoutDoesNotEraseADLGap(t *testing.T) {
-	sv := newMemStateView()
-	pair := "BTC_USDT"
-	const height uint64 = 100
-
-	scale := new(big.Int).Set(future.PriceScale)
-	qty := new(big.Int).Set(scale)
-	targetEntry := new(big.Int).Mul(big.NewInt(100), scale)
-	makerEntry := new(big.Int).Mul(big.NewInt(99), scale)
-	closePrice := new(big.Int).Mul(big.NewInt(98), scale)
-	margin := new(big.Int).Set(scale)
-
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
-	sv.Set(keys.KeySpotLastPrice(pair), targetEntry.Bytes())
-	sv.Set(keys.KeyFutureMarkPrice(pair), closePrice.Bytes())
-	writeFuturePosition(t, sv, &pb.FuturePositionState{
-		PositionId: "alice_gap_long", Owner: "alice", Pair: pair,
-		Side: int32(future.Long), EntryPrice: targetEntry.String(),
-		Quantity: qty.String(), Margin: margin.String(),
-		Status: int32(future.StatusOpen), OpenHeight: 1,
-	})
-	writeFuturePosition(t, sv, &pb.FuturePositionState{
-		PositionId: "bob_one_profit_short", Owner: "bob", Pair: pair,
-		Side: int32(future.Short), EntryPrice: makerEntry.String(),
-		Quantity: qty.String(), Margin: new(big.Int).Mul(big.NewInt(10), scale).String(),
-		Status: int32(future.StatusOpen), OpenHeight: 1,
-	})
-
-	orderID := "bob_one_profit_close"
-	order := &pb.FutureOrderState{
-		OrderId: orderID, Owner: "bob", OwnerAddress: "bob", Pair: pair,
-		Side: int32(future.Long), Price: closePrice.String(),
-		Amount: qty.String(), FilledBase: "0", FilledQuote: "0",
-		Leverage: 10, Status: pb.FutureOrderStatus_FUTURE_ORDER_OPEN,
-		CreateHeight: 1,
-	}
-	writeFutureOrderState(t, sv, order)
-	reserveFutureOrderMarginForTest(t, sv, "bob", "USDT", orderID, future.CalcRequiredMargin(qty, closePrice, order.Leverage))
-	priceKey, err := db.PriceToKey128(closePrice.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	orderData, err := proto.Marshal(order)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sv.Set(keys.KeyFutureOrderPriceIndex(pair, pb.OrderSide_BUY, false, priceKey, orderID), orderData)
-
-	eng := newFutureEngine(sv, height)
-	cfg, err := eng.GetMarketConfig(pair)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pos, err := (&svPositionStore{sv: sv}).GetPosition("alice_gap_long")
-	if err != nil || pos == nil {
-		t.Fatalf("load target position: pos=%v err=%v", pos, err)
-	}
-	result, err := tryOrderbookLiquidatePositionChecked(sv, pair, height, eng, cfg, closePrice, pos)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result == nil || !result.NeedsADL || result.ADLShortfall == nil || result.ADLShortfall.Cmp(scale) != 0 {
-		t.Fatalf("seized-margin-funded maker claim erased target gap: result=%+v, want one-unit ADL", result)
-	}
-	bob := readFuturePositionHistory(t, sv, "bob_one_profit_short")
-	if bob.RealizedPnl != scale.String() {
-		t.Fatalf("maker realized PnL=%s, want %s paid from seized margin", bob.RealizedPnl, scale)
-	}
-}
-
-func TestTryOrderbookLiquidate_BankruptMakerInflowDoesNotEraseTargetADL(t *testing.T) {
-	sv := newMemStateView()
-	pair := "BTC_USDT"
-	const height uint64 = 100
-
-	scale := new(big.Int).Set(future.PriceScale)
-	oneQty := new(big.Int).Set(scale)
-	twoQty := new(big.Int).Mul(big.NewInt(2), scale)
-	closePrice := new(big.Int).Mul(big.NewInt(98), scale)
-	targetEntry := new(big.Int).Mul(big.NewInt(100), scale)
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
-	sv.Set(keys.KeySpotLastPrice(pair), targetEntry.Bytes())
-	sv.Set(keys.KeyFutureMarkPrice(pair), closePrice.Bytes())
-	writeFuturePosition(t, sv, &pb.FuturePositionState{
-		PositionId: "alice_target_gap", Owner: "alice", Pair: pair,
-		Side: int32(future.Long), EntryPrice: targetEntry.String(),
-		Quantity: twoQty.String(), Margin: scale.String(),
-		Status: int32(future.StatusOpen), OpenHeight: 1,
-	})
-	                                                                          
+func TestTryOrderbookLiquidate_BlocksBelowBankruptcyFishingBidAndRoutesToPlanA(t *testing.T) {
+	                                                                             
+	                                                                         
 	                                                                        
-	writeFuturePosition(t, sv, &pb.FuturePositionState{
-		PositionId: "bob_bankrupt_short", Owner: "bob", Pair: pair,
-		Side: int32(future.Short), EntryPrice: new(big.Int).Mul(big.NewInt(96), scale).String(),
-		Quantity: oneQty.String(), Margin: scale.String(),
-		Status: int32(future.StatusOpen), OpenHeight: 1,
-	})
-	writeFuturePosition(t, sv, &pb.FuturePositionState{
-		PositionId: "carol_profit_short", Owner: "carol", Pair: pair,
-		Side: int32(future.Short), EntryPrice: targetEntry.String(),
-		Quantity: oneQty.String(), Margin: new(big.Int).Mul(big.NewInt(10), scale).String(),
-		Status: int32(future.StatusOpen), OpenHeight: 1,
-	})
-
-	addMaker := func(owner, orderID string) {
-		t.Helper()
-		order := &pb.FutureOrderState{
-			OrderId: orderID, Owner: owner, OwnerAddress: owner, Pair: pair,
-			Side: int32(future.Long), Price: closePrice.String(),
-			Amount: oneQty.String(), FilledBase: "0", FilledQuote: "0",
-			Leverage: 10, Status: pb.FutureOrderStatus_FUTURE_ORDER_OPEN,
-			CreateHeight: 1,
-		}
-		writeFutureOrderState(t, sv, order)
-		reserveFutureOrderMarginForTest(t, sv, owner, "USDT", orderID, future.CalcRequiredMargin(oneQty, closePrice, order.Leverage))
-		priceKey, err := db.PriceToKey128(closePrice.String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, err := proto.Marshal(order)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sv.Set(keys.KeyFutureOrderPriceIndex(pair, pb.OrderSide_BUY, false, priceKey, orderID), data)
-	}
-	addMaker("bob", "a_bob_bankrupt")
-	addMaker("carol", "b_carol_profit")
-
-	eng := newFutureEngine(sv, height)
-	cfg, err := eng.GetMarketConfig(pair)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pos, err := (&svPositionStore{sv: sv}).GetPosition("alice_target_gap")
-	if err != nil || pos == nil {
-		t.Fatalf("load target position: pos=%v err=%v", pos, err)
-	}
-	result, err := tryOrderbookLiquidatePositionChecked(sv, pair, height, eng, cfg, closePrice, pos)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantGap := new(big.Int).Mul(big.NewInt(3), scale)
-	if result == nil || !result.NeedsADL || result.ADLShortfall == nil || result.ADLShortfall.Cmp(wantGap) != 0 {
-		t.Fatalf("bankrupt maker inflow erased target gap: result=%+v, want ADL=%s", result, wantGap)
-	}
-	carol := readFuturePositionHistory(t, sv, "carol_profit_short")
-	wantCarolPnL := new(big.Int).Mul(big.NewInt(2), scale)
-	if carol.RealizedPnl != wantCarolPnL.String() {
-		t.Fatalf("Carol realized PnL=%s, want %s funded by newly seized margins", carol.RealizedPnl, wantCarolPnL)
-	}
-}
-
-func TestCheckFutureLiquidations_MakerShortpayIsNotADLAgain(t *testing.T) {
+	                                                                           
+	                                                    
 	sv := newMemStateView()
 	pair := "BTC_USDT"
 	const height uint64 = 100
@@ -1218,67 +1064,186 @@ func TestCheckFutureLiquidations_MakerShortpayIsNotADLAgain(t *testing.T) {
 	scale := new(big.Int).Set(future.PriceScale)
 	qty := new(big.Int).Set(scale)
 	entryPrice := new(big.Int).Mul(big.NewInt(100), scale)
-	closePrice := new(big.Int).Mul(big.NewInt(98), scale)
-	margin := new(big.Int).Set(scale)
+	markPrice := new(big.Int).Mul(big.NewInt(98), scale)
+	fishingBid := new(big.Int).Mul(big.NewInt(95), scale)
 
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeySpotLastPrice(pair), entryPrice.Bytes())
-	sv.Set(keys.KeyFutureMarkPrice(pair), closePrice.Bytes())
+	sv.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
 	writeFuturePosition(t, sv, &pb.FuturePositionState{
-		PositionId: "alice_double_gap", Owner: "alice", Pair: pair,
+		PositionId: "alice_long", Owner: "alice", Pair: pair,
 		Side: int32(future.Long), EntryPrice: entryPrice.String(),
-		Quantity: qty.String(), Margin: margin.String(),
+		Quantity: qty.String(), Margin: scale.String(),
 		Status: int32(future.StatusOpen), OpenHeight: 1,
 	})
 	writeFuturePosition(t, sv, &pb.FuturePositionState{
-		PositionId: "bob_shortpaid_maker", Owner: "bob", Pair: pair,
+		PositionId: "bob_short", Owner: "bob", Pair: pair,
 		Side: int32(future.Short), EntryPrice: entryPrice.String(),
 		Quantity: qty.String(), Margin: new(big.Int).Mul(big.NewInt(10), scale).String(),
 		Status: int32(future.StatusOpen), OpenHeight: 1,
 	})
-	writeFuturePosition(t, sv, &pb.FuturePositionState{
-		PositionId: "carol_adl_candidate", Owner: "carol", Pair: pair,
-		Side: int32(future.Short), EntryPrice: entryPrice.String(),
-		Quantity: qty.String(), Margin: new(big.Int).Mul(big.NewInt(10), scale).String(),
-		Status: int32(future.StatusOpen), OpenHeight: 1,
-	})
-
-	orderID := "bob_shortpaid_close"
+	orderID := "eve_fishing_bid"
 	order := &pb.FutureOrderState{
-		OrderId: orderID, Owner: "bob", OwnerAddress: "bob", Pair: pair,
-		Side: int32(future.Long), Price: closePrice.String(),
+		OrderId: orderID, Owner: "eve", OwnerAddress: "eve", Pair: pair,
+		Side: int32(future.Long), Price: fishingBid.String(),
 		Amount: qty.String(), FilledBase: "0", FilledQuote: "0",
 		Leverage: 10, Status: pb.FutureOrderStatus_FUTURE_ORDER_OPEN,
 		CreateHeight: 1,
 	}
 	writeFutureOrderState(t, sv, order)
-	reserveFutureOrderMarginForTest(t, sv, "bob", "USDT", orderID, future.CalcRequiredMargin(qty, closePrice, order.Leverage))
-	priceKey, err := db.PriceToKey128(closePrice.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	orderData, err := proto.Marshal(order)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reserveFutureOrderMarginForTest(t, sv, "eve", "USDT", orderID, future.CalcRequiredMargin(qty, fishingBid, order.Leverage))
+	priceKey, _ := db.PriceToKey128(fishingBid.String())
+	orderData, _ := proto.Marshal(order)
 	sv.Set(keys.KeyFutureOrderPriceIndex(pair, pb.OrderSide_BUY, false, priceKey, orderID), orderData)
+	sv, read := persistFundingFixture(sv)
 
-	checkFutureLiquidations(sv, pair, height)
+	if err := checkFutureLiquidations(sv, pair, height); err != nil {
+		t.Fatalf("checkFutureLiquidations: %v", err)
+	}
+	                                                
+	assertFutureMakerOpen(t, sv, orderID, pb.OrderSide_BUY, fishingBid, "0")
+	                                                                                       
+	bob := readFuturePositionHistory(t, sv, "bob_short")
+	if future.PositionStatus(bob.Status) != future.StatusADLClosed || bob.RealizedPnl != scale.String() || bob.AdlWithheldPnl != scale.String() {
+		t.Fatalf("bob Plan A state mismatch: %+v", bob)
+	}
+	openPositions, err := (&svPositionStore{sv: sv}).GetAllOpenPositions(pair)
+	if err != nil || len(openPositions) != 0 {
+		t.Fatalf("expected 0 naked OI after Plan A, got %d err=%v", len(openPositions), err)
+	}
+	AuditGlobalConservationDiff(sv.Diff(), height, read)
+}
 
-	shortfallData, exists, err := sv.Get(keys.KeyFutureInsuranceShortfall(pair))
-	if err != nil {
-		t.Fatal(err)
+func TestCheckFutureLiquidations_Loop1RescuedByPriorLiquidationIsNotLiquidated(t *testing.T) {
+	                                                                                 
+	                                                                                
+	                                                                               
+	                                                                              
+	                                                                                                 
+	sv := newMemStateView()
+	pair := "BTC_USDT"
+	const height uint64 = 100
+
+	scale := new(big.Int).Set(future.PriceScale)
+	qty := new(big.Int).Set(scale)
+	entryPrice := new(big.Int).Mul(big.NewInt(100), scale)
+	markPrice := new(big.Int).Mul(big.NewInt(994), new(big.Int).Quo(scale, big.NewInt(10)))        
+	bidPrice := new(big.Int).Mul(big.NewInt(994), new(big.Int).Quo(scale, big.NewInt(10)))                                    
+
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
+	sv.Set(keys.KeySpotLastPrice(pair), entryPrice.Bytes())
+	sv.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
+	sv.Set(keys.KeyFutureSettleMarkPrice(pair), markPrice.Bytes())
+	_ = (&svCumulativeFundingStore{sv: sv}).SetCumulativeFunding(pair, big.NewInt(10), big.NewInt(10))
+
+	                                                                                
+	aliceEntry := new(big.Int).Add(entryPrice, big.NewInt(5_000_000))
+	writeFuturePosition(t, sv, &pb.FuturePositionState{
+		PositionId: "a_alice_long", Owner: "alice", Pair: pair,
+		Side: int32(future.Long), EntryPrice: aliceEntry.String(),
+		Quantity: qty.String(), Margin: new(big.Int).Add(scale, big.NewInt(5_000_000)).String(),
+		Status: int32(future.StatusOpen), OpenHeight: 1, LastCumulativeFunding: "0",
+	})
+	writeFuturePosition(t, sv, &pb.FuturePositionState{
+		PositionId: "b_bob_long", Owner: "bob", Pair: pair,
+		Side: int32(future.Long), EntryPrice: entryPrice.String(),
+		Quantity: qty.String(), Margin: scale.String(),
+		Status: int32(future.StatusOpen), OpenHeight: 1, LastCumulativeFunding: "0",
+	})
+	orderID := "bob_high_margin_buy"
+	order := &pb.FutureOrderState{
+		OrderId: orderID, Owner: "bob", OwnerAddress: "bob", Pair: pair,
+		Side: int32(future.Long), Price: bidPrice.String(),
+		Amount: qty.String(), FilledBase: "0", FilledQuote: "0",
+		Leverage: 1, Status: pb.FutureOrderStatus_FUTURE_ORDER_OPEN,
+		CreateHeight: 1,
 	}
-	if !exists || new(big.Int).SetBytes(shortfallData).Cmp(scale) != 0 {
-		t.Fatalf("one-unit gap should be recorded exactly once, exists=%v shortfall=%s", exists, new(big.Int).SetBytes(shortfallData))
+	writeFutureOrderState(t, sv, order)
+	giveBalance(t, sv, "bob", "USDT", new(big.Int).Mul(big.NewInt(200), scale))
+	reserveFutureOrderMarginForTest(t, sv, "bob", "USDT", orderID, future.CalcRequiredMargin(qty, bidPrice, 1))
+	priceKey, _ := db.PriceToKey128(bidPrice.String())
+	orderData, _ := proto.Marshal(order)
+	sv.Set(keys.KeyFutureOrderPriceIndex(pair, pb.OrderSide_BUY, false, priceKey, orderID), orderData)
+	sv, read := persistFundingFixture(sv)
+
+	if err := checkFutureLiquidations(sv, pair, height); err != nil {
+		t.Fatalf("checkFutureLiquidations: %v", err)
 	}
-	carol := readFuturePosition(t, sv, "carol_adl_candidate")
-	if carol.Quantity != qty.String() || future.PositionStatus(carol.Status) != future.StatusOpen {
-		t.Fatalf("Carol was ADL-reduced for a gap already borne by maker: %+v", carol)
+	bobPos, err := (&svPositionStore{sv: sv}).GetPosition("b_bob_long")
+	if err != nil || bobPos == nil || bobPos.Status != future.StatusOpen {
+		t.Fatalf("rescued Bob position was wrongly liquidated: pos=%+v err=%v", bobPos, err)
 	}
-	bob := readFuturePositionHistory(t, sv, "bob_shortpaid_maker")
-	if bob.RealizedPnl != scale.String() {
-		t.Fatalf("Bob actual paid PnL=%s, want %s with one-unit shortpay", bob.RealizedPnl, scale)
+	if bobPos.Quantity.Cmp(new(big.Int).Mul(big.NewInt(2), scale)) != 0 {
+		t.Fatalf("Bob should hold merged qty=2 after filling Alice, got %s", bobPos.Quantity)
+	}
+	AuditGlobalConservationDiff(sv.Diff(), height, read)
+}
+
+func TestFutureMatchEngine_RejectsBankruptTakerAndSkipsBankruptMaker(t *testing.T) {
+	                                                                            
+	                                                                            
+	sv := newMemStateView()
+	pair := "BTC_USDT"
+	const height uint64 = 100
+
+	scale := new(big.Int).Set(future.PriceScale)
+	qty := new(big.Int).Set(scale)
+	entryPrice := new(big.Int).Mul(big.NewInt(100), scale)
+	extremePrice := new(big.Int).Mul(big.NewInt(10_000), scale)
+
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
+	sv.Set(keys.KeySpotLastPrice(pair), entryPrice.Bytes())
+	sv.Set(keys.KeyFutureMarkPrice(pair), entryPrice.Bytes())
+	sv.Set(keys.KeyFutureInsuranceFund(pair), new(big.Int).Mul(big.NewInt(100_000), scale).Bytes())
+
+	                                                                             
+	writeFuturePosition(t, sv, &pb.FuturePositionState{
+		PositionId: "alice_short", Owner: "alice", Pair: pair,
+		Side: int32(future.Short), EntryPrice: entryPrice.String(),
+		Quantity: qty.String(), Margin: scale.String(),
+		Status: int32(future.StatusOpen), OpenHeight: 1,
+	})
+	eveOrderID := "eve_extreme_sell"
+	eveOrder := &pb.FutureOrderState{
+		OrderId: eveOrderID, Owner: "eve", OwnerAddress: "eve", Pair: pair,
+		Side: int32(future.Short), Price: extremePrice.String(),
+		Amount: qty.String(), FilledBase: "0", FilledQuote: "0",
+		Leverage: 100, Status: pb.FutureOrderStatus_FUTURE_ORDER_OPEN,
+		CreateHeight: 1,
+	}
+	writeFutureOrderState(t, sv, eveOrder)
+	giveBalance(t, sv, "eve", "USDT", new(big.Int).Mul(big.NewInt(1_000), scale))
+	reserveFutureOrderMarginForTest(t, sv, "eve", "USDT", eveOrderID, future.CalcRequiredMargin(qty, extremePrice, 100))
+	priceKey, _ := db.PriceToKey128(extremePrice.String())
+	orderData, _ := proto.Marshal(eveOrder)
+	sv.Set(keys.KeyFutureOrderPriceIndex(pair, pb.OrderSide_SELL, false, priceKey, eveOrderID), orderData)
+
+	                                                                                           
+	giveBalance(t, sv, "alice", "USDT", new(big.Int).Mul(big.NewInt(1_000), scale))
+	matchEng := NewFutureMatchEngine(sv, height)
+	base := &pb.BaseMessage{TxId: "alice_bankrupt_buy", FromAddress: "alice", ExecutedHeight: height}
+	if _, err := matchEng.OpenOrder("alice", pair, "USDT", future.Long, qty, extremePrice, 100, false, 0, future.CalcRequiredMargin(qty, extremePrice, 100), base); err == nil {
+		t.Fatal("expected bankrupt taker close at extreme price to be rejected")
+	}
+
+	                                                                                
+	                                                                     
+	aliceOrderID := "alice_bankrupt_maker_buy"
+	aliceOrder := &pb.FutureOrderState{
+		OrderId: aliceOrderID, Owner: "alice", OwnerAddress: "alice", Pair: pair,
+		Side: int32(future.Long), Price: extremePrice.String(),
+		Amount: qty.String(), FilledBase: "0", FilledQuote: "0",
+		Leverage: 100, Status: pb.FutureOrderStatus_FUTURE_ORDER_OPEN,
+		CreateHeight: 1,
+	}
+	writeFutureOrderState(t, sv, aliceOrder)
+	reserveFutureOrderMarginForTest(t, sv, "alice", "USDT", aliceOrderID, future.CalcRequiredMargin(qty, extremePrice, 100))
+	snap := &makerOrderSnapshot{
+		remain: qty, price: extremePrice, owner: "alice",
+		side: int32(future.Long), leverage: 100, future: aliceOrder,
+	}
+	if futureMakerTradeExecutable(sv, pair, "bob", snap, qty, false) {
+		t.Fatal("expected bankrupt close maker to be skipped by futureMakerTradeExecutable")
 	}
 }
 
@@ -1291,7 +1256,7 @@ func TestTryOrderbookLiquidate_MultiMakerLossFundsEarlierProfit(t *testing.T) {
 	oneQty := new(big.Int).Set(scale)
 	twoQty := new(big.Int).Mul(big.NewInt(2), scale)
 	closePrice := new(big.Int).Mul(big.NewInt(98), scale)
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeySpotLastPrice(pair), new(big.Int).Mul(big.NewInt(100), scale).Bytes())
 	sv.Set(keys.KeyFutureMarkPrice(pair), closePrice.Bytes())
 	writeFuturePosition(t, sv, &pb.FuturePositionState{

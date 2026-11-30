@@ -694,7 +694,7 @@ func TestLightFrontierNoQuorumStopsAfterOneRound(t *testing.T) {
 	}
 }
 
-func TestFrontierStageReplacesBannedPeersBeforeFixingK(t *testing.T) {
+func TestFrontierStageCountsBannedPeersAsAbstentionsWithoutResampling(t *testing.T) {
 	store := newFrontierCoreTestStore("block-5", 5)
 	base := &frontierCoreTestTransport{peers: []types.NodeID{"banned", "peer-1", "peer-2", "peer-3"}}
 	transport := &boundedFrontierTestTransport{frontierCoreTestTransport: base}
@@ -707,14 +707,28 @@ func TestFrontierStageReplacesBannedPeersBeforeFixingK(t *testing.T) {
 	}
 
 	if serr := sm.execFrontierStage(session); serr != nil {
-		t.Fatalf("healthy replacements should preserve fixed K after filtering a banned peer: %v", serr)
+		t.Fatalf("one banned peer in K=3 sample should abstain while remaining weight 2 >= Alpha=2: %v", serr)
 	}
 	base.mu.Lock()
 	queried := append([]types.NodeID(nil), base.queryPeers...)
 	base.mu.Unlock()
-	want := []types.NodeID{"peer-1", "peer-2", "peer-3"}
+	want := []types.NodeID{"peer-1", "peer-2"}
 	if fmt.Sprint(queried) != fmt.Sprint(want) {
-		t.Fatalf("unexpected frontier sample after banned-peer replacement: got=%v want=%v", queried, want)
+		t.Fatalf("banned peer must stay in fixed K denominator instead of resampling replacement: got=%v want=%v", queried, want)
+	}
+	if sm.frontierRound == nil || len(sm.frontierRound.sampled) != 3 || len(sm.frontierRound.dispatched) != 2 {
+		t.Fatalf("expected sampled=3 dispatched=2, got %+v", sm.frontierRound)
+	}
+
+	                                                                                           
+	sm.frontierRound = nil
+	base.queryPeers = nil
+	for i := 0; i < peerBanFailThreshold; i++ {
+		sm.recordPeerFailure("peer-1", "test ban 2")
+	}
+	serr := sm.execFrontierStage(session)
+	if serr == nil || serr.Kind != SyncErrNetwork || !strings.Contains(serr.Message, "need Alpha=2") {
+		t.Fatalf("expected fail-closed when banned abstentions leave weight < Alpha, got %#v", serr)
 	}
 }
 

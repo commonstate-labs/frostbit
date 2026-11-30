@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"dex/assetid"
 	"dex/interfaces"
 	"dex/keys"
 	"dex/pb"
@@ -17,9 +18,30 @@ import (
 const (
 	defaultOrderBookDebugEntries   = 200
 	maxOrderBookDebugEntries       = 500
-	maxOrderBookDebugPairBytes     = 128
+	maxOrderBookDebugPairBytes     = 2*len(assetid.FB) + 1
 	maxOrderBookDebugResponseBytes = 1 << 20
+	publicTradesMaxLimit           = 500
+	explorerTradesMaxLimit         = 5000
+	maxTradesPairBytes             = 160
 )
+
+func clampTradesLimit(r *http.Request, requested int) int {
+	if requested <= 0 {
+		requested = 100
+	}
+	capLimit := publicTradesMaxLimit
+	if explorerServiceAuthorized(r, true) {
+		capLimit = explorerTradesMaxLimit
+	}
+	if requested > capLimit {
+		return capLimit
+	}
+	return requested
+}
+
+func isValidTradesPair(pair string) bool {
+	return pair != "" && len(pair) <= maxTradesPairBytes && !strings.ContainsAny(pair, "|\x00\r\n\t")
+}
 
                                  
 type OrderBookEntry struct {
@@ -425,6 +447,7 @@ func aggregatePriceToEntriesWithStatus(priceMap map[string]*priceLevelDataForAgg
 type TradeRecord struct {
 	ID           string `json:"id"`
 	Time         string `json:"time"`
+	ObservedAt   int64  `json:"observed_at,omitempty"`
 	Height       uint64 `json:"height,omitempty"`
 	Price        string `json:"price"`
 	Amount       string `json:"amount"`
@@ -442,6 +465,10 @@ func (hm *HandlerManager) HandleTrades(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing pair parameter", http.StatusBadRequest)
 		return
 	}
+	if !isValidTradesPair(pair) {
+		http.Error(w, "invalid pair parameter", http.StatusBadRequest)
+		return
+	}
 
 	                                 
 	limit := 100
@@ -450,24 +477,27 @@ func (hm *HandlerManager) HandleTrades(w http.ResponseWriter, r *http.Request) {
 			limit = l
 		}
 	}
+	limit = clampTradesLimit(r, limit)
 
 	prefix := keys.KeyTradeRecordPrefix(pair)
-	trades, err := hm.dbManager.ScanByPrefix(prefix, limit)
+	trades, err := hm.dbManager.ScanKVWithLimitOrdered(prefix, limit, false)
 	if err != nil {
 		http.Error(w, "failed to scan trades: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	records := make([]TradeRecord, 0)                                                                
-	for _, data := range trades {
+	records := make([]TradeRecord, 0, len(trades))                                                                
+	heights := make([]uint64, 0, len(trades))
+	for _, kv := range trades {
 		var trade pb.TradeRecord
-		if err := proto.Unmarshal([]byte(data), &trade); err != nil {
+		if err := proto.Unmarshal(kv.Value, &trade); err != nil {
 			continue
 		}
 		side := "buy"
 		if trade.TakerSide == pb.OrderSide_SELL {
 			side = "sell"
 		}
+		heights = append(heights, trade.Height)
 		records = append(records, TradeRecord{
 			ID:           trade.TradeId,
 			Time:         trade.Timestamp,
@@ -479,9 +509,17 @@ func (hm *HandlerManager) HandleTrades(w http.ResponseWriter, r *http.Request) {
 			TakerOrderID: trade.TakerOrderId,
 		})
 	}
+	if observedByHeight := hm.finalizedObservedAtBatch(heights); len(observedByHeight) > 0 {
+		for i := range records {
+			records[i].ObservedAt = observedByHeight[records[i].Height]
+		}
+	}
 
-	                                                                                                                                      
+	                                                                                                                                                
 	sort.Slice(records, func(i, j int) bool {
+		if records[i].Height != records[j].Height {
+			return records[i].Height > records[j].Height
+		}
 		if records[i].Time != records[j].Time {
 			return records[i].Time > records[j].Time
 		}

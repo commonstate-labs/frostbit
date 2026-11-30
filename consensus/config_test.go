@@ -68,7 +68,8 @@ func TestRuntimeWindowConfigIsCloned(t *testing.T) {
 
 func TestDefaultConsensusThresholds(t *testing.T) {
 	got := DefaultConfig().Consensus
-	if got.K != 15 || got.AlphaPreference != 8 || got.AlphaConfidence != 12 || got.Beta != 15 {
+	if got.K != 15 || got.AlphaPreference != 8 || got.AlphaConfidence != 12 || got.Beta != 15 ||
+		got.PollInterval != 25*time.Millisecond || got.MaxConcurrentQueries != 15 {
 		t.Fatalf("unexpected runtime consensus defaults: %+v", got)
 	}
 }

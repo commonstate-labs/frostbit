@@ -430,6 +430,16 @@ func (e *Engine) hasPendingFundingPayerStrict(pair string) (bool, error) {
                                                                        
                                                                                                         
 func (e *Engine) ApplyPendingFunding(pos *Position, cfg *MarketConfig) error {
+	return e.applyPendingFundingEntry(pos, cfg, true)
+}
+
+                                                                                                        
+                                                                                                
+func (e *Engine) ApplyPendingFundingNoAutoLiquidate(pos *Position, cfg *MarketConfig) error {
+	return e.applyPendingFundingEntry(pos, cfg, false)
+}
+
+func (e *Engine) applyPendingFundingEntry(pos *Position, cfg *MarketConfig, autoLiquidate bool) error {
 	if e.funding == nil || pos == nil || pos.Status != StatusOpen {
 		return nil
 	}
@@ -444,7 +454,7 @@ func (e *Engine) ApplyPendingFunding(pos *Position, cfg *MarketConfig) error {
 			return err
 		}
 	}
-	return e.applyPendingFunding(pos, cfg, allowPositivePayout, true)
+	return e.applyPendingFunding(pos, cfg, allowPositivePayout, autoLiquidate)
 }
 
 func (e *Engine) applyPendingFunding(pos *Position, cfg *MarketConfig, allowPositivePayout, autoLiquidate bool) error {
@@ -576,32 +586,55 @@ func (e *Engine) applyPendingFunding(pos *Position, cfg *MarketConfig, allowPosi
 			return fmt.Errorf("funding liquidation for %s: %w", work.ID, err)
 		}
 		*pos = *work
-		adlResult, err := e.handleLiquidationResult(work.Pair, liqResult)
+		var batch LiquidationDeleverageBatch
+		batch.Add(liqResult)
+		adlResults, err := e.DeleverageLiquidatedBatch(work.Pair, liveMark, batch)
 		if err != nil {
 			return fmt.Errorf("handle funding liquidation result for %s: %w", work.ID, err)
 		}
 		if e.OnFundingLiquidated != nil {
-			e.OnFundingLiquidated(work.Pair, liqResult, adlResult)
+			var adlPtr *ADLResult
+			if len(adlResults) > 0 {
+				adlPtr = &adlResults[0]
+			}
+			e.OnFundingLiquidated(work.Pair, liqResult, adlPtr)
+			for i := 1; i < len(adlResults); i++ {
+				e.OnFundingLiquidated(work.Pair, nil, &adlResults[i])
+			}
 		}
 	}
 	return nil
 }
 
 func (e *Engine) ApplyPendingFundingForPair(pair string) error {
+	_, err := e.applyPendingFundingForPair(pair, true)
+	return err
+}
+
+                                                                              
+                                                                                
+                                                                           
+                                                                             
+                                                                               
+func (e *Engine) SettlePendingFundingForPair(pair string) ([]string, error) {
+	return e.applyPendingFundingForPair(pair, false)
+}
+
+func (e *Engine) applyPendingFundingForPair(pair string, liquidate bool) ([]string, error) {
 	if e.positions == nil {
-		return nil
+		return nil, nil
 	}
 	cfg, err := e.GetMarketConfig(pair)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	positions, err := e.positions.GetAllOpenPositions(pair)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	pendingByID, hasPayer, err := e.previewPendingFundingByPosition(positions)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	sort.Slice(positions, func(i, j int) bool {
 		pi, pj := pendingByID[positions[i].ID], pendingByID[positions[j].ID]
@@ -611,65 +644,91 @@ func (e *Engine) ApplyPendingFundingForPair(pair string) error {
 		return positions[i].ID < positions[j].ID
 	})
 	                                                                          
-	                                                                       
 	                                                                        
-	                                                                           
-	                                                                              
+	                                                     
+	var zeroMarginIDs []string
 	for _, listed := range positions {
 		if listed == nil {
 			continue
 		}
 		pos, err := e.positions.GetPosition(listed.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if pos == nil || pos.Status != StatusOpen {
 			continue
 		}
+		marginBefore := cloneBigInt(pos.Margin)
 		if err := e.applyPendingFunding(pos, cfg, hasPayer, false); err != nil {
-			return err
+			return nil, err
 		}
+		if !liquidate && pos.Status == StatusOpen {
+			if pos.Margin == nil || pos.Margin.Sign() <= 0 {
+				zeroMarginIDs = append(zeroMarginIDs, pos.ID)
+			} else if marginBefore == nil || pos.Margin.Cmp(marginBefore) < 0 {
+				e.updateLiqIndex(pos, cfg)
+			}
+		}
+	}
+	if !liquidate {
+		sort.Strings(zeroMarginIDs)
+		return zeroMarginIDs, nil
 	}
 
 	var markPrice *big.Int
 	if e.markPrice != nil {
 		markPrice, err = e.markPrice.GetMarkPrice(pair)
 		if err != nil {
-			return fmt.Errorf("get live mark after funding settlement for %s: %w", pair, err)
+			return nil, fmt.Errorf("get live mark after funding settlement for %s: %w", pair, err)
 		}
 	}
-	                                                                            
 	                                                                          
-	                                                                         
-	               
+	                                                                              
+	var liqResults []*LiquidationResult
+	var batch LiquidationDeleverageBatch
+	mmRate := cfg.MaintenanceMarginRateOrDefault()
 	for _, listed := range positions {
 		if listed == nil {
 			continue
 		}
 		fresh, err := e.positions.GetPosition(listed.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if fresh == nil || fresh.Status != StatusOpen {
 			continue
 		}
-		if markPrice != nil && ShouldLiquidatePosition(fresh, fresh.Margin, markPrice, cfg.MaintenanceMarginRateOrDefault()) {
+		if markPrice != nil && (fresh.Margin.Sign() <= 0 || ShouldLiquidatePosition(fresh, fresh.Margin, markPrice, mmRate)) {
 			liqResult, err := e.processLiquidation(fresh, markPrice, cfg)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			adlResult, err := e.handleLiquidationResult(pair, liqResult)
-			if err != nil {
-				return err
-			}
-			if e.OnFundingLiquidated != nil {
-				e.OnFundingLiquidated(pair, liqResult, adlResult)
-			}
+			liqResults = append(liqResults, liqResult)
+			batch.Add(liqResult)
 			continue
 		}
 		e.updateLiqIndex(fresh, cfg)
 	}
-	return nil
+	var adlResults []ADLResult
+	if !batch.IsEmpty() {
+		adlResults, err = e.DeleverageLiquidatedBatch(pair, markPrice, batch)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if e.OnFundingLiquidated != nil {
+		for i, liqResult := range liqResults {
+			var adlPtr *ADLResult
+			if i < len(adlResults) {
+				adlPtr = &adlResults[i]
+			}
+			e.OnFundingLiquidated(pair, liqResult, adlPtr)
+		}
+		for i := len(liqResults); i < len(adlResults); i++ {
+			e.OnFundingLiquidated(pair, nil, &adlResults[i])
+		}
+	}
+	return nil, nil
 }
 
 func (e *Engine) previewPendingFundingByPosition(positions []*Position) (map[string]*big.Int, bool, error) {
@@ -807,18 +866,25 @@ func clonePositionForUpdate(pos *Position) *Position {
 	return &cloned
 }
 
-                                                                      
-                                                                      
-                                                                   
-func (e *Engine) handleLiquidationResult(pair string, result *LiquidationResult) (*ADLResult, error) {
-	if result == nil || !result.NeedsADL || result.ADLShortfall == nil || result.ADLShortfall.Sign() <= 0 {
-		return nil, nil
+                                                                           
+                                                                          
+                                                               
+func (e *Engine) WouldBankruptOppositeClose(owner, pair string, side Side, qty, price *big.Int) (bool, error) {
+	if qty == nil || qty.Sign() <= 0 || price == nil || price.Sign() <= 0 {
+		return false, nil
 	}
-	adlResult, err := e.ExecuteADL(pair, result.Side.Opposite(), result.ADLShortfall)
+	opposite, err := e.positions.GetPositionByOwnerAndPairSide(owner, pair, side.Opposite())
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	return adlResult, nil
+	if opposite == nil || opposite.Status != StatusOpen || opposite.Quantity == nil || opposite.Quantity.Sign() <= 0 {
+		return false, nil
+	}
+	pending, err := e.PreviewPendingFundingStrict(opposite)
+	if err != nil {
+		return false, err
+	}
+	return PreviewPositionCloseBankrupt(opposite, pending, qty, price), nil
 }
 
                                                                                
@@ -1025,8 +1091,12 @@ func (e *Engine) handleBankruptReverse(
 	if err != nil {
 		return err
 	}
-	if _, err := e.handleLiquidationResult(pair, liqResult); err != nil {
-		return fmt.Errorf("handle bankrupt reverse liquidation for %s: %w", opposite.ID, err)
+	if liqResult != nil && liqResult.NeedsADL && liqResult.ADLShortfall != nil && liqResult.ADLShortfall.Sign() > 0 {
+		                                                                                                                
+		                                                                                                    
+		if err := e.recordADLShortfall(pair, liqResult.ADLShortfall); err != nil {
+			return fmt.Errorf("record bankrupt reverse shortfall for %s: %w", opposite.ID, err)
+		}
 	}
 
 	if remainQty.Sign() <= 0 {
@@ -1392,56 +1462,56 @@ func (e *Engine) CheckAndProcessLiquidations(pair string) ([]LiquidationResult, 
 	}
 
 	var liqResults []LiquidationResult
-	var adlResults []ADLResult
+	var batch LiquidationDeleverageBatch
+	mmRate := cfg.MaintenanceMarginRateOrDefault()
 
 	for _, posID := range atRiskIDs {
 		pos, err := e.positions.GetPosition(posID)
 		if err != nil {
-			return liqResults, adlResults, fmt.Errorf("read liquidation candidate %s: %w", posID, err)
+			return liqResults, nil, fmt.Errorf("read liquidation candidate %s: %w", posID, err)
 		}
 		if pos == nil || pos.Status != StatusOpen {
 			continue
 		}
 
-		                                                                              
-		                                                                                   
+		                                                                                                    
 		pending, err := e.PreviewPendingFundingStrict(pos)
 		if err != nil {
-			return liqResults, adlResults, fmt.Errorf("preview liquidation funding for %s: %w", posID, err)
+			return liqResults, nil, fmt.Errorf("preview liquidation funding for %s: %w", posID, err)
 		}
-		projectedMargin := new(big.Int).Add(pos.Margin, pending) // safe-math-ok: 只读清算预览的资金费可为负，随后将负值归零
-		if projectedMargin.Sign() < 0 {
-			projectedMargin = new(big.Int)                                          
-		}
+		projectedMargin := ProjectedPositionMargin(pos.Margin, pending)
 
-		if !ShouldLiquidatePosition(pos, projectedMargin, markPrice, cfg.MaintenanceMarginRateOrDefault()) {
+		if projectedMargin.Sign() > 0 && !ShouldLiquidatePosition(pos, projectedMargin, markPrice, mmRate) {
 			                                                                                  
 			e.updateLiqIndex(pos, cfg)
 			continue
 		}
 
-		                                                                                        
-		                                                                                 
-		                                                                                   
-		if err := e.ApplyPendingFunding(pos, cfg); err != nil {
-			return liqResults, adlResults, err
+		                                                                                                             
+		if err := e.ApplyPendingFundingNoAutoLiquidate(pos, cfg); err != nil {
+			return liqResults, nil, err
 		}
 		if pos.Status != StatusOpen {
+			continue
+		}
+		if pos.Margin.Sign() > 0 && !ShouldLiquidatePosition(pos, pos.Margin, markPrice, mmRate) {
+			e.updateLiqIndex(pos, cfg)
 			continue
 		}
 
 		liqResult, err := e.processLiquidation(pos, markPrice, cfg)
 		if err != nil {
-			return liqResults, adlResults, err
+			return liqResults, nil, err
 		}
 		liqResults = append(liqResults, *liqResult)
+		batch.Add(liqResult)
+	}
 
-		adlResult, err := e.handleLiquidationResult(pair, liqResult)
+	var adlResults []ADLResult
+	if !batch.IsEmpty() {
+		adlResults, err = e.DeleverageLiquidatedBatch(pair, markPrice, batch)
 		if err != nil {
-			return liqResults, adlResults, err
-		}
-		if adlResult != nil {
-			adlResults = append(adlResults, *adlResult)
+			return liqResults, nil, err
 		}
 	}
 
@@ -1481,7 +1551,7 @@ func (e *Engine) LiquidatePartial(pos *Position, closePrice, qty *big.Int, cfg *
 		return e.processLiquidation(pos, closePrice, cfg)
 	}
 
-	bankruptPrice := positionConservativeLiquidationPrice(pos, pos.Margin, 0)
+	bankruptPrice := CalcPositionBankruptPrice(pos)
 	liqPrice := positionConservativeLiquidationPrice(pos, pos.Margin, cfg.MaintenanceMarginRateOrDefault())
 
 	portionMargin := previewMarginRelease(pos, qty)
@@ -1570,7 +1640,7 @@ func (e *Engine) FindAtRiskPositions(pair string, markPrice *big.Int) ([]string,
 
                                                  
 func (e *Engine) processLiquidation(pos *Position, markPrice *big.Int, cfg *MarketConfig) (*LiquidationResult, error) {
-	bankruptPrice := positionConservativeLiquidationPrice(pos, pos.Margin, 0)
+	bankruptPrice := CalcPositionBankruptPrice(pos)
 	liqPrice := positionConservativeLiquidationPrice(pos, pos.Margin, cfg.MaintenanceMarginRateOrDefault())
 
 	                                                                                                                

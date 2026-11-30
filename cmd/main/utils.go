@@ -22,7 +22,8 @@ import (
 
                                                    
 type TestValidator struct {
-	ChainID uint64                                                      
+	ChainID         uint64                                                      
+	FinalizedHeight func() uint64
 }
 
 func (v *TestValidator) expectedChainID() uint64 {
@@ -33,6 +34,13 @@ func (v *TestValidator) expectedChainID() uint64 {
 }
 
 func (v *TestValidator) CheckAnyTx(tx *pb.AnyTx) error {
+	if v != nil && v.FinalizedHeight != nil && len(tx.GetTransaction().GetEvmRawTx()) != 0 {
+		height := v.FinalizedHeight()
+		if height == ^uint64(0) {
+			return fmt.Errorf("finalized block height cannot advance")
+		}
+		return txverify.VerifyAtHeight(tx, v.expectedChainID(), height+1)
+	}
 	return txverify.Verify(tx, v.expectedChainID())
 }
 

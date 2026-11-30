@@ -22,10 +22,10 @@ vi.mock('./externalWalletGateway', async importOriginal => {
 })
 vi.mock('./deposit', async importOriginal => ({ ...await importOriginal<object>(), approveDepositToken: mocks.approve, readDepositProof: mocks.read, readDepositTokenDecimals: mocks.decimals, readDepositTokenMetadata: mocks.metadata, verifyDepositVault: mocks.verify }))
 vi.mock('./explorerStore', () => ({ baseHttp: () => 'http://test' }))
-vi.mock('./walletStore', () => ({ wallet: { address: 'fbc-alice', connected: true } }))
+vi.mock('./walletStore', () => ({ wallet: { address: '0x215fbd5987f71575ea8324ed91994a0a58a18de8', connected: true } }))
 const hash = `0x${'aa'.repeat(32)}`
-const receiver = 'fbc1qw508d6qejxtdg4y5r3zarvary0c5xw7kng2fs8'
-const storageKey = `dex-pending-deposit-v1:${JSON.stringify(['http://test', 'node-1', 'fbc-alice', 'ETH'])}`
+const receiver = '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf'
+const storageKey = `dex-pending-deposit-v1:${JSON.stringify(['http://test', 'node-1', '0x215fbd5987f71575ea8324ed91994a0a58a18de8', 'ETH'])}`
 const legacyRecord = (submitted = false) => JSON.stringify({ intent: { chain: 'ETH', chainID: '1', dexChainID: '51015', router: `0x${'11'.repeat(20)}`, vault: `0x${'22'.repeat(20)}`, vaultID: 7, token: `0x${'00'.repeat(20)}`, receiver, amount: '100' }, hash, dexRequestID: submitted ? 'dex-request-1' : undefined })
 let app: App<Element> | undefined
 async function flush() { for (let i = 0; i < 10; i++) { await Promise.resolve(); await nextTick() } }
@@ -274,7 +274,7 @@ describe('deposit payment recovery', () => {
     expect(mocks.requests).not.toHaveBeenCalled()
   })
   it.each([false, true])('preserves an old router payment without converting or resending it (DEX request: %s)', async submitted => {
-    const key = `dex-pending-deposit-v1:${JSON.stringify(['http://test', 'node-1', 'fbc-alice', 'ETH'])}`
+    const key = `dex-pending-deposit-v1:${JSON.stringify(['http://test', 'node-1', '0x215fbd5987f71575ea8324ed91994a0a58a18de8', 'ETH'])}`
     const raw = JSON.stringify({ intent: { chain: 'ETH', chainID: '1', dexChainID: '51015', router: `0x${'11'.repeat(20)}`, vault: `0x${'22'.repeat(20)}`, vaultID: 7, token: `0x${'00'.repeat(20)}`, receiver, amount: '100' }, hash, dexRequestID: submitted ? 'dex-request-1' : undefined })
     localStorage.setItem(key, raw)
     const { root, proofs } = mount(); await flush()
@@ -306,7 +306,7 @@ describe('deposit payment recovery', () => {
     expect(mocks.submit).toHaveBeenCalledTimes(1)
   })
   it.each(['{', 'null', 'x'.repeat(4097)])('blocks a new payment when saved recovery data is invalid', async raw => {
-    const key = `dex-pending-deposit-v1:${JSON.stringify(['http://test', 'node-1', 'fbc-alice', 'ETH'])}`
+    const key = `dex-pending-deposit-v1:${JSON.stringify(['http://test', 'node-1', '0x215fbd5987f71575ea8324ed91994a0a58a18de8', 'ETH'])}`
     localStorage.setItem(key, raw)
     const { root } = mount(); await flush()
     expect(button(root, 'Connect external').disabled).toBe(true)
@@ -354,6 +354,20 @@ describe('deposit payment recovery', () => {
     expect(mocks.requests).not.toHaveBeenCalled()
     expect(button(root, 'Connect external').disabled).toBe(false)
   })
+  it('archives an earlier receiver string verbatim and prevents recovery with changed bytes', async () => {
+    const record = JSON.parse(legacyRecord())
+    delete record.intent.router
+    record.intent.protocol = 2
+    record.intent.receiver = '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf'
+    const raw = JSON.stringify(record)
+    localStorage.setItem(storageKey, raw)
+    const { root } = mount(); await flush()
+    expect(mocks.read).not.toHaveBeenCalled()
+    button(root, 'Keep record and start another deposit').click(); await flush()
+    expect(localStorage.getItem(`${storageKey}:archive:${hash}`)).toBe(raw)
+    expect(localStorage.getItem(storageKey)).toBeNull()
+    expect(mocks.submit).not.toHaveBeenCalled()
+  })
   it.each(['conflict', 'storage failure', 'clear failure'])('retains the active record when archiving cannot safely finish: %s', async failure => {
     const raw = legacyRecord()
     const archiveKey = `${storageKey}:archive:${hash}`
@@ -391,5 +405,124 @@ describe('deposit payment recovery', () => {
     expect(localStorage.getItem(storageKey)).toBe(brokenRaw)
     expect(localStorage.getItem(`${storageKey}:archive:${hash}`)).toBe(raw)
     expect(mocks.submit).not.toHaveBeenCalled()
+  })
+
+  it('persists eventIndex and automatically tracks DEX credit through waiting, processing, and finalized states', async () => {
+    vi.useFakeTimers()
+    mocks.read.mockImplementation(async (_connection, saved) => ({ intent: saved.intent, hash, eventIndex: 2, amount: saved.intent.amount }))
+    mocks.requests
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ request_id: 'auto-req-1', native_chain: 'eth', native_tx_hash: hash, deposit_event_index: 2, receiver_address: receiver, status: 'RECHARGE_PENDING_SELECTION', selection_height: 5150, selection_ready_height: 5152 }])
+      .mockResolvedValueOnce([{ request_id: 'auto-req-1', native_chain: 'eth', native_tx_hash: hash, deposit_event_index: 2, receiver_address: receiver, status: 'RECHARGE_FINALIZED', selection_height: 5150, selection_ready_height: 5152 }])
+    const tracked: any[] = []
+    const root = document.createElement('div')
+    app = createApp({ render: () => h(AccountDepositPanel, { info: { vault_id: 7, key_epoch: 0, vault_pubkey: '', deposit_address: '', script_pubkey: '', vault_address: `0x${'22'.repeat(20)}`, dex_chain_id: '51015', evm_chain_id: 1, deposit_version: 2 }, chain: 'ETH', receiver, token: '', amount: '1', node: 'node-1', submittedId: '', currentHeight: 5146, onTracked: s => tracked.push(s) }) })
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en } })); app.mount(root)
+    button(root, 'Connect external').click(); await flush()
+    expect(JSON.parse(localStorage.getItem(storageKey)!).eventIndex).toBe(2)
+    expect(root.querySelector('[data-testid="detected-token-metadata"]')).toBeNull()
+    expect(mocks.requests).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(5_000); await flush()
+    expect(mocks.requests).toHaveBeenCalledTimes(1)
+    expect(mocks.requests).toHaveBeenLastCalledWith('node-1', { chain: 'ETH', nativeTxHash: hash, depositEventIndex: 2 }, expect.any(AbortSignal))
+    expect(root.querySelector('[data-testid="dex-track-status"]')?.textContent).toContain('Waiting for automatic DEX submission')
+    expect(root.querySelector('[data-testid="dex-stage-hint"]')).toBeNull()
+
+    await vi.advanceTimersByTimeAsync(5_000); await flush()
+    expect(root.querySelector('[data-testid="dex-track-status"]')?.textContent).toContain('Awaiting witnesses')
+    expect(root.querySelector('[data-testid="dex-stage-hint"]')?.textContent).toContain('Witnesses scheduled at block #5152 (current #5146, 6 blocks left)')
+    expect(root.textContent).toContain('auto-req-1')
+    expect(root.textContent).not.toContain('deposit has been credited')
+    expect(tracked[tracked.length - 1]).toEqual({ requestID: 'auto-req-1', status: 'RECHARGE_PENDING_SELECTION', credited: false })
+
+    await vi.advanceTimersByTimeAsync(5_000); await flush()
+    expect(root.querySelector('[data-testid="dex-track-status"]')?.textContent).toContain('deposit has been credited')
+    expect(root.querySelector('[data-testid="dex-stage-hint"]')).toBeNull()
+    expect(tracked[tracked.length - 1]).toEqual({ requestID: 'auto-req-1', status: 'RECHARGE_FINALIZED', credited: true })
+
+                                                    
+    await vi.advanceTimersByTimeAsync(60_000); await flush()
+    expect(mocks.requests).toHaveBeenCalledTimes(3)
+    vi.useRealTimers()
+  })
+
+  it('recovers a saved eventIndex on reload and tracks DEX status without reconnecting the external wallet', async () => {
+    localStorage.setItem(storageKey, JSON.stringify({
+      intent: { protocol: 2, chain: 'ETH', chainID: '1', dexChainID: '51015', vault: `0x${'22'.repeat(20)}`, vaultID: 7, token: `0x${'00'.repeat(20)}`, receiver, amount: '1000000000000000000' },
+      hash,
+      eventIndex: 4,
+    }))
+    mocks.requests.mockResolvedValueOnce([{ request_id: 'auto-req-reload', native_chain: 'eth', native_tx_hash: hash, deposit_event_index: 4, receiver_address: receiver, status: 'RECHARGE_REJECTED' }])
+    const { proofs, root } = mount(); await flush()
+    expect(mocks.connect).not.toHaveBeenCalled()
+    expect(mocks.requests).toHaveBeenCalledExactlyOnceWith('node-1', { chain: 'ETH', nativeTxHash: hash, depositEventIndex: 4 }, expect.any(AbortSignal))
+    expect(proofs[proofs.length - 1]).toMatchObject({ hash, eventIndex: 4 })
+    expect(root.textContent).toContain('Reuse original deposit proof')
+  })
+
+  it('fails closed and stops polling if the returned DEX request mismatches the pending event', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem(storageKey, JSON.stringify({
+      intent: { protocol: 2, chain: 'ETH', chainID: '1', dexChainID: '51015', vault: `0x${'22'.repeat(20)}`, vaultID: 7, token: `0x${'00'.repeat(20)}`, receiver, amount: '1000000000000000000' },
+      hash,
+      eventIndex: 1,
+    }))
+    mocks.requests.mockResolvedValueOnce([{ request_id: 'wrong-req', native_chain: 'eth', native_tx_hash: hash, deposit_event_index: 9, receiver_address: receiver, status: 'RECHARGE_FINALIZED' }])
+    const { root } = mount(); await flush()
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('does not match')
+    expect(root.textContent).not.toContain('deposit has been credited')
+    await vi.advanceTimersByTimeAsync(60_000); await flush()
+    expect(mocks.requests).toHaveBeenCalledTimes(1)
+    vi.useRealTimers()
+  })
+
+  it('trips the error circuit breaker after 3 consecutive failures and stops at the 36-poll hard cap', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem(storageKey, JSON.stringify({
+      intent: { protocol: 2, chain: 'ETH', chainID: '1', dexChainID: '51015', vault: `0x${'22'.repeat(20)}`, vaultID: 7, token: `0x${'00'.repeat(20)}`, receiver, amount: '1000000000000000000' },
+      hash,
+      eventIndex: 0,
+    }))
+    mocks.requests.mockRejectedValue(new Error('503 busy'))
+    const { root } = mount(); await flush()
+    expect(mocks.requests).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(5_000); await flush()
+    await vi.advanceTimersByTimeAsync(5_000); await flush()
+    expect(mocks.requests).toHaveBeenCalledTimes(3)
+    expect(root.querySelector('[data-testid="dex-track-status"]')?.textContent).toContain('Automatic status polling paused')
+    await vi.advanceTimersByTimeAsync(60_000); await flush()
+    expect(mocks.requests).toHaveBeenCalledTimes(3)
+
+                                                                                                    
+    mocks.requests.mockReset().mockResolvedValue([])
+    button(root, 'Check DEX credit status').click(); await flush()
+    expect(mocks.requests).toHaveBeenCalledTimes(1)
+    expect(root.querySelector('[data-testid="dex-finality-eta"]')?.textContent).toContain('13–15 min (~64–96 ETH blocks)')
+    for (let i = 0; i < 40; i++) {
+      await vi.advanceTimersByTimeAsync(60_000); await flush()
+    }
+    expect(mocks.requests).toHaveBeenCalledTimes(36)
+    expect(root.querySelector('[data-testid="dex-track-status"]')?.textContent).toContain('Automatic status polling paused')
+    vi.useRealTimers()
+  })
+
+  it('aborts in-flight DEX lookup on unmount and disables starting a new deposit when receiver is empty', async () => {
+    let signal!: AbortSignal
+    mocks.requests.mockImplementationOnce((_n, _q, s) => { signal = s; return new Promise(() => {}) })
+    localStorage.setItem(storageKey, JSON.stringify({
+      intent: { protocol: 2, chain: 'ETH', chainID: '1', dexChainID: '51015', vault: `0x${'22'.repeat(20)}`, vaultID: 7, token: `0x${'00'.repeat(20)}`, receiver, amount: '1000000000000000000' },
+      hash,
+      eventIndex: 0,
+    }))
+    mount(); await flush()
+    expect(signal.aborted).toBe(false)
+    app?.unmount()
+    expect(signal.aborted).toBe(true)
+
+    localStorage.clear()
+    const { props, root } = mount()
+    props.receiver = ''; await flush()
+    expect(button(root, 'Connect external').disabled).toBe(true)
   })
 })

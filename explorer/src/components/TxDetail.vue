@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { FB_ASSET_ID } from '../../../shared/assetMetadata.mjs'
 import { ref, watch, computed, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { TxInfo } from '../types'
@@ -7,8 +8,10 @@ import { assetDisplayLabel, assetMetadataForAddress, needsAssetIdentity, formatA
 import TxTypeRenderer from './TxTypeRenderer.vue'
 import WithdrawClaimPanel from './frost/WithdrawClaimPanel.vue'
 import { detailRouteHref } from '../detailRoutes'
+import { txPendingDiagnostics } from '../txPendingDiagnostics'
+import { Users } from 'lucide-vue-next'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const props = defineProps<{
   tx?: TxInfo | null
@@ -27,6 +30,7 @@ const emit = defineEmits<{
 const localTx = ref<TxInfo | null>(null)
 const loading = ref(false)
 const error = ref('')
+const transactionNotFound = ref(false)
 
                                                                         
                                                                                              
@@ -37,20 +41,33 @@ let requestController: AbortController | null = null
 
                                                                                     
 const currentTx = computed(() => localTx.value || props.tx || null)
+const pendingDiagnostics = computed(() => txPendingDiagnostics(currentTx.value, props.node))
+const refreshTxID = computed(() => props.txId || props.tx?.tx_id)
+const canRefresh = computed(() => !!props.node && !!refreshTxID.value)
+const isIndexedSummary = computed(() => currentTx.value?.indexed_summary === true)
+const issuedAssetID = computed(() => currentTx.value?.tx_type === 'IssueToken'
+  && ['SUCCEED', 'SUCCESS'].includes((currentTx.value.status || '').toUpperCase())
+  && /^0x[0-9a-f]{64}$/i.test(currentTx.value.tx_id || '') ? currentTx.value.tx_id : '')
 const flowAsset = computed(() => transactionValueAsset(currentTx.value))
-const flowAssetLabel = computed(() => assetDisplayLabel(flowAsset.value) || t('txDetail.asset'))
+const flowAssetLabel = computed(() => {
+  if (isIndexedSummary.value) return currentTx.value?.value ? t('txDetail.indexedAmountUnit') : ''
+  return assetDisplayLabel(flowAsset.value) || t('txDetail.asset')
+})
 
-const loadTx = async () => {
+const loadTx = async (manual = false) => {
   const sequence = ++requestSequence
   requestController?.abort()
   requestController = null
-  localTx.value = null
-  error.value = ''
+  if (!manual) {
+    localTx.value = null
+    error.value = ''
+    transactionNotFound.value = false
+  }
   if (isModal.value && !props.show) {
     loading.value = false
     return
   }
-  if (!props.node || !props.txId) {
+  if (!props.node || !refreshTxID.value || (!props.txId && !manual)) {
     loading.value = false
     return
   }
@@ -58,32 +75,68 @@ const loadTx = async () => {
   requestController = controller
   loading.value = true
   try {
-    const resp = await fetchTx({ node: props.node, tx_id: props.txId }, controller.signal)
+    const resp = await fetchTx({ node: props.node, tx_id: refreshTxID.value }, controller.signal)
     if (controller.signal.aborted || sequence !== requestSequence) return
     if (resp.error) {
-      error.value = resp.error
+      transactionNotFound.value = resp.error_code === 'transaction_not_found'
+      error.value = transactionNotFound.value ? t('txDetail.notFoundUnconfirmed') : resp.error
     } else if (resp.transaction) {
       localTx.value = resp.transaction
+      error.value = ''
+      transactionNotFound.value = false
     } else {
       error.value = t('txDetail.notFound')
+      transactionNotFound.value = false
     }
   } catch (e: any) {
     if (controller.signal.aborted || sequence !== requestSequence) return
     error.value = e.message || t('txDetail.fetchFailed')
+    transactionNotFound.value = false
   } finally {
     if (sequence === requestSequence) loading.value = false
     if (requestController === controller) requestController = null
   }
 }
 
-                                                                          
-watch(() => [props.show, props.txId, props.node, props.presentation], loadTx, { immediate: true })
+                                                                             
+                                                                           
+watch(() => ({
+  node: props.node, id: refreshTxID.value, txId: props.txId,
+  show: props.show, presentation: props.presentation,
+  tx: props.tx, status: props.tx?.status, height: props.tx?.executed_height,
+}), (next, previous) => {
+  const sameIdentity = previous && next.node === previous.node && next.id === previous.id
+  if (!sameIdentity) {
+    void loadTx()
+    return
+  }
+  const viewChanged = next.show !== previous.show || next.presentation !== previous.presentation
+  if (viewChanged) {
+    requestSequence++
+    requestController?.abort()
+    requestController = null
+    loading.value = false
+  }
+  const propChanged = next.tx !== previous.tx || next.status !== previous.status || next.height !== previous.height
+  if (propChanged && next.tx && next.tx.tx_id === next.id && isTerminalTransaction(next.tx)) {
+    requestSequence++
+    requestController?.abort()
+    requestController = null
+    loading.value = false
+    error.value = ''
+    transactionNotFound.value = false
+    localTx.value = { ...next.tx }
+  } else if (viewChanged && (!isModal.value || props.show) && !currentTx.value && !error.value && props.txId) {
+                                                                                
+    void loadTx()
+  }
+}, { immediate: true })
 onUnmounted(() => { requestSequence++; requestController?.abort() })
 
                                                                              
                                                                      
 watch(() => [props.node, currentTx.value] as const, async ([node, tx], _previous, onCleanup) => {
-  if (!node || !tx) return
+  if (!node || !tx || tx.indexed_summary) return
   const details = tx.details || {}
   const addresses = Array.from(new Set([transactionValueAsset(tx), ...['asset', 'token_address', 'token_addr', 'base_token', 'quote_token'].map(key => typeof details[key] === 'string' ? details[key] as string : '')]))
     .filter(address => address && (!assetMetadataForAddress(address) || needsAssetIdentity(address)))
@@ -104,14 +157,22 @@ function formatNumber(value?: any): string {
 
 function formatBalance(val?: any): string {
   const text = String(val ?? '').trim()
-  if (!/^\d+$/.test(text)) return text || '-'
+  if (isIndexedSummary.value || !/^\d+$/.test(text)) return text || '-'
   return formatAssetAmount(text, flowAsset.value)
+}
+
+function isTerminalTransaction(tx: TxInfo | null | undefined): boolean {
+  return !!tx && ((tx.executed_height ?? 0) > 0 || ['SUCCEED', 'SUCCESS', 'FAILED', 'FAIL'].includes((tx.status || '').toUpperCase()))
 }
 
 function statusInfo(status?: string) {
   const s = (status || '').toUpperCase()
   if (s === 'SUCCEED' || s === 'SUCCESS') return { class: 'tc-good', label: t('txDetail.statusConfirmed'), icon: 'check' }
   if (s === 'FAILED' || s === 'FAIL') return { class: 'tc-bad', label: t('txDetail.statusReverted'), icon: 'error' }
+  if ((currentTx.value?.executed_height ?? 0) > 0) return { class: 'tc-neutral', label: t('txDetail.statusExecuted'), icon: 'check' }
+  if (pendingDiagnostics.value?.state === 'waiting_previous') return { class: 'tc-warn', label: t('txDetail.statusWaitingPrevious'), icon: 'clock' }
+  if (pendingDiagnostics.value?.state === 'pending') return { class: 'tc-warn', label: t('txDetail.statusAwaitingBlock'), icon: 'clock' }
+  if (pendingDiagnostics.value?.state === 'unknown') return { class: 'tc-neutral', label: t('txDetail.statusUnconfirmed'), icon: 'clock' }
   return { class: 'tc-warn', label: t('txDetail.statusPending'), icon: 'clock' }
 }
 
@@ -343,9 +404,10 @@ function evmAmount(amount: string | number | undefined | null): string {
              <div class="error-notification">
               <div class="error-header">
                 <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
-                <span>{{ t('txDetail.queryFailed') }}</span>
+                <span>{{ t(transactionNotFound ? 'txDetail.notFound' : 'txDetail.queryFailed') }}</span>
               </div>
               <div class="error-body">{{ error }}</div>
+              <button v-if="canRefresh" data-testid="tx-refresh" class="refresh-action" :disabled="loading" @click="loadTx(true)">{{ t('txDetail.refresh') }}</button>
               <button v-if="isModal" @click="handleClose" class="error-close-btn">{{ t('txDetail.close') }}</button>
             </div>
           </div>
@@ -371,10 +433,33 @@ function evmAmount(amount: string | number | undefined | null): string {
                   </div>
                 </div>
               </div>
+              <div class="header-actions">
+              <button v-if="canRefresh" data-testid="tx-refresh" class="refresh-action" :disabled="loading" @click="loadTx(true)">{{ t('txDetail.refresh') }}</button>
               <button v-if="!isPage" class="close-action" @click="handleClose">
                 <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
               </button>
+              </div>
             </div>
+
+            <section v-if="pendingDiagnostics" data-testid="tx-pending-diagnostics" class="info-card pending-notice" :class="{ 'pending-gap': pendingDiagnostics.state === 'waiting_previous' }" role="status">
+              <template v-if="pendingDiagnostics.state === 'waiting_previous'">
+                <strong>{{ t('txDetail.statusWaitingPrevious') }}</strong>
+                <p>{{ t('txDetail.pendingNonceGap', { txNonce: pendingDiagnostics.tx_nonce, firstGap: pendingDiagnostics.pending_first_gap_nonce }) }}</p>
+                <p>{{ t('txDetail.pendingAvoidDuplicate') }}</p>
+              </template>
+              <template v-else-if="pendingDiagnostics.state === 'pending'">
+                <strong>{{ t('txDetail.statusAwaitingBlock') }}</strong>
+                <p>{{ t('txDetail.pendingAccepted') }}</p>
+              </template>
+              <template v-else>
+                <strong>{{ t('txDetail.statusUnconfirmed') }}</strong>
+                <p>{{ t('txDetail.pendingUnknown') }}</p>
+              </template>
+            </section>
+
+            <p v-if="isIndexedSummary" class="info-card indexed-summary-notice">
+              {{ t('txDetail.indexedSummary') }}
+            </p>
 
                               
             <div class="info-matrix">
@@ -384,20 +469,21 @@ function evmAmount(amount: string | number | undefined | null): string {
                 <div class="kv-list">
                   <div class="kv-item">
                     <span class="k">{{ t('txDetail.blockHeight') }}</span>
-                    <a v-if="currentTx.executed_height" class="v highlight" :href="detailRouteHref('block', String(currentTx.executed_height), props.node)"># {{ formatNumber(currentTx.executed_height) }}</a>
+                    <span v-if="isIndexedSummary && currentTx.executed_height" class="v highlight"># {{ formatNumber(currentTx.executed_height) }}</span>
+                    <a v-else-if="currentTx.executed_height" class="v highlight" :href="detailRouteHref('block', String(currentTx.executed_height), props.node)"># {{ formatNumber(currentTx.executed_height) }}</a>
                     <span v-else class="v highlight">-</span>
                   </div>
                   <div class="kv-item">
                     <span class="k">{{ t('txDetail.indexInBlock') }}</span>
-                    <span class="v">{{ currentTx.index || 0 }}</span>
+                    <span class="v">{{ currentTx.index ?? (isIndexedSummary ? '-' : 0) }}</span>
                   </div>
                   <div class="kv-item">
                     <span class="k">Nonce</span>
-                    <span class="v mono">{{ currentTx.nonce }}</span>
+                    <span class="v mono">{{ pendingDiagnostics && pendingDiagnostics.state !== 'unknown' ? pendingDiagnostics.tx_nonce : currentTx.nonce ?? (isIndexedSummary ? '-' : '') }}</span>
                   </div>
                   <div class="kv-item">
                     <span class="k">{{ t('txDetail.feeCost') }}</span>
-                    <span class="v text-orange-400">{{ currentTx.fee || '0.00' }} GAS</span>
+                    <span class="v text-orange-400">{{ currentTx.fee ? formatAssetAmount(currentTx.fee, FB_ASSET_ID) + ' FB' : '-' }}</span>
                   </div>
                 </div>
               </div>
@@ -433,14 +519,21 @@ function evmAmount(amount: string | number | undefined | null): string {
                   <div v-else class="flow-node system">
                     <div class="node-icon sys">S</div>
                     <div class="node-data">
-                      <span class="label">{{ t('txDetail.direction') }}</span>
-                      <code class="val">{{ t('txDetail.systemOrContract') }}</code>
+                      <span class="label">{{ t(isIndexedSummary ? 'txDetail.receiver' : 'txDetail.direction') }}</span>
+                      <code class="val">{{ isIndexedSummary ? '-' : t('txDetail.systemOrContract') }}</code>
                     </div>
                   </div>
                 </div>
               </div>
             </div>
 
+            <div v-if="issuedAssetID" class="info-card holder-entry">
+              <a :href="detailRouteHref('asset', issuedAssetID, node)" class="holder-entry-link">
+                <Users :size="18" aria-hidden="true" />
+                {{ locale === 'en' ? 'View asset details' : '查看资产详情' }}
+              </a>
+            </div>
+            <template v-if="!isIndexedSummary">
                                                                
             <template v-if="isFrostWithdrawSigned">
               <label v-if="signedWithdrawIds.length > 1" class="signed-withdraw-selector">{{ t('txDetail.withdrawIds') }}
@@ -603,7 +696,7 @@ function evmAmount(amount: string | number | undefined | null): string {
             <div v-if="!isFrostWithdrawSigned && currentTx.details && Object.keys(currentTx.details).length > 0" class="info-card details-card">
               <div class="card-title">{{ t('txDetail.protocolPayload') }}</div>
               <div class="payload-wrapper">
-                <TxTypeRenderer :type="currentTx.tx_type || ''" :details="currentTx.details" />
+                <TxTypeRenderer :type="currentTx.tx_type || ''" :details="currentTx.tx_type === 'IssueToken' ? { ...currentTx.details, token_address: currentTx.details.token_address || currentTx.tx_id } : currentTx.details" />
               </div>
             </div>
 
@@ -668,6 +761,7 @@ function evmAmount(amount: string | number | undefined | null): string {
                 <p>{{ currentTx.error }}</p>
               </div>
             </div>
+            </template>
           </div>
 
           <div v-else class="state-msg">
@@ -686,6 +780,8 @@ function evmAmount(amount: string | number | undefined | null): string {
 
 a.v, a.val { text-decoration: none; }
 a.v:hover, a.val:hover { text-decoration: underline; }
+.holder-entry-link { display: inline-flex; align-items: center; gap: 8px; color: #a5b4fc; text-decoration: none; }
+.holder-entry-link:hover { color: #c4b5fd; text-decoration: underline; }
 
 
 .signed-withdraw-selector{display:grid;gap:8px;margin:12px 0;color:var(--text-secondary)}.signed-withdraw-selector select{max-width:100%;min-width:0;padding:9px;border:1px solid rgba(148,163,184,.3);border-radius:8px;background:var(--bg-card,#171d2b);color:var(--text-primary,#edf0fa)}
@@ -750,21 +846,30 @@ a.v:hover, a.val:hover { text-decoration: underline; }
                   
 .tx-header-glass {
   display: flex; justify-content: space-between; align-items: center;
+  flex-wrap: wrap; gap: 16px;
   padding: 32px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: 24px; backdrop-filter: blur(10px);
 }
-.header-left { display: flex; align-items: center; gap: 24px; }
+.header-left { display: flex; align-items: center; gap: 24px; min-width: 0; flex: 1 1 280px; }
+.title-meta { min-width: 0; }
 .tx-type-orb {
+  flex-shrink: 0;
   width: 60px; height: 60px; background: linear-gradient(135deg, #6366f1, #a855f7);
   border-radius: 18px; display: flex; align-items: center; justify-content: center;
   color: #fff; box-shadow: 0 8px 24px rgba(99, 102, 241, 0.3);
 }
-.meta-top { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+.meta-top { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 6px; }
 .type-label { font-size: 0.75rem; font-weight: 800; text-transform: uppercase; color: #6366f1; letter-spacing: 0.05em; }
 .status-badge { padding: 4px 12px; border-radius: 99px; font-size: 0.7rem; font-weight: 800; text-transform: uppercase; }
 .status-badge.tc-good { background: #10b98122; color: #10b981; border: 1px solid #10b98144; }
 .status-badge.tc-bad { background: #ef444422; color: #ef4444; border: 1px solid #ef444444; }
 .status-badge.tc-warn { background: #f59e0b22; color: #f59e0b; border: 1px solid #f59e0b44; }
+.status-badge.tc-neutral { background: #64748b22; color: #cbd5e1; border: 1px solid #64748b44; }
+.header-actions { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+.refresh-action { background: #33415555; border: 1px solid #64748b55; border-radius: 8px; padding: 8px 12px; color: #cbd5e1; cursor: pointer; white-space: nowrap; }
+.refresh-action:hover { border-color: #818cf8; color: #e0e7ff; }
+.refresh-action:disabled { opacity: 0.5; cursor: wait; }
+.error-body + .refresh-action { margin-top: 16px; }
 
 .tx-id-row { display: flex; align-items: center; gap: 10px; cursor: pointer; transition: opacity 0.2s; }
 .tx-id-row:hover { opacity: 0.7; }
@@ -784,6 +889,12 @@ a.v:hover, a.val:hover { text-decoration: underline; }
   background: rgba(15, 23, 42, 0.4); border: 1px solid rgba(255, 255, 255, 0.04);
   border-radius: 20px; padding: 24px; position: relative;
 }
+.indexed-summary-notice { margin: 0; color: #cbd5e1; font-size: 0.875rem; }
+.pending-notice { color: #cbd5e1; font-size: 0.875rem; line-height: 1.6; }
+.pending-notice strong { font-size: 0.95rem; }
+.pending-notice p { margin: 8px 0 0; overflow-wrap: anywhere; }
+.pending-notice.pending-gap { border-color: #f59e0b66; background: #f59e0b0d; }
+.pending-gap strong { color: #fbbf24; }
 .card-title {
   font-size: 0.65rem; font-weight: 800; text-transform: uppercase; color: #475569;
   letter-spacing: 0.1em; margin-bottom: 20px; border-bottom: 1px solid rgba(255,255,255,0.03);

@@ -1,6 +1,6 @@
                                                                             
                                                                             
-                                                       
+                                                                             
 package main
 
 import (
@@ -18,9 +18,9 @@ import (
 	"time"
 
 	"dex/config"
+	"dex/minerlifecycle"
 	"dex/pb"
 	"dex/txverify"
-	"dex/utils"
 	"dex/vm"
 
 	"google.golang.org/protobuf/proto"
@@ -28,40 +28,8 @@ import (
 
 const maxPrivateKeyBytes = 256
 
-type nonceRequest struct {
-	Node          string `json:"node,omitempty"`
-	Address       string `json:"address"`
-	RequireRemote bool   `json:"require_remote"`
-}
-
-type nonceResponse struct {
-	Nonce   uint64 `json:"nonce"`
-	ChainID uint64 `json:"chain_id"`
-	Error   string `json:"error,omitempty"`
-}
-
-type submitRequest struct {
-	Node string `json:"node,omitempty"`
-	Tx   string `json:"tx"`
-}
-
-type submitResponse struct {
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
-}
-
-type addressRequest struct {
-	Node          string `json:"node,omitempty"`
-	Address       string `json:"address"`
-	RequireRemote bool   `json:"require_remote"`
-}
-
-type addressResponse struct {
-	Account *minerAccountStatus `json:"account,omitempty"`
-	Error   string              `json:"error,omitempty"`
-}
-
 type minerAccountStatus struct {
+	snapshot              *minerlifecycle.Status
 	Address               string `json:"address"`
 	Exists                bool   `json:"exists"`
 	IsMiner               bool   `json:"is_miner"`
@@ -108,27 +76,41 @@ func (lock *registrationAttemptLock) Unlock() error {
 }
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "status" || os.Args[1] == "exit") {
+		os.Exit(lifecycleMain(os.Args[1:]))
+	}
+	if len(os.Args) > 1 && isGovCommand(os.Args[1]) {
+		os.Exit(govMain(os.Args[1:]))
+	}
 	defer handleFatalExit()
+	if len(os.Args) > 1 && os.Args[1] == "register" {
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+	}
 	var (
-		explorerURL        = flag.String("explorer-url", "http://127.0.0.1:8080", "Explorer base URL")
-		node               = flag.String("node", "", "optional node host:port selected through Explorer")
-		privateFD          = flag.Int("private-key-fd", 3, "inherited descriptor containing the hot private key")
+		configPath         = flag.String("config", "", "local miner config (default DEX_MINER_CONFIG or ./miner-cli.json)")
+		expectedAddress    = flag.String("address", "", "optional expected local miner address")
+		keystore           = flag.String("keystore", "", "encrypted miner keystore; defaults to local config")
+		passwordFD         = flag.Int("password-fd", -1, "optional inherited keystore passphrase descriptor >=3")
+		privateFD          = flag.Int("private-key-fd", -1, "inherited descriptor containing the hot private key")
 		printAddress       = flag.Bool("print-address", false, "derive and print only the public DEX address")
 		printChainID       = flag.Bool("print-chain-id", false, "load genesis.json from --config-dir and print its effective chain ID")
 		printNodePort      = flag.Bool("print-node-port", false, "load config.json from --config-dir and print the node base port")
 		printFrostEnabled  = flag.Bool("print-frost-enabled", false, "load frost_default.json from --config-dir and print true or false")
 		configDir          = flag.String("config-dir", "", "runtime configuration directory used with --print-chain-id")
-		expectedChainID    = flag.Uint64("expected-chain-id", 0, "required network chain ID; zero disables the explicit comparison")
+		expectedChainID    = flag.Uint64("expected-chain-id", 0, "optional expected network chain ID; defaults to local config")
 		amount             = flag.String("amount", "3200000000", "raw FB amount to lock (minimum 32 FB)")
 		reward             = flag.String("reward-address", "", "fixed payout address; empty means hot address")
-		endpoint           = flag.String("endpoint", "", "required public miner host:port")
+		endpoint           = flag.String("endpoint", "", "public miner host:port; defaults to local config")
 		updateEndpoint     = flag.Bool("update-endpoint", false, "submit a MinerInfoTx instead of a miner registration")
 		expectedEndpoint   = flag.String("expected-current-endpoint", "", "required current endpoint when --update-endpoint is used")
 		fee                = flag.String("fee", "1000", "raw FB runtime fee")
-		stateFile          = flag.String("state-file", "", "required registration-attempt journal path")
+		stateFile          = flag.String("state-file", "", "registration-attempt journal; defaults to the local miner state directory")
 		resubmitUnresolved = flag.Bool("resubmit-unresolved", false, "resubmit the exact signed transaction recorded in --state-file")
 	)
 	flag.Parse()
+	if flag.NArg() != 0 {
+		fatal("unexpected positional arguments")
+	}
 	configPrintModes := 0
 	for _, enabled := range []bool{*printChainID, *printNodePort, *printFrostEnabled} {
 		if enabled {
@@ -158,25 +140,37 @@ func main() {
 		}
 		return
 	}
-	if *privateFD < 3 {
-		fatal("--private-key-fd must be an inherited descriptor >= 3")
-	}
-
-	privateKey, err := readSecretFD(*privateFD)
-	if err != nil {
-		fatal("read private key: %v", err)
-	}
-	keyManager := utils.NewKeyManager()
-	if err := keyManager.InitKey(privateKey); err != nil {
-		fatal("parse private key: %v", err)
-	}
-	address := keyManager.GetAddress()
 	if *printAddress {
 		if strings.TrimSpace(*stateFile) != "" || *resubmitUnresolved || *expectedChainID != 0 || strings.TrimSpace(*configDir) != "" {
 			fatal("--print-address cannot be combined with registration state options")
 		}
-		fmt.Println(address)
+		fd := *privateFD
+		if fd == -1 {
+			fd = 3
+		}
+		km, err := loadLifecycleKey(lifecycleOptions{privateFD: fd, passwordFD: -1})
+		if err != nil {
+			fatal("load identity: %v", err)
+		}
+		fmt.Println(km.GetAddress())
 		return
+	}
+	command := "register"
+	if *updateEndpoint {
+		command = "update-endpoint"
+	}
+	o := lifecycleOptions{command: command, configPath: *configPath, address: *expectedAddress,
+		chainID: *expectedChainID, keystore: *keystore, privateFD: *privateFD, passwordFD: *passwordFD, stateFile: *stateFile}
+	if err := loadLocalOptions(&o); err != nil {
+		fatal("%v", err)
+	}
+	if err := validateSigningOptions(o); err != nil {
+		fatal("%v", err)
+	}
+	address := o.address
+	*expectedChainID, *stateFile = o.chainID, o.stateFile
+	if strings.TrimSpace(*endpoint) == "" {
+		*endpoint = o.endpoint
 	}
 	requestedEndpoint := strings.TrimSpace(*endpoint)
 	if requestedEndpoint == "" {
@@ -196,17 +190,15 @@ func main() {
 	}
 	defer registrationLock.Unlock()
 
-	client := &http.Client{Timeout: 15 * time.Second}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	status, err := fetchMinerStatus(ctx, client, *explorerURL, *node, address)
+	client := localHTTPClient()
+	ctx := context.Background()
+	status, err := fetchMinerStatus(ctx, client, o)
 	if err != nil {
 		fatal("load miner registration status: %v", err)
 	}
 	if *updateEndpoint {
-		runEndpointUpdate(ctx, client, keyManager, status, endpointUpdateOptions{
-			explorerURL:             *explorerURL,
-			node:                    *node,
+		runEndpointUpdate(ctx, client, status, endpointUpdateOptions{
+			local:                   o,
 			address:                 address,
 			newEndpoint:             requestedEndpoint,
 			expectedCurrentEndpoint: strings.TrimSpace(*expectedEndpoint),
@@ -240,23 +232,30 @@ func main() {
 		if err != nil {
 			fatal("registration attempt: %v", err)
 		}
-		if err := submit(ctx, client, *explorerURL, *node, rawTx); err != nil {
+		if err := submit(ctx, client, o.nodeURL, o.token, rawTx); err != nil {
 			fatal("resubmit registration tx_id=%s: %v", previous.TxID, err)
 		}
 		fmt.Printf("Miner registration resubmitted: address=%s tx_id=%s\n", address, previous.TxID)
 		return
 	}
-	nonce, chainID, err := fetchNonce(ctx, client, *explorerURL, *node, address)
+	nonce, chainID, err := statusNonce(status.snapshot)
 	if err != nil {
 		fatal("load account nonce: %v", err)
 	}
 	if chainID == 0 {
-		fatal("Explorer returned an invalid zero chain ID")
+		fatal("Local node returned an invalid zero chain ID")
 	}
 	if *expectedChainID != 0 && chainID != *expectedChainID {
-		fatal("Explorer chain ID %d does not match expected chain ID %d", chainID, *expectedChainID)
+		fatal("Local node chain ID %d does not match expected chain ID %d", chainID, *expectedChainID)
 	}
 
+	keyManager, err := loadLifecycleKey(o)
+	if err != nil {
+		fatal("load signing key: %v", err)
+	}
+	if keyManager.GetAddress() != address {
+		fatal("signing key does not match local miner address")
+	}
 	blsPublicKey, err := keyManager.BLSPublicKeyBytes()
 	if err != nil {
 		fatal("derive BLS public key: %v", err)
@@ -304,15 +303,14 @@ func main() {
 	if err := writeRegistrationAttempt(journalPath, attempt); err != nil {
 		fatal("persist registration attempt before submit: %v", err)
 	}
-	if err := submit(ctx, client, *explorerURL, *node, encoded); err != nil {
+	if err := submit(ctx, client, o.nodeURL, o.token, encoded); err != nil {
 		fatal("submit registration: %v", err)
 	}
 	fmt.Printf("Miner registration submitted: address=%s tx_id=%s\n", address, txID)
 }
 
 type endpointUpdateOptions struct {
-	explorerURL             string
-	node                    string
+	local                   lifecycleOptions
 	address                 string
 	newEndpoint             string
 	expectedCurrentEndpoint string
@@ -322,7 +320,7 @@ type endpointUpdateOptions struct {
 	resubmitUnresolved      bool
 }
 
-func runEndpointUpdate(ctx context.Context, client *http.Client, keyManager *utils.KeyManager, status *minerAccountStatus, opts endpointUpdateOptions) {
+func runEndpointUpdate(ctx context.Context, client *http.Client, status *minerAccountStatus, opts endpointUpdateOptions) {
 	if opts.expectedCurrentEndpoint == "" {
 		fatal("--expected-current-endpoint is required with --update-endpoint")
 	}
@@ -333,7 +331,7 @@ func runEndpointUpdate(ctx context.Context, client *http.Client, keyManager *uti
 		fatal("endpoint update requires an already registered miner")
 	}
 	if status.Address != opts.address {
-		fatal("Explorer returned miner address %s for %s", status.Address, opts.address)
+		fatal("Local node returned miner address %s for %s", status.Address, opts.address)
 	}
 	if !status.MinerIdentityComplete {
 		fatal("endpoint update requires a complete registered miner identity")
@@ -359,24 +357,31 @@ func runEndpointUpdate(ctx context.Context, client *http.Client, keyManager *uti
 		if err != nil {
 			fatal("endpoint update attempt: %v", err)
 		}
-		if err := submit(ctx, client, opts.explorerURL, opts.node, rawTx); err != nil {
+		if err := submit(ctx, client, opts.local.nodeURL, opts.local.token, rawTx); err != nil {
 			fatal("resubmit endpoint update tx_id=%s: %v", previous.TxID, err)
 		}
 		fmt.Printf("Miner endpoint update resubmitted: address=%s tx_id=%s\n", opts.address, previous.TxID)
 		return
 	}
 
-	nonce, chainID, err := fetchNonce(ctx, client, opts.explorerURL, opts.node, opts.address)
+	nonce, chainID, err := statusNonce(status.snapshot)
 	if err != nil {
 		fatal("load account nonce: %v", err)
 	}
 	if chainID == 0 {
-		fatal("Explorer returned an invalid zero chain ID")
+		fatal("Local node returned an invalid zero chain ID")
 	}
 	if opts.expectedChainID != 0 && chainID != opts.expectedChainID {
-		fatal("Explorer chain ID %d does not match expected chain ID %d", chainID, opts.expectedChainID)
+		fatal("Local node chain ID %d does not match expected chain ID %d", chainID, opts.expectedChainID)
 	}
 
+	keyManager, err := loadLifecycleKey(opts.local)
+	if err != nil {
+		fatal("load signing key: %v", err)
+	}
+	if keyManager.GetAddress() != opts.address {
+		fatal("signing key does not match local miner address")
+	}
 	base := registrationBase(opts.address, nonce, chainID, keyManager.PublicKeyBytes(), opts.fee)
 	minerInfoTx := &pb.MinerInfoTx{Base: base, Endpoint: opts.newEndpoint}
 	anyTx := &pb.AnyTx{Content: &pb.AnyTx_MinerInfoTx{MinerInfoTx: minerInfoTx}}
@@ -404,7 +409,7 @@ func runEndpointUpdate(ctx context.Context, client *http.Client, keyManager *uti
 	if err := writeRegistrationAttempt(opts.journalPath, attempt); err != nil {
 		fatal("persist endpoint update attempt before submit: %v", err)
 	}
-	if err := submit(ctx, client, opts.explorerURL, opts.node, encoded); err != nil {
+	if err := submit(ctx, client, opts.local.nodeURL, opts.local.token, encoded); err != nil {
 		fatal("submit endpoint update: %v", err)
 	}
 	fmt.Printf("Miner endpoint update submitted: address=%s tx_id=%s\n", opts.address, txID)
@@ -445,30 +450,12 @@ func lockRegistrationAttempt(path string) (*registrationAttemptLock, error) {
 	return &registrationAttemptLock{file: lockFile}, nil
 }
 
-func fetchMinerStatus(ctx context.Context, client *http.Client, explorerURL, node, address string) (*minerAccountStatus, error) {
-	var response addressResponse
-	request := addressRequest{Node: strings.TrimSpace(node), Address: address, RequireRemote: true}
-	if err := postJSON(ctx, client, explorerURL, "/api/address", request, &response); err != nil {
-		return nil, err
-	}
-	if response.Error != "" {
-		return nil, fmt.Errorf("%s", response.Error)
-	}
-	if response.Account == nil || !response.Account.Exists {
-		return response.Account, nil
-	}
-	if response.Account.Address != address {
-		return nil, fmt.Errorf("Explorer returned account %s for requested address %s", response.Account.Address, address)
-	}
-	return response.Account, nil
-}
-
 func validateExistingMinerRegistration(status *minerAccountStatus, address, reward, endpoint string) (bool, error) {
 	if status == nil || !status.IsMiner {
 		return false, nil
 	}
 	if status.Address != address {
-		return false, fmt.Errorf("Explorer returned miner address %s for %s", status.Address, address)
+		return false, fmt.Errorf("Local node returned miner address %s for %s", status.Address, address)
 	}
 	if !status.MinerIdentityComplete {
 		return false, fmt.Errorf("address %s is already a miner but its public identity is incomplete", address)
@@ -654,8 +641,8 @@ func writeRegistrationAttempt(path string, attempt registrationAttempt) error {
 	return syncParentDirectory(path)
 }
 
-                                                                          
-                                                                         
+                                                                      
+                                                                           
 func registrationBase(address string, nonce, chainID uint64, publicKey []byte, fee string) *pb.BaseMessage {
 	return &pb.BaseMessage{
 		FromAddress: address,
@@ -693,56 +680,28 @@ func readSecretFD(fd int) (string, error) {
 	return fields[0], nil
 }
 
-func fetchNonce(ctx context.Context, client *http.Client, explorerURL, node, address string) (uint64, uint64, error) {
-	var response nonceResponse
-	request := nonceRequest{Node: strings.TrimSpace(node), Address: address, RequireRemote: true}
-	if err := postJSON(ctx, client, explorerURL, "/api/wallet/nonce", request, &response); err != nil {
-		return 0, 0, err
-	}
-	if response.Error != "" {
-		return 0, 0, fmt.Errorf("%s", response.Error)
-	}
-	return response.Nonce, response.ChainID, nil
-}
-
-func submit(ctx context.Context, client *http.Client, explorerURL, node string, tx []byte) error {
-	var response submitResponse
-	request := submitRequest{Node: strings.TrimSpace(node), Tx: base64.StdEncoding.EncodeToString(tx)}
-	if err := postJSON(ctx, client, explorerURL, "/api/wallet/submittx", request, &response); err != nil {
-		return err
-	}
-	if response.Error != "" {
-		return fmt.Errorf("%s", response.Error)
-	}
-	if !response.OK {
-		return fmt.Errorf("Explorer did not acknowledge the transaction")
-	}
-	return nil
-}
-
-func postJSON(ctx context.Context, client *http.Client, baseURL, path string, request, response any) error {
-	encoded, err := json.Marshal(request)
+func submit(ctx context.Context, client *http.Client, nodeURL, token string, tx []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, nodeURL+"/miner/tx", bytes.NewReader(tx))
 	if err != nil {
 		return err
 	}
-	url := strings.TrimRight(strings.TrimSpace(baseURL), "/") + path
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
+	req.Header.Set("Content-Type", "application/x-protobuf")
+	req.Header.Set("Authorization", "Bearer "+token)
+	response, err := client.Do(req)
 	if err != nil {
 		return err
 	}
-	httpRequest.Header.Set("Content-Type", "application/json")
-	httpResponse, err := client.Do(httpRequest)
-	if err != nil {
-		return err
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("local miner submission HTTP %d; journal retained", response.StatusCode)
 	}
-	defer httpResponse.Body.Close()
-	if httpResponse.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(httpResponse.Body, 4096))
-		return fmt.Errorf("HTTP %d: %s", httpResponse.StatusCode, strings.TrimSpace(string(body)))
+	body, err := io.ReadAll(io.LimitReader(response.Body, 65537))
+	if err != nil || len(body) > 65536 {
+		return fmt.Errorf("invalid local miner admission response")
 	}
-	decoder := json.NewDecoder(io.LimitReader(httpResponse.Body, 1<<20))
-	if err := decoder.Decode(response); err != nil {
-		return err
+	var result pb.StatusResponse
+	if err := proto.Unmarshal(body, &result); err != nil || result.Status != "ok" {
+		return fmt.Errorf("local node did not acknowledge transaction admission; journal retained")
 	}
 	return nil
 }

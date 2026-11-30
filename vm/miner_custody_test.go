@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"dex/liveness"
 	"encoding/json"
 	"sort"
@@ -66,7 +67,7 @@ func seedMinerTestAccount(t *testing.T, sv StateView, account *pb.Account, avail
 		t.Fatal(err)
 	}
 	sv.Set(keys.KeyAccount(account.Address), raw)
-	SetBalance(sv, account.Address, "FB", &pb.TokenBalance{Balance: available, MinerLockedBalance: locked})
+	SetBalance(sv, account.Address, assetid.FB, &pb.TokenBalance{Balance: available, MinerLockedBalance: locked})
 }
 
 func applyMinerTestOps(sv StateView, ops []WriteOp) {
@@ -133,7 +134,7 @@ func TestMinerRegistrationRequiresCompleteIdentityAndBLSProof(t *testing.T) {
 	if got := account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)]; string(got) != string(tx.BlsPublicKey) {
 		t.Fatal("registered BLS key mismatch")
 	}
-	if got := GetBalance(sv, hot, "FB"); got.Balance != "3200000000" || got.MinerLockedBalance != "3200000000" {
+	if got := GetBalance(sv, hot, assetid.FB); got.Balance != "3200000000" || got.MinerLockedBalance != "3200000000" {
 		t.Fatalf("registration balance=%+v", got)
 	}
 }
@@ -152,7 +153,7 @@ func TestLegacyMinerADDForIncompleteIdentityFailsClosed(t *testing.T) {
 	if _, receipt, err := (&MinerTxHandler{}).DryRun(&pb.AnyTx{Content: &pb.AnyTx_MinerTx{MinerTx: tx}}, sv); err == nil || receipt.Status == "SUCCEED" {
 		t.Fatalf("incomplete legacy ADD was accepted: receipt=%+v err=%v", receipt, err)
 	}
-	if got := GetBalance(sv, hot, "FB"); got.Balance != "6400000000" || got.MinerLockedBalance != "0" {
+	if got := GetBalance(sv, hot, assetid.FB); got.Balance != "6400000000" || got.MinerLockedBalance != "0" {
 		t.Fatalf("failed registration changed balance: %+v", got)
 	}
 }
@@ -167,7 +168,7 @@ func TestMinerRegistrationRejectsStakeAboveConsensusUint64Limit(t *testing.T) {
 	if _, receipt, err := (&MinerTxHandler{}).DryRun(&pb.AnyTx{Content: &pb.AnyTx_MinerTx{MinerTx: tx}}, sv); err == nil || receipt.Status == "SUCCEED" {
 		t.Fatalf("stake above uint64 was accepted: receipt=%+v err=%v", receipt, err)
 	}
-	if got := GetBalance(sv, hot, "FB"); got.Balance != tooLarge || got.MinerLockedBalance != "0" {
+	if got := GetBalance(sv, hot, assetid.FB); got.Balance != tooLarge || got.MinerLockedBalance != "0" {
 		t.Fatalf("rejected oversized stake changed balance: %+v", got)
 	}
 }
@@ -217,7 +218,7 @@ func TestMinerRegistrationRejectsIdentityBLSKeyAndProof(t *testing.T) {
 	if _, receipt, err := (&MinerTxHandler{}).DryRun(&pb.AnyTx{Content: &pb.AnyTx_MinerTx{MinerTx: tx}}, sv); err == nil || receipt.Status == "SUCCEED" {
 		t.Fatalf("identity BLS key/proof was accepted: receipt=%+v err=%v", receipt, err)
 	}
-	if got := GetBalance(sv, hotKey.GetAddress(), "FB"); got.Balance != "6400000000" || got.MinerLockedBalance != "0" {
+	if got := GetBalance(sv, hotKey.GetAddress(), assetid.FB); got.Balance != "6400000000" || got.MinerLockedBalance != "0" {
 		t.Fatalf("rejected identity registration changed balance: %+v", got)
 	}
 }
@@ -233,10 +234,10 @@ func TestSlashMinerStakeUsesIndependentHotBucket(t *testing.T) {
 		t.Fatal(err)
 	}
 	applyMinerTestOps(sv, ops)
-	if got := GetBalance(sv, hot, "FB"); got.Balance != "100" || got.MinerLockedBalance != "0" {
+	if got := GetBalance(sv, hot, assetid.FB); got.Balance != "100" || got.MinerLockedBalance != "0" {
 		t.Fatalf("hot stake was not slashed correctly: %+v", got)
 	}
-	if got := GetBalance(sv, DkgSlashPoolAccount, "FB").Balance; got != "1000" {
+	if got := GetBalance(sv, DkgSlashPoolAccount, assetid.FB).Balance; got != "1000" {
 		t.Fatalf("slash pool=%s want 1000", got)
 	}
 	raw, _, _ := sv.Get(keys.KeyAccount(hot))
@@ -301,10 +302,10 @@ func TestUnsignedBlockHeaderLivenessReportsCannotMoveFundsOrKick(t *testing.T) {
 		}
 	}
 
-	if got := GetBalance(sv, victim, "FB"); got.Balance != "77" || got.MinerLockedBalance != "10000" {
+	if got := GetBalance(sv, victim, assetid.FB); got.Balance != "77" || got.MinerLockedBalance != "10000" {
 		t.Fatalf("victim funds changed by unsigned reports: %+v", got)
 	}
-	if got := GetBalance(sv, attacker, "FB"); got.Balance != "123" || got.MinerLockedBalance != "10000" {
+	if got := GetBalance(sv, attacker, assetid.FB); got.Balance != "123" || got.MinerLockedBalance != "10000" {
 		t.Fatalf("attacker received funds from unsigned reports: %+v", got)
 	}
 	info := tracker.GetMinerByAddress(victim)
@@ -373,10 +374,10 @@ func TestMinerExitUnlockPaysActualPostSlashPrincipalToReward(t *testing.T) {
 	sv.Set(keys.KeyMinerExitRecord(hot), rec)
 
 	(&Executor{}).processMinerExitUnlocks(&pb.Block{Header: &pb.BlockHeader{Height: 1 + MinerExitFreezeBlocks}}, sv)
-	if got := GetBalance(sv, hot, "FB"); got.Balance != "7" || got.MinerLockedBalance != "0" {
+	if got := GetBalance(sv, hot, assetid.FB); got.Balance != "7" || got.MinerLockedBalance != "0" {
 		t.Fatalf("hot balance after unlock=%+v", got)
 	}
-	if got := GetBalance(sv, reward, "FB").Balance; got != "125" {
+	if got := GetBalance(sv, reward, assetid.FB).Balance; got != "125" {
 		t.Fatalf("reward principal=%s want actual remainder 125", got)
 	}
 	if _, exists, _ := sv.Get(keys.KeyMinerExitRecord(hot)); exists {
@@ -421,7 +422,7 @@ func TestMinerExitUnlockOrdersSharedRewardActivityByExitKey(t *testing.T) {
 			t.Fatalf("activity seq %d = kind=%s ref=%q, want kind=%s ref=%q", seq, activity.Kind, activity.Ref, ActKindMinerExitUnlock, wantRef)
 		}
 	}
-	if got := GetBalance(sv, reward, "FB").Balance; got != "300" {
+	if got := GetBalance(sv, reward, assetid.FB).Balance; got != "300" {
 		t.Fatalf("shared reward balance=%s want 300", got)
 	}
 }
@@ -441,7 +442,7 @@ func TestFrozenMinerCleanupRemovesLivenessAndPublicSlot(t *testing.T) {
 	if err := tracker.RemoveMiner(sv, hot, 10); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureMinerExitRecord(sv, hot, 10); err != nil {
+	if err := ensureMinerExitRecord(sv, hot, 10, false); err != nil {
 		t.Fatal(err)
 	}
 	executor := &Executor{LivenessTracker: tracker}

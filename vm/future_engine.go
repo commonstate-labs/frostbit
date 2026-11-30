@@ -5,7 +5,7 @@ import (
 	"dex/future"
 	"dex/keys"
 	"dex/pb"
-	"dex/referral"
+	"dex/protocol"
 	"dex/rent"
 	"fmt"
 	"math/big"
@@ -44,37 +44,49 @@ func futureOrderExpiryKeyByDueHeight(st *pb.FutureOrderState, dueHeight uint64) 
 	return keys.KeyFutureOrderExpiry(dueHeight, st.OrderId), true
 }
 
-func futureOrderExpiryDueHeight(anchorHeight uint64) uint64 {
-	if anchorHeight == 0 || future.DefaultNoFillOrderTTLBlocks == 0 {
+func futureOrderExpiryDueHeightFromView(sv StateView, anchorHeight uint64) uint64 {
+	if anchorHeight == 0 {
 		return 0
 	}
-	return anchorHeight + future.DefaultNoFillOrderTTLBlocks
+	ttl := EffectiveGovParamsAt(sv, anchorHeight).FutureNoFillOrderTTLBlocks
+	if ttl == 0 || anchorHeight > ^uint64(0)-ttl {
+		return 0
+	}
+	return anchorHeight + ttl
 }
 
-func futureOrderNoFillExpiryHeight(st *pb.FutureOrderState) uint64 {
+func futureOrderExpiryDueHeight(chainID, anchorHeight uint64) uint64 {
+	dueHeight, ok := protocol.NoFillOrderDueHeightAt(chainID, anchorHeight)
+	if !ok {
+		return 0
+	}
+	return dueHeight
+}
+
+func futureOrderNoFillExpiryHeight(chainID uint64, st *pb.FutureOrderState) uint64 {
 	if st == nil {
 		return 0
 	}
-	return futureOrderExpiryDueHeight(st.GetCreateHeight())
+	return futureOrderExpiryDueHeight(chainID, st.GetCreateHeight())
 }
 
-func futureOrderCurrentExpiryHeight(st *pb.FutureOrderState) uint64 {
-	if st == nil || st.OrderId == "" || future.DefaultNoFillOrderTTLBlocks == 0 {
+func futureOrderCurrentExpiryHeight(chainID uint64, st *pb.FutureOrderState) uint64 {
+	if st == nil || st.OrderId == "" {
 		return 0
 	}
 	if st.ExpiryHeight != 0 {
 		return st.ExpiryHeight
 	}
-	return futureOrderNoFillExpiryHeight(st)
+	return futureOrderNoFillExpiryHeight(chainID, st)
 }
 
-func normalizeFutureOrderExpiryHeight(st *pb.FutureOrderState) {
+func normalizeFutureOrderExpiryHeight(sv StateView, st *pb.FutureOrderState) {
 	if st == nil {
 		return
 	}
 	if futureOrderIsOpen(st) && !st.IsClose {
 		if st.ExpiryHeight == 0 {
-			st.ExpiryHeight = futureOrderNoFillExpiryHeight(st)
+			st.ExpiryHeight = futureOrderExpiryDueHeightFromView(sv, st.GetCreateHeight())
 		}
 		return
 	}
@@ -108,6 +120,7 @@ func parseFutureOrderBigInt(raw string) *big.Int {
 }
 
 func syncFutureOrderExpiryIndex(sv StateView, st *pb.FutureOrderState, oldStates ...*pb.FutureOrderState) {
+	chainID := networkChainIDFromView(sv)
 	newKey := ""
 	if futureOrderIsOpen(st) && !st.IsClose {
 		if key, ok := futureOrderExpiryKeyByDueHeight(st, st.ExpiryHeight); ok {
@@ -116,7 +129,7 @@ func syncFutureOrderExpiryIndex(sv StateView, st *pb.FutureOrderState, oldStates
 		}
 	}
 	for _, old := range oldStates {
-		if key, ok := futureOrderExpiryKeyByDueHeight(old, futureOrderCurrentExpiryHeight(old)); ok && key != newKey {
+		if key, ok := futureOrderExpiryKeyByDueHeight(old, futureOrderCurrentExpiryHeight(chainID, old)); ok && key != newKey {
 			sv.Del(key)
 		}
 	}
@@ -126,7 +139,7 @@ func writeFutureOrderSnapshot(sv StateView, st *pb.FutureOrderState, oldStates .
 	if st == nil || st.OrderId == "" {
 		return nil
 	}
-	normalizeFutureOrderExpiryHeight(st)
+	normalizeFutureOrderExpiryHeight(sv, st)
 	data, err := proto.Marshal(st)
 	if err != nil {
 		return err
@@ -348,7 +361,7 @@ func futureMakerOpenMarginNeeded(
 		entryNumerator.Mul(existing.EntryPrice, existing.Quantity)
 	}
 	entryNumerator.Add(entryNumerator, new(big.Int).Mul(openQty, price)) // safe-math-ok: 保留完整开仓名义价值分子，后续除价格精度与杠杆
-	eng := newFutureEngine(sv, 0)
+	eng := newFutureEngine(sv, executionHeightFromView(sv))
 	cfg, err := eng.GetMarketConfig(pair)
 	if err != nil {
 		return nil, fmt.Errorf("load future market config for maker margin: %w", err)
@@ -667,16 +680,15 @@ func (f *FutureMatchEngine) executeOrder(
 		fundedMargin.Add(fundedMargin, extra)
 		return nil
 	}
-	events := make([]Event, 0, len(trades)*3)
-	refEng := newReferralEngine(f.sv, base.ExecutedHeight)
+	events := make([]Event, 0, len(trades)*2)
+	refEng := newReferralEngine(f.sv, base.ExecutedHeight, base.TxId)
 	feeSeq := 0
 	type pendingFutureFee struct {
-		addr     string
-		role     referral.Role
-		tag      string
+		taker    string
+		maker    string
 		notional *big.Int
 	}
-	pendingFees := make([]pendingFutureFee, 0, len(trades)*2)
+	pendingFees := make([]pendingFutureFee, 0, len(trades))
 	if err := f.eng.BeginRealizedPnLBatch(); err != nil {
 		return nil, fmt.Errorf("begin realized PnL batch: %w", err)
 	}
@@ -762,6 +774,13 @@ func (f *FutureMatchEngine) executeOrder(
 		}
 		processTaker := func() error {
 			if takerCloseQty.Sign() > 0 {
+				bankrupt, err := f.eng.WouldBankruptOppositeClose(from, pair, side, takerCloseQty, tr.Price)
+				if err != nil {
+					return fmt.Errorf("check taker close solvency failed: %w", err)
+				}
+				if bankrupt {
+					return fmt.Errorf("bankrupt taker close rejected: owner=%s pair=%s price=%s qty=%s", from, pair, tr.Price, takerCloseQty)
+				}
 				if err := f.eng.ProcessTradeForPosition(from, pair, side, takerCloseQty, tr.Price, new(big.Int), base.ExecutedHeight); err != nil {
 					return fmt.Errorf("taker close segment ProcessTradeForPosition failed: %w", err)
 				}
@@ -790,6 +809,13 @@ func (f *FutureMatchEngine) executeOrder(
 				return fmt.Errorf("consume maker reserved margin failed: %w", err)
 			}
 			if makerCloseQty.Sign() > 0 {
+				bankrupt, err := f.eng.WouldBankruptOppositeClose(tr.MakerOwner, pair, makerSide, makerCloseQty, tr.Price)
+				if err != nil {
+					return fmt.Errorf("check maker close solvency failed: %w", err)
+				}
+				if bankrupt {
+					return fmt.Errorf("bankrupt maker close rejected: order=%s owner=%s pair=%s price=%s qty=%s", tr.MakerOrderID, tr.MakerOwner, pair, tr.Price, makerCloseQty)
+				}
 				if err := f.eng.ProcessTradeForPosition(tr.MakerOwner, pair, makerSide, makerCloseQty, tr.Price, new(big.Int), base.ExecutedHeight); err != nil {
 					return fmt.Errorf("maker close segment ProcessTradeForPosition failed: %w", err)
 				}
@@ -828,10 +854,11 @@ func (f *FutureMatchEngine) executeOrder(
 
 		                                                                        
 		                                                            
-		pendingFees = append(pendingFees,
-			pendingFutureFee{addr: from, role: referral.RoleTaker, tag: "taker", notional: new(big.Int).Set(tradeNotional)},
-			pendingFutureFee{addr: tr.MakerOwner, role: referral.RoleMaker, tag: "maker", notional: new(big.Int).Set(tradeNotional)},
-		)
+		pendingFees = append(pendingFees, pendingFutureFee{
+			taker:    from,
+			maker:    tr.MakerOwner,
+			notional: new(big.Int).Set(tradeNotional),
+		})
 
 		               
 		tradeTsKey, tradeTsText := deterministicTradeTime(base.ExecutedHeight, i)
@@ -857,30 +884,63 @@ func (f *FutureMatchEngine) executeOrder(
 	}
 	batchActive = false
 	for _, pending := range pendingFees {
-		if pending.addr == "" {
-			continue
+		if pending.taker != "" {
+			feeResult, feeErr := refEng.CalcAndDistributeTradeFee(pending.taker, pending.maker, pair, quoteToken, pending.notional)
+			if feeErr != nil {
+				return nil, fmt.Errorf("future trading fee failed taker=%s maker=%s: %w", pending.taker, pending.maker, feeErr)
+			}
+			if feeResult != nil {
+				writeTradingFeeRecord(f.sv, feeResult, pair, pending.notional, base.ExecutedHeight, base.TxId, feeSeq)
+				feeSeq++
+				events = append(events, Event{
+					Kind: EventFeeCharged,
+					Payload: map[string]string{
+						"pair":            pair,
+						"owner":           pending.taker,
+						"token":           quoteToken,
+						"notional":        pending.notional.String(),
+						"role":            "taker",
+						"fee":             feeResult.ActualFee.String(),
+						"is_close":        strconv.FormatBool(mode.isReduceOnly()),
+						"maker":           feeResult.Maker,
+						"maker_rebate":    bigIntOrZeroString(feeResult.MakerRebate),
+						"referrer":        feeResult.Referrer,
+						"referrer_rebate": bigIntOrZeroString(feeResult.ReferrerRebate),
+						"insurance":       bigIntOrZeroString(feeResult.InsuranceAmount),
+					},
+				})
+			}
 		}
-		feeResult, feeErr := refEng.CalcAndDistributeFeeWithRole(pending.addr, pair, quoteToken, pending.notional, pending.role)
-		if feeErr != nil {
-			return nil, fmt.Errorf("future trading fee failed role=%s owner=%s: %w", pending.tag, pending.addr, feeErr)
+		if pending.maker != "" && refEng.MakerFeeRate() > 0 {
+			makerBal := GetBalance(f.sv, pending.maker, quoteToken)
+			if availCap, parseErr := parseBalanceStrict("maker quote balance", makerBal.Balance); parseErr == nil && availCap.Sign() > 0 {
+				makerFeeRes, makerFeeErr := refEng.CalcAndDistributeMakerFeeCapped(pending.maker, pair, quoteToken, pending.notional, availCap)
+				if makerFeeErr != nil {
+					return nil, fmt.Errorf("future maker fee failed maker=%s: %w", pending.maker, makerFeeErr)
+				}
+				if makerFeeRes != nil {
+					writeTradingFeeRecord(f.sv, makerFeeRes, pair, pending.notional, base.ExecutedHeight, base.TxId, feeSeq)
+					feeSeq++
+					events = append(events, Event{
+						Kind: EventFeeCharged,
+						Payload: map[string]string{
+							"pair":            pair,
+							"owner":           pending.maker,
+							"token":           quoteToken,
+							"notional":        pending.notional.String(),
+							"role":            "maker",
+							"fee":             makerFeeRes.ActualFee.String(),
+							"is_close":        strconv.FormatBool(mode.isReduceOnly()),
+							"maker":           pending.maker,
+							"maker_rebate":    "0",
+							"referrer":        makerFeeRes.Referrer,
+							"referrer_rebate": bigIntOrZeroString(makerFeeRes.ReferrerRebate),
+							"insurance":       bigIntOrZeroString(makerFeeRes.InsuranceAmount),
+						},
+					})
+				}
+			}
 		}
-		if feeResult == nil {
-			continue
-		}
-		writeTradingFeeRecord(f.sv, feeResult, pair, pending.notional, base.ExecutedHeight, base.TxId, feeSeq)
-		feeSeq++
-		events = append(events, Event{
-			Kind: EventFeeCharged,
-			Payload: map[string]string{
-				"pair":     pair,
-				"owner":    pending.addr,
-				"token":    quoteToken,
-				"notional": pending.notional.String(),
-				"role":     pending.tag,
-				"fee":      feeResult.ActualFee.String(),
-				"is_close": strconv.FormatBool(mode.isReduceOnly()),
-			},
-		})
 	}
 
 	remainQty := new(big.Int).Sub(qty, matchedQty) // safe-math-ok: 撮合剩余数量，后续仅正数分支可形成挂单或退款

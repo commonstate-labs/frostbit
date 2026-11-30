@@ -24,6 +24,14 @@ func protocolMigrationView(t *testing.T, fee uint64) StateView {
 
 func TestFresh51025HasNoScheduledMigration(t *testing.T) {
 	sv := protocolMigrationView(t, protocol.BTCFeeSatsPerVByteV2)
+	for _, s := range protocol.Local20TokenMetadataSeeds() {
+		raw, err := proto.Marshal(&pb.Token{Address: s.Address, Type: pb.TokenType(s.Type), NativeChain: s.NativeChain, NativeContract: s.NativeContract})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sv.Set(keys.KeyToken(s.Address), raw)
+	}
+	baseKeys := len(sv.Diff())
 	executor := &Executor{networkChainID: 51025}
 	for _, height := range []uint64{1, 42599, 42600, 1000000} {
 		if err := executor.applyProtocolMigrations(sv, height); err != nil {
@@ -35,9 +43,14 @@ func TestFresh51025HasNoScheduledMigration(t *testing.T) {
 		if _, exists, _ := sv.Get(keys.KeyProtocolUpgradeReceipt(2)); exists {
 			t.Fatalf("height %d wrote v2 receipt", height)
 		}
+		if height == 1 {
+			if raw, exists, err := sv.Get(keys.KeyTokenMetadataUpgradeReceipt()); err != nil || !exists || string(raw) != protocol.TokenMetadataReceiptValue(51025) {
+				t.Fatalf("height 1 missing 51025 token metadata receipt: exists=%v raw=%q err=%v", exists, string(raw), err)
+			}
+		}
 	}
-	if diff := sv.Diff(); len(diff) != 0 {
-		t.Fatalf("fresh chain migrations wrote %d keys", len(diff))
+	if diff := sv.Diff(); len(diff) != baseKeys+1 {
+		t.Fatalf("fresh 51025 migrations wrote unexpected extra keys: got=%d want=%d", len(diff), baseKeys+1)
 	}
 }
 

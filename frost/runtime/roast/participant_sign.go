@@ -5,10 +5,12 @@ package roast
 
 import (
 	"bytes"
+	"dex/frost/chain"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 
 	"dex/frost/core/curve"
 	"dex/frost/runtime/session"
@@ -48,6 +50,16 @@ func (p *Participant) HandleRoastSignRequest(env *Envelope) error {
 
 	if env.Chain != sess.Chain || env.VaultID != sess.VaultID || env.Epoch != sess.KeyEpoch || env.SignAlgo != sess.SignAlgo {
 		return errors.New("sign request context differs from nonce request")
+	}
+	                                                                     
+	                                                                         
+	if strings.HasPrefix(env.SessionID, chain.WithdrawSigningSessionPrefix) {
+		if p.requestValidator == nil {
+			return errors.New("withdraw signing validator unavailable")
+		}
+		if err := p.requestValidator(env, sess.Messages); err != nil {
+			return err
+		}
 	}
 	if env.Round < sess.Round {
 		logs.Debug("[Participant] ignore stale sign request node=%s job=%s got_round=%d current_round=%d",

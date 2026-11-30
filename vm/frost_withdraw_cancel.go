@@ -243,7 +243,7 @@ func validateLegacyWithdrawProofPayload(sv StateView, request *pb.FrostWithdrawR
 	if request == nil || withdraw == nil {
 		return errors.New("invalid original withdrawal payload")
 	}
-	asset := strings.TrimSpace(request.Asset)
+	asset := request.Asset
 	if asset == "" || asset != withdraw.Asset {
 		return errors.New("original withdrawal asset mismatch")
 	}

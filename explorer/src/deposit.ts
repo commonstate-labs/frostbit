@@ -2,6 +2,7 @@ import { decodeBytes32String, Interface, ZeroAddress } from 'ethers'
 import type { DepositAddressResponse } from './api'
 import { externalWalletRPC, selectExternalWalletNetwork, submitExternalContractCall, type ExternalContractCall, type ExternalWalletConnection } from './externalWallet'
 import { claimTronBase58, normalizeClaimAddress, unsignedInteger } from './withdrawClaim'
+import { isCanonicalDexAccountAddress } from './dexAccountAddress'
 
 export const DEPOSIT_INTERFACE = new Interface([
   'function dexChainId() view returns (uint256)',
@@ -38,7 +39,7 @@ export interface DepositIntent {
   amount: string
 }
 export interface DepositProof { intent: DepositIntent; hash: string; eventIndex: number; amount: string }
-export interface PendingDeposit { intent: DepositIntent; hash: string; dexRequestID?: string }
+export interface PendingDeposit { intent: DepositIntent; hash: string; eventIndex?: number; dexRequestID?: string }
 
 export class DepositReceiptPendingError extends Error {
   constructor() {
@@ -130,28 +131,12 @@ export function depositRequestFields(proof: DepositProof) {
   }
 }
 
-                                                                           
-export function validDepositReceiver(receiver: string): boolean {
-  if (receiver.length !== 43 || !receiver.startsWith('fbc1q')) return false
-  const alphabet = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'
-  const data = [...receiver.slice(4)].map(char => alphabet.indexOf(char))
-  if (data.some(value => value < 0)) return false
-  let checksum = 1
-  const generators = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]
-  for (const value of [3, 3, 3, 0, 6, 2, 3, ...data]) {
-    const top = checksum >>> 25
-    checksum = ((checksum & 0x1ffffff) << 5) ^ value
-    generators.forEach((generator, bit) => { if ((top >>> bit) & 1) checksum ^= generator })
-  }
-  return checksum === 1
-}
-
 export function buildDepositIntent(info: DepositAddressResponse, chain: string, receiver: string, token: string, amount: string): DepositIntent {
   if (info.deposit_version !== 2 || !info.vault_address || !info.dex_chain_id) throw new Error('Unified vault deposit is not configured for this chain')
   const kind = chain.toUpperCase() === 'TRX' ? 'tron' : 'evm'
   if (!['ETH', 'BNB', 'BASE', 'ARB', 'TRX'].includes(chain.toUpperCase())) throw new Error('Unsupported deposit chain')
   if (!Number.isSafeInteger(info.evm_chain_id) || !info.evm_chain_id || !Number.isSafeInteger(info.vault_id) || info.vault_id < 0 || info.vault_id > 0xffffffff) throw new Error('Invalid deposit network or vault')
-  if (!validDepositReceiver(receiver)) throw new Error('Invalid DEX receiver address or checksum')
+  if (!isCanonicalDexAccountAddress(receiver)) throw new Error('Invalid DEX receiver address')
   const intent: DepositIntent = {
     protocol: 2,
     chain: chain.toUpperCase(), chainID: String(info.evm_chain_id), dexChainID: info.dex_chain_id,
@@ -166,6 +151,7 @@ export function buildDepositIntent(info: DepositAddressResponse, chain: string, 
 
 export function requireUnifiedDeposit(intent: DepositIntent): void {
   if (intent.protocol !== 2) throw new Error('Legacy deposit record cannot be used with the unified vault; keep the original transaction hash')
+  if (!isCanonicalDexAccountAddress(intent.receiver)) throw new Error('Invalid DEX receiver address')
 }
 
 export function depositCall(intent: DepositIntent): ExternalContractCall {

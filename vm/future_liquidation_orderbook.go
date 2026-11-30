@@ -92,11 +92,8 @@ func tryOrderbookLiquidate(sv StateView, pair string, height uint64, eng *future
 		                                                                                                 
 		                                                             
 		pending := eng.PreviewPendingFunding(pos)
-		projectedMargin := new(big.Int).Add(pos.Margin, pending) // safe-math-ok: 资金费可为负，清算预览随后将负权益归零
-		if projectedMargin.Sign() < 0 {
-			projectedMargin = new(big.Int)
-		}
-		if !future.ShouldLiquidatePosition(pos, projectedMargin, markPrice, cfg.MaintenanceMarginRateOrDefault()) {
+		projectedMargin := future.ProjectedPositionMargin(pos.Margin, pending)
+		if projectedMargin.Sign() > 0 && !future.ShouldLiquidatePosition(pos, projectedMargin, markPrice, cfg.MaintenanceMarginRateOrDefault()) {
 			                                                                                             
 			                                                   
 			continue
@@ -104,13 +101,16 @@ func tryOrderbookLiquidate(sv StateView, pair string, height uint64, eng *future
 
 		                                                                            
 		fundingSnap := sv.Snapshot()
-		if err := eng.ApplyPendingFunding(pos, cfg); err != nil {
+		if err := eng.ApplyPendingFundingNoAutoLiquidate(pos, cfg); err != nil {
 			_ = sv.Revert(fundingSnap)
 			continue
 		}
 		pos, _ = posStore.GetPosition(posID)
 		if pos == nil || pos.Status != future.StatusOpen {
-			                                                                                       
+			continue
+		}
+		if pos.Margin.Sign() > 0 && !future.ShouldLiquidatePosition(pos, pos.Margin, markPrice, cfg.MaintenanceMarginRateOrDefault()) {
+			eng.RefreshLiquidationIndex(pos, cfg)
 			continue
 		}
 
@@ -125,6 +125,43 @@ func tryOrderbookLiquidate(sv StateView, pair string, height uint64, eng *future
 func tryOrderbookLiquidatePosition(sv StateView, pair string, height uint64, eng *future.Engine, cfg *future.MarketConfig, markPrice *big.Int, pos *future.Position) *future.LiquidationResult {
 	res, _ := tryOrderbookLiquidatePositionChecked(sv, pair, height, eng, cfg, markPrice, pos)
 	return res
+}
+
+                                                                          
+                                                                        
+                                                                                 
+                                                                                        
+func liquidationEffectiveLimitPrice(pos *future.Position, markPrice *big.Int, maxSlippageBps uint32) (*big.Int, bool) {
+	if pos == nil || pos.Quantity == nil || pos.Quantity.Sign() <= 0 || markPrice == nil || markPrice.Sign() <= 0 {
+		return nil, false
+	}
+	delta := new(big.Int)
+	if maxSlippageBps > 0 {
+		delta.Mul(markPrice, big.NewInt(int64(maxSlippageBps))) // safe-math-ok: 滑点价格边界分子，下一步除 10000
+		delta.Quo(delta, big.NewInt(10_000))
+	}
+	bankrupt := future.CalcPositionBankruptPrice(pos)
+	if pos.Side == future.Long {
+		worstSell := new(big.Int).Sub(markPrice, delta) // safe-math-ok: 只读下界，负值夹零
+		if worstSell.Sign() < 0 {
+			worstSell.SetInt64(0)
+		}
+		if bankrupt.Cmp(worstSell) > 0 {
+			return bankrupt, true
+		}
+		return worstSell, true
+	}
+	if pos.Side == future.Short {
+		if bankrupt.Sign() <= 0 {
+			return nil, false
+		}
+		worstBuy := new(big.Int).Add(markPrice, delta) // safe-math-ok: 只读上界
+		if maxSlippageBps > 0 && worstBuy.Cmp(bankrupt) < 0 {
+			return worstBuy, worstBuy.Sign() > 0
+		}
+		return bankrupt, true
+	}
+	return nil, false
 }
 
                                                                         
@@ -147,6 +184,13 @@ func tryOrderbookLiquidatePositionChecked(sv StateView, pair string, height uint
 	} else if healthy {
 		return nil, nil
 	}
+	if pos.Margin == nil || pos.Margin.Sign() <= 0 {
+		return nil, nil
+	}
+	limitPrice, canMatch := liquidationEffectiveLimitPrice(pos, markPrice, LiquidationOrderbookBufferBps)
+	if !canMatch {
+		return nil, nil
+	}
 
 	snap := sv.Snapshot()
 	rollback := func(cause error) (*future.LiquidationResult, error) {
@@ -155,7 +199,7 @@ func tryOrderbookLiquidatePositionChecked(sv StateView, pair string, height uint
 		}
 		return nil, cause
 	}
-	trades, err := MatchFutureOrderForLiquidationAtHeight(sv, pair, takerSide, pos.Quantity, markPrice, true, LiquidationOrderbookBufferBps, pos.Owner, height)
+	trades, err := MatchFutureOrderForLiquidationAtHeight(sv, pair, takerSide, pos.Quantity, limitPrice, false, 0, pos.Owner, height)
 	if err != nil {
 		return rollback(fmt.Errorf("match liquidation orderbook for %s: %w", pos.ID, err))
 	}
@@ -195,12 +239,10 @@ func tryOrderbookLiquidatePositionChecked(sv StateView, pair string, height uint
 	avgPrice := liquidationClosePrice(sumQuote, sumQty, pos.Side)
 	isPartial := sumQty.Cmp(pos.Quantity) < 0
 
-	                                                                          
-	                                                                         
 	                                                                           
 	                                                                           
-	                                                                          
-	                                                            
+	                                                                             
+	                                                                      
 	var res *future.LiquidationResult
 	if isPartial {
 		res, err = eng.LiquidatePartial(pos, avgPrice, sumQty, cfg)
@@ -209,6 +251,12 @@ func tryOrderbookLiquidatePositionChecked(sv StateView, pair string, height uint
 	}
 	if err != nil {
 		return rollback(fmt.Errorf("seize liquidated margin for %s: %w", pos.ID, err))
+	}
+	if isPartial && res != nil && res.NeedsADL {
+		if _, err := rollback(nil); err != nil {
+			return nil, err
+		}
+		return nil, nil
 	}
 	if err := eng.BeginRealizedPnLBatch(); err != nil {
 		return rollback(fmt.Errorf("begin liquidation maker PnL batch for %s: %w", pos.ID, err))
@@ -262,34 +310,10 @@ func tryOrderbookLiquidatePositionChecked(sv StateView, pair string, height uint
 			sv.Set(keys.KeyFutureTradeRecord(pair, tradeTsKey, tradeRecord.TradeId), data)
 		}
 	}
-	batchResult, err := eng.CommitRealizedPnLBatch()
-	if err != nil {
+	if _, err := eng.CommitRealizedPnLBatch(); err != nil {
 		return rollback(fmt.Errorf("commit liquidation maker PnL batch for %s: %w", pos.ID, err))
 	}
 	batchActive = false
-	                                                                        
-	                                                                        
-	                                                                               
-	                                                                            
-	                                                                         
-	                                                                         
-	if res != nil && res.ADLShortfall != nil && res.ADLShortfall.Sign() > 0 {
-		absorbed := batchResult.ProfitClaimsForPair(pair)
-		newFunding := batchResult.LossContributionsForPair(pair)
-		newFunding.Add(newFunding, batchResult.InsuranceInflowsForPair(pair))
-		if res.MarginLost != nil && res.MarginLost.Sign() > 0 {
-			newFunding.Add(newFunding, res.MarginLost)
-		}
-		absorbed.Sub(absorbed, newFunding)
-		if absorbed.Sign() < 0 {
-			absorbed.SetInt64(0)
-		}
-		if absorbed.Cmp(res.ADLShortfall) > 0 {
-			absorbed.Set(res.ADLShortfall)
-		}
-		res.ADLShortfall.Sub(res.ADLShortfall, absorbed)
-		res.NeedsADL = res.ADLShortfall.Sign() > 0
-	}
 	recordUserActivity(sv, pos.Owner, &UserActivityRecord{
 		Kind: ActKindLiquidation, Height: height,
 		Amount: sumQty.String(), Token: pair,
@@ -336,7 +360,11 @@ func applyLiquidationSelfMarginTopupsLocked(sv StateView, pair string, height ui
 	}
 
 	prefix := keys.KeyFutureOrderPriceIndexPrefix(pair, counterSide, false)
-	worstBuyKey, worstSellKey := liquidationWorstPriceKeys(markPrice, LiquidationOrderbookBufferBps)
+	limitPrice, canMatch := liquidationEffectiveLimitPrice(pos, markPrice, LiquidationOrderbookBufferBps)
+	if !canMatch {
+		return false, nil
+	}
+	limitKey := priceKeyFromBigInt(limitPrice)
 	posStore := &svPositionStore{sv: sv}
 	targetQty := new(big.Int).Set(pos.Quantity)
 	scannedQty := new(big.Int)
@@ -344,11 +372,46 @@ func applyLiquidationSelfMarginTopupsLocked(sv StateView, pair string, height ui
 	topupApplied := false
 	touchedMakerExposure := make(map[string]struct{})
 	const batchSize = 200
+	step := 8
+	visitor, hasVisitor := sv.(futureOrderbookSnapshotVisitor)
+	entriesBuf := make([]futureOrderbookEntry, 0, step)
 
 	for scannedQty.Cmp(targetQty) < 0 {
-		entries, err := scanLiquidationOrderbookEntries(sv, prefix, startAfter, batchSize, useReverse)
-		if err != nil {
-			return false, err
+		limitKeyAtScan := limitKey
+		boundaryStopped := false
+		scannedInBatch := 0
+		var entries []futureOrderbookEntry
+		var err error
+		usedVisitor := false
+		if hasVisitor {
+			entriesBuf = entriesBuf[:0]
+			var ok bool
+			ok, err = visitor.VisitFutureOrderbookSnapshots(prefix, startAfter, step, useReverse, func(entry futureOrderbookEntry) bool {
+				if entry.orderID != "" && entry.priceKey != "" && liquidationPriceBoundaryExceeded(takerSide, entry.priceKey, limitKeyAtScan, limitKeyAtScan) {
+					boundaryStopped = true
+					return false
+				}
+				if len(entry.snapshot.raw) > 0 {
+					entry.snapshot.raw = append([]byte(nil), entry.snapshot.raw...)
+				}
+				entriesBuf = append(entriesBuf, entry)
+				scannedInBatch++
+				return scannedInBatch < step
+			})
+			if err != nil {
+				return false, err
+			}
+			if ok {
+				usedVisitor = true
+				entries = entriesBuf
+			}
+		}
+		if !usedVisitor {
+			entries, err = scanLiquidationOrderbookEntries(sv, prefix, startAfter, batchSize, useReverse)
+			if err != nil {
+				return false, err
+			}
+			scannedInBatch = len(entries)
 		}
 		if len(entries) == 0 {
 			break
@@ -365,7 +428,7 @@ func applyLiquidationSelfMarginTopupsLocked(sv StateView, pair string, height ui
 				}
 				continue
 			}
-			if liquidationPriceBoundaryExceeded(takerSide, entry.priceKey, worstBuyKey, worstSellKey) {
+			if liquidationPriceBoundaryExceeded(takerSide, entry.priceKey, limitKey, limitKey) {
 				stop = true
 				break
 			}
@@ -411,6 +474,12 @@ func applyLiquidationSelfMarginTopupsLocked(sv StateView, pair string, height ui
 					if !future.ShouldLiquidatePosition(pos, pos.Margin, markPrice, cfg.MaintenanceMarginRateOrDefault()) {
 						return true, nil
 					}
+					limitPrice, canMatch = liquidationEffectiveLimitPrice(pos, markPrice, LiquidationOrderbookBufferBps)
+					if !canMatch {
+						stop = true
+						break
+					}
+					limitKey = priceKeyFromBigInt(limitPrice)
 				}
 				                                                                    
 				                                                                    
@@ -438,10 +507,21 @@ func applyLiquidationSelfMarginTopupsLocked(sv StateView, pair string, height ui
 			}
 		}
 
-		if stop || len(entries) < batchSize || lastScannedKey == "" || lastScannedKey == startAfter {
+		limitChanged := limitKey != limitKeyAtScan
+		batchLimit := batchSize
+		if usedVisitor {
+			batchLimit = step
+		}
+		if stop || (!limitChanged && (boundaryStopped || scannedInBatch < batchLimit)) || lastScannedKey == "" || lastScannedKey == startAfter {
 			break
 		}
 		startAfter = lastScannedKey
+		if usedVisitor && step < batchSize {
+			step *= 2
+			if step > batchSize {
+				step = batchSize
+			}
+		}
 	}
 
 	if !topupApplied {
@@ -553,7 +633,7 @@ func consumeLiquidationOwnMakerMargin(sv StateView, state *pb.FutureOrderState, 
 		return nil, fmt.Errorf("missing future own maker order")
 	}
 	if quoteToken == "" {
-		quoteToken = "USDT"
+		return nil, fmt.Errorf("missing liquidation market quote asset")
 	}
 	key := keys.KeyFutureOrderReservedMargin(state.OrderId)
 	data, exists, err := sv.Get(key)

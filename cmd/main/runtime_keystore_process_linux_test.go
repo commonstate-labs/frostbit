@@ -3,6 +3,7 @@
 package main
 
 import (
+	"dex/assetid"
 	"dex/config"
 	"encoding/json"
 	"os"
@@ -65,9 +66,9 @@ func TestGenerateNodeImportAcceptanceFixture(t *testing.T) {
 	}
 	genesis := config.DefaultGenesisConfig()
 	genesis.ChainID = chainID
-	genesis.Tokens = []config.GenesisToken{{Address: "FB", TotalSupply: "4200000000", Owner: "0x0", Type: "SYSTEM"}}
+	genesis.Tokens = []config.GenesisToken{{Address: assetid.FB, TotalSupply: "4200000000", Owner: "0x0", Type: "SYSTEM"}}
 	genesis.Alloc = map[string]config.GenesisAlloc{"default": {Balances: map[string]config.GenesisBalance{
-		"FB": {Balance: "1000000000", MinerLockedBalance: "3200000000"},
+		assetid.FB: {Balance: "1000000000", MinerLockedBalance: "3200000000"},
 	}}}
 	writeJSON(filepath.Join(configDir, "genesis.json"), genesis)
 	manifest := config.PeerManifest{

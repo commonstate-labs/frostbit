@@ -1,8 +1,10 @@
 package testharness
 
 import (
+	"dex/assetid"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 	"dex/vm"
 	"encoding/json"
@@ -25,7 +27,7 @@ import (
   
                             
                                                          
-                                                  
+                                                     
   
                                                            
                                
@@ -56,7 +58,7 @@ func (s *Scenario) Harness() *Harness { return s.h }
 func (s *Scenario) Close() { s.h.Close() }
 
                                                                                                             
-                                                                      
+                                                                            
 const DefaultFeeBudget = "1000000"
 
                                                                                                                        
@@ -75,8 +77,8 @@ func (s *Scenario) User(addr string, balances Balances) *Scenario {
 	if balances == nil {
 		balances = Balances{}
 	}
-	if _, hasFB := balances["FB"]; !hasFB {
-		balances["FB"] = DefaultFeeBudget
+	if _, hasFB := balances[assetid.FB]; !hasFB {
+		balances[assetid.FB] = DefaultFeeBudget
 	}
 
 	                                           
@@ -87,13 +89,27 @@ func (s *Scenario) User(addr string, balances Balances) *Scenario {
 	return s
 }
 
-                                                                                        
-func (s *Scenario) SpotPrice(pair string, price *big.Int) *Scenario {
+                                                                              
+func (s *Scenario) SpotPrice(base, quote string, price *big.Int) *Scenario {
 	s.t.Helper()
 	if price == nil || price.Sign() <= 0 {
 		s.t.Fatalf("SpotPrice: invalid price %v", price)
 	}
-	s.h.RawSet(keys.KeySpotLastPrice(pair), price.Bytes())
+	identity, err := protocol.NewMarketIdentity(base, quote)
+	if err != nil {
+		s.t.Fatalf("SpotPrice: %v", err)
+	}
+	encoded, err := protocol.EncodeMarketIdentity(base, quote)
+	if err != nil {
+		s.t.Fatalf("SpotPrice: %v", err)
+	}
+	for _, asset := range []string{base, quote} {
+		if _, found := s.h.RawGet(keys.KeyToken(asset)); !found {
+			s.h.SeedToken(asset)
+		}
+	}
+	s.h.RawSet(keys.KeySpotMarketConfig(identity.Pair), encoded)
+	s.h.RawSet(keys.KeySpotLastPrice(identity.Pair), price.Bytes())
 	return s
 }
 
@@ -107,13 +123,19 @@ func (s *Scenario) MarkPrice(pair string, price *big.Int) *Scenario {
                                                                                                           
 func (s *Scenario) Step(tx *pb.AnyTx) *Scenario {
 	s.t.Helper()
+	return s.StepAs("", tx)
+}
+
+                                                                                                                
+func (s *Scenario) StepAs(miner string, tx *pb.AnyTx) *Scenario {
+	s.t.Helper()
 	s.lastTxID = ""
 	if tx != nil {
 		if b := tx.GetBase(); b != nil {
 			s.lastTxID = b.TxId
 		}
 	}
-	spec, err := s.h.MineBlock(tx)
+	spec, err := s.h.MineBlockAs(miner, tx)
 	s.lastErr = err
 	s.lastReceipt = nil
 	if spec != nil && len(spec.Receipts) > 0 {

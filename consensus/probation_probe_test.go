@@ -164,6 +164,7 @@ func TestProbationProbeTimeoutIsPairedOfflineEvidence(t *testing.T) {
 		},
 	}
 	session.responded.Store(types.NodeID("responsive"), struct{}{})
+	session.delivered.Store(types.NodeID("timeout"), struct{}{})
 	session.failed.Store(types.NodeID("send-failed"), struct{}{})
 	qm.probeSessions.Store(session.requestID, session)
 

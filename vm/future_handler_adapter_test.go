@@ -86,6 +86,7 @@ func TestFutureOrderPropagatesUnusedMarginRefundError(t *testing.T) {
 	)
 	price := big.NewInt(50_000 * 1e8)
 	base.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, base, pair)
 	base.Set(keys.KeyFutureMarkPrice(pair), price.Bytes())
 	giveBalance(t, base, owner, "USDT", big.NewInt(1_000_000_000_000_000))
 	wrapped := &failNthFutureActivitySeqView{StateView: base, failAt: 2}
@@ -120,7 +121,7 @@ func TestFutureOrderPropagatesUnusedMarginRefundError(t *testing.T) {
                                                          
 
 func TestSvPositionStore_SetGet_RoundTrip(t *testing.T) {
-	sv := newMemStateView()
+	sv := newFutureMarketTestView(t, "BTC_USDT")
 	store := &svPositionStore{sv: sv}
 
 	pos := &future.Position{
@@ -175,7 +176,7 @@ func TestSvPositionStore_GetPositionPropagatesStateReadError(t *testing.T) {
 }
 
 func TestFutureLiquidationCandidatePropagatesPositionReadError(t *testing.T) {
-	base := newMemStateView()
+	base := newFutureMarketTestView(t, "BTC_USDT")
 	const (
 		pair       = "BTC_USDT"
 		positionID = "liq-read-failure"
@@ -277,7 +278,7 @@ func TestSvPositionStore_PositionIndexDecodeErrorsFailClosed(t *testing.T) {
 }
 
 func TestSvPositionStore_AllocatePositionIDPersistsPerHeightOrdinal(t *testing.T) {
-	sv := newMemStateView()
+	sv := newFutureMarketTestView(t, "BTC_USDT")
 	firstStore := &svPositionStore{sv: sv}
 
 	first, err := firstStore.AllocatePositionID("alice", "BTC_USDT", future.Long, 77)
@@ -406,7 +407,7 @@ func TestSvPositionStore_AllocatePositionIDRollsBackWithStateView(t *testing.T) 
 }
 
 func TestSvPositionStore_OpenPositionDoesNotConsultOrDeleteKVOnlyColdHistory(t *testing.T) {
-	sv := newMemStateView()
+	sv := newFutureMarketTestView(t, "BTC_USDT")
 	const id = "occupied-history"
 	history := []byte("immutable-history")
 	sv.Set(keys.KeyFuturePositionHistory(id), history)
@@ -428,7 +429,7 @@ func TestSvPositionStore_OpenPositionDoesNotConsultOrDeleteKVOnlyColdHistory(t *
 }
 
 func TestSvPositionStore_NonHistoryWriteDoesNotDeleteAppendOnlyColdHistory(t *testing.T) {
-	sv := newMemStateView()
+	sv := newFutureMarketTestView(t, "BTC_USDT")
 	const id = "partial-terminal-history"
 	history := []byte("immutable-history")
 	sv.Set(keys.KeyFuturePositionHistory(id), history)
@@ -447,7 +448,7 @@ func TestSvPositionStore_NonHistoryWriteDoesNotDeleteAppendOnlyColdHistory(t *te
 }
 
 func TestSvPositionStore_LiveUpdateDoesNotReadColdHistory(t *testing.T) {
-	sv := newMemStateView()
+	sv := newFutureMarketTestView(t, "BTC_USDT")
 	pos := &future.Position{
 		ID: "hot-update", Owner: "alice", Pair: "BTC_USDT", Side: future.Long,
 		EntryPrice: big.NewInt(100), Quantity: big.NewInt(1), Margin: big.NewInt(1), Status: future.StatusOpen,
@@ -470,7 +471,7 @@ func TestRealizedPnLBatchCommitDoesNotReadColdPositionHistory(t *testing.T) {
 	price := new(big.Int).Mul(big.NewInt(100), future.PriceScale)
 	qty := new(big.Int).Set(future.PriceScale)
 	margin := new(big.Int).Mul(big.NewInt(10), future.PriceScale)
-	base.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	base.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	base.Set(keys.KeyFutureMarkPrice(pair), price.Bytes())
 	writeFuturePosition(t, base, &pb.FuturePositionState{
 		PositionId: "cold-history-close", Owner: "alice", Pair: pair,
@@ -501,7 +502,7 @@ func TestRealizedPnLBatchCommitDoesNotReadColdPositionHistory(t *testing.T) {
 }
 
 func TestSvPositionStore_CacheDoesNotSurviveRollbackSnapshotABA(t *testing.T) {
-	sv := newMemStateView()
+	sv := newFutureMarketTestView(t, "BTC_USDT")
 	store := &svPositionStore{sv: sv}
 	snap := sv.Snapshot()
 	pos := &future.Position{
@@ -540,7 +541,7 @@ func TestSvPositionStore_CacheDoesNotSurviveRollbackSnapshotABA(t *testing.T) {
 }
 
 func TestSvPositionStore_FirstSetAfterRollbackDropsRevertedCacheEntries(t *testing.T) {
-	sv := newMemStateView()
+	sv := newFutureMarketTestView(t, "BTC_USDT", "ETH_USDT")
 	store := &svPositionStore{sv: sv}
 	snap := sv.Snapshot()
 	rolledBack := &future.Position{
@@ -573,7 +574,7 @@ func TestSvPositionStore_FirstSetAfterRollbackDropsRevertedCacheEntries(t *testi
 }
 
 func TestSvPositionStore_BulkSeedMutationInvalidatesCache(t *testing.T) {
-	sv := newMemStateView()
+	sv := newFutureMarketTestView(t, "BTC_USDT")
 	store := &svPositionStore{sv: sv}
 	pos := &future.Position{
 		ID: "bulk-invalidated", Owner: "alice", Pair: "BTC_USDT", Side: future.Long,
@@ -592,7 +593,7 @@ func TestSvPositionStore_BulkSeedMutationInvalidatesCache(t *testing.T) {
 }
 
 func TestFuturePosition_ClosePnLRemainderRoundTripAndClone(t *testing.T) {
-	sv := newMemStateView()
+	sv := newFutureMarketTestView(t, "BTC_USDT")
 	writer := &svPositionStore{sv: sv}
 	pos := &future.Position{
 		ID: "pnl_remainder", Owner: "alice", Pair: "BTC_USDT",
@@ -684,7 +685,7 @@ func TestFuturePosition_ClosePnLRemainderRoundTripAndClone(t *testing.T) {
 
                                                                                                 
 func TestSvPositionStore_SetPosition_ClosedWritesOnlyCanonicalHistory(t *testing.T) {
-	sv := newMemStateView()
+	sv := newFutureMarketTestView(t, "BTC_USDT")
 	store := &svPositionStore{sv: sv}
 
 	pos := &future.Position{
@@ -726,7 +727,7 @@ func TestSvPositionStore_SetPosition_ClosedWritesOnlyCanonicalHistory(t *testing
 }
 
 func TestSvPositionStore_GetPositionByOwnerAndPairSide(t *testing.T) {
-	sv := newMemStateView()
+	sv := newFutureMarketTestView(t, "BTC_USDT")
 	store := &svPositionStore{sv: sv}
 
 	                                                        
@@ -862,7 +863,7 @@ func TestSvBalanceAccessor_DeductInsufficient(t *testing.T) {
 }
 
 func TestApplyPendingFundingBalanceReadErrorDoesNotAdvanceAnchor(t *testing.T) {
-	base := newMemStateView()
+	base := newFutureMarketTestView(t, "BTC_USDT")
 	const (
 		pair       = "BTC_USDT"
 		owner      = "funding-payer"

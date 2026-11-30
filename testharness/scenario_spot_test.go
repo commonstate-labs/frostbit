@@ -1,6 +1,7 @@
 package testharness_test
 
 import (
+	"dex/assetid"
 	"dex/pb"
 	th "dex/testharness"
 	"dex/vm"
@@ -19,7 +20,8 @@ func TestScenarioSpotLimitMatch(t *testing.T) {
 	scn := th.NewScenario(t, 3)
 	defer scn.Close()
 
-	                                                          
+	                                                                                                 
+	scn.Harness().SeedToken(assetid.FB)
 	scn.Harness().SeedToken("BTC")
 	scn.Harness().SeedToken("USDT")
 
@@ -38,16 +40,22 @@ func TestScenarioSpotLimitMatch(t *testing.T) {
 		ExpectBalance("alice", "BTC", "0").
 		ExpectFrozen("alice", "BTC", "100000000")
 
-	                                           
-	scn.Step(th.SpotBuy("bob", "BTC", "USDT", oneBTC, priceRaw)).
+	                                                                                                                                   
+	const proposer = "spot-proposer"
+	scn.StepAs(proposer, th.SpotBuy("bob", "BTC", "USDT", oneBTC, priceRaw)).
 		ExpectStatus("SUCCEED").
 		ExpectEvent(vm.EventOrderMatched, map[string]string{
-			"pair":     "BTC_USDT",
-			"taker":    "bob",
-			"quantity": "100000000",
+			"pair":              "BTC_USDT",
+			"taker":             "bob",
+			"quantity":          "100000000",
+			"spot_taker_fee":    "50000",
+			"spot_maker_rebate": "40000",
+			"spot_miner_fee":    "10000",
 		}).
-		ExpectBalance("bob", "BTC", "100000000").
+		ExpectBalance("bob", "BTC", "99950000").
 		ExpectBalance("alice", "USDT", "5000000000000").
+		ExpectBalance("alice", "BTC", "40000").
+		ExpectBalance(proposer, "BTC", "10000").
 		ExpectFrozen("alice", "BTC", "0")
 	_ = quoteForOne
 }
@@ -57,7 +65,8 @@ func TestScenarioSpotCancel(t *testing.T) {
 	scn := th.NewScenario(t, 3)
 	defer scn.Close()
 
-	                                                          
+	                                                                                                 
+	scn.Harness().SeedToken(assetid.FB)
 	scn.Harness().SeedToken("BTC")
 	scn.Harness().SeedToken("USDT")
 

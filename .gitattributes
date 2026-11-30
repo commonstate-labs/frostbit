@@ -1,7 +1,21 @@
 deploy/physical20 export-ignore
 deploy/physical20/** export-ignore
+deploy/mainnet51025 export-ignore
+deploy/mainnet51025/** export-ignore
 dev export-ignore
 dev/** export-ignore
+cmd/push-readme export-ignore
+cmd/push-readme/** export-ignore
+mm-bot export-ignore
+mm-bot/** export-ignore
+solidity/deployments export-ignore
+solidity/deployments/** export-ignore
+solidity/vault-deployments export-ignore
+solidity/vault-deployments/** export-ignore
+solidity/deposit-router-deployments export-ignore
+solidity/deposit-router-deployments/** export-ignore
+frost/ceremony/testdata/key-reuse-v1 export-ignore
+frost/ceremony/testdata/key-reuse-v1/** export-ignore
 deploy/physical20/*.ps1 text eol=lf
 deploy/physical20/*.sh text eol=lf
 deploy/container-node-entrypoint.sh text eol=lf
@@ -10,6 +24,4 @@ dev/chain-nodes/*.sh text eol=lf
 dev/chain-nodes/**/*.sh text eol=lf
 dev/chain-nodes/**/Dockerfile text eol=lf
 dev/chain-nodes/*.yml text eol=lf
-wallet/lib/data_proto.js text eol=lf
-dev/server5/install-public-explorer.sh text eol=lf
-dev/server5/restrict-public-intent.sh text eol=lf
+dev/**/*.sh text eol=lf

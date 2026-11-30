@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -128,7 +129,7 @@ func newCustodyTimingFixture(t *testing.T, n int) *custodyTimingFixture {
 		address := fmt.Sprintf("miner-%05d", i)
 		miner, _ := json.Marshal(&liveness.MinerInfo{Index: uint32(i), Address: address, State: liveness.StateActive, Stake: protocol.MinMinerStakeRaw, MaturedStake: protocol.MinMinerStakeRaw, OfflineSinceHeight: 1})
 		put(keys.KeyLivenessMiner(uint32(i)), miner)
-		put(keys.KeyBalance(address, "FB"), custodyTimingMarshal(t, &pb.TokenBalance{Balance: "100000000000"}))
+		put(keys.KeyBalance(address, assetid.FB), custodyTimingMarshal(t, &pb.TokenBalance{Balance: "100000000000"}))
 	}
 	if _, err := manager.SyncStateUpdates(1, ops); err != nil {
 		t.Fatal(err)
@@ -194,7 +195,7 @@ func (f *custodyTimingFixture) view(t *testing.T, highWrite bool) (*custodyTimin
 	result.Set(keys.KeyFrostVaultConfig("eth", 0), custodyTimingMarshal(t, testVaultCommitteePolicyConfig("eth", 4)))
 	if highWrite {
 		for i := 0; i < f.n; i++ {
-			key := keys.KeyBalance(fmt.Sprintf("miner-%05d", i), "FB")
+			key := keys.KeyBalance(fmt.Sprintf("miner-%05d", i), assetid.FB)
 			if i%2 == 0 {
 				result.Del(key)
 			} else {

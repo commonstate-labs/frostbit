@@ -32,7 +32,7 @@ Flow:
 Private material is accepted only through inherited file descriptors >= 3.
 Create regular secret descriptors with mode 0600 (for example under umask 077),
 and destroy each one-time ceremony encryption key after finalize succeeds.
-For the development DEX network 51025 only, finalize, bundle, and verify-bundle
+For the development DEX network 51520 only, finalize, bundle, and verify-bundle
 accept --plaintext-genesis-shares. This explicit mode writes secret shares
 without a wrap key and must be delivered only to their assigned node.
 Production build-config defaults to unified Vault receipts and requires --rpc-config and --solidity-artifacts-dir.

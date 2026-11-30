@@ -704,7 +704,7 @@ func TestFrostGenesisShareImportRejectsConflictAndMismatches(t *testing.T) {
 	})
 	t.Run("wrong vault state", func(t *testing.T) {
 		fixture := newGenesisImportFixture(t, 3)
-		fixture.reader.states[keys.KeyFrostVaultState("btc", 0)].CommitteeMembers[0] = fixture.otherID
+		fixture.reader.states[keys.KeyFrostVaultState("btc", 0)].CommitteeMembers[0] = "0x1234567890123456789012345678901234567890"
 		if err := runGenesisImport(fixture); err == nil {
 			t.Fatal("mismatched vault state accepted")
 		}
@@ -726,7 +726,7 @@ func TestFrostGenesisShareImportRejectsConflictAndMismatches(t *testing.T) {
 	})
 	t.Run("unknown local node", func(t *testing.T) {
 		fixture := newGenesisImportFixture(t, 3)
-		fixture.nodeID = "fbc1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmql8k8"
+		fixture.nodeID = "0xf1b0000000000000000000000000000000000058"
 		if err := runGenesisImport(fixture); err == nil {
 			t.Fatal("unknown local node accepted")
 		}

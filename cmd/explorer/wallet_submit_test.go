@@ -65,7 +65,7 @@ func TestWalletNonceRequireRemoteUsesConfiguredNode(t *testing.T) {
 		if req.URL.Host != "node.example:19000" || req.URL.Path != "/getaccount" {
 			t.Fatalf("node URL = %s", req.URL.String())
 		}
-		encoded, err := proto.Marshal(&pb.GetAccountResponse{Account: &pb.Account{Address: "fbc1account", Nonce: 9}})
+		encoded, err := proto.Marshal(&pb.GetAccountResponse{Account: &pb.Account{Address: "0xf1b0000000000000000000000000000000000001", Nonce: 9}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,7 +83,7 @@ func TestWalletNonceRequireRemoteUsesConfiguredNode(t *testing.T) {
 		defaultNodes: []string{"node.example:19000"},
 		allowedNodes: map[string]struct{}{"node.example:19000": {}},
 	}
-	body, err := json.Marshal(walletNonceRequest{Address: "fbc1account", RequireRemote: true})
+	body, err := json.Marshal(walletNonceRequest{Address: "0xf1b0000000000000000000000000000000000001", RequireRemote: true})
 	if err != nil {
 		t.Fatal(err)
 	}

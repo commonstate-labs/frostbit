@@ -18,18 +18,24 @@ import (
 )
 
 func TestAutoUpdateDefaultsAndDisableFlag(t *testing.T) {
-	for _, disabled := range []bool{false, true} {
-		t.Run(map[bool]string{false: "default", true: "disabled"}[disabled], func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		enabled  bool
+		interval time.Duration
+	}{
+		{"default", nil, true, time.Hour},
+		{"disabled", []string{"--auto-update=false"}, false, time.Hour},
+		{"override-interval", []string{"--auto-update-interval=5m"}, true, 5 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			previousFlags, previousArgs := flag.CommandLine, os.Args
 			t.Cleanup(func() { flag.CommandLine, os.Args = previousFlags, previousArgs })
 			flag.CommandLine = flag.NewFlagSet("node-auto-update", flag.ContinueOnError)
-			os.Args = []string{"node"}
-			if disabled {
-				os.Args = append(os.Args, "--auto-update=false")
-			}
+			os.Args = append([]string{"node"}, tc.args...)
 			opts := parseRuntimeOptions()
-			if opts.AutoUpdate == disabled || opts.AutoUpdateInterval != 10*time.Minute || opts.AutoUpdateGHPath != "/usr/bin/gh" {
-				t.Fatalf("unexpected default/disabled options: %+v", opts)
+			if opts.AutoUpdate != tc.enabled || opts.AutoUpdateInterval != tc.interval || opts.AutoUpdateGHPath != "/usr/bin/gh" {
+				t.Fatalf("unexpected auto-update options: %+v", opts)
 			}
 		})
 	}
@@ -170,7 +176,7 @@ func TestUpdateConfirmationRequiresProgressAndResetsHealthWindow(t *testing.T) {
 		case 3:
 			return 0, errors.New("sync resumed")
 		case 4:
-			// A new window must establish its own height baseline.
+			                                                       
 			recoveredAt = time.Now()
 			return 99, nil
 		default:
@@ -321,8 +327,8 @@ func TestAutoUpdateOnlyExitsWithVerifiedRestartPolicy(t *testing.T) {
 		t.Fatal("a parent service's restart policy authorized exiting a child process")
 	}
 	for _, tc := range []struct{ cgroup, want string }{
-		{"0::/system.slice/dex-server5.service\n", "dex-server5.service"},
-		{"2:cpu:/system.slice/dex-server5.service\n", "dex-server5.service"},
+		{"0::/system.slice/dex-node.service\n", "dex-node.service"},
+		{"2:cpu:/system.slice/dex-node.service\n", "dex-node.service"},
 		{"0::/docker/abc123.scope\n", ""},
 		{"0::/user.slice/user@1000.service/app.slice/manual-node.scope\n", ""},
 		{"0::/unsafe;command.service\n", ""},

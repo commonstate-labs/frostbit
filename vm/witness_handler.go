@@ -5,6 +5,7 @@ package vm
 import (
 	"bytes"
 	"crypto/sha256"
+	"dex/assetid"
 	bridgeasset "dex/frost/asset"
 	"dex/frost/chain"
 	"dex/frost/custodyevidence"
@@ -377,6 +378,9 @@ func (h *WitnessStakeTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *
 
 	var witnessInfo pb.WitnessInfo
 	if witnessExists {
+		if len(stake.GetWalletSignature()) != 0 {
+			return nil, &Receipt{TxID: stake.Base.TxId, Status: "FAILED", Error: "witness already registered"}, nil
+		}
 		if err := unmarshalProtoCompat(witnessData, &witnessInfo); err != nil {
 			return nil, &Receipt{TxID: stake.Base.TxId, Status: "FAILED", Error: "failed to parse witness info"}, err
 		}
@@ -389,13 +393,18 @@ func (h *WitnessStakeTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *
 		return nil, &Receipt{TxID: stake.Base.TxId, Status: "FAILED", Error: "invalid amount"}, fmt.Errorf("invalid amount")
 	}
 
-	fbBalance, err := getBalanceStrict(sv, address, "FB")
+	fbBalance, err := getBalanceStrict(sv, address, assetid.FB)
 	if err != nil {
 		return nil, &Receipt{TxID: stake.Base.TxId, Status: "FAILED", Error: "failed to read witness balance"}, err
 	}
 	if stake.Op == pb.OrderOp_ADD {
-		if h.witnessSvc != nil {
-			minStake, err := parseWitnessCollateralAmount("minimum witness stake", h.witnessSvc.ConfigSnapshot().MinStakeAmount)
+		if h.witnessSvc != nil || protocol.GovActive(networkChainIDFromView(sv), stake.Base.ExecutedHeight) {
+			var minStakeStr string
+			if h.witnessSvc != nil {
+				minStakeStr = h.witnessSvc.ConfigSnapshot().MinStakeAmount
+			}
+			minStakeStr = effectiveWitnessMinStake(sv, stake.Base.ExecutedHeight, minStakeStr)
+			minStake, err := parseWitnessCollateralAmount("minimum witness stake", minStakeStr)
 			if err != nil {
 				return nil, &Receipt{TxID: stake.Base.TxId, Status: "FAILED", Error: "invalid minimum stake config"}, err
 			}
@@ -518,7 +527,7 @@ func (h *WitnessRequestTxHandler) DryRun(tx *pb.AnyTx, sv StateView) (ops []Writ
 	}
 	economicsActive := protocol.WitnessRechargeEconomicsActive(request.Base.ChainId)
 	if economicsActive {
-		if err := validateWitnessRechargeMinFee(request.RechargeFee); err != nil {
+		if err := validateWitnessRechargeMinFeeAt(sv, request.Base.ExecutedHeight, request.RechargeFee); err != nil {
 			return nil, &Receipt{TxID: request.Base.TxId, Status: "FAILED", Error: err.Error()}, err
 		}
 	}
@@ -560,8 +569,9 @@ func (h *WitnessRequestTxHandler) DryRun(tx *pb.AnyTx, sv StateView) (ops []Writ
 			return nil, &Receipt{TxID: requestID, Status: "FAILED", Error: err.Error()}, err
 		}
 		if active {
-			if amount.Uint64() < protocol.MinBTCRechargeSats {
-				err := fmt.Errorf("BTC recharge minimum is %d sat (0.001 BTC) per outpoint", protocol.MinBTCRechargeSats)
+			minSats := EffectiveGovParamsAt(sv, request.Base.ExecutedHeight).MinBTCRechargeSats
+			if amount.Uint64() < minSats {
+				err := fmt.Errorf("BTC recharge minimum is %d sat (%g BTC) per outpoint", minSats, float64(minSats)/1e8)
 				return nil, &Receipt{TxID: requestID, Status: "FAILED", Error: err.Error()}, err
 			}
 			btcPolicyVersion = protocol.BTCIsolationVersion
@@ -785,6 +795,21 @@ func (h *WitnessVoteTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *R
 	if vote.Vote.Round != request.Round {
 		return nil, &Receipt{TxID: vote.Base.TxId, Status: "FAILED", Error: witness.ErrWitnessVoteRoundMismatch.Error()}, nil
 	}
+	                                                                                                                                 
+	if v := vote.Vote; v.VoteType == pb.WitnessVoteType_VOTE_PASS {
+		netChainID := networkChainIDFromView(sv)
+		chainID := netChainID
+		if chainID == 0 {
+			chainID = vote.Base.ChainId
+		}
+		minDepth := protocol.RechargeEvidenceDepthKAt(chainID, vote.Base.ExecutedHeight, request.NativeChain)
+		if netChainID != 0 && protocol.GovActive(netChainID, vote.Base.ExecutedHeight) {
+			minDepth = EffectiveGovParamsAt(sv, vote.Base.ExecutedHeight).RechargeDepthForChain(request.NativeChain)
+		}
+		if err := protocol.ValidateRechargeEvidenceWithDepth(request.NativeChain, minDepth, v.RechargeBlockHeight, v.RechargeBlockHash, v.ReferenceBlockHeight, v.ReferenceBlockHash); err != nil {
+			return nil, &Receipt{TxID: vote.Base.TxId, Status: "FAILED", Error: err.Error()}, nil
+		}
+	}
 
 	voteKey := keys.KeyWitnessVote(requestID, witnessAddr)
 	previousVoteData, voteExists, _ := sv.Get(voteKey)
@@ -826,8 +851,9 @@ func (h *WitnessVoteTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *R
 		                                                                      
 		                                                     
 		h.witnessSvc.LoadRequest(proto.Clone(&request).(*pb.RechargeRequest))
-		vote.Vote.TxId = vote.Base.TxId
-		updatedRequest, err := h.witnessSvc.ProcessVoteAtHeight(vote.Vote, vote.Base.ExecutedHeight)
+		signedVote := proto.Clone(vote.Vote).(*pb.WitnessVote)
+		signedVote.TxId = vote.Base.TxId
+		updatedRequest, err := h.witnessSvc.ProcessVoteAtHeight(signedVote, vote.Base.ExecutedHeight)
 		if err != nil {
 			memStatus := "N/A"
 			memRound := uint32(0)
@@ -1146,7 +1172,7 @@ func (h *WitnessClaimStakeTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]Write
 		return nil, &Receipt{TxID: claim.Base.TxId, Status: "FAILED", Error: "nothing to claim"}, nil
 	}
 
-	fbBalance, err := getBalanceStrict(sv, address, "FB")
+	fbBalance, err := getBalanceStrict(sv, address, assetid.FB)
 	if err != nil {
 		return nil, &Receipt{TxID: claim.Base.TxId, Status: "FAILED", Error: "failed to read witness balance"}, err
 	}

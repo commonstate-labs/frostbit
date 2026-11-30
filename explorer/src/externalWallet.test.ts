@@ -32,7 +32,7 @@ describe('explicit OKX wallet connection', () => {
     const defaultRequest = vi.fn().mockRejectedValue(new Error('Unable to find any account for 60'))
     const vault = `0x${'22'.repeat(20)}`
     const token = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'
-    const receiver = 'fbc1qw508d6qejxtdg4y5r3zarvary0c5xw7kng2fs8'
+    const receiver = '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf'
     const intent = buildDepositIntent({ vault_id: 7, key_epoch: 0, vault_pubkey: '', deposit_address: '', script_pubkey: '', vault_address: vault, dex_chain_id: '51015', evm_chain_id: 8453, deposit_version: 2 }, 'BASE', receiver, token, '1500000')
     const erc20 = new Interface(['function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)'])
     const approvalHash = `0x${'bb'.repeat(32)}`
@@ -356,7 +356,7 @@ describe('TRON wallet contract calls', () => {
     vi.useFakeTimers()
     try {
       const vault = `0x${'11'.repeat(20)}`
-      const receiver = 'fbc1qw508d6qejxtdg4y5r3zarvary0c5xw7kng2fs8'
+      const receiver = '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf'
       const intent = buildDepositIntent({
         vault_id: 7, key_epoch: 0, vault_pubkey: '', deposit_address: '', script_pubkey: '', vault_address: vault,
         dex_chain_id: '51015', evm_chain_id: 728126428, deposit_version: 2,
@@ -386,7 +386,7 @@ describe('TRON wallet contract calls', () => {
   })
   it('falls back to native FullNode reads when the selected node has no JSON-RPC servlet', async () => {
     const vault = `0x${'11'.repeat(20)}`
-    const receiver = 'fbc1qw508d6qejxtdg4y5r3zarvary0c5xw7kng2fs8'
+    const receiver = '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf'
     const intent = buildDepositIntent({
       vault_id: 7, key_epoch: 0, vault_pubkey: '', deposit_address: '', script_pubkey: '', vault_address: vault,
       dex_chain_id: '51015', evm_chain_id: 728126428, deposit_version: 2,
@@ -421,7 +421,7 @@ describe('TRON wallet contract calls', () => {
     expect(fullNodeRequest).toHaveBeenCalledWith('wallet/gettransactioninfobyid', { value: hash.slice(2) }, 'post')
   })
   it('reports both JSON-RPC and native FullNode network failures before sending', async () => {
-    const calldata = DEPOSIT_INTERFACE.encodeFunctionData('depositNative', ['fbc1qw508d6qejxtdg4y5r3zarvary0c5xw7kng2fs8'])
+    const calldata = DEPOSIT_INTERFACE.encodeFunctionData('depositNative', ['0x7e5f4552091a69125d5dfcb7b8c2659029395bdf'])
     const call = { kind: 'tron' as const, vaultAddress: `0x${'11'.repeat(20)}`, calldata, method: 'depositNative(string)', value: '2500000', chainID: '728126428' }
     const sendRawTransaction = vi.fn()
     const tronWeb = {
@@ -438,7 +438,7 @@ describe('TRON wallet contract calls', () => {
     expect(sendRawTransaction).not.toHaveBeenCalled()
   })
   it('binds native deposit value and receiver in the signed TRON payload', async () => {
-    const calldata = DEPOSIT_INTERFACE.encodeFunctionData('depositNative', ['fbc1qw508d6qejxtdg4y5r3zarvary0c5xw7kng2fs8'])
+    const calldata = DEPOSIT_INTERFACE.encodeFunctionData('depositNative', ['0x7e5f4552091a69125d5dfcb7b8c2659029395bdf'])
     const call = { kind: 'tron' as const, vaultAddress: `0x${'11'.repeat(20)}`, calldata, method: 'depositNative(string)', value: '2500000', chainID: '728126428' }
     const transaction = tronTransaction(calldata, 2500000)
     const tronWeb = {

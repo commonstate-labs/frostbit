@@ -17,7 +17,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const rewardQueryOwner = "fbc1qw508d6qejxtdg4y5r3zarvary0c5xw7kng2fs8"
+const rewardQueryOwner = "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
 
 type spyRechargeRewardStore struct {
 	values       map[string][]byte

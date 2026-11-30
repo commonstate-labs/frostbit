@@ -1,6 +1,7 @@
 package vm_test
 
 import (
+	"dex/assetid"
 	"testing"
 
 	"dex/certchain"
@@ -31,7 +32,7 @@ func TestCertSignUsesPrevMinerSetAfterMinerExit(t *testing.T) {
 	require.Equal(t, "SUCCEED", res.Receipts[0].Status)
 	require.Empty(t, res.Receipts[0].Error)
 
-	balData, err := db.Get(keys.KeyBalance(tx.GetBase().FromAddress, "FB"))
+	balData, err := db.Get(keys.KeyBalance(tx.GetBase().FromAddress, assetid.FB))
 	require.NoError(t, err)
 	require.NotNil(t, balData)
 }
@@ -101,7 +102,7 @@ func newCertSignExecutorAndTx(t *testing.T, trackerIndex uint32, txIndex uint32)
 		},
 	})
 	require.NoError(t, err)
-	db.data[keys.KeyBalance(fromAddr, "FB")] = balanceData
+	db.data[keys.KeyBalance(fromAddr, assetid.FB)] = balanceData
 
 	registry := vm.NewHandlerRegistry()
 	require.NoError(t, vm.RegisterDefaultHandlers(registry))
@@ -112,13 +113,13 @@ func newCertSignExecutorAndTx(t *testing.T, trackerIndex uint32, txIndex uint32)
 		Index:           trackerIndex,
 		Address:         fromAddr,
 		PubKey:          blsPubBytes,
-		EffectiveWeight: 100,
+		EffectiveWeight: 5,
 	}})
 	tracker.OnCheckpointExecuted(5, []byte("block-5"), []byte("state-root-5"), []interfaces.CertMinerSnapshot{{
 		Index:           trackerIndex,
 		Address:         fromAddr,
 		PublicKey:       blsPubBytes,
-		EffectiveWeight: 100,
+		EffectiveWeight: 5,
 	}})
 	executor.CertChainTracker = tracker
 

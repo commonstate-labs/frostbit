@@ -26,7 +26,7 @@ const (
 	MinNewPassphraseBytes = 12
 )
 
-                                                                                      
+                                                                                                     
 type Metadata struct {
 	Version         int    `json:"version"`
 	EthereumAddress string `json:"ethereum_address"`

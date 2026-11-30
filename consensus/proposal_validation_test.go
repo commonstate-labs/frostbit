@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"crypto/sha256"
+	"dex/assetid"
 	"encoding/json"
 	"errors"
 	"math"
@@ -228,9 +229,9 @@ func TestValidateProposerVRFRejectsSuffixedProof(t *testing.T) {
 func TestStakeWeightedProposalEligibilityUsesHotStake(t *testing.T) {
 	account := &pb.Account{Address: "hot"}
 	state := proposalValidationState{}
-	proposalValidationPutProto(t, state, keys.KeyBalance("hot", "FB"), &pb.TokenBalanceRecord{
+	proposalValidationPutProto(t, state, keys.KeyBalance("hot", assetid.FB), &pb.TokenBalanceRecord{
 		Address: "hot",
-		Token:   "FB",
+		Token:   assetid.FB,
 		Balance: &pb.TokenBalance{MinerLockedBalance: "10"},
 	})
 	state[keys.KeyTotalMinerStake()] = []byte("100")

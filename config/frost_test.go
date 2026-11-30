@@ -156,8 +156,13 @@ func TestDefaultConfigHasFrost(t *testing.T) {
 
 func TestDefaultConfigDatabaseBlockCache(t *testing.T) {
 	cfg := DefaultConfig()
-	if cfg.Database.BlockCacheSizeDB != 128<<20 {
-		t.Errorf("DefaultConfig().Database.BlockCacheSizeDB = %d, want %d", cfg.Database.BlockCacheSizeDB, int64(128<<20))
+	if cfg.Database.BlockCacheSizeDB < 32<<20 || cfg.Database.BlockCacheSizeDB > 1024<<20 {
+		t.Errorf("DefaultConfig().Database.BlockCacheSizeDB = %d, want within [32MiB, 1024MiB]", cfg.Database.BlockCacheSizeDB)
+	}
+	want := defaultConfigBase()
+	want.ResolveResourceLimitsForProfile(DetectResourceProfile())
+	if cfg.Database.BlockCacheSizeDB != want.Database.BlockCacheSizeDB {
+		t.Errorf("DefaultConfig().Database.BlockCacheSizeDB = %d, want %d", cfg.Database.BlockCacheSizeDB, want.Database.BlockCacheSizeDB)
 	}
 	if cfg.Database.BlockPruneStartFreePercent != 50 {
 		t.Errorf("DefaultConfig().Database.BlockPruneStartFreePercent = %v, want 50", cfg.Database.BlockPruneStartFreePercent)

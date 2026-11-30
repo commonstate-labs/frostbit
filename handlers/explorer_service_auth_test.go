@@ -15,7 +15,7 @@ func TestRequireExplorerServiceTokenRejectsUnsetSecret(t *testing.T) {
 		called = true
 		w.WriteHeader(http.StatusNoContent)
 	})
-	request := httptest.NewRequest(http.MethodPost, "/debug/toggle_miner?op=join", nil)
+	request := httptest.NewRequest(http.MethodPost, "/pause", nil)
 	request.Header.Set(config.ExplorerServiceHeader, "explorer")
 	request.Header.Set(config.ExplorerServiceTokenHeader, "guessed")
 	recorder := httptest.NewRecorder()
@@ -47,7 +47,7 @@ func TestRequireExplorerServiceTokenFailsClosed(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodPost, "/debug/toggle_miner?op=join", nil)
+			request := httptest.NewRequest(http.MethodPost, "/pause", nil)
 			if test.service != "" {
 				request.Header.Set(config.ExplorerServiceHeader, test.service)
 			}
@@ -87,26 +87,26 @@ func TestExplorerAdmissionWaitAllowsOnlyAuthenticatedOrLocalExplorer(t *testing.
 	}
 }
 
-func TestOperatorMinerRouteRequiresServiceTokenAndPOST(t *testing.T) {
+func TestMinerSigningRouteIsAbsentWithAllDebugFlags(t *testing.T) {
 	t.Setenv(config.ExplorerServiceTokenEnv, "miner-service-secret")
-	cfg := config.DefaultConfig()
-	hm := &HandlerManager{cfg: cfg}
-	hm.SetOperatorControlAPI(true)
-	mux := http.NewServeMux()
-	hm.RegisterRoutes(mux)
-
-	unauthorized := httptest.NewRecorder()
-	mux.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodPost, "/debug/toggle_miner?op=join", nil))
-	if unauthorized.Code != http.StatusForbidden {
-		t.Fatalf("unauthorized status=%d, want 403", unauthorized.Code)
-	}
-
-	getRequest := httptest.NewRequest(http.MethodGet, "/debug/toggle_miner?op=join", nil)
-	getRequest.Header.Set(config.ExplorerServiceHeader, "explorer")
-	getRequest.Header.Set(config.ExplorerServiceTokenHeader, "miner-service-secret")
-	methodRecorder := httptest.NewRecorder()
-	mux.ServeHTTP(methodRecorder, getRequest)
-	if methodRecorder.Code != http.StatusMethodNotAllowed || methodRecorder.Header().Get("Allow") != http.MethodPost {
-		t.Fatalf("GET status=%d allow=%q", methodRecorder.Code, methodRecorder.Header().Get("Allow"))
+	for _, debug := range []bool{false, true} {
+		for _, operator := range []bool{false, true} {
+			cfg := config.DefaultConfig()
+			cfg.Server.EnableDebugAPI = debug
+			hm := &HandlerManager{cfg: cfg}
+			hm.SetOperatorControlAPI(operator)
+			mux := http.NewServeMux()
+			hm.RegisterRoutes(mux)
+			for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodOptions} {
+				req := httptest.NewRequest(method, "/debug/toggle_miner?op=join", nil)
+				req.Header.Set(config.ExplorerServiceHeader, "explorer")
+				req.Header.Set(config.ExplorerServiceTokenHeader, "miner-service-secret")
+				rr := httptest.NewRecorder()
+				mux.ServeHTTP(rr, req)
+				if rr.Code != http.StatusNotFound {
+					t.Fatalf("debug=%t operator=%t method=%s status=%d, want 404", debug, operator, method, rr.Code)
+				}
+			}
+		}
 	}
 }

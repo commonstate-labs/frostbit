@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"testing"
 
 	"dex/keys"
@@ -23,7 +24,7 @@ func TestFrostWithdrawSignedCompletedJobIgnoresArchiveAndLegacyCount(t *testing.
 		VaultId:            1,
 		KeyEpoch:           1,
 		Chain:              "btc",
-		Asset:              "BTC",
+		Asset:              assetid.BTC,
 	}}}
 
 	archivedPackage, err := proto.Marshal(&pb.FrostSignedPackage{
@@ -41,7 +42,7 @@ func TestFrostWithdrawSignedCompletedJobIgnoresArchiveAndLegacyCount(t *testing.
 		JobId:      jobID,
 		Status:     string(WithdrawStatusSigned),
 		Chain:      "btc",
-		Asset:      "BTC",
+		Asset:      assetid.BTC,
 	})
 	if err != nil {
 		t.Fatalf("marshal archived withdraw: %v", err)
@@ -51,7 +52,7 @@ func TestFrostWithdrawSignedCompletedJobIgnoresArchiveAndLegacyCount(t *testing.
 		WithdrawIds: []string{withdrawID},
 		Status:      frostWithdrawJobStatusSigned,
 		Chain:       "btc",
-		Asset:       "BTC",
+		Asset:       assetid.BTC,
 	})
 	if err != nil {
 		t.Fatalf("marshal archived job: %v", err)

@@ -2,6 +2,7 @@ package vm_test
 
 import (
 	"bytes"
+	"dex/assetid"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -460,7 +461,7 @@ func TestBasicExecution(t *testing.T) {
 			Balance: &pb.TokenBalance{Balance: "100000", MinerLockedBalance: "0"},
 		}
 		fbData, _ := proto.Marshal(fbBal)
-		db.data[keys.KeyBalance(addr, "FB")] = fbData
+		db.data[keys.KeyBalance(addr, assetid.FB)] = fbData
 	}
 
 	bobAccount := &pb.Account{Address: "bob"}
@@ -1432,7 +1433,7 @@ func TestFrostWithdrawSignedBTC_UTXOLock(t *testing.T) {
 
 	withdrawID := "test_withdraw_btc_001"
 	chain := "btc"
-	asset := "native"
+	asset := assetid.BTC
 	vaultID := uint32(1)
 
 	withdrawKey := keys.KeyFrostWithdraw(withdrawID)
@@ -1454,7 +1455,7 @@ func TestFrostWithdrawSignedBTC_UTXOLock(t *testing.T) {
 
 	db.mu.Lock()
 	db.data[withdrawKey] = withdrawData
-	db.data[keys.KeyFrostVaultAvailableBalance("btc", "native", vaultID)] = []byte("100000")
+	db.data[keys.KeyFrostVaultAvailableBalance("btc", asset, vaultID)] = []byte("100000")
 	db.data[keys.KeyFrostVaultState("btc", vaultID)] = vaultStateData
 	db.mu.Unlock()
 
@@ -1563,7 +1564,7 @@ func TestFrostWithdrawSignedBTC_SameJobResubmitRejected(t *testing.T) {
 
 	withdrawID := "test_withdraw_btc_002"
 	chain := "btc"
-	asset := "native"
+	asset := assetid.BTC
 	jobID := "job_btc_same_001"
 	vaultID := uint32(1)
 
@@ -1585,7 +1586,7 @@ func TestFrostWithdrawSignedBTC_SameJobResubmitRejected(t *testing.T) {
 
 	db.mu.Lock()
 	db.data[withdrawKey] = withdrawData
-	db.data[keys.KeyFrostVaultAvailableBalance("btc", "native", vaultID)] = []byte("100000")
+	db.data[keys.KeyFrostVaultAvailableBalance("btc", asset, vaultID)] = []byte("100000")
 	db.data[keys.KeyFrostVaultState("btc", vaultID)] = vaultStateData
 	db.mu.Unlock()
 

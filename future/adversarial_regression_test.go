@@ -374,17 +374,19 @@ func TestApplyPendingFunding_AutoLiquidationRunsADL(t *testing.T) {
 		t.Fatalf("funding-killed position not terminal: %+v", longBack)
 	}
 	shortBack, _ := ps.GetPosition(short.ID)
-	wantQty := new(big.Int).Quo(sc(1), big.NewInt(2))
-	if shortBack.Status != StatusOpen || shortBack.Quantity.Cmp(wantQty) != 0 {
-		t.Fatalf("ADL did not cover funding liquidation: %+v", shortBack)
+	                                                                           
+	                                                                         
+	                                                                            
+	if shortBack.Status != StatusADLClosed || shortBack.Quantity.Sign() != 0 {
+		t.Fatalf("ADL did not close matching counter-side OI: %+v", shortBack)
 	}
 	bobBalance, _ := ba.GetAvailableBalance("bob", "USDT")
-	if bobBalance.Cmp(sc(15)) != 0 {
-		t.Fatalf("released ADL margin/profit=%s want=%s", bobBalance, sc(15))
+	if bobBalance.Cmp(sc(25)) != 0 {
+		t.Fatalf("released ADL margin/profit=%s want=%s", bobBalance, sc(25))
 	}
-	if shortBack.RealizedPnL.Cmp(sc(5)) != 0 || shortBack.ADLWithheldPnL.Cmp(sc(5)) != 0 {
+	if shortBack.RealizedPnL.Cmp(sc(5)) != 0 || shortBack.ADLWithheldPnL.Cmp(sc(15)) != 0 {
 		t.Fatalf("ADL profit split paid/withheld=%s/%s, want %s/%s",
-			shortBack.RealizedPnL, shortBack.ADLWithheldPnL, sc(5), sc(5))
+			shortBack.RealizedPnL, shortBack.ADLWithheldPnL, sc(5), sc(15))
 	}
 	shortfall, _ := ins.GetShortfall(pair)
 	if shortfall.Sign() != 0 {
@@ -412,20 +414,19 @@ func TestProcessTrade_BankruptReverseHandlesADLOrResidual(t *testing.T) {
 		return e, ps, ins, ba
 	}
 
-	t.Run("executes ADL", func(t *testing.T) {
+	t.Run("does not destroy unrelated counterparty OI and records shortfall", func(t *testing.T) {
 		e, ps, ins, _ := setup(true)
 		if err := e.ProcessTradeForPosition("alice", "BTC_USDT", Short, sc(1), sc(90), new(big.Int), 2); err != nil {
 			t.Fatal(err)
 		}
 		liquidated, _ := ps.GetPosition("long")
 		candidate, _ := ps.GetPosition("short")
-		wantCandidateQty := new(big.Int).Quo(new(big.Int).Mul(sc(1), big.NewInt(3)), big.NewInt(4))
-		if liquidated.Status != StatusLiquidated || candidate.Quantity.Cmp(wantCandidateQty) != 0 {
-			t.Fatalf("unexpected liquidation/adl state: liquidated=%+v candidate=%+v", liquidated, candidate)
+		if liquidated.Status != StatusLiquidated || candidate.Quantity.Cmp(sc(1)) != 0 {
+			t.Fatalf("unexpected liquidation/counterparty state: liquidated=%+v candidate=%+v", liquidated, candidate)
 		}
 		shortfall, _ := ins.GetShortfall("BTC_USDT")
-		if shortfall.Sign() != 0 {
-			t.Fatalf("covered reverse liquidation left shortfall=%s", shortfall)
+		if shortfall.Cmp(sc(5)) != 0 {
+			t.Fatalf("bankrupt reverse shortfall=%s want=%s", shortfall, sc(5))
 		}
 	})
 
@@ -592,9 +593,11 @@ func TestExecuteADL_WriteFailuresDoNotReportOrRetainCoverage(t *testing.T) {
 	t.Run("AddBalance", func(t *testing.T) {
 		e, ps, _, balance, insurance := setup(110)
 		balance.failAdd = true
-		result, err := e.ExecuteADL("BTC_USDT", Short, sc(5))
-		if err == nil || result != nil {
-			t.Fatalf("result=%+v err=%v, want nil/error", result, err)
+		results, err := e.DeleverageLiquidatedBatch("BTC_USDT", sc(90), LiquidationDeleverageBatch{
+			LongQty: sc(1), LongShortfall: sc(5),
+		})
+		if err == nil || results != nil {
+			t.Fatalf("result=%+v err=%v, want nil/error", results, err)
 		}
 		assertOriginal(t, ps, balance, insurance)
 	})
@@ -602,21 +605,46 @@ func TestExecuteADL_WriteFailuresDoNotReportOrRetainCoverage(t *testing.T) {
 	t.Run("SetPosition", func(t *testing.T) {
 		e, ps, store, balance, insurance := setup(110)
 		store.failSet = true
-		result, err := e.ExecuteADL("BTC_USDT", Short, sc(5))
-		if err == nil || result != nil {
-			t.Fatalf("result=%+v err=%v, want nil/error", result, err)
+		results, err := e.DeleverageLiquidatedBatch("BTC_USDT", sc(90), LiquidationDeleverageBatch{
+			LongQty: sc(1), LongShortfall: sc(5),
+		})
+		if err == nil || results != nil {
+			t.Fatalf("result=%+v err=%v, want nil/error", results, err)
 		}
 		assertOriginal(t, ps, balance, insurance)
 	})
 
 	t.Run("AddShortfall rolls back earlier reductions", func(t *testing.T) {
 		                                                                         
-		                                                         
+		                                                                         
+		                                                      
 		e, ps, _, balance, insurance := setup(95)
+		_ = insurance.SetBalance("BTC_USDT", new(big.Int))
 		insurance.failShortfall = true
-		result, err := e.ExecuteADL("BTC_USDT", Short, sc(10))
-		if err == nil || result != nil {
-			t.Fatalf("result=%+v err=%v, want nil/error", result, err)
+		results, err := e.DeleverageLiquidatedBatch("BTC_USDT", sc(90), LiquidationDeleverageBatch{
+			LongQty: sc(2), LongShortfall: sc(10),
+		})
+		if err == nil || results != nil {
+			t.Fatalf("result=%+v err=%v, want nil/error", results, err)
+		}
+		back, _ := ps.GetPosition("short")
+		if back.Status != StatusOpen || back.Quantity.Cmp(sc(1)) != 0 || back.Margin.Cmp(sc(10)) != 0 {
+			t.Fatalf("failed ADL retained position mutation: %+v", back)
+		}
+		bob, _ := balance.GetAvailableBalance("bob", "USDT")
+		if bob.Sign() != 0 {
+			t.Fatalf("failed ADL retained balance credit=%s", bob)
+		}
+	})
+
+	t.Run("Tier2 AddBalance rolls back insurance deposit", func(t *testing.T) {
+		e, ps, _, balance, insurance := setup(85)                                            
+		balance.failAdd = true
+		results, err := e.DeleverageLiquidatedBatch("BTC_USDT", sc(90), LiquidationDeleverageBatch{
+			LongQty: sc(1),
+		})
+		if err == nil || results != nil {
+			t.Fatalf("result=%+v err=%v, want nil/error", results, err)
 		}
 		assertOriginal(t, ps, balance, insurance)
 	})
@@ -865,15 +893,25 @@ func TestExecuteADL_ExactEntryCostDoesNotOverstateCoverage(t *testing.T) {
 	if err := ps.SetPosition(pos); err != nil {
 		t.Fatal(err)
 	}
+	                                                                            
+	                                                                             
+	if err := ps.SetPosition(&Position{
+		ID: "exact_adl_other", Owner: "carol", Pair: pair, Side: Long,
+		EntryPrice: price, Quantity: new(big.Int).Set(PriceScale), Margin: big.NewInt(1000), Status: StatusOpen,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	markStore.prices[pair] = new(big.Int).Add(new(big.Int).Set(price), big.NewInt(1))
-	_ = insurance.SetBalance(pair, big.NewInt(1))
+	_ = insurance.SetBalance(pair, new(big.Int))
 
-	result, err := e.ExecuteADL(pair, Long, big.NewInt(2))
+	results, err := e.DeleverageLiquidatedBatch(pair, markStore.prices[pair], LiquidationDeleverageBatch{
+		ShortQty: quantity, ShortShortfall: big.NewInt(2),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result == nil || result.TotalCovered.Cmp(big.NewInt(1)) != 0 {
-		t.Fatalf("ADL result=%+v, want exact coverage 1", result)
+	if len(results) != 1 || results[0].TotalCovered.Cmp(big.NewInt(1)) != 0 {
+		t.Fatalf("ADL result=%+v, want exact coverage 1", results)
 	}
 	shortfall, _ := insurance.GetShortfall(pair)
 	if shortfall.Cmp(big.NewInt(1)) != 0 {
@@ -971,25 +1009,29 @@ func TestExecuteADL_FragmentationCarriesExactPnLDust(t *testing.T) {
 			t.Fatal(err)
 		}
 		marks.prices[pair] = new(big.Int).Set(PriceScale)
-		_ = insurance.SetBalance(pair, big.NewInt(3))
+		_ = insurance.SetBalance(pair, new(big.Int))
 		return e, positions, insurance, marks
 	}
 
-	fullEngine, _, fullInsurance, _ := setup(t)
-	full, err := fullEngine.ExecuteADL("ADL_DUST_USDT", Short, big.NewInt(3))
+	fullEngine, _, fullInsurance, fullMarks := setup(t)
+	fullRes, err := fullEngine.DeleverageLiquidatedBatch("ADL_DUST_USDT", fullMarks.prices["ADL_DUST_USDT"], LiquidationDeleverageBatch{
+		LongQty: big.NewInt(2), LongShortfall: big.NewInt(3),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if full == nil || full.TotalCovered.Cmp(big.NewInt(3)) != 0 {
-		t.Fatalf("one-shot ADL=%+v, want coverage 3", full)
+	if len(fullRes) != 1 || fullRes[0].TotalCovered.Cmp(big.NewInt(3)) != 0 {
+		t.Fatalf("one-shot ADL=%+v, want coverage 3", fullRes)
 	}
 	fullResidual, _ := fullInsurance.GetShortfall("ADL_DUST_USDT")
 	if fullResidual.Sign() != 0 {
 		t.Fatalf("one-shot residual=%s, want 0", fullResidual)
 	}
 
-	splitEngine, splitStore, splitInsurance, _ := setup(t)
-	first, err := splitEngine.ExecuteADL("ADL_DUST_USDT", Short, big.NewInt(1))
+	splitEngine, splitStore, splitInsurance, splitMarks := setup(t)
+	firstRes, err := splitEngine.DeleverageLiquidatedBatch("ADL_DUST_USDT", splitMarks.prices["ADL_DUST_USDT"], LiquidationDeleverageBatch{
+		LongQty: big.NewInt(1), LongShortfall: big.NewInt(1),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -997,13 +1039,15 @@ func TestExecuteADL_FragmentationCarriesExactPnLDust(t *testing.T) {
 	if remaining.ClosePnLRemainder.Cmp(big.NewInt(60_000_000)) != 0 {
 		t.Fatalf("first ADL remainder=%s, want 60000000", remaining.ClosePnLRemainder)
 	}
-	second, err := splitEngine.ExecuteADL("ADL_DUST_USDT", Short, big.NewInt(2))
+	secondRes, err := splitEngine.DeleverageLiquidatedBatch("ADL_DUST_USDT", splitMarks.prices["ADL_DUST_USDT"], LiquidationDeleverageBatch{
+		LongQty: big.NewInt(1), LongShortfall: big.NewInt(2),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	total := new(big.Int).Add(first.TotalCovered, second.TotalCovered)
-	if total.Cmp(full.TotalCovered) != 0 {
-		t.Fatalf("fragmented ADL coverage=%s+%s=%s, one-shot=%s", first.TotalCovered, second.TotalCovered, total, full.TotalCovered)
+	total := new(big.Int).Add(firstRes[0].TotalCovered, secondRes[0].TotalCovered)
+	if total.Cmp(fullRes[0].TotalCovered) != 0 {
+		t.Fatalf("fragmented ADL coverage=%s+%s=%s, one-shot=%s", firstRes[0].TotalCovered, secondRes[0].TotalCovered, total, fullRes[0].TotalCovered)
 	}
 	residual, _ := splitInsurance.GetShortfall("ADL_DUST_USDT")
 	if residual.Sign() != 0 {

@@ -91,30 +91,47 @@ func validateInfo(info BinaryInfo) error {
 	return nil
 }
 
-func compatible(current, candidate BinaryInfo, m Manifest) error {
+func manifestCompatible(current BinaryInfo, m Manifest) error {
 	if e := m.Validate(); e != nil {
 		return e
 	}
 	if e := validateInfo(current); e != nil {
 		return e
 	}
-	if e := validateInfo(candidate); e != nil {
-		return e
-	}
 	found := false
 	for _, id := range m.ChainIDs {
 		found = found || id == current.ChainID
 	}
-	if !found || candidate.ChainID != current.ChainID || candidate.GOOS != current.GOOS || candidate.GOARCH != current.GOARCH || m.GOOS != current.GOOS || m.GOARCH != current.GOARCH {
+	if !found || m.GOOS != current.GOOS || m.GOARCH != current.GOARCH {
 		return fmt.Errorf("release chain/platform mismatch")
 	}
-	if current.ProtocolVersion != candidate.ProtocolVersion || candidate.ProtocolVersion != m.ProtocolVersion || current.DatabaseVersion != candidate.DatabaseVersion || candidate.DatabaseVersion != m.DatabaseVersion {
+	if current.ProtocolVersion != m.ProtocolVersion || current.DatabaseVersion != m.DatabaseVersion {
 		return fmt.Errorf("protocol/database changes require coordinated deployment")
 	}
 	cv, _ := canonicalVersion(current.Version)
+	mv, _ := canonicalVersion(m.Version)
+	if semver.Compare(mv, cv) <= 0 {
+		return fmt.Errorf("release version downgrade rejected")
+	}
+	return nil
+}
+
+func compatible(current, candidate BinaryInfo, m Manifest) error {
+	if e := manifestCompatible(current, m); e != nil {
+		return e
+	}
+	if e := validateInfo(candidate); e != nil {
+		return e
+	}
+	if candidate.ChainID != current.ChainID || candidate.GOOS != current.GOOS || candidate.GOARCH != current.GOARCH {
+		return fmt.Errorf("release chain/platform mismatch")
+	}
+	if candidate.ProtocolVersion != m.ProtocolVersion || candidate.DatabaseVersion != m.DatabaseVersion {
+		return fmt.Errorf("protocol/database changes require coordinated deployment")
+	}
 	nv, _ := canonicalVersion(candidate.Version)
 	mv, _ := canonicalVersion(m.Version)
-	if nv != mv || candidate.Commit != m.Commit || semver.Compare(nv, cv) <= 0 {
+	if nv != mv || candidate.Commit != m.Commit {
 		return fmt.Errorf("candidate version/commit mismatch or downgrade")
 	}
 	return nil

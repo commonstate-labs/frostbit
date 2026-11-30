@@ -3,6 +3,7 @@
 package main
 
 import (
+	"dex/assetid"
 	"dex/db"
 	"dex/keys"
 	"dex/logs"
@@ -91,7 +92,7 @@ func generateWithdraws(dbMgr *db.Manager, count int) error {
 	log.Printf("Generating %d withdraw requests...", count)
 
 	chains := []string{"BTC", "ETH", "TRON"}
-	assets := []string{"BTC", "USDT", "ETH"}
+	assets := []string{assetid.BTC, assetid.ETHUSDT, assetid.TRX}
 	statuses := []string{"QUEUED", "SIGNED", "QUEUED", "QUEUED"}                 
 
 	for i := 0; i < count; i++ {
@@ -174,7 +175,7 @@ func generateRechargeRequests(dbMgr *db.Manager, count int) error {
 			RequestId:         requestID,
 			NativeChain:       chain,
 			NativeTxHash:      "0x" + utils.RandomHex(32),
-			TokenAddress:      "FB",
+			TokenAddress:      assetid.FB,
 			Amount:            amount.String(),
 			ReceiverAddress:   utils.RandomAddress(),
 			RequesterAddress:  utils.RandomAddress(),

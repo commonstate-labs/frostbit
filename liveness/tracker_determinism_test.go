@@ -51,7 +51,7 @@ func TestTrackerProcessBlock_Deterministic_AcrossRuns(t *testing.T) {
 		}
 		for h := uint64(2); h <= 7; h++ {
 			reporter := []string{"reporter-a", "reporter-b", "reporter-c"}[int(h)%3]
-			tr.ProcessBlockWithReporter(sv, h, reporter, sampled, nil)
+			tr.ProcessBlockWithOnlineReporter(sv, h, reporter, sampled, nil, sampled)
 		}
 		                     
 		if tr.GetActiveCount() != N {
@@ -82,7 +82,7 @@ func TestTrackerActiveMiners_Deterministic(t *testing.T) {
 	}
 	for h := uint64(2); h <= 7; h++ {
 		reporter := []string{"reporter-a", "reporter-b", "reporter-c"}[int(h)%3]
-		tr.ProcessBlockWithReporter(sv, h, reporter, []uint32{0, 1, 2, 3, 4}, nil)
+		tr.ProcessBlockWithOnlineReporter(sv, h, reporter, []uint32{0, 1, 2, 3, 4}, nil, []uint32{0, 1, 2, 3, 4})
 	}
 
 	                                              

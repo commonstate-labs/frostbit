@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,7 +13,6 @@ import (
 	"dex/interfaces"
 	"dex/keys"
 	"dex/pb"
-	"dex/protocol"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -150,58 +148,7 @@ func TestHandleFutureOrderBookReturnsEitherSideScanError(t *testing.T) {
 }
 
 func TestHandleFutureMarketsReturnsSortedUniquePairs(t *testing.T) {
-	ethIdentity, err := protocol.EncodeMarketIdentity("ETH", "USDT")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tests := []struct {
-		name        string
-		rows        []interfaces.KVPair
-		wantPairs   []string
-		wantMarkets []marketDirectoryEntry
-	}{
-		{
-			name: "sorted and deduplicated",
-			rows: []interfaces.KVPair{
-				{Key: keys.KeyFutureMarketConfig("ETH_USDT"), Value: ethIdentity},
-				{Key: keys.KeyFutureMarketConfig("BTC_USDT"), Value: []byte("BTC_USDT")},
-				{Key: keys.KeyFutureMarketConfig("br_base_br_quote"), Value: []byte("br_base_br_quote")},
-				{Key: keys.KeyFutureMarketConfig("ETH_USDT")},
-				{Key: keys.KeyFutureMarketConfigPrefix()},
-			},
-			wantPairs: []string{"BTC_USDT", "ETH_USDT", "br_base_br_quote"},
-			wantMarkets: []marketDirectoryEntry{
-				{Pair: "BTC_USDT", BaseToken: "BTC", QuoteToken: "USDT"},
-				{Pair: "ETH_USDT", BaseToken: "ETH", QuoteToken: "USDT"},
-			},
-		},
-		{name: "empty is array", rows: []interfaces.KVPair{}, wantPairs: []string{}, wantMarkets: []marketDirectoryEntry{}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			recorder := httptest.NewRecorder()
-			handleFutureMarketsWithScan(recorder, func(prefix string, limit int, reverse bool) ([]interfaces.KVPair, error) {
-				if prefix != keys.KeyFutureMarketConfigPrefix() {
-					t.Fatalf("scan prefix=%q, want %q", prefix, keys.KeyFutureMarketConfigPrefix())
-				}
-				if limit != futureMarketDirectoryLimit+1 || reverse {
-					t.Fatalf("scan bounds limit=%d reverse=%v", limit, reverse)
-				}
-				return tc.rows, nil
-			})
-
-			var got futureMarketsResponse
-			if err := json.Unmarshal(recorder.Body.Bytes(), &got); err != nil {
-				t.Fatalf("decode markets response %q: %v", recorder.Body.String(), err)
-			}
-			if !reflect.DeepEqual(got.Pairs, tc.wantPairs) {
-				t.Fatalf("pairs=%v, want %v", got.Pairs, tc.wantPairs)
-			}
-			if !reflect.DeepEqual(got.Markets, tc.wantMarkets) {
-				t.Fatalf("markets=%+v, want %+v", got.Markets, tc.wantMarkets)
-			}
-		})
-	}
+	testExplicitMarketDirectory(t, keys.KeyFutureMarketConfigPrefix(), handleFutureMarketsWithScan)
 }
 
 func TestHandleFutureMarketsReturnsScanError(t *testing.T) {
@@ -216,15 +163,5 @@ func TestHandleFutureMarketsReturnsScanError(t *testing.T) {
 	}
 	if !strings.Contains(got["error"], "scan future markets") || !strings.Contains(got["error"], "registry unavailable") {
 		t.Fatalf("error=%q, want explicit registry scan failure", got["error"])
-	}
-}
-
-func TestHandleFutureMarketsRejectsOverflow(t *testing.T) {
-	recorder := httptest.NewRecorder()
-	handleFutureMarketsWithScan(recorder, func(string, int, bool) ([]interfaces.KVPair, error) {
-		return make([]interfaces.KVPair, futureMarketDirectoryLimit+1), nil
-	})
-	if recorder.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status=%d body=%s, want %d", recorder.Code, recorder.Body.String(), http.StatusRequestEntityTooLarge)
 	}
 }

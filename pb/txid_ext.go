@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"sync/atomic"
 
+	"golang.org/x/crypto/sha3"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -24,6 +25,10 @@ func stripDerivedTxIDFields(tx *AnyTx) {
 		return
 	}
 	switch t := tx.GetContent().(type) {
+	case *AnyTx_WitnessStakeTx:
+		if t.WitnessStakeTx != nil {
+			t.WitnessStakeTx.WalletSignature = nil
+		}
 	case *AnyTx_WitnessVoteTx:
 		if t.WitnessVoteTx != nil && t.WitnessVoteTx.Vote != nil {
 			t.WitnessVoteTx.Vote.TxId = ""
@@ -38,8 +43,15 @@ func stripDerivedTxIDFields(tx *AnyTx) {
                                                                                                                
                                                                                                                                                                        
                                                                                                                                                                   
+                                                                                                                                                   
                                                                                                                                           
 func (m *AnyTx) GenerateTxID() string {
+	if raw := m.GetTransaction().GetEvmRawTx(); len(raw) != 0 {
+		hasher := sha3.NewLegacyKeccak256()
+		hasher.Write(raw)
+		return "0x" + hex.EncodeToString(hasher.Sum(nil))
+	}
+
 	                                                                                            
 	if base := m.GetBase(); base != nil && base.ChainId == 0 {
 		if def := defaultChainID.Load(); def != 0 {

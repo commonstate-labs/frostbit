@@ -13,7 +13,11 @@ if (( ${#GO_PACKAGES[@]} == 0 || ${#GO_BUILD_PACKAGES[@]} == 0 )); then
 fi
 
 echo "==> public config credential-field check"
-if grep -Eirn --include='*.json' --include='*.yml' --include='*.yaml' '"[^"[:cntrl:]]*(private[_-]?key|privateKey|mnemonic|seed[_-]?phrase|password|api[_-]?token|access[_-]?token)[^"[:cntrl:]]*"[[:space:]]*:' config deploy; then
+SECRET_KEY_WORDS='(private[_-]?key|privateKey|frost[_-]?wrap[_-]?key|mnemonic|seed[_-]?phrase|password|passphrase|api[_-]?token|access[_-]?token)'
+if grep -Eirn --include='*.json' --include='*.yml' --include='*.yaml' \
+  -e "[\"'][^\"'[:cntrl:]:]*${SECRET_KEY_WORDS}[^\"'[:cntrl:]:]*[\"'][[:space:]]*:" \
+  -e "^[[:space:]]*(-[[:space:]]+)?[A-Za-z0-9_.-]*${SECRET_KEY_WORDS}[A-Za-z0-9_.-]*[[:space:]]*:" \
+  config deploy; then
   echo "FAILED: public config contains a secret-bearing field name" >&2
   exit 1
 fi
@@ -44,16 +48,7 @@ npm --prefix explorer ci --no-audit --no-fund
 npm --prefix explorer test
 npm --prefix explorer run build
 
-echo "==> wallet"
-npm --prefix wallet ci --no-audit --no-fund
-npm --prefix wallet test
-npm --prefix wallet run build
-
-echo "==> generated protobuf check"
-GENERATED_PROTO="$(mktemp)"
-trap 'rm -f "$GENERATED_PROTO"' EXIT
-(cd wallet && npx --no-install pbjs -t static-module -w es6 --es6 -o "$GENERATED_PROTO" ../pb/data.proto)
-cmp "$GENERATED_PROTO" wallet/lib/data_proto.js
+echo "==> generated Go protobuf check"
 grep -Fq '// source: pb/data.proto' pb/data.pb.go
 
 echo "==> public verification passed"

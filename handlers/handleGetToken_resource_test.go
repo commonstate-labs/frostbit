@@ -1,16 +1,44 @@
 package handlers
 
 import (
+	"dex/assetid"
 	"dex/interfaces"
 	"dex/keys"
 	"dex/pb"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
 )
+
+func TestSpotDepthTokenBatchUsesDistinctAssetIDs(t *testing.T) {
+	reads := 0
+	read := func(ids []string) (map[string][]byte, error) {
+		reads++
+		if !slices.Equal(ids, []string{keys.KeyToken(assetid.FB), keys.KeyToken(assetid.BTC)}) {
+			t.Fatalf("unexpected read %v", ids)
+		}
+		row, _ := proto.Marshal(&pb.Token{Address: assetid.BTC})
+		return map[string][]byte{keys.KeyToken(assetid.BTC): row}, nil
+	}
+	w := httptest.NewRecorder()
+	handleExactSpotTokens(w, httptest.NewRequest("GET", "/listtokens?addresses="+assetid.BTC+","+assetid.FB+","+assetid.BTC, nil), read)
+	var response struct {
+		Exact  bool
+		Tokens []tokenSummary
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || !response.Exact || len(response.Tokens) != 1 || response.Tokens[0].Address != assetid.BTC || reads != 1 {
+		t.Fatalf("batch read %d, %s", reads, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	handleExactSpotTokens(w, httptest.NewRequest("GET", "/listtokens?addresses=BTC", nil), read)
+	if reads != 1 || w.Code != 400 {
+		t.Fatal("invalid lookup reached storage")
+	}
+}
 
 func TestHandleListTokensUsesBoundedOrderedScan(t *testing.T) {
 	encode := func(token *pb.Token) []byte {

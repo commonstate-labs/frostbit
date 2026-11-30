@@ -39,8 +39,9 @@ func RegisterDefaultHandlers(reg *HandlerRegistry, args ...interface{}) error {
 		                              
 		&FrostWithdrawRequestTxHandler{},                      
 		&FrostWithdrawCancelTxHandler{},                                            
-		&FrostWithdrawClaimTxHandler{},                                 
-		&FrostWithdrawSignedTxHandler{},                             
+		&FrostWithdrawClaimTxHandler{},                                     
+		&FrostWithdrawSignedTxHandler{},                                 
+		&FrostGuardianSignatureTxHandler{},                                       
 		                                        
 		&FrostVaultDkgCommitTxHandler{},                                 
 		&FrostVaultDkgShareTxHandler{},                                      
@@ -61,6 +62,9 @@ func RegisterDefaultHandlers(reg *HandlerRegistry, args ...interface{}) error {
 		&CertSignTxHandler{},                    
 		               
 		&SetReferrerTxHandler{},                   
+		                     
+		&GovProposalTxHandler{},                                     
+		&GovVoteTxHandler{},                                
 	}
 
 	for _, h := range handlers {

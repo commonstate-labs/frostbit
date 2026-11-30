@@ -20,6 +20,10 @@ type ChallengeStakeQuote struct {
 }
 
 func CalculateChallengeStakeRequirement(cfg *Config, originalReservedAmounts []string) (*ChallengeStakeQuote, error) {
+	return CalculateChallengeStakeRequirementWithMin(cfg, originalReservedAmounts, big.NewInt(protocol.MinChallengeContributionRaw))
+}
+
+func CalculateChallengeStakeRequirementWithMin(cfg *Config, originalReservedAmounts []string, minContribution *big.Int) (*ChallengeStakeQuote, error) {
 	total := new(big.Int)
 	for _, raw := range originalReservedAmounts {
 		amount, err := parseNonNegativeInt(raw)
@@ -32,6 +36,9 @@ func CalculateChallengeStakeRequirement(cfg *Config, originalReservedAmounts []s
 	required := new(big.Int).Add(total, big.NewInt(9))
 	required.Div(required, big.NewInt(10))
 	minimum := big.NewInt(protocol.MinChallengeContributionRaw)
+	if minContribution != nil && minContribution.Sign() > 0 {
+		minimum = new(big.Int).Set(minContribution)
+	}
 	if required.Cmp(minimum) < 0 {
 		required.Set(minimum)
 	}

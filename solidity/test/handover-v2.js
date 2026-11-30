@@ -98,6 +98,34 @@ describe('SchnorrVaultV2 consecutive authority safety (local EVM)', function () 
       expect(await vault.claimableReward(rewardTokens[i], broadcaster.address)).to.equal(1n);
     }
   });
+
+  for (const [label, shouldRevert] of [['return', false], ['revert', true]]) {
+    it(`bounds 64 distinct native ${label} returnbombs plus eight authority proofs below the 80% gas gate`, async function () {
+      this.timeout(120000);
+      const factory = await ethers.getContractFactory('NativeReturnBombReceiver');
+      const receivers = [];
+      for (let i = 0; i < 64; i++) {
+        const recv = await factory.deploy(shouldRevert);
+        await recv.waitForDeployment();
+        receivers.push(await recv.getAddress());
+      }
+      const items = receivers.map((to, i) => item(to, { requestId: ethers.id(`v2-native-bomb-${label}-${i}`) }));
+      const proofs = await certificates(vault, 8);
+      const value = await batch(vault, recipient.address, { epoch: 9n, items });
+      const receipt = await (await vault.connect(broadcaster).withdrawBatchWithHandovers(
+        value, await batchSignature(value, epochSecret(9)), await guardianSignature(value), proofs, { gasLimit: 16777216n }
+      )).wait();
+      console.log(`[handover-v2 gas] proofs=8 items=64 distinct native ${label} returnbombs gas=${receipt.gasUsed}`);
+      expect(receipt.gasUsed).to.be.at.most(13421772n);
+      expect(await vault.authorityNonce()).to.equal(9n);
+      expect(await vault.nextBatchSeq()).to.equal(2n);
+      for (let i = 0; i < 64; i++) {
+        expect(await vault.consumed(ethers.id(`v2-native-bomb-${label}-${i}`))).to.equal(true);
+        expect(await ethers.provider.getBalance(receivers[i])).to.equal(shouldRevert ? 0n : 1000n);
+      }
+      expect(await vault.claimableReward(ethers.ZeroAddress, broadcaster.address)).to.equal(64n);
+    });
+  }
   it('segments a history beyond the per-call cap without dummy withdrawals', async function () {
     const proofs = await certificates(vault, 9);
     const before = await ethers.provider.getBalance(await vault.getAddress());

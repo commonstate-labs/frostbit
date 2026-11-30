@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -24,8 +25,10 @@ import (
                                                                              
                                                                              
 type ResourceGuard struct {
-	global chan struct{}
-	gates  map[explorerWorkClass]chan struct{}
+	global    chan struct{}
+	gates     map[explorerWorkClass]chan struct{}
+	heavyWait time.Duration
+	stats     map[explorerWorkClass]*workClassStats
 
 	mu             sync.Mutex
 	clients        map[string]*explorerClientBudget
@@ -38,9 +41,46 @@ type explorerWorkClass uint8
 
 const (
 	explorerWorkStandard explorerWorkClass = iota
+	explorerWorkWS
+	explorerWorkRead
 	explorerWorkHeavy
+	explorerWorkDepositAddress
 	explorerWorkAdmin
 )
+
+func (c explorerWorkClass) String() string {
+	switch c {
+	case explorerWorkStandard:
+		return "standard"
+	case explorerWorkWS:
+		return "ws_handshake"
+	case explorerWorkRead:
+		return "read"
+	case explorerWorkHeavy:
+		return "heavy"
+	case explorerWorkDepositAddress:
+		return "deposit_address"
+	case explorerWorkAdmin:
+		return "admin"
+	default:
+		return "unknown"
+	}
+}
+
+type workClassStats struct {
+	requests    atomic.Uint64
+	rejected429 atomic.Uint64
+	rejected503 atomic.Uint64
+	inflight    atomic.Int64
+}
+
+type workClassStatsSnapshot struct {
+	Requests    uint64 `json:"requests_total"`
+	Rejected429 uint64 `json:"rejected_429"`
+	Rejected503 uint64 `json:"rejected_503"`
+	Inflight    int64  `json:"inflight"`
+	Capacity    int    `json:"capacity"`
+}
 
 type explorerRouteBudget struct {
 	class     explorerWorkClass
@@ -59,19 +99,35 @@ const (
 	explorerDefaultBodyLimit = int64(512 << 10)
 	explorerWalletBodyLimit  = int64(10 << 20)
 	explorerAdminBodyLimit   = int64(64 << 10)
+	explorerHeavyWaitWindow  = 200 * time.Millisecond
 )
 
 func newResourceGuard(maxInflight int) *ResourceGuard {
 	if maxInflight <= 0 {
 		maxInflight = maxInt(32, runtime.GOMAXPROCS(0)*16)
 	}
-	heavy := maxInt(2, runtime.GOMAXPROCS(0)/2)
+	wsCap := maxInt(32, maxInflight/2)
+	readCap := maxInt(32, runtime.GOMAXPROCS(0)*8)
+	heavyCap := maxInt(4, runtime.GOMAXPROCS(0))
+	stats := map[explorerWorkClass]*workClassStats{
+		explorerWorkStandard:       {},
+		explorerWorkWS:             {},
+		explorerWorkRead:           {},
+		explorerWorkHeavy:          {},
+		explorerWorkDepositAddress: {},
+		explorerWorkAdmin:          {},
+	}
 	return &ResourceGuard{
-		global: make(chan struct{}, maxInflight),
+		global:    make(chan struct{}, maxInflight),
+		heavyWait: explorerHeavyWaitWindow,
+		stats:     stats,
 		gates: map[explorerWorkClass]chan struct{}{
-			explorerWorkStandard: make(chan struct{}, maxInflight),
-			explorerWorkHeavy:    make(chan struct{}, heavy),
-			explorerWorkAdmin:    make(chan struct{}, 1),
+			explorerWorkStandard:       make(chan struct{}, maxInflight),
+			explorerWorkWS:             make(chan struct{}, wsCap),
+			explorerWorkRead:           make(chan struct{}, readCap),
+			explorerWorkHeavy:          make(chan struct{}, heavyCap),
+			explorerWorkDepositAddress: make(chan struct{}, 8),
+			explorerWorkAdmin:          make(chan struct{}, 1),
 		},
 		clients:        make(map[string]*explorerClientBudget),
 		clientLRU:      list.New(),
@@ -80,15 +136,80 @@ func newResourceGuard(maxInflight int) *ResourceGuard {
 	}
 }
 
+func (g *ResourceGuard) classStats(class explorerWorkClass) *workClassStats {
+	if g == nil || g.stats == nil {
+		return nil
+	}
+	return g.stats[class]
+}
+
+func (g *ResourceGuard) StatsSnapshot() map[string]workClassStatsSnapshot {
+	out := make(map[string]workClassStatsSnapshot, len(g.gates))
+	for class, gate := range g.gates {
+		snap := workClassStatsSnapshot{Capacity: cap(gate)}
+		if st := g.classStats(class); st != nil {
+			snap.Requests = st.requests.Load()
+			snap.Rejected429 = st.rejected429.Load()
+			snap.Rejected503 = st.rejected503.Load()
+			snap.Inflight = st.inflight.Load()
+		}
+		out[class.String()] = snap
+	}
+	return out
+}
+
+func acquireBoundedGate(ctx context.Context, gate chan struct{}, wait time.Duration) bool {
+	select {
+	case gate <- struct{}{}:
+		return true
+	default:
+	}
+	if wait <= 0 {
+		return false
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case gate <- struct{}{}:
+		return true
+	case <-timer.C:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func explorerBudgetForRequest(r *http.Request) explorerRouteBudget {
+	budget := explorerBudgetForRoute(r.URL.Path)
+	if r.Method != http.MethodGet {
+		return budget
+	}
+	                                                                       
+	                                                                       
+	if r.URL.Path == "/api/frost/withdraw/result" && r.URL.Query().Get("summary_only") == "1" {
+		return explorerBudgetForRoute("")
+	}
+	                                                                       
+	if r.URL.Path == "/api/witness/requests" {
+		q := r.URL.Query()
+		if q.Has("request_id") || q.Has("native_tx_hash") {
+			return explorerBudgetForRoute("/api/tx")
+		}
+	}
+	return budget
+}
+
 func (g *ResourceGuard) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		budget := explorerBudgetForRoute(r.URL.Path)
-		                                                                       
-		                                                                       
-		if r.Method == http.MethodGet && r.URL.Path == "/api/frost/withdraw/result" && r.URL.Query().Get("summary_only") == "1" {
-			budget = explorerBudgetForRoute("")
+		budget := explorerBudgetForRequest(r)
+		st := g.classStats(budget.class)
+		if st != nil {
+			st.requests.Add(1)
 		}
 		if !g.allowClient(r, budget) {
+			if st != nil {
+				st.rejected429.Add(1)
+			}
 			http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
 			return
 		}
@@ -96,17 +217,30 @@ func (g *ResourceGuard) Wrap(next http.Handler) http.Handler {
 		case g.global <- struct{}{}:
 			defer func() { <-g.global }()
 		default:
+			if st != nil {
+				st.rejected503.Add(1)
+			}
 			http.Error(w, "Explorer is busy", http.StatusServiceUnavailable)
 			return
 		}
 
 		gate := g.gates[budget.class]
-		select {
-		case gate <- struct{}{}:
-			defer func() { <-gate }()
-		default:
+		wait := time.Duration(0)
+		if budget.class == explorerWorkHeavy {
+			wait = g.heavyWait
+		}
+		if !acquireBoundedGate(r.Context(), gate, wait) {
+			if st != nil {
+				st.rejected503.Add(1)
+			}
 			http.Error(w, "Explorer is busy", http.StatusServiceUnavailable)
 			return
+		}
+		defer func() { <-gate }()
+
+		if st != nil {
+			st.inflight.Add(1)
+			defer st.inflight.Add(-1)
 		}
 
 		if budget.bodyLimit > 0 && r.Body != nil {
@@ -124,13 +258,35 @@ func (g *ResourceGuard) Wrap(next http.Handler) http.Handler {
 func explorerBudgetForRoute(path string) explorerRouteBudget {
 	                                                                             
 	                                                                            
-	                                                                     
+	                                                                          
+	                                                    
 	standard := explorerRouteBudget{
 		class:     explorerWorkStandard,
 		bodyLimit: explorerDefaultBodyLimit,
 		timeout:   10 * time.Second,
 		rate:      rate.Limit(120),
 		burst:     240,
+	}
+	if path == "/rpc" || strings.HasPrefix(path, "/rpc/") {
+		standard.bodyLimit = walletRPCBodyLimit
+		standard.timeout = walletRPCTimeout
+		standard.rate = rate.Limit(30)
+		standard.burst = 60
+		return standard
+	}
+	wsHandshake := explorerRouteBudget{
+		class:     explorerWorkWS,
+		bodyLimit: explorerDefaultBodyLimit,
+		timeout:   5 * time.Second,
+		rate:      rate.Limit(10),
+		burst:     20,
+	}
+	readLane := explorerRouteBudget{
+		class:     explorerWorkRead,
+		bodyLimit: explorerDefaultBodyLimit,
+		timeout:   8 * time.Second,
+		rate:      rate.Limit(60),
+		burst:     120,
 	}
 	heavy := explorerRouteBudget{
 		class:     explorerWorkHeavy,
@@ -139,34 +295,49 @@ func explorerBudgetForRoute(path string) explorerRouteBudget {
 		rate:      rate.Limit(12),
 		burst:     24,
 	}
-	switch path {
-	case "/api/simulator/auth/challenge", "/api/simulator/auth/verify",
-		"/api/simulator/auth/logout", "/api/simulator/config", "/api/node/pause",
-		"/api/debug/toggle_miner", "/api/operator/node/diagnostics":
-		return explorerAdminBudget()
+	depositAddr := explorerRouteBudget{
+		class:     explorerWorkDepositAddress,
+		bodyLimit: explorerDefaultBodyLimit,
+		timeout:   10 * time.Second,
+		rate:      rate.Every(15 * time.Second),
+		burst:     5,
 	}
 	switch path {
-	case "/api/summary", "/api/node/details", "/api/block", "/api/address",
+	case "/api/ws":
+		return wsHandshake
+	case "/api/wallet/deposit-address":
+		return depositAddr
+	case "/api/orderbook", "/api/future/orderbook",
+		"/api/klines", "/api/future/klines",
+		"/api/trades", "/api/future/trades",
+		"/api/block", "/api/tx", "/api/address",
 		"/api/txhistory", "/api/recentblocks", "/api/recenttxs",
+		"/api/myorders", "/api/future/myorders", "/api/future/positions",
+		"/api/tradingpairs", "/api/spot/markets/hot", "/api/spot/markets/search",
+		"/api/future/markets/hot", "/api/future/markets/search",
+		"/api/tokenregistry", "/api/token/transactions",
+		"/api/campaigns", "/api/campaigns/leaderboard", "/api/campaigns/address":
+		return readLane
+	case "/api/summary",
 		"/api/frost/withdraw/queue", "/api/frost/withdraw/jobs",
 		"/api/frost/withdraw/page", "/api/frost/withdraw/detail", "/api/frost/withdraw/result",
 		"/api/frost/withdraw/availability", "/api/frost/withdraw/batch", "/api/frost/vault/handover/page",
 		"/api/frost/btc/policy", "/api/frost/withdraw/parts", "/api/frost/withdraw/part", "/api/frost/vault/migration/parts",
-		"/api/witness/requests", "/api/witness/rewards", "/api/witness/my_requests", "/api/witness/list",
+		"/api/witness/requests", "/api/witness/rewards", "/api/witness/history", "/api/witness/history/detail", "/api/witness/my_requests", "/api/witness/list",
 		"/api/frost/dkg/list", "/api/frost/dkg/progress", "/api/frost/vault/list", "/api/frost/vault/activity", "/api/frost/vault/utxos",
 		"/api/frost/vault/migration/detail", "/api/frost/vault/migration/download",
-		"/api/user/activity", "/api/cert/summary", "/api/referral/rebates",
-		"/api/trades", "/api/klines",
-		"/api/future/trades", "/api/future/klines", "/api/future/positions",
-		"/api/future/orderbook", "/api/future/myorders",
-		"/api/tradingpairs", "/api/tokens", "/api/tokenregistry", "/api/orderbook",
-		"/api/orderbook/debug", "/api/myorders", "/api/pendingblocks", "/api/ws":
+		"/api/user/activity", "/api/miner/list", "/api/miner/earnings", "/api/cert/summary", "/api/referral/rebates",
+		"/api/tokens", "/api/token/holders":
 		return heavy
 	case "/api/wallet/submittx":
 		standard.bodyLimit = explorerWalletBodyLimit
 		standard.timeout = 15 * time.Second
 		standard.rate = rate.Limit(30)
 		standard.burst = 60
+		return standard
+	case "/api/wallet/action/prepare", "/api/wallet/action/submit":
+		standard.bodyLimit = walletActionJSONLimit
+		standard.timeout = 15 * time.Second
 		return standard
 	default:
 		return standard
@@ -186,12 +357,16 @@ func explorerAdminBudget() explorerRouteBudget {
 func (g *ResourceGuard) WrapAdmin(next http.Handler, token string) http.Handler {
 	trimmedToken := strings.TrimSpace(token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+			http.Error(w, "admin listener does not accept browser requests", http.StatusForbidden)
+			return
+		}
 		if !isLoopbackRemote(r.RemoteAddr) {
-			if trimmedToken == "" || r.Header.Get("X-Explorer-Admin-Token") != trimmedToken {
-				http.Error(w, "admin authentication required", http.StatusForbidden)
-				return
-			}
-		} else if trimmedToken != "" && r.Header.Get("X-Explorer-Admin-Token") != trimmedToken {
+			http.Error(w, "admin listener is loopback-only", http.StatusForbidden)
+			return
+		}
+		if trimmedToken != "" && r.Header.Get("X-Explorer-Admin-Token") != trimmedToken {
 			http.Error(w, "admin authentication required", http.StatusForbidden)
 			return
 		}

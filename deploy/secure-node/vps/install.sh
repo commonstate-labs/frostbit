@@ -10,7 +10,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 usage() {
     cat >&2 <<'EOF'
 Usage:
-  sudo ./install.sh --miner-address fbc1... --binary FILE --config-dir DIR \
+  sudo ./install.sh --miner-address 0x... --binary FILE --config-dir DIR \
     --trusted-host HOST --known-hosts-file FILE \
     [--trusted-port 22] [--advertise-addr HOST:PORT] \
     [--bootstrap-mode genesis|latejoin]
@@ -57,8 +57,8 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-printf '%s\n' "$miner_address" | grep -Eq '^fbc1[023456789acdefghjklmnpqrstuvwxyz]{39}$' || \
-    die '--miner-address must be one canonical lowercase fbc address'
+[ "${#miner_address}" -eq 42 ] && printf '%s\n' "$miner_address" | grep -Eq '^0x[0-9a-f]{40}$' || \
+    die '--miner-address must be one canonical lowercase 0x address'
 case "$trusted_port" in ''|*[!0-9]*) usage ;; esac
 [ "$trusted_port" -ge 1 ] && [ "$trusted_port" -le 65535 ] || usage
 case "$bootstrap_mode" in
@@ -112,8 +112,8 @@ ssh-keygen -F "$known_host_name" -f "$known_hosts_source" >/dev/null 2>&1 || \
     die "known_hosts has no entry for $known_host_name"
 
 /usr/bin/jq -e --arg miner "$miner_address" --arg mode "$bootstrap_mode" '
-    def fbc_address:
-        type == "string" and test("^fbc1[023456789acdefghjklmnpqrstuvwxyz]{39}$");
+    def account_address:
+        type == "string" and length == 42 and test("^0x[0-9a-f]{40}$");
     def public_hex:
         type == "string" and length > 0 and (length % 2 == 0) and test("^[0-9A-Fa-f]+$");
     def secret_field:
@@ -142,8 +142,8 @@ ssh-keygen -F "$known_host_name" -f "$known_hosts_source" >/dev/null 2>&1 || \
     ([.. | objects | keys[] | select(secret_field)] | length == 0) and
     (all(.genesis_validators[];
         only_keys(["address", "reward_address", "secp_public_key", "bls_public_key", "is_miner"]) and
-        (.address | fbc_address) and
-        (.reward_address | fbc_address) and
+        (.address | account_address) and
+        (.reward_address | account_address) and
         (.secp_public_key | type == "string" and test("^(02|03)[0-9A-Fa-f]{64}$")) and
         (.bls_public_key | public_hex) and
         (.is_miner == true))) and
@@ -151,7 +151,7 @@ ssh-keygen -F "$known_host_name" -f "$known_hosts_source" >/dev/null 2>&1 || \
     (all(.bootstrap_endpoints[];
         . as $route |
         ($route | only_keys(["address", "endpoint"])) and
-        ($route.address | fbc_address) and
+        ($route.address | account_address) and
         ($route.endpoint | public_endpoint) and
         ($validator_addresses | index($route.address) != null))) and
     ([.bootstrap_endpoints[].address] | length == (unique | length)) and

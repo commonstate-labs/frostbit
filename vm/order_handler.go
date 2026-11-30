@@ -4,7 +4,6 @@ import (
 	"dex/keys"
 
 	"dex/pb"
-	"dex/protocol"
 	"dex/utils"
 	"fmt"
 	"google.golang.org/protobuf/proto"
@@ -51,12 +50,16 @@ func (h *OrderTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *Receipt
 
                                                              
 func (h *OrderTxHandler) handleAddOrder(ord *pb.OrderTx, sv StateView) ([]WriteOp, *Receipt, error) {
-	return h.handleAddOrderWithLimits(ord, sv, nil, 0)
+	return h.executeAddOrder(ord, sv, nil, 0, true)
 }
 
                                                                             
                                                                                 
 func (h *OrderTxHandler) handleAddOrderWithLimits(ord *pb.OrderTx, sv StateView, referencePrice *big.Int, makerLimit int) ([]WriteOp, *Receipt, error) {
+	return h.executeAddOrder(ord, sv, referencePrice, makerLimit, false)
+}
+
+func (h *OrderTxHandler) executeAddOrder(ord *pb.OrderTx, sv StateView, referencePrice *big.Int, makerLimit int, chargeFees bool) ([]WriteOp, *Receipt, error) {
 	amountBI, err := parsePositiveBalanceStrict("order amount", ord.Amount)
 	if err != nil {
 		return nil, failedReceipt(ord.Base, "invalid order amount"), nil
@@ -64,11 +67,9 @@ func (h *OrderTxHandler) handleAddOrderWithLimits(ord *pb.OrderTx, sv StateView,
 	if ord.Side != pb.OrderSide_BUY && ord.Side != pb.OrderSide_SELL {
 		return nil, failedReceipt(ord.Base, "invalid order side"), nil
 	}
-	if _, identityErr := protocol.NewMarketIdentity(ord.BaseToken, ord.QuoteToken); identityErr != nil {
-		return nil, failedReceipt(ord.Base, "invalid market identity: "+identityErr.Error()), identityErr
-	}
-	if assetErr := validateRegisteredMarketAssets(sv, ord.BaseToken, ord.QuoteToken); assetErr != nil {
-		return nil, failedReceipt(ord.Base, assetErr.Error()), assetErr
+	market, registration, err := prepareSpotMarket(sv, ord.BaseToken, ord.QuoteToken)
+	if err != nil {
+		return nil, failedReceipt(ord.Base, err.Error()), err
 	}
 
 	priceBI := referencePrice
@@ -142,7 +143,7 @@ func (h *OrderTxHandler) handleAddOrderWithLimits(ord *pb.OrderTx, sv StateView,
 	}
 	                                                                                                
 
-	pair := utils.GeneratePairKey(ord.BaseToken, ord.QuoteToken)
+	pair := market.Pair
 
 	                                                                                    
 	var trades []TradeResult
@@ -187,27 +188,53 @@ func (h *OrderTxHandler) handleAddOrderWithLimits(ord *pb.OrderTx, sv StateView,
 		}
 	}
 
-	if err := NewSpotEngine(sv).generateWriteOpsFromTrades(ord, tradeEvents, sv, pair); err != nil {
+	engine := NewSpotEngine(sv)
+	if chargeFees && len(tradeEvents) > 0 {
+		engine.fees = &spotOrderFees{
+			baseToken: ord.BaseToken, quoteToken: ord.QuoteToken,
+			takerFillFees:    make([]string, 0, len(trades)),
+			makerFillRebates: make([]string, 0, len(trades)),
+			minerFillFees:    make([]string, 0, len(trades)),
+		}
+	}
+	if err := engine.generateWriteOpsFromTrades(ord, tradeEvents, sv, pair); err != nil {
 		return nil, failedReceipt(ord.Base, fmt.Sprintf("failed to generate write ops: %v", err)), err
 	}
-	if _, err := registerSpotMarket(sv, ord.BaseToken, ord.QuoteToken); err != nil {
-		return nil, failedReceipt(ord.Base, fmt.Sprintf("failed to register spot market: %v", err)), err
+	if registration != nil {
+		sv.Set(keys.KeySpotMarketConfig(pair), registration)
 	}
 
 	r := &Receipt{
-		TxID:   ord.Base.TxId,
-		Status: "SUCCEED",
+		TxID:            ord.Base.TxId,
+		Status:          "SUCCEED",
+		spotTradingFees: engine.fees,
+	}
+	takerFeeToken := ord.BaseToken
+	if ord.Side == pb.OrderSide_SELL {
+		takerFeeToken = ord.QuoteToken
 	}
 	                                                                                        
-	for _, tr := range trades {
-		r.AppendEvent(EventOrderMatched, map[string]string{
+	for i, tr := range trades {
+		payload := map[string]string{
 			"pair":           pair,
 			"taker":          ord.Base.FromAddress,
 			"maker":          tr.MakerOwner,
 			"maker_order_id": tr.MakerOrderID,
 			"quantity":       tr.Quantity.String(),
 			"price":          tr.Price.String(),
-		})
+		}
+		if engine.fees != nil {
+			payload["spot_taker_fee"] = engine.fees.takerFillFees[i]
+			payload["spot_taker_fee_token"] = takerFeeToken
+			payload["spot_maker_rebate"] = engine.fees.makerFillRebates[i]
+			payload["spot_miner_fee"] = engine.fees.minerFillFees[i]
+		}
+		r.AppendEvent(EventOrderMatched, payload)
+	}
+	if engine.fees != nil {
+		engine.fees.takerFillFees = nil
+		engine.fees.makerFillRebates = nil
+		engine.fees.minerFillFees = nil
 	}
 	return nil, r, nil
 }

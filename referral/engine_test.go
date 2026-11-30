@@ -595,3 +595,169 @@ func TestCalcAndDistributeFee_NoChainedRebate(t *testing.T) {
 		t.Fatalf("alice should get nothing, got %s", ba.Get("alice", "USDT"))
 	}
 }
+
+type errReferrerStore struct{ err error }
+
+func (e *errReferrerStore) GetReferrer(string) (string, bool, error) { return "", false, e.err }
+func (e *errReferrerStore) SetReferrer(string, string) error         { return e.err }
+
+type reasonedMockBalance struct {
+	*mockBalance
+	reasons []string
+	failSub error
+}
+
+func (r *reasonedMockBalance) DeductBalanceWithReason(owner, token string, amount *big.Int, reason string) error {
+	r.reasons = append(r.reasons, "deduct:"+owner+":"+reason)
+	if r.failSub != nil {
+		return r.failSub
+	}
+	return r.DeductBalance(owner, token, amount)
+}
+
+func (r *reasonedMockBalance) AddBalanceWithReason(owner, token string, amount *big.Int, reason string) error {
+	r.reasons = append(r.reasons, "add:"+owner+":"+reason)
+	return r.AddBalance(owner, token, amount)
+}
+
+func TestCalcAndDistributeFeeWithRole_MakerZeroFeeNoFallback(t *testing.T) {
+	ba := newMockBalance()
+	ba.Set("maker", "USDT", bi(1_000_000))
+	eng := NewEngine(newMockReferrerStore(), ba, newMockInsurance(), DefaultConfig)
+	res, err := eng.CalcAndDistributeFeeWithRole("maker", "BTC_USDT", "USDT", bi(1_000_000), RoleMaker)
+	if err != nil || res != nil {
+		t.Fatalf("expected nil result for zero MakerFeeRate, got res=%+v err=%v", res, err)
+	}
+	if ba.Get("maker", "USDT").Cmp(bi(1_000_000)) != 0 {
+		t.Fatalf("maker balance mutated: %s", ba.Get("maker", "USDT"))
+	}
+}
+
+func TestCalcAndDistributeTradeFee_SchemeBAndBoundaries(t *testing.T) {
+	for _, hasRef := range []bool{false, true} {
+		for _, hasMaker := range []bool{false, true} {
+			rs := newMockReferrerStore()
+			if hasRef {
+				_ = rs.SetReferrer("taker", "ref")
+			}
+			maker := ""
+			if hasMaker {
+				maker = "maker"
+			}
+			var prevFull, prevActual, prevRef, prevMaker, prevIns *big.Int
+			insByF := map[int64]int64{}
+			notionals := []int64{0, 1, 1999, 2000, 3334, 4000, 6667, 8000, 10000, 12000, 16000, 19999, 20000, 30000, 32000, 40000, 1_000_000}
+			for _, n := range notionals {
+				ba := newMockBalance()
+				ba.Set("taker", "USDT", bi(10_000_000))
+				ins := newMockInsurance()
+				eng := NewEngine(rs, ba, ins, DefaultConfig)
+				res, err := eng.CalcAndDistributeTradeFee("taker", maker, "BTC_USDT", "USDT", bi(n))
+				if err != nil {
+					t.Fatalf("hasRef=%t hasMaker=%t n=%d err=%v", hasRef, hasMaker, n, err)
+				}
+				full, actual, refR, makerR, insA := bi(0), bi(0), bi(0), bi(0), bi(0)
+				if res != nil {
+					full, actual, refR, makerR, insA = res.FullFee, res.ActualFee, res.ReferrerRebate, res.MakerRebate, res.InsuranceAmount
+				}
+				                        
+				sum := new(big.Int).Add(makerR, new(big.Int).Add(refR, insA))
+				if actual.Cmp(sum) != 0 || actual.Sign() < 0 || makerR.Sign() < 0 || refR.Sign() < 0 || insA.Sign() < 0 {
+					t.Fatalf("hasRef=%t hasMaker=%t n=%d conservation failed: actual=%s maker=%s ref=%s ins=%s", hasRef, hasMaker, n, actual, makerR, refR, insA)
+				}
+				                                                         
+				if n == 3334 && hasRef && res != nil {
+					t.Fatalf("notional=3334 with referrer must return nil, got %+v", res)
+				}
+				                        
+				if prevFull != nil {
+					if full.Cmp(prevFull) < 0 || actual.Cmp(prevActual) < 0 || refR.Cmp(prevRef) < 0 || makerR.Cmp(prevMaker) < 0 {
+						t.Fatalf("direct terms decreased at n=%d", n)
+					}
+					if !hasRef || !hasMaker {
+						if insA.Cmp(prevIns) < 0 {
+							t.Fatalf("insurance decreased for unbound/nomaker at n=%d: %s -> %s", n, prevIns, insA)
+						}
+					} else if new(big.Int).Add(insA, bi(1)).Cmp(prevIns) < 0 {
+						t.Fatalf("insurance drop > 1 at n=%d: %s -> %s", n, prevIns, insA)
+					}
+				}
+				if hasRef && hasMaker && full.Int64() >= 0 {
+					if insA.Int64() < full.Int64()/10 {
+						t.Fatalf("insurance below floor(F/10) at F=%d: got %d", full.Int64(), insA.Int64())
+					}
+					if prev, ok := insByF[full.Int64()-10]; ok && insA.Int64() != prev+1 {
+						t.Fatalf("periodicity violated at F=%d: got %d want %d", full.Int64(), insA.Int64(), prev+1)
+					}
+					insByF[full.Int64()] = insA.Int64()
+				}
+				prevFull, prevActual, prevRef, prevMaker, prevIns = full, actual, refR, makerR, insA
+			}
+		}
+	}
+
+	                                             
+	                                              
+	ba := newMockBalance()
+	ba.Set("taker", "USDT", bi(1_000_000))
+	ins := newMockInsurance()
+	res, err := NewEngine(newMockReferrerStore(), ba, ins, DefaultConfig).CalcAndDistributeTradeFee("taker", "maker", "BTC_USDT", "USDT", bi(1_000_000))
+	if err != nil || res.ActualFee.Cmp(bi(500)) != 0 || res.MakerRebate.Cmp(bi(300)) != 0 || res.InsuranceAmount.Cmp(bi(200)) != 0 {
+		t.Fatalf("no-ref split mismatch: %+v err=%v", res, err)
+	}
+	                                                      
+	rs := newMockReferrerStore()
+	_ = rs.SetReferrer("taker", "ref")
+	rba := &reasonedMockBalance{mockBalance: newMockBalance()}
+	rba.Set("taker", "USDT", bi(1_000_000))
+	ins = newMockInsurance()
+	res, err = NewEngine(rs, rba, ins, DefaultConfig).CalcAndDistributeTradeFee("taker", "maker", "BTC_USDT", "USDT", bi(1_000_000))
+	if err != nil || res.ActualFee.Cmp(bi(450)) != 0 || res.MakerRebate.Cmp(bi(300)) != 0 || res.ReferrerRebate.Cmp(bi(100)) != 0 || res.InsuranceAmount.Cmp(bi(50)) != 0 {
+		t.Fatalf("with-ref split mismatch: %+v err=%v", res, err)
+	}
+	wantReasons := []string{"deduct:taker:" + ReasonTakerFee, "add:maker:" + ReasonMakerRebate, "add:ref:" + ReasonReferrerRebate}
+	if len(rba.reasons) != len(wantReasons) {
+		t.Fatalf("reasons=%v want=%v", rba.reasons, wantReasons)
+	}
+	for i := range wantReasons {
+		if rba.reasons[i] != wantReasons[i] {
+			t.Fatalf("reason[%d]=%s want=%s", i, rba.reasons[i], wantReasons[i])
+		}
+	}
+}
+
+func TestCalcAndDistributeTradeFee_SelfTradeCollusionAndErrors(t *testing.T) {
+	                                                                                          
+	rs := newMockReferrerStore()
+	_ = rs.SetReferrer("attacker", "ref")
+	ba := newMockBalance()
+	ba.Set("attacker", "USDT", bi(1_000_000))
+	ins := newMockInsurance()
+	res, err := NewEngine(rs, ba, ins, DefaultConfig).CalcAndDistributeTradeFee("attacker", "attacker", "BTC_USDT", "USDT", bi(1_000_000))
+	if err != nil || res == nil {
+		t.Fatalf("self-trade failed: %v", err)
+	}
+	combined := new(big.Int).Add(ba.Get("attacker", "USDT"), ba.Get("ref", "USDT"))
+	if combined.Cmp(bi(999_950)) != 0 || ins.funds["BTC_USDT"].Cmp(bi(50)) != 0 {
+		t.Fatalf("collusion net=%s ins=%s", combined, ins.funds["BTC_USDT"])
+	}
+
+	                                       
+	boom := errors.New("state read error")
+	if _, err := NewEngine(&errReferrerStore{err: boom}, ba, ins, DefaultConfig).CalcAndDistributeTradeFee("taker", "maker", "BTC_USDT", "USDT", bi(1_000_000)); !errors.Is(err, boom) {
+		t.Fatalf("expected GetReferrer error, got %v", err)
+	}
+	if err := NewEngine(&errReferrerStore{err: boom}, ba, ins, DefaultConfig).BindReferrer("a", "b"); !errors.Is(err, boom) {
+		t.Fatalf("expected BindReferrer GetReferrer error, got %v", err)
+	}
+
+	                                                                   
+	badCfg := DefaultConfig
+	badCfg.MakerRebateRate = 4                                             
+	if err := badCfg.Validate(); err == nil {
+		t.Fatal("expected bad config error")
+	}
+	if _, err := NewEngine(rs, ba, ins, badCfg).CalcAndDistributeTradeFee("attacker", "maker", "BTC_USDT", "USDT", bi(1_000_000)); err == nil {
+		t.Fatal("expected trade fee error for invalid config")
+	}
+}

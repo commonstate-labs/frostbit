@@ -8,6 +8,7 @@ import (
 	"dex/interfaces"
 	"dex/logs"
 	"dex/pb"
+	"dex/sender"
 	"dex/types"
 	"encoding/binary"
 	"math/rand"
@@ -60,8 +61,10 @@ type QueryManager struct {
 	                                                                          
 	                                                                                                 
 	                                                                                    
-	pollStatsMu sync.Mutex
-	pollStats   map[types.NodeID]*peerPollRing
+	pollStatsMu        sync.Mutex
+	pollStats          map[types.NodeID]*peerPollRing
+	pollStatsHeight    uint64
+	pollStatsHeightSet bool
 
 	                                                                   
 	                                                                          
@@ -70,6 +73,12 @@ type QueryManager struct {
 	probeMu            sync.Mutex
 	lastProbeHeight    uint64
 	lastProbeHeightSet bool
+
+	                                                                             
+	                                                                               
+	                                                                     
+	livenessMu       sync.RWMutex
+	livenessSessions map[uint32]*livenessPollSession
 }
 
 const (
@@ -95,15 +104,53 @@ const (
 	                                                  
 	probationProbeMinReporters = 3
 	probationProbeGroupHeights = 10
+	                                                                            
+	                                                                               
+	maxLivenessPollSessions = 64
+	maxLivenessGraceWindow  = 1500 * time.Millisecond
 )
 
                                                                                              
                                                             
 type peerPollRing struct {
-	ring  [pollStatsWindow]bool                                
-	head  int
-	count int
-	miss  int
+	ring          [pollStatsWindow]bool                                
+	head          int
+	count         int
+	miss          int
+	offlineActive bool
+	lastSource    interfaces.LivenessObservationSource
+	hasSource     bool
+}
+
+                                                                              
+                                                                                
+                                                                                
+                                                                                 
+                                                                                
+func (r *peerPollRing) observe(source interfaces.LivenessObservationSource, missed bool) bool {
+	if r.hasSource && source.Compare(r.lastSource) <= 0 {
+		return false
+	}
+	r.lastSource, r.hasSource = source, true
+	if !missed {
+		if r.offlineActive {
+			r.ring = [pollStatsWindow]bool{}
+			r.head, r.count, r.miss, r.offlineActive = 0, 0, 0, false
+		}
+		r.push(false)
+		return true
+	}
+	r.push(true)
+	if !r.offlineActive && r.count >= pollStatsMinSamples && float64(r.miss)/float64(r.count) > pollStatsOfflineRatio {
+		r.offlineActive = true
+	}
+	return true
+}
+
+func (qm *QueryManager) advancePollStatsHeightLocked(height uint64) {
+	if !qm.pollStatsHeightSet || height > qm.pollStatsHeight {
+		qm.pollStatsHeight, qm.pollStatsHeightSet = height, true
+	}
 }
 
 func (r *peerPollRing) push(missed bool) {
@@ -133,12 +180,81 @@ type Poll struct {
 	sampledPeers   []types.NodeID                         
 	sampledSet     map[types.NodeID]struct{}
 	sampleWeights  map[types.NodeID]int                                            
-	respondedPeers sync.Map                                        
-	                                                                               
-	realRespondedPeers sync.Map
+	respondedPeers sync.Map                                                                                       
+	                                                                   
+	                                                                        
+	                                                  
+	realRespondedPeers    sync.Map
+	localSendFailedPeers  sync.Map
+	remoteSendFailedPeers sync.Map
+}
+
+type livenessPollSession struct {
+	requestID  uint32
+	height     uint64
+	seqID      uint32
+	vrfSeed    []byte
+	queryNonce []byte
+	sampled    []types.NodeID
+	sampledSet map[types.NodeID]struct{}
+	deadline   time.Time
+
+	mu            sync.Mutex
+	ready         bool
+	closed        bool
+	realResponded map[types.NodeID]struct{}
+	localFailed   map[types.NodeID]struct{}
+	remoteFailed  map[types.NodeID]struct{}
+	timer         *time.Timer
+}
+
+type pollLivenessSnapshot struct {
+	sampled       []types.NodeID
+	realResponded map[types.NodeID]struct{}
+	localFailed   map[types.NodeID]struct{}
+	source        interfaces.LivenessObservationSource
+}
+
+func (s *livenessPollSession) pendingLocked() int {
+	pending := 0
+	for _, peer := range s.sampled {
+		if _, ok := s.realResponded[peer]; ok {
+			continue
+		}
+		if _, ok := s.localFailed[peer]; ok {
+			continue
+		}
+		if _, ok := s.remoteFailed[peer]; ok {
+			continue
+		}
+		pending++
+	}
+	return pending
+}
+
+func (s *livenessPollSession) snapshotLocked() pollLivenessSnapshot {
+	realResp := make(map[types.NodeID]struct{}, len(s.realResponded))
+	for peer := range s.realResponded {
+		realResp[peer] = struct{}{}
+	}
+	localFail := make(map[types.NodeID]struct{}, len(s.localFailed))
+	for peer := range s.localFailed {
+		if _, ok := realResp[peer]; !ok {
+			localFail[peer] = struct{}{}
+		}
+	}
+	return pollLivenessSnapshot{
+		sampled:       s.sampled,
+		realResponded: realResp,
+		localFailed:   localFail,
+		source:        interfaces.LivenessObservationSource{Height: s.height, SeqID: s.seqID},
+	}
 }
 
 type probationProbeSession struct {
+	mu         sync.Mutex                                                         
+	closed     bool
+	deadline   time.Time
 	requestID  uint32
 	height     uint64
 	vrfSeed    []byte
@@ -147,6 +263,13 @@ type probationProbeSession struct {
 	targets    map[types.NodeID]struct{}
 	responded  sync.Map
 	failed     sync.Map
+	delivered  sync.Map
+}
+
+                                                                            
+                                                                      
+type probationProbeTransport interface {
+	SendProbationProbe(types.NodeID, types.Message, func(error)) error
 }
 
 type queryFinalizationState interface {
@@ -171,6 +294,21 @@ type queryParamsRegistrar interface {
 		vrfSeed []byte,
 		sampleWeights map[types.NodeID]int,
 		params ConsensusPollParams,
+	) string
+}
+
+type querySelfRegistrar interface {
+	RegisterQueryWithSelf(
+		nodeID types.NodeID,
+		requestID uint32,
+		blockID string,
+		height uint64,
+		seqID uint32,
+		vrfSeed []byte,
+		sampleWeights map[types.NodeID]int,
+		params ConsensusPollParams,
+		selfWeight int,
+		sampleSeed []byte,
 	) string
 }
 
@@ -200,30 +338,35 @@ func computePollSampleSeed(vrfSeed []byte, seqID uint32, queryNonce []byte) []by
 func (qm *QueryManager) issueQuery() {
 	qm.issueMu.Lock()
 	defer qm.issueMu.Unlock()
-	qm.issueQuerySerial()
+	_ = qm.issueQuerySerial()
 }
 
                                                                           
                                                                            
                                       
-func (qm *QueryManager) issueQuerySerial() {
+func (qm *QueryManager) issueQuerySerial() bool {
 	_, currentHeight := qm.store.GetLastAccepted()
 	nextHeight := currentHeight + 1
 	pollParams := pollParamsFromConfig(*qm.config)
+	var voterSnapshot *interfaces.ConsensusVoterSnapshot
 	if qm.consensusParams != nil {
 		var ok bool
-		pollParams, _, ok = qm.consensusParams.ParamsForAnchor(currentHeight)
+		pollParams, voterSnapshot, ok = qm.consensusParams.SnapshotForAnchor(currentHeight)
 		if !ok {
 			                                                                        
 			                                                                       
 			                                      
-			return
+			return false
+		}
+	} else if weighted, ok := qm.livenessTracker.(consensusWeightedVoterSnapshotSource); ok && weighted != nil {
+		if s := weighted.GetConsensusVoterSnapshotWithWeights(); s != nil && s.Height == currentHeight {
+			voterSnapshot = s
 		}
 	}
 
 	blocks := qm.store.GetByHeight(nextHeight)
 	if len(blocks) == 0 {
-		return
+		return false
 	}
 
 	                       
@@ -232,13 +375,13 @@ func (qm *QueryManager) issueQuerySerial() {
 		if _, exists := qm.store.Get(blockID); !exists {
 			logs.Warn("[QueryManager] Preferred block %s missing at height %d; waiting for consensus state to recover",
 				blockID, nextHeight)
-			return
+			return false
 		}
 	}
 	if blockID == "" {
 		                                                                      
 		                                                        
-		return
+		return false
 	}
 
 	block, exists := qm.store.Get(blockID)
@@ -248,7 +391,7 @@ func (qm *QueryManager) issueQuerySerial() {
 		time.AfterFunc(500*time.Millisecond, func() {
 			qm.tryIssueQuery()
 		})
-		return
+		return false
 	}
 	                              
 	parentID := block.Header.ParentID
@@ -274,43 +417,60 @@ func (qm *QueryManager) issueQuerySerial() {
 	requestID, err := secureRandUint32()
 	if err != nil {
 		logs.Warn("[QueryManager] failed to generate secure request ID: %v", err)
-		return
+		return false
 	}
 	queryNonce := make([]byte, SnowmanQueryNonceSize)
 	if _, err := cryptorand.Read(queryNonce); err != nil {
 		logs.Warn("[QueryManager] failed to generate secure query nonce: %v", err)
-		return
+		return false
 	}
 	querySeqID := qm.seqID
 
-	allPeers := append([]types.NodeID(nil), qm.transport.GetAllPeers(qm.nodeID)...)
-	sort.Slice(allPeers, func(i, j int) bool {
-		return allPeers[i] < allPeers[j]
-	})
-	uniquePeers := make([]types.NodeID, 0, len(allPeers))
-	seenPeers := make(map[types.NodeID]struct{}, len(allPeers))
-	for _, peer := range allPeers {
-		if peer == "" || peer == qm.nodeID {
-			continue
-		}
-		if _, duplicate := seenPeers[peer]; duplicate {
-			continue
-		}
-		seenPeers[peer] = struct{}{}
-		if qm.livenessTracker == nil || qm.livenessTracker.IsActive(string(peer)) {
-			uniquePeers = append(uniquePeers, peer)
-			continue
-		}
-	}
 	qm.issueProbationProbe(block.Header.Height, vrfSeed, querySeqID, pollParams)
 	slotCount := pollParams.K
-	weightedSample := BuildReplacementSample(
-		uniquePeers,
-		slotCount,
-		computePollSampleSeed(vrfSeed, querySeqID, queryNonce),
-	)
+	sampleSeed := computePollSampleSeed(vrfSeed, querySeqID, queryNonce)
+	var weightedSample []WeightedSample[types.NodeID]
+	selfWeight := 0
+	if voterSnapshot != nil {
+		if pollParams.ExactWeighted {
+			weightedSample, selfWeight = BuildExactWeightedRemoteSample(voterSnapshot, qm.nodeID)
+		} else {
+			weightedSample = BuildWeightedReplacementSample(voterSnapshot, qm.nodeID, slotCount, sampleSeed)
+		}
+	} else {
+		allPeers := append([]types.NodeID(nil), qm.transport.GetAllPeers(qm.nodeID)...)
+		sort.Slice(allPeers, func(i, j int) bool {
+			return allPeers[i] < allPeers[j]
+		})
+		uniquePeers := make([]types.NodeID, 0, len(allPeers))
+		seenPeers := make(map[types.NodeID]struct{}, len(allPeers))
+		for _, peer := range allPeers {
+			if peer == "" || peer == qm.nodeID {
+				continue
+			}
+			if _, duplicate := seenPeers[peer]; duplicate {
+				continue
+			}
+			seenPeers[peer] = struct{}{}
+			if qm.livenessTracker == nil || qm.livenessTracker.IsActive(string(peer)) {
+				uniquePeers = append(uniquePeers, peer)
+				continue
+			}
+		}
+		if pollParams.ExactWeighted {
+			weightedSample = make([]WeightedSample[types.NodeID], 0, len(uniquePeers))
+			for _, peer := range uniquePeers {
+				weightedSample = append(weightedSample, WeightedSample[types.NodeID]{Value: peer, Weight: 1})
+			}
+			if qm.livenessTracker == nil || qm.livenessTracker.IsActive(string(qm.nodeID)) {
+				selfWeight = 1
+			}
+		} else {
+			weightedSample = BuildReplacementSample(uniquePeers, slotCount, sampleSeed)
+		}
+	}
 	if len(weightedSample) == 0 {
-		return
+		return false
 	}
 	peers := make([]types.NodeID, 0, len(weightedSample))
 	sampleWeights := make(map[types.NodeID]int, len(weightedSample))
@@ -320,7 +480,20 @@ func (qm *QueryManager) issueQuerySerial() {
 	}
 
 	queryKey := ""
-	if registrar, ok := qm.engine.(queryParamsRegistrar); ok {
+	if registrar, ok := qm.engine.(querySelfRegistrar); ok {
+		queryKey = registrar.RegisterQueryWithSelf(
+			qm.nodeID,
+			requestID,
+			blockID,
+			block.Header.Height,
+			querySeqID,
+			vrfSeed,
+			sampleWeights,
+			pollParams,
+			selfWeight,
+			sampleSeed,
+		)
+	} else if registrar, ok := qm.engine.(queryParamsRegistrar); ok {
 		queryKey = registrar.RegisterQueryWithParams(
 			qm.nodeID,
 			requestID,
@@ -345,7 +518,7 @@ func (qm *QueryManager) issueQuerySerial() {
 	if queryKey == "" {
 		                                                                      
 		                                                                 
-		return
+		return false
 	}
 
 	                                                                 
@@ -355,13 +528,13 @@ func (qm *QueryManager) issueQuerySerial() {
 	qm.mu.Lock()
 	defer qm.mu.Unlock()
 	if state, ok := qm.engine.(queryFinalizationState); ok && state.IsFinalizing(nextHeight) {
-		return
+		return false
 	}
 	if finalized, ok := qm.store.GetFinalizedAtHeight(nextHeight); ok && finalized != nil {
-		return
+		return false
 	}
 	if state, ok := qm.engine.(interface{ IsQueryActive(string) bool }); ok && !state.IsQueryActive(queryKey) {
-		return
+		return false
 	}
 
 	sampledSet := make(map[types.NodeID]struct{}, len(peers))
@@ -447,6 +620,7 @@ func (qm *QueryManager) issueQuerySerial() {
 		qm.node.Stats.QueriesPerHeight[block.Header.Height]++
 		qm.node.Stats.Mu.Unlock()
 	}
+	return true
 }
 
                                                                                 
@@ -455,6 +629,7 @@ func (qm *QueryManager) issueQuerySerial() {
 func (qm *QueryManager) handleQuerySendFailure(requestID uint32, peer types.NodeID, err error) {
 	value, exists := qm.activePolls.Load(requestID)
 	if !exists {
+		qm.recordLateLivenessSendFailure(requestID, peer, err)
 		return
 	}
 	poll, ok := value.(*Poll)
@@ -462,6 +637,15 @@ func (qm *QueryManager) handleQuerySendFailure(requestID uint32, peer types.Node
 		return
 	}
 	if _, sampled := poll.sampledSet[peer]; !sampled {
+		return
+	}
+	if sender.IsRemoteUnreachableSendError(err) {
+		poll.remoteSendFailedPeers.Store(peer, struct{}{})
+	} else {
+		poll.localSendFailedPeers.Store(peer, struct{}{})
+	}
+	if current, active := qm.activePolls.Load(requestID); !active || current != poll {
+		qm.recordLateLivenessSendFailure(requestID, peer, err)
 		return
 	}
 	if _, alreadySettled := poll.respondedPeers.LoadOrStore(peer, struct{}{}); alreadySettled {
@@ -524,7 +708,13 @@ func (qm *QueryManager) issueProbationProbe(height uint64, vrfSeed []byte, seqID
 		queryNonce: append([]byte(nil), nonce...),
 		targets:    targets,
 	}
+	timeout := qm.config.QueryTimeout
+	if timeout <= 0 {
+		timeout = 4 * time.Second
+	}
+	session.deadline = time.Now().Add(timeout)
 	qm.probeSessions.Store(requestID, session)
+	time.AfterFunc(timeout, func() { qm.finishProbationProbe(session) })
 
 	msg := types.Message{
 		Type:       types.MsgPullQuery,
@@ -537,15 +727,42 @@ func (qm *QueryManager) issueProbationProbe(height uint64, vrfSeed []byte, seqID
 		QueryNonce: append([]byte(nil), nonce...),
 	}
 	for peer := range targets {
-		if err := qm.transport.Send(peer, msg); err != nil {
-			session.failed.Store(peer, struct{}{})
+		complete := func(err error) { qm.completeProbationProbeSend(session, peer, err) }
+		if transport, ok := qm.transport.(probationProbeTransport); ok {
+			if err := transport.SendProbationProbe(peer, msg, complete); err != nil {
+				complete(err)
+			}
+		} else if err := qm.transport.Send(peer, msg); err != nil {
+			complete(err)
 		}
+		                                                                        
+		                                                                       
 	}
-	timeout := qm.config.QueryTimeout
-	if timeout <= 0 {
-		timeout = 4 * time.Second
+}
+
+func (qm *QueryManager) completeProbationProbeSend(session *probationProbeSession, peer types.NodeID, err error) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.closed || (!session.deadline.IsZero() && !time.Now().Before(session.deadline)) {
+		return
 	}
-	time.AfterFunc(timeout, func() { qm.finishProbationProbe(session) })
+	if current, active := qm.probeSessions.Load(session.requestID); !active || current != session {
+		return
+	}
+	if _, targeted := session.targets[peer]; !targeted {
+		return
+	}
+	if _, done := session.delivered.Load(peer); done {
+		return
+	}
+	if _, done := session.failed.Load(peer); done {
+		return
+	}
+	if err != nil {
+		session.failed.Store(peer, struct{}{})
+	} else {
+		session.delivered.Store(peer, struct{}{})
+	}
 }
 
 func (qm *QueryManager) claimProbationProbeHeight(height uint64) bool {
@@ -668,34 +885,49 @@ func containsNodeID(nodes []types.NodeID, target types.NodeID) bool {
 }
 
 func (qm *QueryManager) finishProbationProbe(session *probationProbeSession) {
-	if session == nil || !qm.probeSessions.CompareAndDelete(session.requestID, session) {
+	if session == nil {
 		return
 	}
+	session.mu.Lock()
+	if session.closed || !qm.probeSessions.CompareAndDelete(session.requestID, session) {
+		session.mu.Unlock()
+		return
+	}
+	session.closed = true
 	sampled := make([]string, 0, len(session.targets))
 	toReportOffline := make([]string, 0)
+	unknown := make([]string, 0)
 	for peer := range session.targets {
-		if _, failed := session.failed.Load(peer); failed {
+		_, responded := session.responded.Load(peer)
+		_, delivered := session.delivered.Load(peer)
+		if !responded && !delivered {
+			unknown = append(unknown, string(peer))
 			continue
 		}
 		sampled = append(sampled, string(peer))
-		_, responded := session.responded.Load(peer)
-		                                                                         
-		                                                                            
-		                                                                            
-		                                                                         
-		                                                                           
-		                                                                          
+		                                                                     
+		                                                                        
+		                                                                
 		if !responded {
 			toReportOffline = append(toReportOffline, string(peer))
 		}
 	}
+	session.mu.Unlock()
 	sort.Strings(sampled)
 	sort.Strings(toReportOffline)
-	qm.reportLivenessObservations(sampled, toReportOffline)
+	source := interfaces.LivenessObservationSource{Height: session.height, SeqID: session.seqID}
+	if invalidator, ok := qm.livenessReporter.(interfaces.LivenessSourcedInvalidator); ok && len(unknown) > 0 {
+		invalidator.InvalidateLivenessAt(source, unknown)
+	}
+	qm.reportLivenessObservations(source, sampled, toReportOffline)
 }
 
-func (qm *QueryManager) reportLivenessObservations(sampled, offline []string) {
+func (qm *QueryManager) reportLivenessObservations(source interfaces.LivenessObservationSource, sampled, offline []string) {
 	if qm == nil || qm.livenessReporter == nil || (len(sampled) == 0 && len(offline) == 0) {
+		return
+	}
+	if sourced, ok := qm.livenessReporter.(interfaces.LivenessSourcedReportSink); ok {
+		sourced.ReportLivenessAt(source, sampled, offline, nil)
 		return
 	}
 	if atomic, ok := qm.livenessReporter.(interfaces.LivenessAtomicReportSink); ok {
@@ -710,12 +942,16 @@ func (qm *QueryManager) reportLivenessObservations(sampled, offline []string) {
 	}
 }
 
-func (qm *QueryManager) reportLivenessOnline(peer types.NodeID) {
+func (qm *QueryManager) reportLivenessOnline(source interfaces.LivenessObservationSource, peer types.NodeID) {
 	if qm == nil || qm.livenessReporter == nil {
 		return
 	}
+	addresses := []string{string(peer)}
+	if sourced, ok := qm.livenessReporter.(interfaces.LivenessSourcedReportSink); ok {
+		sourced.ReportLivenessAt(source, addresses, nil, addresses)
+		return
+	}
 	if sink, ok := qm.livenessReporter.(interfaces.LivenessOnlineReportSink); ok {
-		addresses := []string{string(peer)}
 		sink.ReportLivenessWithOnline(addresses, nil, addresses)
 	}
 }
@@ -763,6 +999,11 @@ func NewQueryManager(id types.NodeID, transport interfaces.Transport, store inte
 			time.AfterFunc(backoff, func() {
 				qm.tryIssueQuery()
 			})
+		} else if data.Reason == "success" && len(data.QueryKeys) > 0 {
+			                                                                        
+			                                                                     
+			                                               
+			qm.tryIssueQuery()
 		}
 	})
 
@@ -808,70 +1049,83 @@ func (qm *QueryManager) tryIssueQuery() {
 
                                                           
 func (qm *QueryManager) issueQueryIfReady() {
+	_, _ = qm.issueQueryIfReadyWithStatus()
+}
+
+func (qm *QueryManager) issueQueryIfReadyWithStatus() (issued bool, contended bool) {
 	qm.issueMu.Lock()
 	defer qm.issueMu.Unlock()
 	if qm.livenessTracker == nil || !qm.livenessTracker.IsActive(string(qm.nodeID)) {
-		return
+		return false, false
 	}
 
 	                                          
 	if qm.syncManager != nil {
 		if qm.syncManager.ShouldPauseConsensusForCatchUp() {
-			return
+			return false, false
+		}
+	}
+
+	_, currentHeight := qm.store.GetLastAccepted()
+	nextHeight := currentHeight + 1
+	pollParams := pollParamsFromConfig(*qm.config)
+	if qm.consensusParams != nil {
+		var ok bool
+		pollParams, _, ok = qm.consensusParams.SnapshotForAnchor(currentHeight)
+		if !ok {
+			return false, false
 		}
 	}
 
 	qm.mu.Lock()
-
-	_, currentHeight := qm.store.GetLastAccepted()
-	nextHeight := currentHeight + 1
 	if state, ok := qm.engine.(queryFinalizationState); ok && state.IsFinalizing(nextHeight) {
 		qm.mu.Unlock()
-		return
+		return false, false
 	}
 
 	blocks := qm.store.GetByHeight(nextHeight)
 	if len(blocks) == 0 {
 		qm.mu.Unlock()
-		return
+		return false, false
 	}
+	contended = len(blocks) > 1
+	pipelineLimit, outstandingLimit := resolvePerHeightPollLimits(pollParams, len(blocks))
 
 	if qm.engine.GetActiveQueryCount() >= qm.config.MaxConcurrentQueries {
 		qm.mu.Unlock()
-		return
+		return false, contended
 	}
 	if state, ok := qm.engine.(queryPipelineState); ok {
 		networkActive, totalOutstanding := state.GetQueryPipelineCounts(nextHeight)
-		if networkActive >= maxPerHeightPollPipeline ||
-			totalOutstanding >= maxPerHeightPollOutstanding {
+		if networkActive >= pipelineLimit || totalOutstanding >= outstandingLimit {
 			qm.mu.Unlock()
-			return
+			return false, contended
 		}
-	} else if qm.activePollCountAtHeight(nextHeight) >= maxPerHeightPollPipeline {
+	} else if qm.activePollCountAtHeight(nextHeight, pipelineLimit) >= pipelineLimit {
 		                                                                   
 		                                                       
 		qm.mu.Unlock()
-		return
+		return false, contended
 	}
 
 	                                                                               
 	if qm.shouldBackoffForSenderPressureLocked() {
 		qm.mu.Unlock()
-		return
+		return false, contended
 	}
 	qm.mu.Unlock()
 
-	qm.issueQuerySerial()
+	return qm.issueQuerySerial(), contended
 }
 
-func (qm *QueryManager) activePollCountAtHeight(height uint64) int {
+func (qm *QueryManager) activePollCountAtHeight(height uint64, limit int) int {
 	count := 0
 	qm.activePolls.Range(func(_, value interface{}) bool {
 		poll, ok := value.(*Poll)
 		if ok && poll.height == height {
 			count++
 		}
-		return count < maxPerHeightPollPipeline
+		return count < limit
 	})
 	return count
 }
@@ -1044,6 +1298,70 @@ func (qm *QueryManager) reserveMissingBlockRequest(blockID string, now time.Time
 	return true
 }
 
+func (qm *QueryManager) verifyPollChitMessage(
+	msg types.Message,
+	requestID uint32,
+	height uint64,
+	vrfSeed []byte,
+	seqID uint32,
+	queryNonce []byte,
+	sampledSet map[types.NodeID]struct{},
+) (types.NodeID, string) {
+	from := types.NodeID(msg.From)
+	if qm.livenessTracker != nil && !qm.livenessTracker.IsActive(string(from)) {
+		return "", "inactive_responder"
+	}
+	if msg.RequestID != requestID {
+		logs.Debug("[QueryManager] Reject chit from %s: request ID %d does not match active poll %d",
+			from, msg.RequestID, requestID)
+		return "", "request_mismatch"
+	}
+	if len(msg.QueryNonce) != SnowmanQueryNonceSize || !bytes.Equal(msg.QueryNonce, queryNonce) {
+		logs.Debug("[QueryManager] Reject chit from %s: query nonce mismatch (req=%d height=%d)",
+			from, requestID, height)
+		return "", "nonce_mismatch"
+	}
+	if msg.PreferredIDHeight != height {
+		logs.Debug("[QueryManager] Reject chit from %s: query height %d does not match active poll %d (req=%d)",
+			from, msg.PreferredIDHeight, height, requestID)
+		return "", "height_mismatch"
+	}
+	if _, sampled := sampledSet[from]; !sampled {
+		logs.Debug("[QueryManager] Reject chit from %s: not in sampled set (req=%d height=%d)",
+			from, requestID, height)
+		return "", "unsampled"
+	}
+	if len(msg.ChitSignature) == 0 {
+		logs.Debug("[QueryManager] Reject chit from %s: missing ECDSA signature (req=%d height=%d preferred=%s)",
+			from, requestID, height, msg.PreferredID)
+		return "", "unsigned"
+	}
+	if _, hasPub := ResolveNodePublicKey(string(from)); !hasPub {
+		logs.Warn("[QueryManager] Reject chit from %s: missing public key (req=%d height=%d preferred=%s)",
+			from, requestID, height, msg.PreferredID)
+		return "", "missing_public_key"
+	}
+	digest := ComputeChitDigest(ChitDigestContext{
+		ChainID:        pb.GetDefaultChainID(),
+		RequestID:      requestID,
+		Requester:      string(qm.nodeID),
+		Responder:      string(from),
+		PreferredBlock: msg.PreferredID,
+		QueryHeight:    height,
+		AcceptedBlock:  msg.AcceptedID,
+		AcceptedHeight: msg.AcceptedHeight,
+		VRFSeed:        vrfSeed,
+		SeqID:          seqID,
+		QueryNonce:     queryNonce,
+	})
+	if !VerifyChitSignature(string(from), digest, msg.ChitSignature) {
+		logs.Warn("[QueryManager] Reject chit from %s: ECDSA verify failed (req=%d height=%d preferred=%s seq=%d)",
+			from, requestID, height, msg.PreferredID, seqID)
+		return "", "invalid_signature"
+	}
+	return from, ""
+}
+
 func (qm *QueryManager) HandleChit(msg types.Message) {
 	traceOutcome := "inactive_poll"
 	var tracePoll *Poll
@@ -1059,79 +1377,27 @@ func (qm *QueryManager) HandleChit(msg types.Message) {
 	if poll, ok := qm.activePolls.Load(msg.RequestID); ok {
 		p := poll.(*Poll)
 		tracePoll = p
-		from := types.NodeID(msg.From)
-		if qm.livenessTracker != nil && !qm.livenessTracker.IsActive(string(from)) {
-			traceOutcome = "inactive_responder"
-			return
-		}
-
-		if msg.RequestID != p.requestID {
-			traceOutcome = "request_mismatch"
-			logs.Debug("[QueryManager] Reject chit from %s: request ID %d does not match active poll %d",
-				from, msg.RequestID, p.requestID)
-			return
-		}
-		if len(msg.QueryNonce) != SnowmanQueryNonceSize || !bytes.Equal(msg.QueryNonce, p.queryNonce) {
-			traceOutcome = "nonce_mismatch"
-			logs.Debug("[QueryManager] Reject chit from %s: query nonce mismatch (req=%d height=%d)",
-				from, p.requestID, p.height)
-			return
-		}
-		if msg.PreferredIDHeight != p.height {
-			traceOutcome = "height_mismatch"
-			logs.Debug("[QueryManager] Reject chit from %s: query height %d does not match active poll %d (req=%d)",
-				from, msg.PreferredIDHeight, p.height, p.requestID)
-			return
-		}
-
-		                                                                           
-		if _, sampled := p.sampledSet[from]; !sampled {
-			traceOutcome = "unsampled"
-			logs.Debug("[QueryManager] Reject chit from %s: not in sampled set (req=%d height=%d)",
-				from, p.requestID, p.height)
-			return
-		}
-		                                                                          
-		accepted := msg.ChitSignature
-		if len(msg.ChitSignature) == 0 {
-			traceOutcome = "unsigned"
-			logs.Debug("[QueryManager] Reject chit from %s: missing ECDSA signature (req=%d height=%d preferred=%s)",
-				from, p.requestID, p.height, msg.PreferredID)
-			return
-		}
-		if _, hasPub := ResolveNodePublicKey(string(from)); !hasPub {
-			traceOutcome = "missing_public_key"
-			logs.Warn("[QueryManager] Reject chit from %s: missing public key (req=%d height=%d preferred=%s)",
-				from, p.requestID, p.height, msg.PreferredID)
-			return
-		}
-		digest := ComputeChitDigest(ChitDigestContext{
-			ChainID:        pb.GetDefaultChainID(),
-			RequestID:      p.requestID,
-			Requester:      string(qm.nodeID),
-			Responder:      string(from),
-			PreferredBlock: msg.PreferredID,
-			QueryHeight:    p.height,
-			AcceptedBlock:  msg.AcceptedID,
-			AcceptedHeight: msg.AcceptedHeight,
-			VRFSeed:        p.vrfSeed,
-			SeqID:          p.seqID,
-			QueryNonce:     p.queryNonce,
-		})
-		if !VerifyChitSignature(string(from), digest, msg.ChitSignature) {
-			traceOutcome = "invalid_signature"
-			logs.Warn("[QueryManager] Reject chit from %s: ECDSA verify failed (req=%d height=%d preferred=%s seq=%d)",
-				from, p.requestID, p.height, msg.PreferredID, p.seqID)
+		from, reject := qm.verifyPollChitMessage(msg, p.requestID, p.height, p.vrfSeed, p.seqID, p.queryNonce, p.sampledSet)
+		if reject != "" {
+			traceOutcome = reject
 			return
 		}
 		if current, active := qm.activePolls.Load(msg.RequestID); !active || current != p {
 			traceOutcome = "expired_during_verification"
+			                                                                     
+			                                                                    
+			qm.recordVerifiedLateLivenessReply(msg.RequestID, from, true)
 			return
 		}
 		                                                                       
 		                                                                        
 		if _, duplicate := p.realRespondedPeers.LoadOrStore(from, struct{}{}); !duplicate {
-			qm.reportLivenessOnline(from)
+			qm.reportLivenessOnline(interfaces.LivenessObservationSource{Height: p.height, SeqID: p.seqID}, from)
+		}
+		if current, active := qm.activePolls.Load(msg.RequestID); !active || current != p {
+			traceOutcome = "expired_during_verification"
+			qm.recordVerifiedLateLivenessReply(msg.RequestID, from, false)
+			return
 		}
 		if _, duplicate := p.respondedPeers.LoadOrStore(from, struct{}{}); duplicate {
 			traceOutcome = "duplicate"
@@ -1147,7 +1413,9 @@ func (qm *QueryManager) HandleChit(msg types.Message) {
 			}
 		}
 
-		qm.engine.SubmitChit(from, p.queryKey, msg.PreferredID, accepted)
+		qm.engine.SubmitChit(from, p.queryKey, msg.PreferredID, msg.ChitSignature)
+	} else {
+		traceOutcome = qm.handleLateLivenessChit(msg)
 	}
 
 	                                                                                                           
@@ -1195,11 +1463,16 @@ func (qm *QueryManager) handleProbationProbeChit(msg types.Message) bool {
 	if !VerifyChitSignature(string(from), digest, msg.ChitSignature) {
 		return true
 	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.closed || (!session.deadline.IsZero() && !time.Now().Before(session.deadline)) {
+		return true
+	}
 	if current, active := qm.probeSessions.Load(msg.RequestID); !active || current != session {
 		return true
 	}
 	if _, duplicate := session.responded.LoadOrStore(from, struct{}{}); !duplicate {
-		qm.reportLivenessOnline(from)
+		qm.reportLivenessOnline(interfaces.LivenessObservationSource{Height: session.height, SeqID: session.seqID}, from)
 	}
 	                                                                             
 	                                                                              
@@ -1231,6 +1504,221 @@ func (qm *QueryManager) discardPollsByQueryKeys(keys []string) {
 	})
 }
 
+func (qm *QueryManager) livenessGrace() time.Duration {
+	if qm != nil && qm.config != nil && qm.config.QueryTimeout > 0 && qm.config.QueryTimeout < maxLivenessGraceWindow {
+		return qm.config.QueryTimeout
+	}
+	return maxLivenessGraceWindow
+}
+
+func snapshotPollNodeSet(m *sync.Map) map[types.NodeID]struct{} {
+	out := make(map[types.NodeID]struct{})
+	m.Range(func(key, _ interface{}) bool {
+		if nid, ok := key.(types.NodeID); ok {
+			out[nid] = struct{}{}
+		}
+		return true
+	})
+	return out
+}
+
+func (qm *QueryManager) storeLivenessSession(session *livenessPollSession) {
+	var evicted *livenessPollSession
+	qm.livenessMu.Lock()
+	if qm.livenessSessions == nil {
+		qm.livenessSessions = make(map[uint32]*livenessPollSession)
+	}
+	if _, exists := qm.livenessSessions[session.requestID]; !exists && len(qm.livenessSessions) >= maxLivenessPollSessions {
+		var oldestID uint32
+		var oldest *livenessPollSession
+		for id, s := range qm.livenessSessions {
+			if oldest == nil || s.deadline.Before(oldest.deadline) {
+				oldestID, oldest = id, s
+			}
+		}
+		if oldest != nil {
+			delete(qm.livenessSessions, oldestID)
+			evicted = oldest
+		}
+	}
+	qm.livenessSessions[session.requestID] = session
+	qm.livenessMu.Unlock()
+	if evicted != nil {
+		                                                                                 
+		evicted.mu.Lock()
+		evicted.closed = true
+		if evicted.timer != nil {
+			evicted.timer.Stop()
+		}
+		evicted.mu.Unlock()
+	}
+}
+
+func (qm *QueryManager) deleteLivenessSession(requestID uint32, expected *livenessPollSession) {
+	qm.livenessMu.Lock()
+	if qm.livenessSessions != nil && qm.livenessSessions[requestID] == expected {
+		delete(qm.livenessSessions, requestID)
+	}
+	qm.livenessMu.Unlock()
+}
+
+func (qm *QueryManager) getLivenessSession(requestID uint32) *livenessPollSession {
+	qm.livenessMu.RLock()
+	var session *livenessPollSession
+	if qm.livenessSessions != nil {
+		session = qm.livenessSessions[requestID]
+	}
+	qm.livenessMu.RUnlock()
+	return session
+}
+
+func (qm *QueryManager) closeAllLivenessSessions() {
+	qm.livenessMu.Lock()
+	sessions := make([]*livenessPollSession, 0, len(qm.livenessSessions))
+	for _, s := range qm.livenessSessions {
+		sessions = append(sessions, s)
+	}
+	qm.livenessSessions = nil
+	qm.livenessMu.Unlock()
+	for _, s := range sessions {
+		s.mu.Lock()
+		s.closed = true
+		if s.timer != nil {
+			s.timer.Stop()
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (qm *QueryManager) handleLateLivenessChit(msg types.Message) string {
+	session := qm.getLivenessSession(msg.RequestID)
+	if session == nil {
+		return "inactive_poll"
+	}
+	from := types.NodeID(msg.From)
+	if !time.Now().Before(session.deadline) {
+		return "inactive_poll"
+	}
+	if qm.livenessTracker != nil && !qm.livenessTracker.IsActive(string(from)) {
+		return "inactive_responder"
+	}
+	if _, sampled := session.sampledSet[from]; !sampled {
+		return "unsampled"
+	}
+	session.mu.Lock()
+	closed := session.closed
+	_, duplicate := session.realResponded[from]
+	session.mu.Unlock()
+	if closed {
+		return "inactive_poll"
+	}
+	if duplicate {
+		return "duplicate"
+	}
+	verifiedFrom, reject := qm.verifyPollChitMessage(msg, session.requestID, session.height, session.vrfSeed, session.seqID, session.queryNonce, session.sampledSet)
+	if reject != "" {
+		return reject
+	}
+	if qm.recordVerifiedLateLivenessReply(session.requestID, verifiedFrom, true) {
+		return "late_liveness_verified"
+	}
+	return "inactive_poll"
+}
+
+func (qm *QueryManager) recordVerifiedLateLivenessReply(requestID uint32, from types.NodeID, emitOnline bool) bool {
+	session := qm.getLivenessSession(requestID)
+	if session == nil {
+		return false
+	}
+	if _, sampled := session.sampledSet[from]; !sampled {
+		return false
+	}
+	var (
+		recorded bool
+		settled  *pollLivenessSnapshot
+	)
+	session.mu.Lock()
+	if !session.closed && time.Now().Before(session.deadline) {
+		if _, duplicate := session.realResponded[from]; !duplicate {
+			session.realResponded[from] = struct{}{}
+			recorded = true
+			if session.ready && session.pendingLocked() == 0 {
+				session.closed = true
+				if session.timer != nil {
+					session.timer.Stop()
+				}
+				snap := session.snapshotLocked()
+				settled = &snap
+			}
+		}
+	}
+	session.mu.Unlock()
+	if recorded && emitOnline {
+		qm.reportLivenessOnline(interfaces.LivenessObservationSource{Height: session.height, SeqID: session.seqID}, from)
+	}
+	if settled != nil {
+		qm.deleteLivenessSession(session.requestID, session)
+		qm.applyPollLivenessSnapshots([]pollLivenessSnapshot{*settled}, "liveness_grace")
+	}
+	return recorded
+}
+
+func (qm *QueryManager) recordLateLivenessSendFailure(requestID uint32, peer types.NodeID, err error) {
+	session := qm.getLivenessSession(requestID)
+	if session == nil {
+		return
+	}
+	if _, sampled := session.sampledSet[peer]; !sampled {
+		return
+	}
+	var settled *pollLivenessSnapshot
+	session.mu.Lock()
+	if !session.closed {
+		if _, responded := session.realResponded[peer]; !responded {
+			if sender.IsRemoteUnreachableSendError(err) {
+				session.remoteFailed[peer] = struct{}{}
+			} else {
+				session.localFailed[peer] = struct{}{}
+			}
+			if session.ready && session.pendingLocked() == 0 {
+				session.closed = true
+				if session.timer != nil {
+					session.timer.Stop()
+				}
+				snap := session.snapshotLocked()
+				settled = &snap
+			}
+		}
+	}
+	session.mu.Unlock()
+	if settled != nil {
+		qm.deleteLivenessSession(session.requestID, session)
+		qm.applyPollLivenessSnapshots([]pollLivenessSnapshot{*settled}, "liveness_grace")
+	}
+}
+
+func (qm *QueryManager) finishLivenessSession(session *livenessPollSession) {
+	if session == nil {
+		return
+	}
+	var settled *pollLivenessSnapshot
+	session.mu.Lock()
+	if !session.closed {
+		session.closed = true
+		if session.timer != nil {
+			session.timer.Stop()
+		}
+		snap := session.snapshotLocked()
+		settled = &snap
+	}
+	session.mu.Unlock()
+	if settled == nil {
+		return
+	}
+	qm.applyPollLivenessSnapshots([]pollLivenessSnapshot{*settled}, "liveness_grace")
+	qm.deleteLivenessSession(session.requestID, session)
+}
+
 func (qm *QueryManager) cleanupPollsByQueryKeys(keys []string, reason string) {
 	if len(keys) == 0 {
 		return
@@ -1240,110 +1728,218 @@ func (qm *QueryManager) cleanupPollsByQueryKeys(keys []string, reason string) {
 		keySet[k] = struct{}{}
 	}
 
-	                                                                                       
-	                                                                
-	type pollSnapshot struct {
-		sampled   []types.NodeID
-		responded map[types.NodeID]struct{}
-	}
-	var polls []pollSnapshot
-	removed := 0
+	now := time.Now()
+	grace := qm.livenessGrace()
+	var polls []pollLivenessSnapshot
 	qm.activePolls.Range(func(k, v interface{}) bool {
 		p := v.(*Poll)
-		if _, ok := keySet[p.queryKey]; ok {
-			resp := make(map[types.NodeID]struct{})
-			p.respondedPeers.Range(func(key, _ interface{}) bool {
-				if nid, ok := key.(types.NodeID); ok {
-					resp[nid] = struct{}{}
+		if _, ok := keySet[p.queryKey]; !ok {
+			return true
+		}
+		realResp := snapshotPollNodeSet(&p.realRespondedPeers)
+		localFail := snapshotPollNodeSet(&p.localSendFailedPeers)
+		remoteFail := snapshotPollNodeSet(&p.remoteSendFailedPeers)
+		deadline := p.startTime.Add(grace)
+
+		pendingCount := 0
+		if reason == "success" && !p.startTime.IsZero() && now.Before(deadline) && len(realResp) > 0 {
+			for _, peer := range p.sampledPeers {
+				if _, ok := realResp[peer]; ok {
+					continue
 				}
+				if _, ok := localFail[peer]; ok {
+					continue
+				}
+				if _, ok := remoteFail[peer]; ok {
+					continue
+				}
+				pendingCount++
+			}
+		}
+
+		if pendingCount > 0 {
+			sampledSet := p.sampledSet
+			if len(sampledSet) == 0 {
+				sampledSet = make(map[types.NodeID]struct{}, len(p.sampledPeers))
+				for _, peer := range p.sampledPeers {
+					sampledSet[peer] = struct{}{}
+				}
+			}
+			session := &livenessPollSession{
+				requestID:     p.requestID,
+				height:        p.height,
+				seqID:         p.seqID,
+				vrfSeed:       p.vrfSeed,
+				queryNonce:    p.queryNonce,
+				sampled:       p.sampledPeers,
+				sampledSet:    sampledSet,
+				deadline:      deadline,
+				realResponded: realResp,
+				localFailed:   localFail,
+				remoteFailed:  remoteFail,
+			}
+			                                                                         
+			                                                                  
+			qm.storeLivenessSession(session)
+			if !qm.activePolls.CompareAndDelete(k, p) {
+				qm.deleteLivenessSession(session.requestID, session)
+				session.mu.Lock()
+				session.closed = true
+				session.mu.Unlock()
 				return true
+			}
+			                                                                           
+			var immediate *pollLivenessSnapshot
+			session.mu.Lock()
+			if !session.closed {
+				for peer := range snapshotPollNodeSet(&p.realRespondedPeers) {
+					session.realResponded[peer] = struct{}{}
+				}
+				for peer := range snapshotPollNodeSet(&p.localSendFailedPeers) {
+					session.localFailed[peer] = struct{}{}
+				}
+				for peer := range snapshotPollNodeSet(&p.remoteSendFailedPeers) {
+					session.remoteFailed[peer] = struct{}{}
+				}
+				session.ready = true
+				if session.pendingLocked() == 0 || !time.Now().Before(session.deadline) {
+					session.closed = true
+					snap := session.snapshotLocked()
+					immediate = &snap
+				} else {
+					session.timer = time.AfterFunc(time.Until(session.deadline), func() {
+						qm.finishLivenessSession(session)
+					})
+				}
+			}
+			session.mu.Unlock()
+			if immediate != nil {
+				qm.deleteLivenessSession(session.requestID, session)
+				polls = append(polls, *immediate)
+			}
+			return true
+		}
+
+		if qm.activePolls.CompareAndDelete(k, p) {
+			realResp = snapshotPollNodeSet(&p.realRespondedPeers)
+			localFail = snapshotPollNodeSet(&p.localSendFailedPeers)
+			polls = append(polls, pollLivenessSnapshot{
+				sampled:       p.sampledPeers,
+				realResponded: realResp,
+				localFailed:   localFail,
+				source:        interfaces.LivenessObservationSource{Height: p.height, SeqID: p.seqID},
 			})
-			polls = append(polls, pollSnapshot{
-				sampled:   p.sampledPeers,
-				responded: resp,
-			})
-			qm.activePolls.Delete(k)
-			removed++
 		}
 		return true
 	})
 
+	qm.applyPollLivenessSnapshots(polls, reason)
+}
+
+func (qm *QueryManager) applyPollLivenessSnapshots(polls []pollLivenessSnapshot, reason string) {
 	if len(polls) == 0 {
 		return
 	}
+	removed := len(polls)
 
-	                                 
-	  
-	                                        
-	                                                                                
-	                                                                                   
-	                                                                  
-	  
-	                                        
-	                                                                                        
-	                                                                                                  
-	                                                    
-	                                                                                   
-	                                                             
-	  
-	                                                                                     
-	                                                                               
+	                                                                            
+	                                                                             
+	sort.Slice(polls, func(i, j int) bool { return polls[i].source.Compare(polls[j].source) < 0 })
 	validPolls := 0
 	skippedPolls := 0
-
-	                                                                                              
-	                                                                 
-	var sampledAddrs []string
-	sampledSet := make(map[types.NodeID]struct{})
+	type peerObservation struct {
+		source    interfaces.LivenessObservationSource
+		responded bool
+	}
+	latest := make(map[types.NodeID]peerObservation)
+	unknown := make(map[interfaces.LivenessObservationSource][]string)
+	qm.pollStatsMu.Lock()
+	if qm.pollStats == nil {
+		qm.pollStats = make(map[types.NodeID]*peerPollRing)
+	}
 	for _, p := range polls {
-		if len(p.responded) == 0 {
+		qm.advancePollStatsHeightLocked(p.source.Height)
+		if qm.pollStatsHeight > 0 && p.source.Height < qm.pollStatsHeight-1 {
+			continue
+		}
+		                                                                        
+		                                                                      
+		                                                                          
+		if len(p.realResponded) == 0 {
 			skippedPolls++
+			for _, peer := range p.sampled {
+				unknown[p.source] = append(unknown[p.source], string(peer))
+			}
 			continue
 		}
 		validPolls++
 		for _, peer := range p.sampled {
-			if _, dup := sampledSet[peer]; dup {
-				continue
+			_, responded := p.realResponded[peer]
+			if !responded {
+				if _, localFail := p.localFailed[peer]; localFail {
+					unknown[p.source] = append(unknown[p.source], string(peer))
+					continue
+				}
 			}
-			sampledSet[peer] = struct{}{}
-			sampledAddrs = append(sampledAddrs, string(peer))
-		}
-	}
-	                                                       
-	var toReport []string
-	qm.pollStatsMu.Lock()
-	for _, p := range polls {
-		if len(p.responded) == 0 {
-			continue
-		}
-		for _, peer := range p.sampled {
 			st := qm.pollStats[peer]
 			if st == nil {
 				st = &peerPollRing{}
 				qm.pollStats[peer] = st
 			}
-			_, responded := p.responded[peer]
-			st.push(!responded)
+			if st.observe(p.source, !responded) {
+				latest[peer] = peerObservation{source: p.source, responded: responded}
+			}
 		}
 	}
-	for peer, st := range qm.pollStats {
-		if st.count < pollStatsMinSamples {
+	type reportBatch struct{ sampled, offline []string }
+	batches := make(map[interfaces.LivenessObservationSource]*reportBatch)
+	reportedOffline := 0
+	                                                                         
+	                                                                        
+	for peer, observation := range latest {
+		if qm.pollStatsHeight > 0 && observation.source.Height < qm.pollStatsHeight-1 {
 			continue
 		}
-		if float64(st.miss)/float64(st.count) > pollStatsOfflineRatio {
-			toReport = append(toReport, string(peer))
-			delete(qm.pollStats, peer)
+		batch := batches[observation.source]
+		if batch == nil {
+			batch = &reportBatch{}
+			batches[observation.source] = batch
+		}
+		batch.sampled = append(batch.sampled, string(peer))
+		if !observation.responded && qm.pollStats[peer] != nil && qm.pollStats[peer].offlineActive {
+			batch.offline = append(batch.offline, string(peer))
+			reportedOffline++
 		}
 	}
 	qm.pollStatsMu.Unlock()
-
-	qm.reportLivenessObservations(sampledAddrs, toReport)
-	if len(toReport) > 0 && qm.livenessReporter != nil {
-		logs.Info("[QueryManager] Reported %d offline miner(s) after cleanup (reason=%s): %v",
-			len(toReport), reason, toReport)
+	if invalidator, ok := qm.livenessReporter.(interfaces.LivenessSourcedInvalidator); ok && len(unknown) > 0 {
+		unknownSources := make([]interfaces.LivenessObservationSource, 0, len(unknown))
+		for source := range unknown {
+			unknownSources = append(unknownSources, source)
+		}
+		sort.Slice(unknownSources, func(i, j int) bool { return unknownSources[i].Compare(unknownSources[j]) < 0 })
+		for _, source := range unknownSources {
+			peers := unknown[source]
+			sort.Strings(peers)
+			invalidator.InvalidateLivenessAt(source, peers)
+		}
+	}
+	sources := make([]interfaces.LivenessObservationSource, 0, len(batches))
+	for source := range batches {
+		sources = append(sources, source)
+	}
+	sort.Slice(sources, func(i, j int) bool { return sources[i].Compare(sources[j]) < 0 })
+	for _, source := range sources {
+		batch := batches[source]
+		sort.Strings(batch.sampled)
+		sort.Strings(batch.offline)
+		qm.reportLivenessObservations(source, batch.sampled, batch.offline)
+	}
+	if reportedOffline > 0 && qm.livenessReporter != nil {
+		logs.Info("[QueryManager] Reported %d offline miner(s) after cleanup (reason=%s)", reportedOffline, reason)
 	} else if removed > 0 {
 		logs.Debug("[QueryManager] Cleaned %d poll(s) (reason=%s, valid=%d, skipped=%d, sampled=%d)",
-			removed, reason, validPolls, skippedPolls, len(sampledAddrs))
+			removed, reason, validPolls, skippedPolls, len(latest))
 	}
 }
 
@@ -1362,6 +1958,7 @@ func (qm *QueryManager) runQueryScheduler(ctx context.Context) {
 
 	cleanupLogger := logs.SetThreadNodeContext(string(qm.nodeID))
 	defer cleanupLogger()
+	defer qm.closeAllLivenessSessions()
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	var nextAttempt time.Time
@@ -1381,11 +1978,23 @@ func (qm *QueryManager) runQueryScheduler(ctx context.Context) {
 		}
 
 		                                                                   
-		                                             
+		                                                                   
+		                                                                       
+		                                                                     
+		                                                                        
+		                             
 		attemptStarted := now
-		qm.issueQueryIfReady()
-		nextAttempt = attemptStarted.Add(interval)
-		resetQueryTimer(timer, time.Until(nextAttempt))
+		issued, contended := qm.issueQueryIfReadyWithStatus()
+		if contended {
+			jitter := time.Duration(rand.Int63n(int64(2*interval) + 1))
+			nextAttempt = attemptStarted.Add(interval + jitter)
+			resetQueryTimer(timer, time.Until(nextAttempt))
+		} else if issued {
+			nextAttempt = attemptStarted.Add(interval)
+			resetQueryTimer(timer, time.Until(nextAttempt))
+		} else {
+			resetQueryTimer(timer, interval)
+		}
 	}
 }
 

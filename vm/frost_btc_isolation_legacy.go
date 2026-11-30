@@ -3,7 +3,6 @@ package vm
 import (
 	"bytes"
 	"fmt"
-	"strings"
 
 	"dex/frost/chain"
 	"dex/frost/chain/btc"
@@ -58,7 +57,7 @@ func replayBTCIsolationLegacySigned(sv StateView, signed *pb.FrostWithdrawSigned
 	if job.BtcProtocolVersion != 0 || job.Status != frostWithdrawJobStatusSigned {
 		return fail("invalid legacy signed replay")
 	}
-	if signed.Chain != "" && chain.NormalizeChain(signed.Chain) != chain.ChainBTC || signed.Asset != "" && !strings.EqualFold(signed.Asset, job.Asset) {
+	if signed.Chain != "" && chain.NormalizeChain(signed.Chain) != chain.ChainBTC || signed.Asset != "" && signed.Asset != job.Asset {
 		return fail("legacy BTC replay chain/asset mismatch")
 	}
 	claimed := proto.Clone(job).(*pb.FrostWithdrawJobState)

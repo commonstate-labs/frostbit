@@ -1,7 +1,7 @@
 import type { ClaimStep } from './handoverClaim'
 import { WITHDRAW_INTERFACE, WITHDRAW_WITH_HANDOVERS_INTERFACE } from './withdrawClaim'
-import { getBytes, hexlify, Interface, sha256, toQuantity } from 'ethers'
-import { bitcoinTransactionID, normalizeClaimAddress, unsignedInteger, validateWithdrawResult, type ValidatedWithdrawCall } from './withdrawClaim'
+import { getBytes, hexlify, Interface, sha256, toQuantity, ZeroAddress } from 'ethers'
+import { bitcoinTransactionID, claimTronBase58, normalizeClaimAddress, unsignedInteger, validateWithdrawResult, type ValidatedWithdrawCall } from './withdrawClaim'
 import { clearWithdrawalSubmission, handoverCertificateDigest, readWithdrawalSubmission, receiptEvents, rememberWithdrawalSubmission, submitWithdrawalOnce, verifiedWithdrawalPayment, type AppliedCertificate } from './externalWithdrawalExecution'
 
 export interface InjectedProvider {
@@ -22,7 +22,9 @@ interface TronWeb {
   fullNode?: TronNode
   defaultAddress: { base58?: string; hex?: string }
   transactionBuilder: {
+    sendTrx?(to: string, amount: number, from?: string): Promise<TronTransaction>
     triggerSmartContract(address: string, method: string, options: object, parameters: unknown[], owner: string): Promise<{ result?: { result?: boolean }; transaction?: TronTransaction }>
+    addUpdateData?(transaction: TronTransaction, data: string, encoding?: string): Promise<TronTransaction>
   }
   trx: {
     sign(transaction: TronTransaction): Promise<TronTransaction>
@@ -1060,6 +1062,93 @@ function monitorExternalWithdrawalExecution(options: ExternalWithdrawalMonitorOp
   }
 }
 
+export interface EVMExchangeTransferParams {
+  chainID: string
+  to: string
+  valueRaw: bigint | string
+  dataHex: string
+}
+
+export interface TRONExchangeTransferParams {
+  to: string
+  amountRaw: bigint | string
+  memoText: string
+  chainID?: string
+}
+
+const MAX_UINT256 = (1n << 256n) - 1n
+
+export async function sendEVMExchangeTransfer(
+  connection: ExternalWalletConnection,
+  params: EVMExchangeTransferParams,
+): Promise<string> {
+  if (connection.kind !== 'evm') throw new Error('Wrong wallet type')
+  const to = normalizeClaimAddress(params.to, false)
+  if (to === ZeroAddress) throw new Error('Invalid EVM destination address')
+  const value = typeof params.valueRaw === 'bigint' ? params.valueRaw : unsignedInteger(params.valueRaw, 'transfer value', true)
+  if (value <= 0n || value > MAX_UINT256) throw new Error('Invalid transfer value')
+  if (typeof params.dataHex !== 'string' || !/^0x(?:[0-9a-fA-F]{2})+$/.test(params.dataHex)) {
+    throw new Error('Invalid EVM exchange calldata')
+  }
+  const data = params.dataHex.toLowerCase()
+  if ((data.length - 2) / 2 !== 45) throw new Error('Invalid EVM exchange memo length')
+  await selectExternalWalletNetwork(connection, params.chainID)
+  const account = await requestedAccount(connection)
+  if (normalizeClaimAddress(account, false) !== normalizeClaimAddress(connection.account, false)) {
+    throw new Error('Wallet account changed; reconnect before submitting')
+  }
+  const current = await connection.provider.request({ method: 'eth_chainId' })
+  if (typeof current !== 'string' || BigInt(current) !== BigInt(params.chainID)) throw new Error('Wallet network changed')
+  const hash = await connection.provider.request({
+    method: 'eth_sendTransaction',
+    params: [{ from: account, to, value: toQuantity(value), data, chainId: toQuantity(BigInt(params.chainID)) }],
+  })
+  if (typeof hash !== 'string' || !/^0x[a-fA-F0-9]{64}$/.test(hash)) {
+    throw new Error('Wallet returned an invalid transaction hash')
+  }
+  return hash.toLowerCase()
+}
+
+export async function sendTRONExchangeTransfer(
+  connection: ExternalWalletConnection,
+  params: TRONExchangeTransferParams,
+): Promise<string> {
+  if (connection.kind !== 'tron') throw new Error('Wrong wallet type')
+  const normalizedTo = normalizeClaimAddress(params.to, true)
+  if (normalizedTo === ZeroAddress) throw new Error('Invalid TRON destination address')
+  const toBase58 = claimTronBase58(normalizedTo)
+  const amount = typeof params.amountRaw === 'bigint' ? params.amountRaw : unsignedInteger(params.amountRaw, 'transfer amount', true)
+  if (amount <= 0n || amount > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Invalid TRX transfer amount')
+  if (typeof params.memoText !== 'string' || !/^[\x20-\x7e]{45}$/.test(params.memoText)) {
+    throw new Error('Invalid TRON exchange memo')
+  }
+  if (params.chainID) await selectExternalWalletNetwork(connection, params.chainID)
+  const account = await requestedAccount(connection)
+  if (normalizeClaimAddress(account, true) !== normalizeClaimAddress(connection.account, true)) {
+    throw new Error('Wallet account changed; reconnect before submitting')
+  }
+  const tronWeb = connection.provider.tronWeb || window.tronWeb
+  if (!tronWeb?.transactionBuilder || !tronWeb.trx) throw new Error('TronLink is unavailable')
+  if (typeof tronWeb.transactionBuilder.sendTrx !== 'function') throw new Error('TRON wallet does not support sendTrx')
+  if (typeof tronWeb.transactionBuilder.addUpdateData !== 'function') throw new Error('TRON wallet does not support transaction memo')
+  const unsigned = await tronWeb.transactionBuilder.sendTrx(toBase58, Number(amount), account)
+  const withMemo = await tronWeb.transactionBuilder.addUpdateData(unsigned, params.memoText, 'utf8')
+  if (!withMemo?.txID || !/^(?:0x)?[a-fA-F0-9]{64}$/.test(withMemo.txID) || typeof withMemo.raw_data_hex !== 'string' || !withMemo.raw_data_hex) {
+    throw new Error('TRON wallet could not attach memo to transaction')
+  }
+  const signed = await tronWeb.trx.sign(withMemo)
+  if (signed.raw_data_hex !== withMemo.raw_data_hex || signed.txID !== withMemo.txID || !signed.signature?.length) {
+    throw new Error('Wallet changed the TRON transaction')
+  }
+  const response = await tronWeb.trx.sendRawTransaction(signed)
+  if (!response.result) throw new Error(response.code || response.message || 'TRON broadcast was not accepted')
+  const expectedID = signed.txID.replace(/^0x/i, '').toLowerCase()
+  if (response.txid && response.txid.replace(/^0x/i, '').toLowerCase() !== expectedID) {
+    throw new Error('TRON broadcaster returned an unexpected transaction ID')
+  }
+  return expectedID
+}
+
                                                                                
                                                                            
                                                                          
@@ -1072,6 +1161,10 @@ export const externalWalletCore = {
   contract: {
     submit: submitExternalContractCall,
     readAuthority: readExternalVaultAuthority,
+  },
+  exchange: {
+    sendEVM: sendEVMExchangeTransfer,
+    sendTRON: sendTRONExchangeTransfer,
   },
   withdrawal: {
     submit: submitExternalWithdrawal,

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"dex/assetid"
 	iface "dex/interfaces"
 	"dex/keys"
 	"dex/pb"
@@ -81,7 +82,7 @@ func TestCommitFinalizedBlockAuditsCommitOnlyHookDiffBeforeStateSync(t *testing.
 	executor := vm.NewExecutor(db, registry, vm.NewSpecExecLRU(16))
 
 	hookBalance, err := proto.Marshal(&pb.TokenBalanceRecord{
-		Token: "FB",
+		Token: assetid.FB,
 		Balance: &pb.TokenBalance{
 			Balance: "1",
 		},
@@ -90,7 +91,7 @@ func TestCommitFinalizedBlockAuditsCommitOnlyHookDiffBeforeStateSync(t *testing.
 		t.Fatal(err)
 	}
 	executor.LivenessTracker = &unbalancedFinalHookLivenessTracker{
-		key:   keys.KeyBalance("hook_inflation", "FB"),
+		key:   keys.KeyBalance("hook_inflation", assetid.FB),
 		value: hookBalance,
 	}
 	block := &pb.Block{
@@ -109,7 +110,7 @@ func TestCommitFinalizedBlockAuditsCommitOnlyHookDiffBeforeStateSync(t *testing.
 	if recovered == nil {
 		t.Fatal("expected finalized-diff conservation audit to reject hook-only inflation")
 	}
-	if message, ok := recovered.(string); !ok || !strings.Contains(message, "UNBALANCED token=FB delta=1") {
+	if message, ok := recovered.(string); !ok || !strings.Contains(message, "UNBALANCED token="+assetid.FB+" delta=1") {
 		t.Fatalf("unexpected panic: %v", recovered)
 	}
 
@@ -143,7 +144,7 @@ func TestIdempotency(t *testing.T) {
 		},
 	}
 	balData, _ := proto.Marshal(bal)
-	db.data[keys.KeyBalance(aliceAddr, "FB")] = balData
+	db.data[keys.KeyBalance(aliceAddr, assetid.FB)] = balData
 
 	                  
 	registry := vm.NewHandlerRegistry()
@@ -165,7 +166,7 @@ func TestIdempotency(t *testing.T) {
 					Fee:         "1000",
 				},
 				To:           "bob",
-				TokenAddress: "FB",
+				TokenAddress: assetid.FB,
 				Amount:       "100",
 			},
 		},
@@ -212,7 +213,7 @@ func TestCommitFinalizedBlockDoesNotMutateInputTxStatus(t *testing.T) {
 		},
 	}
 	balData, _ := proto.Marshal(bal)
-	db.data[keys.KeyBalance(aliceAddr, "FB")] = balData
+	db.data[keys.KeyBalance(aliceAddr, assetid.FB)] = balData
 
 	registry := vm.NewHandlerRegistry()
 	if err := vm.RegisterDefaultHandlers(registry); err != nil {
@@ -231,7 +232,7 @@ func TestCommitFinalizedBlockDoesNotMutateInputTxStatus(t *testing.T) {
 					Fee:         "1000",
 				},
 				To:           "bob_input_immutable",
-				TokenAddress: "FB",
+				TokenAddress: assetid.FB,
 				Amount:       "10",
 			},
 		},
@@ -273,7 +274,7 @@ func TestReplayTxInLaterBlockShouldNotReapply(t *testing.T) {
 		},
 	}
 	initialBalData, _ := proto.Marshal(initialBal)
-	balKey := keys.KeyBalance(aliceAddr, "FB")
+	balKey := keys.KeyBalance(aliceAddr, assetid.FB)
 	db.data[balKey] = initialBalData
 
 	registry := vm.NewHandlerRegistry()
@@ -295,7 +296,7 @@ func TestReplayTxInLaterBlockShouldNotReapply(t *testing.T) {
 					Fee:         "1000",
 				},
 				To:           "bob_replay",
-				TokenAddress: "FB",
+				TokenAddress: assetid.FB,
 				Amount:       "100",
 			},
 		},
@@ -379,7 +380,7 @@ func TestMatchedNonceFeeFailureConsumesNonce(t *testing.T) {
 	accountData, _ := proto.Marshal(&pb.Account{Address: from})
 	db.data[keys.KeyAccount(from)] = accountData
 	balData, _ := proto.Marshal(&pb.TokenBalanceRecord{Balance: &pb.TokenBalance{Balance: "2000", MinerLockedBalance: "0"}})
-	db.data[keys.KeyBalance(from, "FB")] = balData
+	db.data[keys.KeyBalance(from, assetid.FB)] = balData
 
 	registry := vm.NewHandlerRegistry()
 	if err := vm.RegisterDefaultHandlers(registry); err != nil {
@@ -390,7 +391,7 @@ func TestMatchedNonceFeeFailureConsumesNonce(t *testing.T) {
 		return &pb.AnyTx{Content: &pb.AnyTx_Transaction{Transaction: &pb.Transaction{
 			Base:         &pb.BaseMessage{TxId: txID, FromAddress: from, Nonce: nonce, Fee: fee, Status: pb.Status_PENDING},
 			To:           to,
-			TokenAddress: "FB",
+			TokenAddress: assetid.FB,
 			Amount:       "100",
 		}}}
 	}
@@ -424,7 +425,7 @@ func TestMatchedNonceFeeFailureConsumesNonce(t *testing.T) {
 	if finalAccount.Nonce != 2 {
 		t.Fatalf("unexpected nonce, want 2 got %d", finalAccount.Nonce)
 	}
-	finalBalData, err := db.Get(keys.KeyBalance(from, "FB"))
+	finalBalData, err := db.Get(keys.KeyBalance(from, assetid.FB))
 	if err != nil {
 		t.Fatalf("get sender balance: %v", err)
 	}
@@ -443,7 +444,7 @@ func TestAppliedTxKVDoesNotSkipConsensusExecution(t *testing.T) {
 	accountData, _ := proto.Marshal(&pb.Account{Address: aliceAddr})
 	db.data[keys.KeyAccount(aliceAddr)] = accountData
 	balData, _ := proto.Marshal(&pb.TokenBalanceRecord{Balance: &pb.TokenBalance{Balance: "1000000", MinerLockedBalance: "0"}})
-	balKey := keys.KeyBalance(aliceAddr, "FB")
+	balKey := keys.KeyBalance(aliceAddr, assetid.FB)
 	db.data[balKey] = balData
 
 	registry := vm.NewHandlerRegistry()
@@ -458,7 +459,7 @@ func TestAppliedTxKVDoesNotSkipConsensusExecution(t *testing.T) {
 	tx := &pb.AnyTx{Content: &pb.AnyTx_Transaction{Transaction: &pb.Transaction{
 		Base:         &pb.BaseMessage{TxId: txID, FromAddress: aliceAddr, Status: pb.Status_PENDING, Fee: "1000"},
 		To:           "bob_applied_kv",
-		TokenAddress: "FB",
+		TokenAddress: assetid.FB,
 		Amount:       "100",
 	}}}
 	block := &pb.Block{BlockHash: "block_applied_kv", Header: &pb.BlockHeader{PrevBlockHash: "genesis", Height: 1}, Body: []*pb.AnyTx{tx}}
@@ -511,7 +512,7 @@ func TestCommitFinalizedBlockBuildsAgainstLatestState(t *testing.T) {
 		},
 	}
 	initialBalData, _ := proto.Marshal(initialBal)
-	balKey := keys.KeyBalance(aliceAddr, "FB")
+	balKey := keys.KeyBalance(aliceAddr, assetid.FB)
 	db.data[balKey] = initialBalData
 	bobBalData, _ := proto.Marshal(&pb.TokenBalanceRecord{
 		Balance: &pb.TokenBalance{
@@ -519,7 +520,7 @@ func TestCommitFinalizedBlockBuildsAgainstLatestState(t *testing.T) {
 			MinerLockedBalance: "0",
 		},
 	})
-	db.data[keys.KeyBalance(bobAddr, "FB")] = bobBalData
+	db.data[keys.KeyBalance(bobAddr, assetid.FB)] = bobBalData
 
 	registry := vm.NewHandlerRegistry()
 	if err := vm.RegisterDefaultHandlers(registry); err != nil {
@@ -542,7 +543,7 @@ func TestCommitFinalizedBlockBuildsAgainstLatestState(t *testing.T) {
 					Fee:         "1000",
 				},
 				To:           aliceAddr,
-				TokenAddress: "FB",
+				TokenAddress: assetid.FB,
 				Amount:       "100",
 			},
 		},
@@ -557,7 +558,7 @@ func TestCommitFinalizedBlockBuildsAgainstLatestState(t *testing.T) {
 					Fee:         "1000",
 				},
 				To:           "bob_stale_child",
-				TokenAddress: "FB",
+				TokenAddress: assetid.FB,
 				Amount:       "10",
 			},
 		},
@@ -640,7 +641,7 @@ func TestCommitFinalizedBlockSyncsStateDB(t *testing.T) {
 		},
 	}
 	balData, _ := proto.Marshal(bal)
-	db.data[keys.KeyBalance(aliceAddr, "FB")] = balData
+	db.data[keys.KeyBalance(aliceAddr, assetid.FB)] = balData
 
 	registry := vm.NewHandlerRegistry()
 	if err := vm.RegisterDefaultHandlers(registry); err != nil {
@@ -658,7 +659,7 @@ func TestCommitFinalizedBlockSyncsStateDB(t *testing.T) {
 					Fee:         "1000",
 				},
 				To:           "bob_state_sync",
-				TokenAddress: "FB",
+				TokenAddress: assetid.FB,
 				Amount:       "10",
 			},
 		},

@@ -5,10 +5,13 @@ import (
 	"dex/keys"
 	"dex/logs"
 	"encoding/binary"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
-                                                                                  
+                                                                                                    
 func (s *DB) GetLiveFingerprint() uint64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -24,13 +27,14 @@ func (s *DB) getLiveAccumulatorLocked() StateRootAccumulator {
 		acc.KeyCount += fp.KeyCount
 		acc.TotalKeyBytes += fp.TotalKeyBytes
 		acc.TotalValueBytes += fp.TotalValueBytes
-		xorStateDigest(&acc.XorDigest, fp.XorDigest)
+		acc.Digest.Add(&fp.LtHash)
 	}
 	return acc
 }
 
 func (s *DB) getLiveFingerprintBytesLocked() []byte {
-	return s.getLiveAccumulatorLocked().RootBytes()
+	acc := s.getLiveAccumulatorLocked()
+	return acc.RootBytes()
 }
 
                                                                              
@@ -44,86 +48,111 @@ func (s *DB) GetLiveShardFingerprints() []ShardFingerprint {
 	return out
 }
 
-                                                                                       
-func (s *DB) rebuildLiveFingerprints() error {
-	startAt := time.Now()
-	totalKeys := int64(0)
-	for _, shard := range s.shards {
-		fp := s.liveFingerprints[shard]
-		if fp == nil {
-			fp = &ShardFingerprint{Shard: shard}
-			s.liveFingerprints[shard] = fp
-		}
-		*fp = ShardFingerprint{Shard: shard}         
-
+func (s *DB) computeShardFingerprintsFromStore(store kvStore) ([]ShardFingerprint, error) {
+	n := len(s.shards)
+	results := make([]ShardFingerprint, n)
+	scanShard := func(idx int, sc *ltHashScratch) error {
+		shard := s.shards[idx]
+		fp := ShardFingerprint{Shard: shard}
 		prefix := kStatePrefix(shard)
-		prefixStr := string(prefix)
-		err := s.store.View(func(tx kvReader) error {
+		prefixLen := len(prefix)
+		err := store.View(func(tx kvReader) error {
 			return tx.IteratePrefix(prefix, nil, func(key []byte, value []byte) error {
-				k := string(key)
-				bizKey := k
-				if len(k) > len(prefixStr) {
-					bizKey = k[len(prefixStr):]
+				bizKey := key
+				if len(key) > prefixLen {
+					bizKey = key[prefixLen:]
 				}
 				fp.KeyCount++
 				fp.TotalKeyBytes += int64(len(bizKey))
 				fp.TotalValueBytes += int64(len(value))
-				leaf := HashStateKVLeaf(bizKey, value)
-				xorStateDigest(&fp.XorDigest, leaf)
-				fp.XorHash ^= digestLogID(leaf[:])
+				addLtHashFromLE(&fp.LtHash, sc.hashLeafRawBytes(bizKey, value))
 				return nil
 			})
 		})
 		if err != nil {
 			return err
 		}
+		results[idx] = fp
+		return nil
+	}
+
+	workers := runtime.GOMAXPROCS(0)
+	if workers > stateDBApplyCanonicalMaxWork {
+		workers = stateDBApplyCanonicalMaxWork
+	}
+	if workers > n {
+		workers = n
+	}
+	if workers <= 1 {
+		sc := newLtHashScratch()
+		for i := 0; i < n; i++ {
+			if err := scanShard(i, &sc); err != nil {
+				return nil, err
+			}
+		}
+		return results, nil
+	}
+
+	var (
+		nextIdx  atomic.Int64
+		firstErr error
+		errMu    sync.Mutex
+		wg       sync.WaitGroup
+	)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sc := newLtHashScratch()
+			for {
+				idx := int(nextIdx.Add(1) - 1)
+				if idx >= n {
+					return
+				}
+				errMu.Lock()
+				failed := firstErr != nil
+				errMu.Unlock()
+				if failed {
+					return
+				}
+				if err := scanShard(idx, &sc); err != nil {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					errMu.Unlock()
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return results, nil
+}
+
+                                                                                                            
+func (s *DB) rebuildLiveFingerprints() error {
+	startAt := time.Now()
+	fps, err := s.computeShardFingerprintsFromStore(s.store)
+	if err != nil {
+		return err
+	}
+	var totalKeys int64
+	for i := range fps {
+		fp := fps[i]
+		slot := s.liveFingerprints[fp.Shard]
+		if slot == nil {
+			slot = &ShardFingerprint{}
+			s.liveFingerprints[fp.Shard] = slot
+		}
+		*slot = fp
 		totalKeys += fp.KeyCount
 	}
 	logs.Info("[StateDB] rebuildLiveFingerprints: %d keys across %d shards in %s", totalKeys, len(s.shards), time.Since(startAt))
 	return nil
-}
-
-                                                                                        
-func (s *DB) updateFingerprintForPut(bizKey string, oldVal, newVal []byte) {
-	sh := shardOf(bizKey, s.conf.ShardHexWidth)
-	fp := s.liveFingerprints[sh]
-	if fp == nil {
-		return
-	}
-	if oldVal != nil {
-		                     
-		oldLeaf := HashStateKVLeaf(bizKey, oldVal)
-		xorStateDigest(&fp.XorDigest, oldLeaf)
-		fp.XorHash ^= digestLogID(oldLeaf[:])
-		fp.TotalValueBytes -= int64(len(oldVal))
-	} else {
-		          
-		fp.KeyCount++
-		fp.TotalKeyBytes += int64(len(bizKey))
-	}
-	                     
-	newLeaf := HashStateKVLeaf(bizKey, newVal)
-	xorStateDigest(&fp.XorDigest, newLeaf)
-	fp.XorHash ^= digestLogID(newLeaf[:])
-	fp.TotalValueBytes += int64(len(newVal))
-}
-
-                                                                      
-func (s *DB) updateFingerprintForDelete(bizKey string, oldVal []byte) {
-	if oldVal == nil {
-		return                                
-	}
-	sh := shardOf(bizKey, s.conf.ShardHexWidth)
-	fp := s.liveFingerprints[sh]
-	if fp == nil {
-		return
-	}
-	oldLeaf := HashStateKVLeaf(bizKey, oldVal)
-	xorStateDigest(&fp.XorDigest, oldLeaf)
-	fp.XorHash ^= digestLogID(oldLeaf[:])
-	fp.KeyCount--
-	fp.TotalKeyBytes -= int64(len(bizKey))
-	fp.TotalValueBytes -= int64(len(oldVal))
 }
 
                                                                         
@@ -133,7 +162,7 @@ func (s *DB) GetLiveFingerprintBytes() []byte {
 	return s.getLiveFingerprintBytesLocked()
 }
 
-                                                                                                      
+                                                                                          
 func ParseFingerprintFromBytes(b []byte) uint64 {
 	if len(b) < 8 {
 		return 0
@@ -168,14 +197,15 @@ func ReadFingerprintFromProvider(p FingerprintProvider) ([]byte, uint64) {
 	return raw, ParseFingerprintFromBytes(raw)
 }
 
-                                                                                               
+                                                                     
+                                                                                         
 func CompareFingerprintBytes(left, right []byte) (uint64, uint64, bool) {
 	leftFP := ParseFingerprintFromBytes(left)
 	rightFP := ParseFingerprintFromBytes(right)
-	if len(left) >= StateRootSize || len(right) >= StateRootSize {
-		return leftFP, rightFP, bytes.Equal(left, right)
+	if len(left) != StateRootSize || len(right) != StateRootSize {
+		return leftFP, rightFP, false
 	}
-	return leftFP, rightFP, leftFP == rightFP
+	return leftFP, rightFP, bytes.Equal(left, right)
 }
 
                                                                 

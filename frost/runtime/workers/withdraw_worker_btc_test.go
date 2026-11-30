@@ -3,6 +3,7 @@ package workers
 import (
 	"bytes"
 	"context"
+	"dex/assetid"
 	"fmt"
 	"math/big"
 	"testing"
@@ -22,11 +23,14 @@ import (
 )
 
 type testStateReader struct {
-	data map[string][]byte
+	data           map[string][]byte
+	networkChainID uint64
 }
 
+func (r *testStateReader) NetworkChainID() uint64 { return r.networkChainID }
+
 func newTestStateReader() *testStateReader {
-	return &testStateReader{data: make(map[string][]byte)}
+	return &testStateReader{data: make(map[string][]byte), networkChainID: 51025}
 }
 
 func (r *testStateReader) Get(key string) ([]byte, bool, error) {
@@ -175,7 +179,7 @@ func buildTestBTCTemplate(t *testing.T, vaultID uint32, keyEpoch uint64) (*btc.B
 	                                                                  
 	params := chain.WithdrawTemplateParams{
 		Chain:       "btc",
-		Asset:       "BTC",
+		Asset:       assetid.BTC,
 		VaultID:     vaultID,
 		KeyEpoch:    keyEpoch,
 		WithdrawIDs: []string{"wd_1"},
@@ -321,7 +325,7 @@ func TestWithdrawWorkerWaitAndSubmitBTCIncludesTemplateFields(t *testing.T) {
 	keyEpoch := uint64(2)
 	template, templateData, _ := buildTestBTCTemplate(t, vaultID, keyEpoch)
 	privKey := newOddYPrivateKey(t)
-	receiverAddr := "fbc1q8ra2f338djg0pzgms35tpkdxjx9lr39mkyw84y"
+	receiverAddr := "0xf1b0000000000000000000000000000000000013"
 	tweak := utils.ComputeUserTweak(schnorr.SerializePubKey(privKey.PubKey()), receiverAddr)
 	tweakedPrivKey := tweakPrivateKeyForTaproot(privKey, tweak)
 	tweakedPubKey, err := utils.ComputeTweakedPubkey(privKey.PubKey().SerializeCompressed(), tweak)
@@ -395,7 +399,7 @@ func TestWithdrawWorkerWaitAndSubmitBTCIncludesTemplateFields(t *testing.T) {
 	job := &planning.Job{
 		JobID:        "job_submit_btc",
 		Chain:        "btc",
-		Asset:        "BTC",
+		Asset:        assetid.BTC,
 		VaultID:      vaultID,
 		KeyEpoch:     keyEpoch,
 		WithdrawIDs:  []string{"wd_1"},

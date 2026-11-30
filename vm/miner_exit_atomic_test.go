@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"dex/keys"
 	"dex/liveness"
 	"dex/pb"
@@ -44,8 +45,8 @@ func TestMinerExitBatchReadFailureKeepsTrackerAndStateUntouched(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	beforeHot := GetBalance(base, hot, "FB")
-	beforeReward := GetBalance(base, reward, "FB")
+	beforeHot := GetBalance(base, hot, assetid.FB)
+	beforeReward := GetBalance(base, reward, assetid.FB)
 	sv := keyedReadErrorStateView{StateView: base, key: keys.KeyAccount(reward)}
 	err = (&Executor{LivenessTracker: tracker}).processMinerExitUnlocks(
 		&pb.Block{Header: &pb.BlockHeader{Height: 2}}, sv,
@@ -62,8 +63,8 @@ func TestMinerExitBatchReadFailureKeepsTrackerAndStateUntouched(t *testing.T) {
 	if _, exists, getErr := base.Get(keys.KeyMinerExitRecord(hot)); getErr != nil || !exists {
 		t.Fatalf("exit record changed after failed plan: exists=%v err=%v", exists, getErr)
 	}
-	afterHot := GetBalance(base, hot, "FB")
-	afterReward := GetBalance(base, reward, "FB")
+	afterHot := GetBalance(base, hot, assetid.FB)
+	afterReward := GetBalance(base, reward, assetid.FB)
 	if afterHot.Balance != beforeHot.Balance || afterHot.MinerLockedBalance != beforeHot.MinerLockedBalance {
 		t.Fatalf("hot balance changed after failed plan: before=%+v after=%+v", beforeHot, afterHot)
 	}
@@ -169,7 +170,7 @@ func TestMinerExitCrossLinkedTransitionIndexFailsClosed(t *testing.T) {
 	if _, exists, getErr := base.Get(keys.KeyMinerExitRecord(hot)); getErr != nil || !exists {
 		t.Fatalf("cross-linked transition consumed exit record: exists=%v err=%v", exists, getErr)
 	}
-	if got := GetBalance(base, hot, "FB"); got.Balance != "7" || got.MinerLockedBalance != "125" {
+	if got := GetBalance(base, hot, assetid.FB); got.Balance != "7" || got.MinerLockedBalance != "125" {
 		t.Fatalf("cross-linked transition changed hot balance: %+v", got)
 	}
 }

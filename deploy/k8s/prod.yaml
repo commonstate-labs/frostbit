@@ -43,7 +43,7 @@ spec:
             - name: DEX_ENV
               value: prod
             - name: DEX_MINER_ADDRESS
-              value: replace-with-canonical-fbc-miner-address
+              value: replace-with-canonical-0x-miner-address
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:

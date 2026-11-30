@@ -214,7 +214,7 @@ func TestVRFRealScenario(t *testing.T) {
 	height := uint64(100)
 	window := 2
 	parentBlockHash := "block-99-hash"
-	proposerNodeID := types.NodeID("fbc1qxdr4f5mr230u2j6hu2pv4zpvr29ade8vxzvgx3")
+	proposerNodeID := types.NodeID("0xf1b000000000000000000000000000000000008d")
 
 	t.Logf("\n--- Proposer (Node A) ---")
 	t.Logf("Proposer NodeID: %s", proposerNodeID)

@@ -114,7 +114,7 @@ func operatorIdentityFixture() (*PeerManifest, *OperatorIdentityManifest) {
 }
 
 func operatorTestAddress(fill byte) string {
-	return "fbc1q" + strings.Repeat(string(fill), 38)
+	return "0x" + strings.Repeat(string(fill), 40)
 }
 
 func writeOperatorIdentityFixture(t *testing.T, document *OperatorIdentityManifest) string {

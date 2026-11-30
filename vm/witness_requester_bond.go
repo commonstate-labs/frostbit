@@ -22,7 +22,7 @@ func requesterBondAmount(req *pb.RechargeRequest) (*big.Int, error) {
 		return new(big.Int), nil
 	}
 	amount, err := ParseBalance(req.RequesterBondAmount)
-	if err != nil || amount.Cmp(big.NewInt(protocol.RequesterBondRaw)) != 0 {
+	if err != nil || amount.Sign() <= 0 {
 		return nil, fmt.Errorf("invalid requester bond for %s: amount=%q status=%s", req.RequestId, req.RequesterBondAmount, req.RequesterBondStatus)
 	}
 	return amount, nil
@@ -35,25 +35,23 @@ func inheritRequesterBond(dst, canonical *pb.RechargeRequest) {
 	}
 }
 
-                                                                              
-                                                                               
-                                                                       
-func moveRequesterBondBalance(sv StateView, address string, amount *big.Int, debit bool) error {
+                                                                  
+func moveRechargeFBBalance(sv StateView, address string, amount *big.Int, debit bool, purpose string) error {
 	if sv == nil || address == "" || amount == nil || amount.Sign() <= 0 {
-		return fmt.Errorf("invalid requester bond balance movement")
+		return fmt.Errorf("invalid %s balance movement", purpose)
 	}
 	bal, err := getBalanceStrict(sv, address, FeeToken)
 	if err != nil {
 		return err
 	}
-	current, err := parseBalanceStrict("requester bond available balance", bal.Balance)
+	current, err := parseBalanceStrict(purpose+" available balance", bal.Balance)
 	if err != nil {
 		return err
 	}
 	var next *big.Int
 	if debit {
 		if current.Cmp(amount) < 0 {
-			return fmt.Errorf("insufficient requester bond balance: %s", address)
+			return fmt.Errorf("insufficient %s balance: %s", purpose, address)
 		}
 		next = new(big.Int).Sub(current, amount) // safe-math-ok: 前面已校验 current >= amount，扣保证金不下溢
 	} else {
@@ -83,11 +81,11 @@ func collectRequesterBond(sv StateView, req *pb.RechargeRequest) error {
 	if stored.RequesterAddress != req.RequesterAddress || stored.Status != pb.RechargeRequestStatus_RECHARGE_PENDING_SELECTION || stored.RequesterBondStatus != pb.RequesterBondStatus_REQUESTER_BOND_NONE || stored.RequesterBondAmount != "" {
 		return fmt.Errorf("requester bond admission mismatch: %s", req.RequestId)
 	}
-	amount := big.NewInt(protocol.RequesterBondRaw)
-	if err := moveRequesterBondBalance(sv, req.RequesterAddress, amount, true); err != nil {
+	amount := new(big.Int).SetUint64(EffectiveGovParamsAt(sv, req.CreateHeight).RequesterBondRaw)
+	if err := moveRechargeFBBalance(sv, req.RequesterAddress, amount, true, "requester bond"); err != nil {
 		return err
 	}
-	if err := moveRequesterBondBalance(sv, WitnessRequesterBondPoolAccount, amount, false); err != nil {
+	if err := moveRechargeFBBalance(sv, WitnessRequesterBondPoolAccount, amount, false, "requester bond"); err != nil {
 		return err
 	}
 	if err := rent.SetClaim(sv, req.RequesterAddress, FeeToken, rentClaimRequesterBond, req.RequestId, amount); err != nil {
@@ -145,11 +143,11 @@ func settleRequesterBond(sv StateView, req *pb.RechargeRequest, success bool) er
 	case pb.RequesterBondStatus_REQUESTER_BOND_RECOVERED:
 		return nil
 	case pb.RequesterBondStatus_REQUESTER_BOND_HELD:
-		if err := moveRequesterBondBalance(sv, WitnessRequesterBondPoolAccount, amount, true); err != nil {
+		if err := moveRechargeFBBalance(sv, WitnessRequesterBondPoolAccount, amount, true, "requester bond"); err != nil {
 			return err
 		}
 		if success {
-			if err := moveRequesterBondBalance(sv, stored.RequesterAddress, amount, false); err != nil {
+			if err := moveRechargeFBBalance(sv, stored.RequesterAddress, amount, false, "requester bond"); err != nil {
 				return err
 			}
 			req.RequesterBondStatus = pb.RequesterBondStatus_REQUESTER_BOND_RETURNED
@@ -198,7 +196,7 @@ func (c vmRentCleaner) sweepRequesterBondsFromClaims(owner string, claims map[st
 		if err != nil || req.RequesterAddress != owner || req.RequesterBondStatus != pb.RequesterBondStatus_REQUESTER_BOND_HELD || amount.Cmp(claimAmount) != 0 {
 			return fmt.Errorf("requester bond rent claim mismatch: %s", requestID)
 		}
-		if err := moveRequesterBondBalance(c.sv, WitnessRequesterBondPoolAccount, amount, true); err != nil {
+		if err := moveRechargeFBBalance(c.sv, WitnessRequesterBondPoolAccount, amount, true, "requester bond"); err != nil {
 			return err
 		}
 		if err := addRentRecycleBalance(c.sv, FeeToken, amount); err != nil {

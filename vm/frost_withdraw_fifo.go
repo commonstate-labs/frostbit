@@ -13,7 +13,7 @@ func validateWithdrawFIFOEntry(sv StateView, withdraw *FrostWithdrawRequest) err
 		return fmt.Errorf("invalid withdraw FIFO sequence")
 	}
 	chainName := chain.NormalizeChain(withdraw.Chain)
-	asset := strings.TrimSpace(withdraw.Asset)
+	asset := withdraw.Asset
 	if chainName == "" || asset == "" || strings.TrimSpace(withdraw.WithdrawID) == "" {
 		return fmt.Errorf("invalid withdraw FIFO identity")
 	}
@@ -57,7 +57,6 @@ func validateWithdrawFIFOEntry(sv StateView, withdraw *FrostWithdrawRequest) err
                                                                     
 func resolveCancelledWithdrawsFrom(sv StateView, chainName, asset string, start uint64, override *FrostWithdrawRequest) (uint64, []WriteOp, bool, error) {
 	chainName = chain.NormalizeChain(chainName)
-	asset = strings.TrimSpace(asset)
 	if start == 0 {
 		start = 1
 	}
@@ -102,7 +101,7 @@ func resolveCancelledWithdrawsFrom(sv StateView, chainName, asset string, start 
 			}
 		}
 
-		if withdraw.WithdrawID != withdrawID || withdraw.Seq != head || chain.NormalizeChain(withdraw.Chain) != chainName || !strings.EqualFold(withdraw.Asset, asset) {
+		if withdraw.WithdrawID != withdrawID || withdraw.Seq != head || chain.NormalizeChain(withdraw.Chain) != chainName || withdraw.Asset != asset {
 			return 0, nil, false, fmt.Errorf("withdraw FIFO state mismatch at seq %d", head)
 		}
 		if withdraw.Status != WithdrawStatusCancelled {

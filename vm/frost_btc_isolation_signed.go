@@ -94,6 +94,9 @@ func (h *FrostWithdrawSignedTxHandler) dryRunBTCIsolationSigned(signed *pb.Frost
 	if err != nil {
 		return fail(err)
 	}
+	if err := deleteBTCPendingChangeMarker(sv, validated.template); err != nil {
+		return fail(err)
+	}
 	if created && amount > 0 {
 		if err := addVaultAvailableBalance(sv, chain.ChainBTC, job.Asset, job.VaultId, new(big.Int).SetUint64(amount)); err != nil {
 			return fail(err)
@@ -130,6 +133,7 @@ func (h *FrostWithdrawSignedTxHandler) dryRunBTCIsolationSigned(signed *pb.Frost
 	sv.Del(keys.KeyFrostWithdrawJob(job.JobId))
 	sv.Del(keys.KeyFrostWithdrawActiveJob(chain.ChainBTC, job.VaultId, job.KeyEpoch, job.JobId))
 	sv.Del(keys.KeyFrostBtcWithdrawActiveChild(job.Asset, job.JobId))
+	sv.Del(keys.KeyFrostGuardianSignature(chain.ChainBTC, job.VaultId, job.KeyEpoch, job.JobId, job.TemplateHash))
 	return nil, &Receipt{TxID: signed.Base.TxId, Status: "SUCCEED", BlockHeight: signed.Base.ExecutedHeight}, nil
 }
 

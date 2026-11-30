@@ -17,7 +17,7 @@ func runBundle(args []string) error {
 	fs.StringVar(&nodeID, "node-id", "", "validator's canonical DEX address")
 	fs.StringVar(&sealedSharesDir, "sealed-shares-dir", "", "directory containing exactly this validator's shares; name retained for compatibility")
 	fs.StringVar(&out, "out", "", "new private node bundle directory")
-	fs.BoolVar(&plaintextGenesisShares, "plaintext-genesis-shares", false, "explicit development mode: bundle unencrypted genesis shares for DEX chain 51025")
+	fs.BoolVar(&plaintextGenesisShares, "plaintext-genesis-shares", false, "explicit development mode: bundle unencrypted genesis shares for dev chain 51520")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}

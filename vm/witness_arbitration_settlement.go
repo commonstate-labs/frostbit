@@ -40,8 +40,9 @@ func collectWitnessServiceFee(sv StateView, req *pb.RechargeRequest, minFeeActiv
 			return nil
 		}
 	}
-	if minFeeActive && fee.Cmp(big.NewInt(protocol.MinWitnessRechargeFeeRaw)) < 0 {
-		return fmt.Errorf("witness fee must be at least 0.01 FB (%d base units)", protocol.MinWitnessRechargeFeeRaw)
+	minFeeRaw := EffectiveGovParamsAt(sv, req.CreateHeight).MinWitnessRechargeFeeRaw
+	if minFeeActive && fee.Cmp(new(big.Int).SetUint64(minFeeRaw)) < 0 {
+		return fmt.Errorf("witness fee must be at least %d base units", minFeeRaw)
 	}
 	snap := sv.Snapshot()
 	defer func() {
@@ -65,15 +66,20 @@ func collectWitnessServiceFee(sv StateView, req *pb.RechargeRequest, minFeeActiv
 	return nil
 }
 
-func validateWitnessRechargeMinFee(raw string) error {
+func validateWitnessRechargeMinFeeAt(sv StateView, height uint64, raw string) error {
 	fee, err := ParseBalance(raw)
 	if err != nil {
 		return fmt.Errorf("witness fee: %w", err)
 	}
-	if fee.Cmp(big.NewInt(protocol.MinWitnessRechargeFeeRaw)) < 0 {
-		return fmt.Errorf("witness fee must be at least 0.01 FB (%d base units)", protocol.MinWitnessRechargeFeeRaw)
+	minFeeRaw := EffectiveGovParamsAt(sv, height).MinWitnessRechargeFeeRaw
+	if fee.Cmp(new(big.Int).SetUint64(minFeeRaw)) < 0 {
+		return fmt.Errorf("witness fee must be at least %d base units", minFeeRaw)
 	}
 	return nil
+}
+
+func validateWitnessRechargeMinFee(raw string) error {
+	return validateWitnessRechargeMinFeeAt(nil, 0, raw)
 }
 
                                                                                

@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -202,7 +203,7 @@ func TestResponseBodyReadsHonorTaskDeadline(t *testing.T) {
 		{"service sync", &serviceSyncRequestMessage{from: 1, to: 1}, doSendServiceSyncRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Keep the body open independently of transport cancellation.
+			                                                              
 			releaseBody := make(chan struct{})
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusOK)
@@ -330,8 +331,8 @@ func TestCertificatePagesRejectTrailingJSONAndRepeatedHeights(t *testing.T) {
 		`{"certs":[{"height":11,"data":"AQ=="}],"count":1}`,
 	} {
 		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Query().Get("limit") != "4" {
-				t.Error("certificate page lost maximum-size entry budget")
+			if r.URL.Query().Get("limit") != strconv.Itoa(certChainDefaultPageLimit) {
+				t.Errorf("certificate page limit=%s want %d", r.URL.Query().Get("limit"), certChainDefaultPageLimit)
 			}
 			_, _ = io.WriteString(w, data)
 		}))

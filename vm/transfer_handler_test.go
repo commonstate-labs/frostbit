@@ -165,8 +165,8 @@ func TestTransferHandler_SenderNotFound_Rejected(t *testing.T) {
 
 func TestTransferHandler_ReceiverAccountReadFailureDoesNotWriteInit(t *testing.T) {
 	base := newMemStateView()
-	from := "fbc1qreaderrorsender0000000000000000000000"
-	to := "fbc1qreaderrorreceiver00000000000000000000"
+	from := "0xf1b000000000000000000000000000000000005a"
+	to := "0xf1b0000000000000000000000000000000000059"
 	accountData, err := MarshalProto(&pb.Account{Address: from})
 	if err != nil {
 		t.Fatal(err)
@@ -297,9 +297,9 @@ func TestTransferHandler_ReceiverAutoCreated(t *testing.T) {
 
                                                                                                                
                                                                                         
-func TestTransferHandler_RentActivationForNewFBCReceiver(t *testing.T) {
+func TestTransferHandler_RentActivationForNewCanonicalReceiver(t *testing.T) {
 	sv := NewMockStateView()
-	from, to, tok := "fbc1qfrom", "fbc1qnew", "USDT"
+	from, to, tok := "0xf1b000000000000000000000000000000000003c", "0xf1b000000000000000000000000000000000004a", "USDT"
 	seedTransferAccount(t, sv, from)
 	seedTransferBalance(t, sv, from, tok, "100")
 	seedTransferBalance(t, sv, from, rent.FeeToken, "200000000")
@@ -329,7 +329,7 @@ func TestTransferHandler_RentActivationForNewFBCReceiver(t *testing.T) {
 
 func TestTransferHandler_RentActivationInsufficientFBRejected(t *testing.T) {
 	sv := NewMockStateView()
-	from, to, tok := "fbc1qfrom", "fbc1qnew", "USDT"
+	from, to, tok := "0xf1b000000000000000000000000000000000003c", "0xf1b000000000000000000000000000000000004a", "USDT"
 	seedTransferAccount(t, sv, from)
 	seedTransferBalance(t, sv, from, tok, "100")
 	seedTransferBalance(t, sv, from, rent.FeeToken, "1")
@@ -346,7 +346,7 @@ func TestTransferHandler_RentActivationInsufficientFBRejected(t *testing.T) {
 
 func TestTransferHandler_SweepingReceiverRejectedBeforeBalanceWrites(t *testing.T) {
 	sv := NewMockStateView()
-	from, to, tok := "fbc1qsender", "fbc1qsweeping", "USDT"
+	from, to, tok := "0xf1b0000000000000000000000000000000000077", "0xf1b0000000000000000000000000000000000082", "USDT"
 	seedTransferAccount(t, sv, from)
 	seedTransferAccount(t, sv, to)
 	seedTransferBalance(t, sv, from, tok, "1000")
@@ -395,7 +395,7 @@ func TestTransferHandler_SweepingReceiverRejectedBeforeBalanceWrites(t *testing.
 
 func TestTransferHandler_NeedsFundingReceiverCanReceiveFB(t *testing.T) {
 	sv := NewMockStateView()
-	from, to := "fbc1qsender", "fbc1qneedsfunding"
+	from, to := "0xf1b0000000000000000000000000000000000077", "0xf1b0000000000000000000000000000000000049"
 	seedTransferAccount(t, sv, from)
 	seedTransferAccount(t, sv, to)
 	seedTransferBalance(t, sv, from, rent.FeeToken, "1000")
@@ -426,7 +426,7 @@ func TestTransferHandler_NeedsFundingReceiverCanReceiveFB(t *testing.T) {
 
 func TestTransferHandler_DeferredNeedsFundingReceiverCanReceiveNonFB(t *testing.T) {
 	sv := NewMockStateView()
-	from, to, tok := "fbc1qsender", "fbc1qdeferred", "USDT"
+	from, to, tok := "0xf1b0000000000000000000000000000000000077", "0xf1b0000000000000000000000000000000000024", "USDT"
 	seedTransferAccount(t, sv, from)
 	seedTransferAccount(t, sv, to)
 	seedTransferBalance(t, sv, from, tok, "1000")

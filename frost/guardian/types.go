@@ -31,6 +31,11 @@ type Intent struct {
 type Response struct {
 	Signatures [][]byte `json:"signatures"`
 }
+
+type PendingResponse struct {
+	NetworkChainID uint64    `json:"networkChainId"`
+	Requests       []Request `json:"requests"`
+}
 type Resolver interface {
 	Resolve(context.Context, Request) (*Intent, error)
 }
@@ -63,6 +68,49 @@ func (c *HTTPClient) Resolve(ctx context.Context, r Request) (*Intent, error) {
 		return nil, err
 	}
 	return &result, nil
+}
+func (c *HTTPClient) Pending(ctx context.Context) (*PendingResponse, error) {
+	if c == nil || c.Client == nil || c.URL == "" {
+		return nil, fmt.Errorf("guardian endpoint is not configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+"/frost/guardian/pending", nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := c.Client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
+		return nil, fmt.Errorf("guardian HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var out PendingResponse
+	if err := json.NewDecoder(io.LimitReader(response.Body, 32<<20)).Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+func (c *HTTPClient) SubmitTx(ctx context.Context, rawTx []byte) error {
+	if c == nil || c.Client == nil || c.URL == "" {
+		return fmt.Errorf("guardian endpoint is not configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+"/tx", bytes.NewReader(rawTx))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-protobuf")
+	response, err := c.Client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
+		return fmt.Errorf("tx submit HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return nil
 }
 func (c *HTTPClient) post(ctx context.Context, path string, in, out any) error {
 	if c == nil || c.Client == nil || c.URL == "" {

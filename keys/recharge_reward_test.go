@@ -3,12 +3,12 @@ package keys
 import "testing"
 
 func TestRechargeRewardOwnerIsPrunableQueryHistory(t *testing.T) {
-	first := KeyRechargeRewardOwner("fbc1owner", "request-1")
-	second := KeyRechargeRewardOwner("fbc1owner", "request-2")
-	if first == second || first == KeyRechargeRewardOwner("fbc1other", "request-1") {
+	first := KeyRechargeRewardOwner("0xf1b000000000000000000000000000000000000a", "request-1")
+	second := KeyRechargeRewardOwner("0xf1b000000000000000000000000000000000000a", "request-2")
+	if first == second || first == KeyRechargeRewardOwner("0xf1b0000000000000000000000000000000000009", "request-1") {
 		t.Fatal("owner and request must both distinguish reward attributions")
 	}
-	if prefix := KeyRechargeRewardOwnerPrefix("fbc1owner"); first[:len(prefix)] != prefix || second[:len(prefix)] != prefix {
+	if prefix := KeyRechargeRewardOwnerPrefix("0xf1b000000000000000000000000000000000000a"); first[:len(prefix)] != prefix || second[:len(prefix)] != prefix {
 		t.Fatal("owner prefix must enumerate its reward attributions")
 	}
 	if IsStatefulKey(first) || StorageClassForKey(first) != StorageQuery || !IsPrunableQueryHistoryKey(first) {

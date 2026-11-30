@@ -65,7 +65,6 @@ func TestWaitAndSubmitReusesExactSignedTxAfterSubmitFailure(t *testing.T) {
 	job := &planning.Job{
 		JobID:       "job-stable-signed-tx",
 		Chain:       "eth",
-		Asset:       "native",
 		VaultID:     2,
 		KeyEpoch:    3,
 		WithdrawIDs: []string{"withdraw-stable-signed-tx"},
@@ -189,7 +188,7 @@ func TestWithdrawWorkerKeepsOnePipelineWhileROASTRetriesInternally(t *testing.T)
 func TestWithdrawWorkerRestartSkipsRealPendingSignedTx(t *testing.T) {
 	reader := newTestStateReader()
 	job := seedRecoveredAccountClaim(t, reader, "80", "80")
-	seedPendingWithdrawSignedTx(t, reader, job.JobID, "0xpending-before-restart")
+	pending := seedPendingWithdrawSignedTx(t, reader, job.JobID, "0xpending-before-restart")
 	submitter := newRecoveryTxSubmitter()
 	signing := &recoverySigningService{}
 	worker := NewWithdrawWorker(
@@ -211,7 +210,7 @@ func TestWithdrawWorkerRestartSkipsRealPendingSignedTx(t *testing.T) {
 	if claims != 0 || signed != 0 || started != 0 {
 		t.Fatalf("restart rebuilt a pending signed tx: claims=%d signed=%d starts=%d", claims, signed, started)
 	}
-	if cached := worker.cachedWithdrawSignedTx(job.JobID); cached == nil || cached.GetBase().GetTxId() != "0xpending-before-restart" {
+	if cached := worker.cachedWithdrawSignedTx(job.JobID); cached == nil || cached.GetBase().GetTxId() != pending.Base.TxId {
 		t.Fatalf("restart did not recover real pending transaction: %+v", cached)
 	}
 }

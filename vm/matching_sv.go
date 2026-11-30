@@ -164,7 +164,7 @@ func futureMakerReserveCoversTrade(sv StateView, pair, takerOwner string, maker 
 			fillRequired = legacyOrderDelta
 		}
 	}
-	cfg, cfgErr := newFutureEngine(sv, 0).GetMarketConfig(pair)
+	cfg, cfgErr := loadFutureMarketConfig(sv, pair)
 	if cfgErr != nil || cfg == nil || cfg.QuoteToken == "" {
 		return false
 	}
@@ -178,8 +178,9 @@ func futureMakerReserveCoversTrade(sv StateView, pair, takerOwner string, maker 
 
                                                                             
                                                                            
-                                                                           
-                                                                               
+                                                                             
+                                                                              
+                             
 func futureMakerTradeExecutable(sv StateView, pair, takerOwner string, maker *makerOrderSnapshot, tradeQty *big.Int, forceStandalone bool) bool {
 	if maker == nil || maker.price == nil {
 		return false
@@ -187,7 +188,45 @@ func futureMakerTradeExecutable(sv StateView, pair, takerOwner string, maker *ma
 	if notional, err := QuoteFromBasePrice(tradeQty, maker.price); err != nil || notional.Sign() == 0 {
 		return false
 	}
+	if !futureMakerOppositeCloseSolvent(sv, pair, maker, tradeQty, forceStandalone) {
+		return false
+	}
 	return futureMakerReserveCoversTrade(sv, pair, takerOwner, maker, tradeQty, forceStandalone)
+}
+
+func futureMakerOppositeCloseSolvent(sv StateView, pair string, maker *makerOrderSnapshot, tradeQty *big.Int, forceStandalone bool) bool {
+	if maker == nil || maker.owner == "" || maker.price == nil || maker.price.Sign() <= 0 || tradeQty == nil || tradeQty.Sign() <= 0 {
+		return false
+	}
+	makerSide := future.Side(maker.side)
+	if makerSide != future.Long && makerSide != future.Short {
+		return false
+	}
+	store := &svPositionStore{sv: sv}
+	opposite, err := store.GetPositionByOwnerAndPairSide(maker.owner, pair, makerSide.Opposite())
+	if err != nil {
+		return false
+	}
+	if opposite == nil || opposite.Status != future.StatusOpen || opposite.Quantity == nil || opposite.Quantity.Sign() <= 0 {
+		return true
+	}
+	eng := newFutureEngine(sv, 0)
+	pending, err := eng.PreviewPendingFundingStrict(opposite)
+	if err != nil {
+		return false
+	}
+	projMargin := future.ProjectedPositionMargin(opposite.Margin, pending)
+	if projMargin.Sign() <= 0 {
+		return false
+	}
+	if forceStandalone {
+		cfg, cfgErr := loadFutureMarketConfig(sv, pair)
+		if cfgErr != nil || cfg == nil {
+			return false
+		}
+		return !future.ShouldLiquidatePosition(opposite, projMargin, maker.price, cfg.MaintenanceMarginRateOrDefault())
+	}
+	return !future.PreviewPositionCloseBankrupt(opposite, pending, tradeQty, maker.price)
 }
 
 func futureMakerExposureKey(maker *makerOrderSnapshot) string {
@@ -279,8 +318,16 @@ func matchOrderFromSV(
 	scanned := 0
 
 	                                                                                                                         
+	keyVisitor, hasKeyVisitor := sv.(orderedKeyVisitor)
+	step := batchSize
+	if step > 8 {
+		step = 8
+	}
 	for remain.Sign() > 0 {
 		limit := batchSize
+		if kind != MarketFuture && hasKeyVisitor {
+			limit = step
+		}
 		if scanBudget > 0 {
 			if scanned >= scanBudget {
 				break
@@ -289,88 +336,118 @@ func matchOrderFromSV(
 				limit = scanBudget - scanned
 			}
 		}
-		var (
-			indexKeys  []string
-			indexPairs []KVPair
-			err        error
-		)
-		if kind == MarketFuture {
-			indexPairs, err = scanStateViewOrderedAfter(sv, counterPrefix, startAfter, limit, useReverse)
-			indexKeys = make([]string, 0, len(indexPairs))
-			for _, p := range indexPairs {
-				indexKeys = append(indexKeys, p.Key)
-			}
-		} else {
-			indexKeys, err = scanStateViewOrderedKeysAfter(sv, counterPrefix, startAfter, limit, useReverse)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if len(indexKeys) == 0 {
-			break
-		}
-		                                                                     
-		                                                                       
-		if scanBudget > 0 && len(indexKeys) > limit {
-			indexKeys = indexKeys[:limit]
-		}
-		scanned += len(indexKeys)
 
 		matchedInBatch := false
 		advancedInBatch := false
 		stopAtPriceBoundary := false
 		lastScannedKey := ""
-		candidates := make([]makerIndexCandidate, 0, len(indexKeys))
-		stateKeys := make([]string, 0, len(indexKeys))
-		seenStateKeys := make(map[string]struct{}, len(indexKeys))
+		scannedInBatch := 0
+		var candidates []makerIndexCandidate
+		var stateKeys []string
 
-		for i, indexKey := range indexKeys {
-			if remain.Sign() <= 0 {
+		if kind != MarketFuture && hasKeyVisitor {
+			candidates = make([]makerIndexCandidate, 0, limit)
+			stateKeys = make([]string, 0, limit)
+			seenStateKeys := make(map[string]struct{}, limit)
+			var badKeys []string
+			err := keyVisitor.VisitOrderedKeysAfter(counterPrefix, startAfter, limit, useReverse, func(indexKey string) bool {
+				scannedInBatch++
+				lastScannedKey = indexKey
+				orderID := extractOrderIDFromKey(indexKey)
+				priceKey := extractPriceKeyFromKey(indexKey)
+				if orderID == "" || priceKey == "" {
+					badKeys = append(badKeys, indexKey)
+					return scannedInBatch < limit
+				}
+				if orderbookPriceBoundaryExceeded(takerSide, isMarket, priceKey, takerPriceKey, worstBuyKey, worstSellKey) {
+					stopAtPriceBoundary = true
+					return false
+				}
+				stateKey := stateKeyFn(orderID)
+				if _, ok := seenStateKeys[stateKey]; !ok {
+					seenStateKeys[stateKey] = struct{}{}
+					stateKeys = append(stateKeys, stateKey)
+				}
+				candidates = append(candidates, makerIndexCandidate{indexKey: indexKey, orderID: orderID, stateKey: stateKey})
+				return scannedInBatch < limit
+			})
+			if err != nil {
+				return nil, err
+			}
+			if scannedInBatch == 0 {
 				break
 			}
-			lastScannedKey = indexKey
-
-			orderID := extractOrderIDFromKey(indexKey)
-			priceKey := extractPriceKeyFromKey(indexKey)
-			if orderID == "" || priceKey == "" {
-				sv.Del(indexKey)
+			scanned += scannedInBatch
+			for _, badKey := range badKeys {
+				sv.Del(badKey)
 				advancedInBatch = true
-				continue
 			}
-			if !isMarket {
-				if takerSide == pb.OrderSide_BUY && takerPriceKey != "" && priceKey > takerPriceKey {
-					stopAtPriceBoundary = true
-					break
-				}
-				if takerSide == pb.OrderSide_SELL && takerPriceKey != "" && priceKey < takerPriceKey {
-					stopAtPriceBoundary = true
-					break
+		} else {
+			var (
+				indexKeys  []string
+				indexPairs []KVPair
+				err        error
+			)
+			if kind == MarketFuture {
+				indexPairs, err = scanStateViewOrderedAfter(sv, counterPrefix, startAfter, limit, useReverse)
+				indexKeys = make([]string, 0, len(indexPairs))
+				for _, p := range indexPairs {
+					indexKeys = append(indexKeys, p.Key)
 				}
 			} else {
-				if takerSide == pb.OrderSide_BUY && worstBuyKey != "" && priceKey > worstBuyKey {
-					stopAtPriceBoundary = true
-					break
-				}
-				if takerSide == pb.OrderSide_SELL && worstSellKey != "" && priceKey < worstSellKey {
-					stopAtPriceBoundary = true
-					break
-				}
+				indexKeys, err = scanStateViewOrderedKeysAfter(sv, counterPrefix, startAfter, limit, useReverse)
 			}
+			if err != nil {
+				return nil, err
+			}
+			if len(indexKeys) == 0 {
+				break
+			}
+			                                                                     
+			                                                                       
+			if scanBudget > 0 && len(indexKeys) > limit {
+				indexKeys = indexKeys[:limit]
+			}
+			scannedInBatch = len(indexKeys)
+			scanned += scannedInBatch
+			candidates = make([]makerIndexCandidate, 0, len(indexKeys))
+			stateKeys = make([]string, 0, len(indexKeys))
+			seenStateKeys := make(map[string]struct{}, len(indexKeys))
 
-			stateKey := stateKeyFn(orderID)
-			c := makerIndexCandidate{indexKey: indexKey, orderID: orderID, stateKey: stateKey}
-			if kind == MarketFuture {
-				if i < len(indexPairs) {
-					c.stateData = indexPairs[i].Value
+			for i, indexKey := range indexKeys {
+				if remain.Sign() <= 0 {
+					break
 				}
-			} else if _, ok := seenStateKeys[stateKey]; !ok {
-				seenStateKeys[stateKey] = struct{}{}
-				stateKeys = append(stateKeys, stateKey)
+				lastScannedKey = indexKey
+
+				orderID := extractOrderIDFromKey(indexKey)
+				priceKey := extractPriceKeyFromKey(indexKey)
+				if orderID == "" || priceKey == "" {
+					sv.Del(indexKey)
+					advancedInBatch = true
+					continue
+				}
+				if orderbookPriceBoundaryExceeded(takerSide, isMarket, priceKey, takerPriceKey, worstBuyKey, worstSellKey) {
+					stopAtPriceBoundary = true
+					break
+				}
+
+				stateKey := stateKeyFn(orderID)
+				c := makerIndexCandidate{indexKey: indexKey, orderID: orderID, stateKey: stateKey}
+				if kind == MarketFuture {
+					if i < len(indexPairs) {
+						c.stateData = indexPairs[i].Value
+					}
+				} else if _, ok := seenStateKeys[stateKey]; !ok {
+					seenStateKeys[stateKey] = struct{}{}
+					stateKeys = append(stateKeys, stateKey)
+				}
+				candidates = append(candidates, c)
 			}
-			candidates = append(candidates, c)
 		}
 		var stateDataByKey map[string][]byte
-		if kind != MarketFuture {
+		if kind != MarketFuture && len(stateKeys) > 0 {
+			var err error
 			stateDataByKey, err = getStateMany(sv, stateKeys)
 			if err != nil {
 				return nil, err
@@ -467,13 +544,19 @@ func matchOrderFromSV(
 		if !matchedInBatch && !advancedInBatch {
 			break
 		}
-		if len(indexKeys) < batchSize {
+		if scannedInBatch < limit {
 			break
 		}
 		if lastScannedKey == "" || lastScannedKey == startAfter {
 			break
 		}
 		startAfter = lastScannedKey
+		if step < batchSize {
+			step *= 2
+			if step > batchSize {
+				step = batchSize
+			}
+		}
 	}
 
 	return trades, nil
@@ -662,16 +745,31 @@ func matchFutureOrderFromSnapshotVisitor(
 	var trades []TradeResult
 	touchedMakerExposure := make(map[string]struct{})
 	startAfter := ""
+	step := batchSize
+	if step > 8 {
+		step = 8
+	}
+	entries := make([]futureOrderbookEntry, 0, step)
 	for remain.Sign() > 0 {
 		                                                                        
 		                                                                          
-		                                                                         
-		                                   
-		entries := make([]futureOrderbookEntry, 0, batchSize)
-		ok, err := scanner.VisitFutureOrderbookSnapshots(counterPrefix, startAfter, batchSize, useReverse, func(entry futureOrderbookEntry) bool {
-			entry.snapshot.raw = append([]byte(nil), entry.snapshot.raw...)
+		                                                                           
+		                                                          
+		entries = entries[:0]
+		scannedInBatch := 0
+		stopAtPriceBoundary := false
+		ok, err := scanner.VisitFutureOrderbookSnapshots(counterPrefix, startAfter, step, useReverse, func(entry futureOrderbookEntry) bool {
+			if entry.orderID != "" && entry.priceKey != "" &&
+				orderbookPriceBoundaryExceeded(takerSide, isMarket, entry.priceKey, takerPriceKey, worstBuyKey, worstSellKey) {
+				stopAtPriceBoundary = true
+				return false
+			}
+			if len(entry.snapshot.raw) > 0 {
+				entry.snapshot.raw = append([]byte(nil), entry.snapshot.raw...)
+			}
 			entries = append(entries, entry)
-			return len(entries) < batchSize
+			scannedInBatch++
+			return scannedInBatch < step
 		})
 		if err != nil || !ok {
 			return nil, ok, err
@@ -682,10 +780,9 @@ func matchFutureOrderFromSnapshotVisitor(
 
 		matchedInBatch := false
 		advancedInBatch := false
-		stopAtPriceBoundary := false
 		var lastScanned futureOrderbookEntry
 		lastScannedSet := false
-		pendingOps := make([]WriteOp, 0, batchSize*3)
+		pendingOps := make([]WriteOp, 0, len(entries)*3)
 
 		for _, entry := range entries {
 			if remain.Sign() <= 0 {
@@ -699,24 +796,9 @@ func matchFutureOrderFromSnapshotVisitor(
 				advancedInBatch = true
 				continue
 			}
-			if !isMarket {
-				if takerSide == pb.OrderSide_BUY && takerPriceKey != "" && priceKey > takerPriceKey {
-					stopAtPriceBoundary = true
-					break
-				}
-				if takerSide == pb.OrderSide_SELL && takerPriceKey != "" && priceKey < takerPriceKey {
-					stopAtPriceBoundary = true
-					break
-				}
-			} else {
-				if takerSide == pb.OrderSide_BUY && worstBuyKey != "" && priceKey > worstBuyKey {
-					stopAtPriceBoundary = true
-					break
-				}
-				if takerSide == pb.OrderSide_SELL && worstSellKey != "" && priceKey < worstSellKey {
-					stopAtPriceBoundary = true
-					break
-				}
+			if orderbookPriceBoundaryExceeded(takerSide, isMarket, priceKey, takerPriceKey, worstBuyKey, worstSellKey) {
+				stopAtPriceBoundary = true
+				break
 			}
 
 			maker, err := entry.snapshot.makerSnapshot(pair, priceKey)
@@ -755,7 +837,7 @@ func matchFutureOrderFromSnapshotVisitor(
 				continue
 			}
 			indexKey := entry.indexKey(counterPrefix)
-			ops, err := prepareMakerOrderSnapshotStateUpdate(stateKeyFn, MarketFuture, indexKey, entry.orderID, maker, tradeQty, maker.price, makerFilled, matchHeight)
+			ops, err := prepareMakerOrderSnapshotStateUpdate(sv, stateKeyFn, MarketFuture, indexKey, entry.orderID, maker, tradeQty, maker.price, makerFilled, matchHeight)
 			if err != nil {
 				continue
 			}
@@ -788,7 +870,7 @@ func matchFutureOrderFromSnapshotVisitor(
 		if !matchedInBatch && !advancedInBatch {
 			break
 		}
-		if len(entries) < batchSize {
+		if scannedInBatch < step {
 			break
 		}
 		if !lastScannedSet {
@@ -799,18 +881,37 @@ func matchFutureOrderFromSnapshotVisitor(
 			break
 		}
 		startAfter = lastScannedKey
+		if step < batchSize {
+			step *= 2
+			if step > batchSize {
+				step = batchSize
+			}
+		}
 	}
 	return trades, true, nil
+}
+
+func orderbookPriceBoundaryExceeded(takerSide pb.OrderSide, isMarket bool, priceKey, takerPriceKey, worstBuyKey, worstSellKey string) bool {
+	if !isMarket {
+		if takerSide == pb.OrderSide_BUY && takerPriceKey != "" && priceKey > takerPriceKey {
+			return true
+		}
+		return takerSide == pb.OrderSide_SELL && takerPriceKey != "" && priceKey < takerPriceKey
+	}
+	if takerSide == pb.OrderSide_BUY && worstBuyKey != "" && priceKey > worstBuyKey {
+		return true
+	}
+	return takerSide == pb.OrderSide_SELL && worstSellKey != "" && priceKey < worstSellKey
 }
 
                                                          
                                  
 func extractOrderIDFromKey(indexKey string) string {
-	parts := strings.Split(indexKey, "|order_id:")
-	if len(parts) != 2 {
+	_, after, ok := strings.Cut(indexKey, "|order_id:")
+	if !ok || strings.Contains(after, "|order_id:") {
 		return ""
 	}
-	return parts[1]
+	return after
 }
 
 func priceKeyFromBigInt(price *big.Int) string {
@@ -1052,7 +1153,7 @@ func parseMakerTradeMeta(stateData []byte, kind MarketKind) (owner string, side 
 }
 
 func updateMakerOrderSnapshotState(sv StateView, stateKeyFn OrderStateKeyFn, kind MarketKind, indexKey, orderID string, maker *makerOrderSnapshot, tradeQty, tradePrice *big.Int, filled bool, matchHeight uint64) error {
-	ops, err := prepareMakerOrderSnapshotStateUpdate(stateKeyFn, kind, indexKey, orderID, maker, tradeQty, tradePrice, filled, matchHeight)
+	ops, err := prepareMakerOrderSnapshotStateUpdate(sv, stateKeyFn, kind, indexKey, orderID, maker, tradeQty, tradePrice, filled, matchHeight)
 	if err != nil {
 		return err
 	}
@@ -1070,16 +1171,17 @@ func applyStateViewOps(sv StateView, ops []WriteOp) {
 	}
 }
 
-func appendFutureOrderExpiryRefreshOps(ops []WriteOp, st *pb.FutureOrderState, filled bool, matchHeight uint64) []WriteOp {
+func appendFutureOrderExpiryRefreshOps(sv StateView, ops []WriteOp, st *pb.FutureOrderState, filled bool, matchHeight uint64) []WriteOp {
 	if st == nil || st.IsClose {
 		return ops
 	}
-	oldExpiryHeight := futureOrderCurrentExpiryHeight(st)
+	chainID := networkChainIDFromView(sv)
+	oldExpiryHeight := futureOrderCurrentExpiryHeight(chainID, st)
 	newExpiryHeight := oldExpiryHeight
 	if filled || !futureOrderIsOpen(st) {
 		newExpiryHeight = 0
 	} else if matchHeight > 0 {
-		newExpiryHeight = futureOrderExpiryDueHeight(matchHeight)
+		newExpiryHeight = futureOrderExpiryDueHeightFromView(sv, matchHeight)
 	}
 	st.ExpiryHeight = newExpiryHeight
 	if oldExpiryHeight == newExpiryHeight {
@@ -1097,11 +1199,11 @@ func appendFutureOrderExpiryRefreshOps(ops []WriteOp, st *pb.FutureOrderState, f
 }
 
 func syncFutureOrderExpiryAfterFill(sv StateView, st *pb.FutureOrderState, filled bool, matchHeight uint64) {
-	ops := appendFutureOrderExpiryRefreshOps(nil, st, filled, matchHeight)
+	ops := appendFutureOrderExpiryRefreshOps(sv, nil, st, filled, matchHeight)
 	applyStateViewOps(sv, ops)
 }
 
-func prepareMakerOrderSnapshotStateUpdate(stateKeyFn OrderStateKeyFn, kind MarketKind, indexKey, orderID string, maker *makerOrderSnapshot, tradeQty, tradePrice *big.Int, filled bool, matchHeight uint64) ([]WriteOp, error) {
+func prepareMakerOrderSnapshotStateUpdate(sv StateView, stateKeyFn OrderStateKeyFn, kind MarketKind, indexKey, orderID string, maker *makerOrderSnapshot, tradeQty, tradePrice *big.Int, filled bool, matchHeight uint64) ([]WriteOp, error) {
 	if kind != MarketFuture || maker == nil || maker.future == nil {
 		return nil, fmt.Errorf("unsupported maker snapshot update")
 	}
@@ -1134,7 +1236,7 @@ func prepareMakerOrderSnapshotStateUpdate(stateKeyFn OrderStateKeyFn, kind Marke
 	if filled {
 		fos.Status = pb.FutureOrderStatus_FUTURE_ORDER_FILLED
 	}
-	ops = appendFutureOrderExpiryRefreshOps(ops, fos, filled, matchHeight)
+	ops = appendFutureOrderExpiryRefreshOps(sv, ops, fos, filled, matchHeight)
 	data, err := proto.Marshal(fos)
 	if err != nil {
 		return nil, err

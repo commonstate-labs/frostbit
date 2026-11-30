@@ -15,7 +15,7 @@ func TestHandleTxHistoryAcceptsCompleteBridgeTypeFilter(t *testing.T) {
 	t.Cleanup(func() { _ = idb.Close() })
 
 	req := httptest.NewRequest(http.MethodGet,
-		"/api/txhistory?address=fbc1test&types=WitnessRequest,FrostWithdrawRequest,FrostWithdrawCancel,FrostWithdrawClaim,FrostWithdrawSigned",
+		"/api/txhistory?address=0xf1b0000000000000000000000000000000000094&types=WitnessRequest,FrostWithdrawRequest,FrostWithdrawCancel,FrostWithdrawClaim,FrostWithdrawSigned",
 		nil,
 	)
 	rec := httptest.NewRecorder()
@@ -28,7 +28,7 @@ func TestHandleTxHistoryAcceptsCompleteBridgeTypeFilter(t *testing.T) {
 
 func TestHandleTxHistoryStillRejectsExcessiveTypeFilter(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet,
-		"/api/txhistory?address=fbc1test&types=a,b,c,d,e,f,g,h,i",
+		"/api/txhistory?address=0xf1b0000000000000000000000000000000000094&types=a,b,c,d,e,f,g,h,i",
 		nil,
 	)
 	rec := httptest.NewRecorder()

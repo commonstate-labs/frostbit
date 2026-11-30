@@ -66,7 +66,7 @@ func TestPublicCORSPreflightDoesNotCallRoutes(t *testing.T) {
 	}{
 		{"get", http.MethodGet, "", http.StatusNoContent},
 		{"post-json", http.MethodPost, "content-type", http.StatusNoContent},
-		{"csrf", http.MethodPost, "Content-Type, x-explorer-csrf-token", http.StatusNoContent},
+		{"removed-operator-header", http.MethodPost, "Content-Type, x-explorer-csrf-token", http.StatusForbidden},
 		{"legacy-options", "", "", http.StatusNoContent},
 		{"unlisted-method", http.MethodDelete, "", http.StatusForbidden},
 		{"unlisted-header", http.MethodPost, "Content-Type, X-Explorer-Admin-Token", http.StatusForbidden},
@@ -93,7 +93,7 @@ func TestPublicCORSPreflightDoesNotCallRoutes(t *testing.T) {
 					t.Fatalf("missing Vary %q: %v", vary, rr.Header().Values("Vary"))
 				}
 			}
-			if tc.status == http.StatusNoContent && (rr.Header().Get("Access-Control-Allow-Methods") != explorerCORSMethods || rr.Header().Get("Access-Control-Allow-Headers") != "Content-Type, "+simulatorCSRFHeader) {
+			if tc.status == http.StatusNoContent && (rr.Header().Get("Access-Control-Allow-Methods") != explorerCORSMethods || rr.Header().Get("Access-Control-Allow-Headers") != "Content-Type") {
 				t.Fatalf("missing allowed methods/headers: %v", rr.Header())
 			}
 		})
@@ -115,12 +115,12 @@ func TestPublicCORSWalletCannotReflectUnlistedWebOrigins(t *testing.T) {
 			req.Header.Set("Origin", origin)
 			rr := httptest.NewRecorder()
 			handler.ServeHTTP(rr, req)
-			if origin == "https://evil.example" {
+			if origin != "https://dex.example" {
 				if rr.Code != http.StatusForbidden || rr.Header().Get("Access-Control-Allow-Origin") != "" {
 					t.Fatalf("wallet reflected rejected origin: path=%s status=%d headers=%v", path, rr.Code, rr.Header())
 				}
 			} else if rr.Code != http.StatusOK || rr.Header().Get("Access-Control-Allow-Origin") != origin || !strings.Contains(rr.Body.String(), "invalid request") {
-				t.Fatalf("wallet compatibility failed: path=%s origin=%s status=%d body=%s", path, origin, rr.Code, rr.Body.String())
+				t.Fatalf("website CORS failed: path=%s origin=%s status=%d body=%s", path, origin, rr.Code, rr.Body.String())
 			}
 		}
 	}
@@ -133,8 +133,8 @@ func TestPublicCORSWalletCannotReflectUnlistedWebOrigins(t *testing.T) {
 			t.Fatalf("extension escaped wallet routes: path=%s status=%d headers=%v", path, rr.Code, rr.Header())
 		}
 	}
-	                                                                        
-	                                                                   
+	                                                                           
+	                                                                            
 	for _, path := range []string{"/api/nodes", "/api/tokens", "/api/address", "/api/token-icon"} {
 		req := httptest.NewRequest(http.MethodOptions, "https://backend.example"+path, nil)
 		req.Header.Set("Origin", "chrome-extension://abcdefghijklmnopabcdefghijklmnop")
@@ -142,8 +142,8 @@ func TestPublicCORSWalletCannotReflectUnlistedWebOrigins(t *testing.T) {
 		req.Header.Set("Access-Control-Request-Headers", "Content-Type")
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
-		if rr.Code != http.StatusNoContent || rr.Header().Get("Access-Control-Allow-Origin") != req.Header.Get("Origin") {
-			t.Fatalf("wallet read dependency failed: path=%s status=%d headers=%v", path, rr.Code, rr.Header())
+		if rr.Code != http.StatusForbidden || rr.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Fatalf("extension read access allowed: path=%s status=%d headers=%v", path, rr.Code, rr.Header())
 		}
 	}
 }
@@ -200,30 +200,22 @@ func TestPublicCORSCoversAdmissionErrorsAndPreflightBudget(t *testing.T) {
 	}
 }
 
-func TestPublicCORSDoesNotAuthorizeOperatorMutations(t *testing.T) {
-	auth, session := newOperatorNodeControlTestAuth(t)
-	srv := &server{corsOrigins: []string{auth.publicOrigin, "https://other-explorer.example"}}
-	called := 0
-	handler := srv.withPublicCORS(newResourceGuard(4), auth.requireOperatorMutation(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		called++
-		w.WriteHeader(http.StatusNoContent)
-	})))
-	for _, origin := range []string{"https://other-explorer.example", auth.publicOrigin} {
-		req := httptest.NewRequest(http.MethodPost, "https://backend.example/api/node/pause", nil)
-		addOperatorSession(req, auth, session, true)
+func TestPublicCORSDoesNotRestoreRemovedOperatorRoutes(t *testing.T) {
+	const origin = "https://dex.example"
+	srv := &server{corsOrigins: []string{origin}}
+	mux := http.NewServeMux()
+	registerExplorerPublicRoutes(mux, srv, &wsHub{})
+	handler := srv.withPublicCORS(newResourceGuard(4), mux)
+	for _, path := range removedPublicControlPaths {
+		req := httptest.NewRequest(http.MethodPost, "https://backend.example"+path, nil)
 		req.Header.Set("Origin", origin)
+		req.Header.Set("X-Explorer-CSRF-Token", "retired-session")
+		req.AddCookie(&http.Cookie{Name: "frostbit_simulator_session_dev", Value: "retired-session"})
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
-		want := http.StatusForbidden
-		if origin == auth.publicOrigin {
-			want = http.StatusNoContent
+		if rr.Code != http.StatusNotFound || rr.Header().Get("Access-Control-Allow-Origin") != origin {
+			t.Fatalf("%s status=%d headers=%v", path, rr.Code, rr.Header())
 		}
-		if rr.Code != want || rr.Header().Get("Access-Control-Allow-Origin") != origin {
-			t.Fatalf("origin=%q status=%d want %d headers=%v", origin, rr.Code, want, rr.Header())
-		}
-	}
-	if called != 1 {
-		t.Fatalf("operator mutation calls=%d want 1", called)
 	}
 }
 

@@ -1,6 +1,7 @@
 package txpool
 
 import (
+	"dex/assetid"
 	"errors"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func newExecutionGuardTestPool(t *testing.T) *TxPool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tp.dbManager.EnqueueSet(keys.KeyBalance("account-a", "FB"), string(raw))
+	tp.dbManager.EnqueueSet(keys.KeyBalance("account-a", assetid.FB), string(raw))
 	if err := tp.dbManager.ForceFlushHot(); err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +69,34 @@ func TestRemoveExpiredExecutionGuardTxs(t *testing.T) {
 		if !tp.HasTransaction(id) {
 			t.Fatalf("non-expired transaction %s was removed", id)
 		}
+	}
+}
+
+func TestWitnessAuthorizationExpiryReleasesPendingNonce(t *testing.T) {
+	tp := newExecutionGuardTestPool(t)
+	tx := &pb.AnyTx{Content: &pb.AnyTx_WitnessStakeTx{WitnessStakeTx: &pb.WitnessStakeTx{
+		Base:            &pb.BaseMessage{TxId: "0x0000000000000001-witness", FromAddress: "account-a", Fee: "1000"},
+		WalletSignature: make([]byte, 65), ValidUntilHeight: 60,
+	}}}
+	if err := tp.StoreAnyTx(tx); err != nil {
+		t.Fatal(err)
+	}
+	if got := tp.RemoveExpiredExecutionGuardTxs(59); got != 0 {
+		t.Fatalf("removed %d before expiry", got)
+	}
+	before, err := tp.AccountPendingStatus("account-a")
+	if err != nil || before.NextNonce != 1 {
+		t.Fatalf("pending nonce before expiry: %+v, %v", before, err)
+	}
+	if got := tp.RemoveExpiredExecutionGuardTxs(60); got != 1 {
+		t.Fatalf("removed %d at expiry", got)
+	}
+	after, err := tp.AccountPendingStatus("account-a")
+	if err != nil || after.NextNonce != 0 {
+		t.Fatalf("pending nonce after expiry: %+v, %v", after, err)
+	}
+	if err := tp.StoreAnyTx(tx); !errors.Is(err, ErrExecutionGuardExpired) {
+		t.Fatalf("expired transaction reentered the pool: %v", err)
 	}
 }
 

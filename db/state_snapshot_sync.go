@@ -153,6 +153,9 @@ func (manager *Manager) completeStateCheckpointInstallLocked(previousHeight, hei
 	if err := manager.rebuildReferralInviteeIndexLocked(); err != nil {
 		return err
 	}
+	if err := manager.markWitnessHistoryCheckpoint(height); err != nil {
+		return err
+	}
 	if err := manager.rebuildActiveRechargeQueryIndexLocked(); err != nil {
 		return err
 	}
@@ -170,7 +173,7 @@ func (manager *Manager) GetStateSnapshotFingerprints(height uint64) ([]statedb.S
 	return stateStore.ComputeShardFingerprints(height)
 }
 
-                                                                                                  
+                                                                                             
 func (manager *Manager) GetStateFingerprint() []byte {
 	manager.mu.RLock()
 	stateStore := manager.stateDB

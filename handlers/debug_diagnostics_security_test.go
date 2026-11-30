@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"dex/assetid"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -404,7 +405,7 @@ func TestOrderBookDebugGETOnlyAndBoundedScan(t *testing.T) {
 		return proto.Marshal(&pb.OrderState{Price: "100", Amount: "10", FilledBase: "1"})
 	}
 	recorder := httptest.NewRecorder()
-	handleOrderBookDebugWithStore(recorder, httptest.NewRequest(http.MethodGet, "/orderbook/debug?pair=BTC_USDT&limit=4", nil), scan, get)
+	handleOrderBookDebugWithStore(recorder, httptest.NewRequest(http.MethodGet, "/orderbook/debug?pair="+assetid.BTC+"_"+assetid.ETHUSDT+"&limit=4", nil), scan, get)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
 	}
@@ -459,13 +460,13 @@ func TestOrderBookDebugPrefixesRemainScopedToPair(t *testing.T) {
 		return nil, nil
 	}
 	recorder := httptest.NewRecorder()
-	handleOrderBookDebugWithStore(recorder, httptest.NewRequest(http.MethodGet, "/orderbook/debug?pair=FB_ETH.USDT&limit=2", nil), scan, func(string) ([]byte, error) { return nil, nil })
+	handleOrderBookDebugWithStore(recorder, httptest.NewRequest(http.MethodGet, "/orderbook/debug?pair="+assetid.FB+"_"+assetid.ETHUSDT+"&limit=2", nil), scan, func(string) ([]byte, error) { return nil, nil })
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
 	}
 	want := []string{
-		keys.KeyOrderPriceIndexPrefix("FB_ETH.USDT", pb.OrderSide_BUY, false),
-		keys.KeyOrderPriceIndexPrefix("FB_ETH.USDT", pb.OrderSide_SELL, false),
+		keys.KeyOrderPriceIndexPrefix(assetid.FB+"_"+assetid.ETHUSDT, pb.OrderSide_BUY, false),
+		keys.KeyOrderPriceIndexPrefix(assetid.FB+"_"+assetid.ETHUSDT, pb.OrderSide_SELL, false),
 	}
 	if len(prefixes) != len(want) || prefixes[0] != want[0] || prefixes[1] != want[1] {
 		t.Fatalf("prefixes=%q, want %q", prefixes, want)

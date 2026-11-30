@@ -4,17 +4,18 @@ import { createApp, h, nextTick, ref, type App, type Ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { ZeroAddress, id, keccak256, toUtf8Bytes } from 'ethers'
 import en from './locales/en'
+import { needsAssetIdentity } from './assetMetadata'
 import WithdrawClaimPanel from './components/frost/WithdrawClaimPanel.vue'
 import { signedResult } from './withdrawClaimFixtures.test-helper'
 import { bitcoinTransactionID, WITHDRAW_INTERFACE, WITHDRAW_WITH_HANDOVERS_INTERFACE } from './withdrawClaim'
 import { ExternalWalletConnectionError } from './externalWallet'
 
 const mocks = vi.hoisted(() => ({
-  fetch: vi.fn(), parts: vi.fn(), part: vi.fn(), receipt: vi.fn(), connect: vi.fn(), submit: vi.fn(), execution: vi.fn(), btcBroadcast: vi.fn(), cancel: vi.fn(), confirm: vi.fn(),
+  fetch: vi.fn(), detail: vi.fn(), parts: vi.fn(), part: vi.fn(), receipt: vi.fn(), connect: vi.fn(), submit: vi.fn(), execution: vi.fn(), btcBroadcast: vi.fn(), cancel: vi.fn(), confirm: vi.fn(),
   okxReady: { value: false },
-  wallet: { address: 'fbc-alice', connected: true },
+  wallet: { address: '0x215fbd5987f71575ea8324ed91994a0a58a18de8', connected: true },
 }))
-vi.mock('./api', () => ({ fetchWithdrawResult: mocks.fetch, fetchBTCWithdrawPart: mocks.part, fetchBTCParts: mocks.parts, fetchWalletTransactionReceipt: mocks.receipt }))
+vi.mock('./api', () => ({ fetchWithdrawResult: mocks.fetch, fetchFrostWithdrawDetail: mocks.detail, fetchBTCWithdrawPart: mocks.part, fetchBTCParts: mocks.parts, fetchWalletTransactionReceipt: mocks.receipt }))
 vi.mock('./externalWalletGateway', async importOriginal => {
   const original = await importOriginal<any>()
   return {
@@ -39,15 +40,16 @@ vi.mock('./externalWalletGateway', async importOriginal => {
   }
 })
 vi.mock('./explorerStore', () => ({ baseHttp: () => 'http://test' }))
-vi.mock('./walletStore', () => ({ wallet: mocks.wallet }))
+vi.mock('./walletStore', () => ({ wallet: mocks.wallet, walletAvailable: () => true, sendWalletTransaction: mocks.cancel }))
+vi.mock('./local20Wallet', () => ({}))
 
 function all(root: HTMLElement): HTMLElement[] { return Array.from(root.querySelectorAll<HTMLElement>('*')) }
 function text(root: HTMLElement): string { return root.textContent || '' }
 async function flush() { for (let i = 0; i < 6; i++) { await Promise.resolve(); await nextTick() } }
 let app: App<Element> | undefined
-function mount(id: string | Ref<string> = 'withdraw-alice-1') {
+function mount(id: string | Ref<string> = 'withdraw-alice-1', node = 'node-1') {
   const root = document.createElement('div')
-  app = createApp({ render: () => h(WithdrawClaimPanel, { node: 'node-1', withdrawId: typeof id === 'string' ? id : id.value }) })
+  app = createApp({ render: () => h(WithdrawClaimPanel, { node, withdrawId: typeof id === 'string' ? id : id.value }) })
   app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }))
   app.mount(root)
   return root
@@ -68,11 +70,14 @@ async function click(target: HTMLButtonElement) { target.click(); await flush() 
 
 describe('two-stage withdrawal UI', () => {
   beforeEach(() => {
-    mocks.fetch.mockReset(); mocks.receipt.mockReset(); mocks.connect.mockReset(); mocks.submit.mockReset(); mocks.execution.mockReset(); mocks.btcBroadcast.mockReset(); mocks.cancel.mockReset(); mocks.confirm.mockReset()
+    mocks.fetch.mockReset(); mocks.detail.mockReset(); mocks.receipt.mockReset(); mocks.connect.mockReset(); mocks.submit.mockReset(); mocks.execution.mockReset(); mocks.btcBroadcast.mockReset(); mocks.cancel.mockReset(); mocks.confirm.mockReset()
+    mocks.detail.mockResolvedValue({
+      withdraw_id: 'withdraw-alice-1', chain: 'ETH', status: 'SIGNING', amount: '1', receiver: '0x1', height: 10,
+      signing_progress: { scope: 'single', chain_status: 'SIGNING', authority_basis: 'unobserved', operator: { state: 'SIGNING' }, guardian: { state: 'WAITING_OPERATOR' } },
+    })
     mocks.okxReady.value = false
-    mocks.wallet.address = 'fbc-alice'; mocks.wallet.connected = true
+    mocks.wallet.address = '0x215fbd5987f71575ea8324ed91994a0a58a18de8'; mocks.wallet.connected = true
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() })
-    vi.stubGlobal('frostbit', { sendTransaction: mocks.cancel })
     vi.stubGlobal('confirm', mocks.confirm)
     mocks.confirm.mockReturnValue(true)
     mocks.cancel.mockResolvedValue({ txId: 'cancel-alice' })
@@ -345,6 +350,7 @@ describe('two-stage withdrawal UI', () => {
     expect(text(root)).toContain('Unrecognized token')
     expect(text(root)).toContain(`0x${'33'.repeat(20)}`)
     expect(text(root)).not.toContain('123.456789012345678901')
+    expect(needsAssetIdentity('br_unknown_token')).toBe(true)
   })
   it('renders a minimal pending TRX response without token metadata', async () => {
     mocks.fetch.mockResolvedValue({ version: 1, status: 'QUEUED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', chain: 'TRX', asset: 'br_pending_trx_token', amount: '1000000', receiver: 'T-pending-recipient', is_native: false })
@@ -356,8 +362,8 @@ describe('two-stage withdrawal UI', () => {
   })
   it('lets only the requester cancel a queued withdrawal and closes signing after confirmation', async () => {
     mocks.fetch
-      .mockResolvedValueOnce({ version: 1, status: 'QUEUED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: 'fbc-alice', chain: 'BTC', asset: 'br_btc', amount: '10000', receiver: 'bc1qrecipient' })
-      .mockResolvedValueOnce({ version: 1, status: 'CANCELLED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: 'fbc-alice', chain: 'BTC', asset: 'br_btc', amount: '10000', receiver: 'bc1qrecipient' })
+      .mockResolvedValueOnce({ version: 1, status: 'QUEUED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: '0x215fbd5987f71575ea8324ed91994a0a58a18de8', chain: 'BTC', asset: 'br_btc', amount: '10000', receiver: 'bc1qrecipient' })
+      .mockResolvedValueOnce({ version: 1, status: 'CANCELLED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: '0x215fbd5987f71575ea8324ed91994a0a58a18de8', chain: 'BTC', asset: 'br_btc', amount: '10000', receiver: 'bc1qrecipient' })
     mocks.receipt.mockResolvedValue({ tx_id: 'cancel-alice', status: 'SUCCESS', block_height: 12 })
     const root = mount(); await flush()
 
@@ -365,24 +371,35 @@ describe('two-stage withdrawal UI', () => {
     await click(button(root, 'Cancel withdrawal'))
 
     expect(mocks.confirm).toHaveBeenCalledWith(en.withdrawClaim.cancelConfirm)
-    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith({ type: 'frost_withdraw_cancel', withdrawId: 'withdraw-alice-1' })
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith('node-1', { type: 'frost_withdraw_cancel', withdrawId: 'withdraw-alice-1' })
     expect(text(root)).toContain('This withdrawal was cancelled')
     expect(root.querySelector('[data-testid="cancel-withdrawal"]')).toBeNull()
     expect(root.querySelector('[data-testid="withdraw-step-two"]')?.textContent).toContain('FROST signing will not start')
     expect(mocks.fetch).toHaveBeenCalledTimes(2)
   })
-  it('forwards the bounded original request proof for a legacy queued withdrawal', async () => {
+  it('uses the recorded owner when cancelling a queued withdrawal with historical proof metadata', async () => {
     const originalRequestTx = '0x0a04deadbeef'
     mocks.fetch
-      .mockResolvedValueOnce({ version: 1, status: 'QUEUED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: 'fbc-alice', original_request_tx: originalRequestTx, chain: 'BTC', asset: 'br_btc', amount: '10000', receiver: 'bc1qrecipient' })
-      .mockResolvedValueOnce({ version: 1, status: 'CANCELLED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: 'fbc-alice', chain: 'BTC', asset: 'br_btc', amount: '10000', receiver: 'bc1qrecipient' })
+      .mockResolvedValueOnce({ version: 1, status: 'QUEUED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: '0x215fbd5987f71575ea8324ed91994a0a58a18de8', original_request_tx: originalRequestTx, chain: 'BTC', asset: 'br_btc', amount: '10000', receiver: 'bc1qrecipient' })
+      .mockResolvedValueOnce({ version: 1, status: 'CANCELLED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: '0x215fbd5987f71575ea8324ed91994a0a58a18de8', chain: 'BTC', asset: 'br_btc', amount: '10000', receiver: 'bc1qrecipient' })
     mocks.receipt.mockResolvedValue({ tx_id: 'cancel-alice', status: 'SUCCESS', block_height: 12 })
     const root = mount(); await flush()
     await click(button(root, 'Cancel withdrawal'))
-    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith({ type: 'frost_withdraw_cancel', withdrawId: 'withdraw-alice-1', originalRequestTx })
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith('node-1', { type: 'frost_withdraw_cancel', withdrawId: 'withdraw-alice-1' })
+  })
+  it('cancels a Local20 queued withdrawal by its recorded 0x requester without the legacy proof', async () => {
+    mocks.wallet.address = `0x${'a1'.repeat(20)}`
+    mocks.fetch.mockResolvedValue({
+      version: 1, status: 'QUEUED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice',
+      requester: mocks.wallet.address, chain: 'BTC', asset: 'br_btc', amount: '10000',
+      receiver: 'bc1qrecipient', original_request_tx: '0x0102',
+    })
+    const root = mount('withdraw-alice-1', '127.0.0.1:16000'); await flush()
+    await click(button(root, 'Cancel withdrawal'))
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith('127.0.0.1:16000', { type: 'frost_withdraw_cancel', withdrawId: 'withdraw-alice-1' })
   })
   it('fails closed when the connected wallet is not the queued withdrawal requester', async () => {
-    mocks.fetch.mockResolvedValue({ version: 1, status: 'QUEUED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: 'fbc-bob', chain: 'BTC', asset: 'br_btc', amount: '10000', receiver: 'bc1qrecipient' })
+    mocks.fetch.mockResolvedValue({ version: 1, status: 'QUEUED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: '0x267fdff841b3fce78b0a1d977be4cce55d59d7f1', chain: 'BTC', asset: 'br_btc', amount: '10000', receiver: 'bc1qrecipient' })
     const root = mount(); await flush()
     expect(root.querySelector('[data-testid="cancel-withdrawal"]')).toBeNull()
     expect(all(root).some(child => child.tagName === 'BUTTON' && text(child).includes('Cancel withdrawal'))).toBe(false)
@@ -395,9 +412,109 @@ describe('two-stage withdrawal UI', () => {
     expect(mocks.cancel).not.toHaveBeenCalled()
   })
   it('does not offer cancellation once FROST signing has started', async () => {
-    mocks.fetch.mockResolvedValue({ ...signedResult(), status: 'SIGNING', requester: 'fbc-alice', calldata: undefined })
+    mocks.fetch.mockResolvedValue({ ...signedResult(), status: 'SIGNING', requester: '0x215fbd5987f71575ea8324ed91994a0a58a18de8', calldata: undefined })
     const root = mount(); await flush()
     expect(root.querySelector('[data-testid="cancel-withdrawal"]')).toBeNull()
     expect(mocks.cancel).not.toHaveBeenCalled()
+  })
+  it('separates operator threshold and guardian signing cards without exposing raw runtime errors or unlocking step two', async () => {
+    mocks.fetch.mockResolvedValue({ ...signedResult(), status: 'SIGNING', calldata: undefined })
+    mocks.detail.mockResolvedValue({
+      withdraw_id: 'withdraw-alice-1', chain: 'BTC', status: 'SIGNING', amount: '100000', receiver: 'tb1pdest', height: 100,
+      derived_status: 'WAIT_GUARDIAN',
+      signing_progress: {
+        scope: 'single', chain_status: 'SIGNING', authority_basis: 'runtime_observed',
+        operator: { state: 'OBSERVED_DONE', timestamp: 2000 },
+        guardian: { state: 'BLOCKED', timestamp: 2000 },
+        updated_at: 2000,
+      },
+    })
+    const root = mount(); await flush()
+    const opCard = root.querySelector<HTMLElement>('[data-testid="operator-signing-card"]')!
+    const guardCard = root.querySelector<HTMLElement>('[data-testid="guardian-signing-card"]')!
+    expect(opCard.textContent).toContain('Operator threshold signature')
+    expect(opCard.textContent).toContain('Completed (pending on-chain)')
+    expect(guardCard.textContent).toContain('Guardian signature')
+    expect(guardCard.textContent).toContain('Waiting for guardian readiness')
+    expect(root.querySelector('.signing-party-reason')).toBeNull()
+    expect(root.textContent).not.toContain('HTTP 503')
+    expect(root.textContent).not.toContain('test signing barrier')
+    expect(root.querySelector('[data-testid="dual-signing-basis"]')?.textContent).toContain('non-consensus')
+    expect(root.querySelector('[data-testid="withdraw-step-two"]')?.textContent).toContain('signed result is not ready')
+    expect(root.textContent).not.toContain('Individual signer completion is not available')
+  })
+  it('shows auto-retrying label when operator threshold signing is temporarily delayed', async () => {
+    mocks.fetch.mockResolvedValue({ ...signedResult(), status: 'SIGNING', calldata: undefined })
+    mocks.detail.mockResolvedValue({
+      withdraw_id: 'withdraw-alice-1', chain: 'BTC', status: 'SIGNING', amount: '100000', receiver: 'tb1pdest', height: 100,
+      derived_status: 'SIGN_FAILED',
+      signing_progress: {
+        scope: 'single', chain_status: 'SIGNING', authority_basis: 'runtime_observed',
+        operator: { state: 'BLOCKED', timestamp: 2000 },
+        guardian: { state: 'WAITING_OPERATOR', timestamp: 2000 },
+      },
+    })
+    const root = mount(); await flush()
+    expect(root.querySelector('[data-testid="operator-signing-card"]')?.textContent).toContain('Temporarily delayed (auto-retrying)')
+    expect(root.querySelector('[data-testid="guardian-signing-card"]')?.textContent).toContain('Waiting for operator threshold')
+  })
+  it('degrades gracefully when /detail fails during signing without marking the withdrawal failed', async () => {
+    mocks.fetch.mockResolvedValue({ ...signedResult(), status: 'SIGNING', calldata: undefined })
+    mocks.detail.mockRejectedValue(Object.assign(new Error('context deadline exceeded'), { status: 502 }))
+    const root = mount(); await flush()
+    expect(root.querySelector('[data-testid="frost-signing-progress"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="operator-signing-card"]')?.textContent).toContain('Progress unavailable')
+    expect(root.querySelector('[data-testid="guardian-signing-card"]')?.textContent).toContain('Progress unavailable')
+    expect(root.querySelector('[data-testid="dual-signing-basis"]')?.textContent).toContain('temporarily unavailable')
+    expect(root.querySelector('.claim-error')).toBeNull()
+  })
+  it('shows independent parts guidance for non-terminal BTC v3 parent without fetching detail', async () => {
+    mocks.fetch.mockResolvedValue({ ...signedResult(), status: 'SIGNING', chain: 'BTC', asset: 'br_btc', btc_protocol_version: 3, unallocated_amount: '5000', claimed_amount: '5000', signed_amount: '0', refunded_amount: '0', max_total_fee: '1000', committed_fee: '200', max_parts: 4, next_part_seq: '2', raw_tx_hex: undefined, artifact_id: undefined })
+    mocks.parts.mockResolvedValue({ parent_id: 'withdraw-alice-1', items: [], limit: 50, has_more: false })
+    const root = mount(); await flush()
+    expect(root.querySelector('[data-testid="frost-signing-progress"]')?.textContent).toContain('independent parts per registered UTXO')
+    expect(root.querySelector('[data-testid="operator-signing-card"]')).toBeNull()
+    expect(mocks.detail).not.toHaveBeenCalled()
+  })
+  it('skips standalone /detail requests when parent manages detail state', async () => {
+    mocks.fetch.mockResolvedValue({ ...signedResult(), status: 'SIGNING', calldata: undefined })
+    const managedDetail = {
+      withdraw_id: 'withdraw-alice-1', chain: 'BTC', status: 'SIGNING', amount: '100000', receiver: 'tb1pdest', height: 100,
+      derived_status: 'WAIT_GUARDIAN',
+      signing_progress: {
+        scope: 'single' as const, chain_status: 'SIGNING', authority_basis: 'runtime_observed' as const,
+        operator: { state: 'OBSERVED_DONE' as const },
+        guardian: { state: 'BLOCKED' as const },
+      },
+    }
+    const root = document.createElement('div')
+    app = createApp({ render: () => h(WithdrawClaimPanel, { node: 'node-1', withdrawId: 'withdraw-alice-1', detailManaged: true, detail: managedDetail }) })
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }))
+    app.mount(root)
+    await flush()
+    expect(mocks.detail).not.toHaveBeenCalled()
+    expect(root.querySelector('[data-testid="operator-signing-card"]')?.textContent).toContain('Completed (pending on-chain)')
+    expect(root.querySelector('[data-testid="guardian-signing-card"]')?.textContent).toContain('Waiting for guardian readiness')
+  })
+  it('explains the 100-block batch aggregation window and live progress while QUEUED', async () => {
+    mocks.receipt.mockResolvedValue({ tx_id: 'request-alice', status: 'SUCCESS', block_height: 2724 })
+    mocks.fetch.mockResolvedValue({ ...signedResult(), status: 'QUEUED', calldata: undefined })
+    const currentHeight = ref(2759)
+    const root = document.createElement('div')
+    app = createApp({ render: () => h(WithdrawClaimPanel, { node: 'node-1', requestTxId: 'request-alice', currentHeight: currentHeight.value }) })
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }))
+    app.mount(root)
+    await flush()
+    const box = root.querySelector('[data-testid="frost-signing-progress"]')!
+    expect(box.textContent).toContain('Waiting for batch aggregation (signing not started)')
+    expect(box.textContent).toContain('up to 64 requests or triggers dual signing after 100 DEX blocks')
+    expect(root.querySelector('[data-testid="withdraw-batch-progress"]')?.textContent).toContain('35 / 100 blocks (target #2824, at most 65 left')
+    currentHeight.value = 2824; await flush()
+    expect(root.querySelector('[data-testid="withdraw-batch-progress"]')?.textContent).toContain('Batch target #2824 reached')
+  })
+  it('uses the 256-request batch size hint for queued legacy BTC withdrawals', async () => {
+    mocks.fetch.mockResolvedValue({ version: 1, status: 'QUEUED', withdraw_id: 'withdraw-btc-1', request_tx_id: 'request-btc', chain: 'BTC', asset: 'br_btc', amount: '10000', receiver: 'bc1qrecipient' })
+    const root = mount('withdraw-btc-1'); await flush()
+    expect(root.querySelector('[data-testid="frost-signing-progress"]')?.textContent).toContain('up to 256 requests')
   })
 })

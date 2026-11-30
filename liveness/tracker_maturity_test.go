@@ -35,7 +35,7 @@ func TestProbationActivationAndVaultMaturityAreSeparate(t *testing.T) {
 	}
 
 	for i, reporter := range []string{"r-a", "r-b", "r-c"} {
-		tr.ProcessBlockWithReporter(sv, uint64(i+2), reporter, []uint32{0}, nil)
+		tr.ProcessBlockWithOnlineReporter(sv, uint64(i+2), reporter, []uint32{0}, nil, []uint32{0})
 	}
 	m := tr.GetMinerByAddress("joiner")
 	if m == nil || m.State != StateActive || m.ActiveSinceHeight != 4 || m.VaultEligibleHeight != 9 {

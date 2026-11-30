@@ -31,6 +31,13 @@ type GossipManager struct {
 	mu              sync.RWMutex
 }
 
+                                                                            
+                                                                             
+type serviceGossipTransport interface {
+	BroadcastServiceGossip(types.Message, int) int
+	SampleGossipPeers(types.NodeID, int) []types.NodeID
+}
+
 func NewGossipManager(id types.NodeID, transport interfaces.Transport, store interfaces.BlockStore, config *GossipConfig, events interfaces.EventBus, logger logs.Logger) *GossipManager {
 	gm := &GossipManager{
 		nodeID:        id,
@@ -149,18 +156,34 @@ func (gm *GossipManager) gossipBlock(block *types.Block) {
 	                                                                          
 	                                                                           
 	                                                  
-	var peers []types.NodeID
-	if rt, ok := gm.transport.(*RealTransport); ok {
+	minerBudget := gm.config.Fanout
+	serviceTransport, hasService := gm.transport.(serviceGossipTransport)
+	if hasService {
 		serviceBudget := gm.config.Fanout / 2
 		if gm.config.Fanout > 0 && serviceBudget == 0 {
 			serviceBudget = 1
 		}
-		serviceSent := rt.BroadcastServiceGossip(msg, serviceBudget)
-		minerBudget := gm.config.Fanout - serviceSent
+		serviceSent := serviceTransport.BroadcastServiceGossip(msg, serviceBudget)
+		minerBudget = gm.config.Fanout - serviceSent
 		if gm.config.Fanout > 0 && minerBudget < 1 {
 			minerBudget = 1
 		}
-		peers = rt.SampleGossipPeers(gm.nodeID, minerBudget)
+	}
+
+	                                                                          
+	                                                                           
+	                                                                        
+	if gm.queryManager == nil || gm.queryManager.livenessTracker == nil ||
+		!gm.queryManager.livenessTracker.IsActive(string(gm.nodeID)) {
+		return
+	}
+	if minerBudget <= 0 {
+		return
+	}
+
+	var peers []types.NodeID
+	if hasService {
+		peers = serviceTransport.SampleGossipPeers(gm.nodeID, minerBudget)
 	} else {
 		peers = gm.transport.SamplePeers(gm.nodeID, gm.config.Fanout)
 	}

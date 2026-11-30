@@ -5,14 +5,16 @@ import (
 	"strings"
 	"testing"
 
+	"dex/assetid"
+
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
 func TestSanitize_NormalAnyTx(t *testing.T) {
 	tx := &AnyTx{Content: &AnyTx_Transaction{Transaction: &Transaction{
-		Base: &BaseMessage{TxId: "abc123", FromAddress: "fbc1qxyz", Fee: "1000"},
-		To:   "fbc1qdest", TokenAddress: "FB", Amount: "100",
+		Base: &BaseMessage{TxId: "abc123", FromAddress: "0xf1b000000000000000000000000000000000008e", Fee: "1000"},
+		To:   "0xf1b0000000000000000000000000000000000025", TokenAddress: assetid.FB, Amount: "100",
 	}}}
 	if err := Sanitize(tx); err != nil {
 		t.Fatalf("normal tx should pass: %v", err)
@@ -100,7 +102,7 @@ func TestSanitizeFrostActiveMinersProtocolCap(t *testing.T) {
 func TestSanitize_NormalBlock(t *testing.T) {
 	block := &Block{
 		BlockHash: "hash123",
-		Header:    &BlockHeader{Height: 100, Miner: "fbc1q"},
+		Header:    &BlockHeader{Height: 100, Miner: "0xf1b000000000000000000000000000000000000c"},
 		Body: []*AnyTx{
 			{Content: &AnyTx_Transaction{Transaction: &Transaction{
 				Base: &BaseMessage{TxId: "tx1"}, Amount: "100",
@@ -116,7 +118,7 @@ func TestSanitize_PushQuery_LargeContainer(t *testing.T) {
 	                                                               
 	pq := &PushQuery{
 		RequestId: 1,
-		Address:   "fbc1q",
+		Address:   "0xf1b000000000000000000000000000000000000c",
 		Container: make([]byte, 1024*1024),
 	}
 	if err := Sanitize(pq); err != nil {
@@ -133,7 +135,7 @@ func TestSanitize_PushQuery_LargeContainer(t *testing.T) {
 	                                                          
 	pq2 := &PushQuery{
 		RequestId: 1,
-		Address:   "fbc1q",
+		Address:   "0xf1b000000000000000000000000000000000000c",
 		Container: make([]byte, 2*1024*1024+1),
 	}
 	if err := Sanitize(pq2); err == nil {
@@ -144,7 +146,7 @@ func TestSanitize_PushQuery_LargeContainer(t *testing.T) {
 func TestPushQueryCarriesMaximumBlockThroughBothDecoders(t *testing.T) {
 	tx := &AnyTx{Content: &AnyTx_Transaction{Transaction: &Transaction{
 		Base: &BaseMessage{TxId: strings.Repeat("a", 64), StatusText: strings.Repeat("x", 260)},
-		To:   "receiver", Amount: "1", TokenAddress: "FB",
+		To:   "receiver", Amount: "1", TokenAddress: assetid.FB,
 	}}}
 	block := &Block{BlockHash: "block-1", Header: &BlockHeader{Height: 1}, Body: make([]*AnyTx, 5000)}
 	for i := range block.Body {
@@ -155,7 +157,8 @@ func TestPushQueryCarriesMaximumBlockThroughBothDecoders(t *testing.T) {
 	}
 	                                                                                     
 	tag := protowire.AppendTag(nil, 1000, protowire.BytesType)
-	padding := MaxTotalSize - proto.Size(block) - len(tag) - 3
+	padding := MaxTotalSize - proto.Size(block) - len(tag)
+	padding -= protowire.SizeVarint(uint64(padding))
 	block.ProtoReflect().SetUnknown(protowire.AppendBytes(tag, make([]byte, padding)))
 	if size := proto.Size(block); size != MaxTotalSize {
 		t.Fatalf("maximum block fixture size=%d", size)

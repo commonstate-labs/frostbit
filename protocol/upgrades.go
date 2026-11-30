@@ -20,6 +20,10 @@ const (
 	UpgradeBTCFeeConfigV2 = "btc-fee-config-v2"
 	BTCFeeSatsPerVByteV2  = uint64(25)
 	UpgradeBTCIsolationV3 = "btc-withdraw-isolation-v3"
+	UpgradeLocal20EVMFee  = "local20-evm-native-fee"
+
+	                                                                           
+	Local20EVMFeeActivationHeight uint64 = 1
 )
 
                                                                             
@@ -35,7 +39,9 @@ type Upgrade struct {
                                                                               
                                                                                  
                                                                                
-var compiledUpgradeSchedules = map[uint64][]Upgrade{}
+var compiledUpgradeSchedules = map[uint64][]Upgrade{
+	Local20ChainID: {{Version: 2, ActivationHeight: Local20EVMFeeActivationHeight, ID: UpgradeLocal20EVMFee}},
+}
 
                                                                               
 func UpgradeSchedule(chainID uint64) []Upgrade {
@@ -45,9 +51,14 @@ func UpgradeSchedule(chainID uint64) []Upgrade {
 }
 
 func ValidateUpgradeSchedule(chainID uint64) error {
+	return ValidateUpgradeScheduleEntries(chainID, UpgradeSchedule(chainID))
+}
+
+                                                                                 
+func ValidateUpgradeScheduleEntries(chainID uint64, schedule []Upgrade) error {
 	previousVersion := LegacyVersion
 	previousHeight := uint64(0)
-	for _, upgrade := range UpgradeSchedule(chainID) {
+	for _, upgrade := range schedule {
 		if upgrade.Version != previousVersion+1 {
 			return fmt.Errorf("protocol upgrade versions must be consecutive: chain=%d have=%d want=%d", chainID, upgrade.Version, previousVersion+1)
 		}

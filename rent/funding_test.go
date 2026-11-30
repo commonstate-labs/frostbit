@@ -35,7 +35,7 @@ func TestExternalRentExemptionPreservesOldDebt(t *testing.T) {
 	for _, kind := range []string{"frozen", "claim"} {
 		t.Run(kind, func(t *testing.T) {
 			store := memStore{}
-			owner := "fbc1qexempt"
+			owner := "0xf1b000000000000000000000000000000000002a"
 			asset := DefaultPolicy().ExemptAssets[0]
 			if kind == "frozen" {
 				data, err := proto.Marshal(&pb.TokenBalanceRecord{Address: owner, Token: asset.Token, Balance: &pb.TokenBalance{OrderFrozenBalance: asset.Minimum.String()}})
@@ -71,7 +71,7 @@ func TestExternalRentExemptionPreservesOldDebt(t *testing.T) {
 
 func TestExternalRentThresholdsAreIndependentAndExact(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qseparate"
+	owner := "0xf1b0000000000000000000000000000000000078"
 	policy := DefaultPolicy()
 	for _, asset := range policy.ExemptAssets[:2] {
 		amount := new(big.Int).Mul(asset.Minimum, big.NewInt(6))
@@ -98,7 +98,7 @@ func TestExternalRentThresholdsAreIndependentAndExact(t *testing.T) {
 
 func TestValidFBLeaseNeverAttemptsFunding(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qvalid"
+	owner := "0xf1b0000000000000000000000000000000000088"
 	writeTestBalance(t, store, owner, FeeToken, "1000")
 	testRentState(t, store, owner, 1, 11, "1000")
 	runtime := NewRuntime(store, WithFundingAttempt(func(string, uint64) (FundingResult, error) {
@@ -115,7 +115,7 @@ func TestValidFBLeaseNeverAttemptsFunding(t *testing.T) {
 
 func TestExpiredRentRenewsOnlyFromNewlyReceivedFB(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qrenew"
+	owner := "0xf1b0000000000000000000000000000000000060"
 	writeTestBalance(t, store, owner, FeeToken, "1000")
 	testRentState(t, store, owner, 1, 11, "1000")
 	attempts := 0
@@ -147,7 +147,7 @@ func TestExpiredRentRenewsOnlyFromNewlyReceivedFB(t *testing.T) {
 
 func TestFundingRefreshesLaterMakerCandidateAndNewTouchedOwner(t *testing.T) {
 	store := memStore{}
-	alice, bob, maker := "fbc1qa", "fbc1qb", "fbc1qmaker"
+	alice, bob, maker := "0xf1b0000000000000000000000000000000000014", "0xf1b0000000000000000000000000000000000018", "0xf1b0000000000000000000000000000000000045"
 	asset := DefaultPolicy().ExemptAssets[0]
 	for _, owner := range []string{alice, bob} {
 		store[keys.KeyAccount(owner)] = []byte("account")
@@ -179,7 +179,7 @@ func TestFundingRefreshesLaterMakerCandidateAndNewTouchedOwner(t *testing.T) {
 
 func TestFundingAttemptsMakerThatLosesInitialExemption(t *testing.T) {
 	store := memStore{}
-	owner, maker := "fbc1qa", "fbc1qb"
+	owner, maker := "0xf1b0000000000000000000000000000000000014", "0xf1b0000000000000000000000000000000000018"
 	asset := DefaultPolicy().ExemptAssets[0]
 	store[keys.KeyAccount(owner)] = []byte("account")
 	store[keys.KeyAccount(maker)] = []byte("account")
@@ -219,7 +219,7 @@ func TestFailedFundingKeepsOriginalSweepAndPropagatesErrors(t *testing.T) {
 	for _, callbackError := range []bool{false, true} {
 		t.Run(map[bool]string{false: "no_liquidity", true: "storage_error"}[callbackError], func(t *testing.T) {
 			store := memStore{}
-			owner := "fbc1qfail"
+			owner := "0xf1b000000000000000000000000000000000002e"
 			asset := DefaultPolicy().ExemptAssets[0]
 			writeTestBalance(t, store, owner, asset.Token, "100")
 			store[keys.KeyAccount(owner)] = []byte("account")
@@ -252,7 +252,7 @@ func TestFailedFundingKeepsOriginalSweepAndPropagatesErrors(t *testing.T) {
 
 func TestFundingCannotTurnUnfreezingIntoNewRent(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qunfreeze"
+	owner := "0xf1b0000000000000000000000000000000000087"
 	data, _ := proto.Marshal(&pb.TokenBalanceRecord{Address: owner, Token: FeeToken, Balance: &pb.TokenBalance{OrderFrozenBalance: "1000"}})
 	store[keys.KeyBalance(owner, FeeToken)] = data
 	testRentState(t, store, owner, 1, 11, "1000")
@@ -267,20 +267,26 @@ func TestFundingCannotTurnUnfreezingIntoNewRent(t *testing.T) {
 
 func TestFBExemptionSkipsExternalAssetPrefetch(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qfunded"
+	owner := "0xf1b000000000000000000000000000000000003d"
 	writeTestBalance(t, store, owner, FeeToken, DefaultRentExemptMinRaw)
 	runtime := NewRuntime(store)
 	if err := runtime.ProcessBlock(1, []string{owner}); err != nil {
 		t.Fatal(err)
 	}
-	if got := runtime.LastStats().PrefetchedAssetKeys; got != 3 {
-		t.Fatalf("FB-exempt owner prefetched external assets: %d keys", got)
+	if got := runtime.LastStats().PrefetchedAssetKeys; got != 1 {
+		t.Fatalf("FB-exempt owner prefetched unexpected asset keys: got %d, want 1 (FB balance only)", got)
+	}
+	if got := runtime.LastStats().PrefetchedMarkerKeys; got != 0 {
+		t.Fatalf("FB-exempt owner should skip owner marker prefetch, got %d", got)
+	}
+	if got := runtime.LastStats().WrittenStates; got != 0 {
+		t.Fatalf("FB-exempt owner without RentState should not write/delete rent state, got %d", got)
 	}
 }
 
 func TestCompleteOwnerMarkersSkipEmptyClaimAndExternalAssetPrefetch(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qmarkerprefetch"
+	owner := "0xf1b0000000000000000000000000000000000048"
 	store[keys.KeyAccount(owner)] = []byte("account")
 	MarkOwnerInitialized(store, owner)
 	if _, exists := store[keys.KeyRentOwnerMarker(owner, OwnerMarkerInit)]; !exists {

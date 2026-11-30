@@ -72,6 +72,9 @@ func (hm *HandlerManager) HandleFrostBTCPolicy(w http.ResponseWriter, r *http.Re
 		return
 	}
 	policy, err := queryBTCIsolationPolicy(r.Context(), hm.dbManager)
+	if err == nil && policy != nil && policy.Active {
+		policy.MinRechargeSats = strconv.FormatUint(hm.effectiveGovParams().MinBTCRechargeSats, 10)
+	}
 	writeFrostReadonlyResult(w, policy, err)
 }
 

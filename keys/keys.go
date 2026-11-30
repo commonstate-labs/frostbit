@@ -39,23 +39,26 @@ func StripVersion(prefixed string) string {
                                                                        
 
 var (
-	pfxBlockData          = regKV("blockdata_", "Block data")
-	pfxHeight             = regKV("height_", "Height to block mapping")
-	pfxBlockID            = regKV("blockid_", "Block hash to height")
-	pfxLatestHeight       = regKV("latest_block_height", "Latest block height")
-	pfxBlockReward        = regKV("block_reward_", "Block reward records")
-	pfxBlockPruneCursor   = regKV("block_prune_cursor", "Local block archive prune cursor")
-	pfxBlockArchiveCover  = regExcluded("block_archive_coverage", "Local contiguous block archive coverage marker")
-	pfxCertifiedAnchorRec = regExcluded("certified_anchor_recovery", "Authenticated checkpoint anchor crash-recovery record")
-	pfxQueryPruneHeight   = regKV("query_prune_height_cursor", "Local query history prune height cursor")
-	pfxQueryPruneSyncGap  = regKV("query_prune_sync_gap_", "Query prune gap created by checkpoint sync or missing-manifest recovery")
-	pfxQueryPruneManifest = regKV("query_prune_manifest_h_", "Height-indexed query prune manifest")
-	pfxBlockReadModel     = regKV("block_read_model_", "Finalized block read-model sidecar")
-	pfxFrostArtifactPrune = regExcluded("frost_artifact_prune_cursor", "Local FROST artifact prune cursor")
-	pfxFrostArchiveCover  = regExcluded("frost_archive_complete_through", "Local FROST archive coverage marker")
-	pfxBlockHashByHeight  = regState("block_hash_at_", "Block hash indexed by height (forward beacon source)")
-	pfxProtocolVersion    = regState("protocol_version", "Activated state-transition protocol version")
-	pfxProtocolUpgrade    = regState("protocol_upgrade_", "Applied binary-governed protocol migration receipt")
+	pfxBlockData            = regKV("blockdata_", "Block data")
+	pfxHeight               = regKV("height_", "Height to block mapping")
+	pfxBlockID              = regKV("blockid_", "Block hash to height")
+	pfxLatestHeight         = regKV("latest_block_height", "Latest block height")
+	pfxBlockReward          = regKV("block_reward_", "Block reward records")
+	pfxBlockPruneCursor     = regKV("block_prune_cursor", "Local block archive prune cursor")
+	pfxBlockArchiveCover    = regExcluded("block_archive_coverage", "Local contiguous block archive coverage marker")
+	pfxHistoryPendingBundle = regExcluded("history_pending_bundle", "Single observer write-ahead history bundle")
+	pfxCertifiedAnchorRec   = regExcluded("certified_anchor_recovery", "Authenticated checkpoint anchor crash-recovery record")
+	pfxQueryPruneHeight     = regKV("query_prune_height_cursor", "Local query history prune height cursor")
+	pfxQueryPruneSyncGap    = regKV("query_prune_sync_gap_", "Query prune gap created by checkpoint sync or missing-manifest recovery")
+	pfxQueryPruneManifest   = regKV("query_prune_manifest_h_", "Height-indexed query prune manifest")
+	pfxBlockReadModel       = regKV("block_read_model_", "Finalized block read-model sidecar")
+	pfxHolderProjection     = regExcluded("holder_projection_version", "Explorer holder read-model coverage marker")
+	pfxFrostArtifactPrune   = regExcluded("frost_artifact_prune_cursor", "Local FROST artifact prune cursor")
+	pfxFrostArchiveCover    = regExcluded("frost_archive_complete_through", "Local FROST archive coverage marker")
+	pfxBlockHashByHeight    = regState("block_hash_at_", "Block hash indexed by height (forward beacon source)")
+	pfxProtocolVersion      = regState("protocol_version", "Activated state-transition protocol version")
+	pfxProtocolUpgrade      = regState("protocol_upgrade_", "Applied binary-governed protocol migration receipt")
+	pfxTokenMetadataUpgrade = regState("protocol_token_metadata_upgrade", "Local20 immutable token metadata activation receipt")
 )
 
                             
@@ -63,6 +66,8 @@ var (
 func KeyBlockData(blockHash string) string {
 	return pfxBlockData + blockHash
 }
+
+func KeyHistoryPendingBundle() string { return pfxHistoryPendingBundle }
 
                                            
                                   
@@ -99,6 +104,12 @@ func KeyBlockRewardPrefix() string {
                                                                            
                                                                
 func KeyProtocolVersion() string { return pfxProtocolVersion }
+
+func KeyTokenMetadataUpgradeReceipt() string { return pfxTokenMetadataUpgrade }
+
+                                                                              
+                                               
+func KeyHolderProjectionVersion() string { return pfxHolderProjection }
 
                                                                             
                                                                       
@@ -235,6 +246,10 @@ func KeyBalance(addr, token string) string {
 func KeyBalancePrefix(addr string) string {
 	return fmt.Sprintf("%s%s_", pfxBalance, addr)
 }
+
+func KeyBalanceFamilyPrefix() string { return pfxBalance }
+
+func KeyAssetClaimTotalFamilyPrefix() string { return pfxAssetClaimTotal }
 
                                                                              
                                                                                
@@ -908,6 +923,12 @@ func KeyFrostBtcLockedUtxo(vaultID uint32, txid string, vout uint32) string {
 	return fmt.Sprintf("%sbtc_locked_utxo_%d_%s_%d", pfxFrost, vaultID, txid, vout)
 }
 
+                                                                                   
+                                       
+func KeyFrostBtcPendingInternalTx(txid string) string {
+	return pfxFrost + "btc_pending_tx_" + txid
+}
+
                                                 
                                              
 func KeyFrostBtcUtxoFIFOIndex(vaultID uint32, seq uint64) string {
@@ -945,6 +966,17 @@ func KeyFrostWithdrawJob(jobID string) string {
                                                           
 func KeyFrostWithdrawJobPrefix() string {
 	return pfxFrost + "withdraw_job_"
+}
+
+                                                                                                                  
+                                                                                      
+func KeyFrostGuardianSignature(chain string, vaultID uint32, epoch uint64, jobID string, templateHash []byte) string {
+	return fmt.Sprintf("%sguardian_sig_%s_%d_%s_%s_%s", pfxFrost, strings.ToLower(strings.TrimSpace(chain)), vaultID, padUint(epoch), jobID, hex.EncodeToString(templateHash))
+}
+
+                                                                              
+func KeyFrostGuardianSignaturePrefix() string {
+	return pfxFrost + "guardian_sig_"
 }
 
                                                                          
@@ -2049,6 +2081,12 @@ func KeyFutureEMA(pair string) string {
 	return pfxFuture + "ema_" + pair
 }
 
+                                                                                                
+                                     
+func KeyFutureEMAHeights(pair string) string {
+	return pfxFuture + "ema_heights_" + pair
+}
+
                                                                           
                                   
 func KeySpotLastPrice(pair string) string {
@@ -2086,6 +2124,17 @@ func KeyFutureFundingDue(height uint64, pair string) string {
                                                                              
 func KeyFutureFundingDuePrefix(height uint64) string {
 	return fmt.Sprintf("%sfunding_due_%020d_", pfxFuture, height)
+}
+
+                                                    
+                                                        
+func KeyFutureLiqDue(height uint64, pair string) string {
+	return fmt.Sprintf("%sliq_due_%020d_%s", pfxFuture, height, pair)
+}
+
+                                                                   
+func KeyFutureLiqDuePrefix(height uint64) string {
+	return fmt.Sprintf("%sliq_due_%020d_", pfxFuture, height)
 }
 
                                                    
@@ -2136,6 +2185,11 @@ var pfxLiveness = regState("liveness_", "Miner liveness tracking state")
                                   
 func KeyLivenessMiner(index uint32) string {
 	return fmt.Sprintf("%sminer_%d", pfxLiveness, index)
+}
+
+                                                                                   
+func KeyLivenessMinerPrefix() string {
+	return pfxLiveness + "miner_"
 }
 
                                            
@@ -2338,4 +2392,47 @@ func KeyUserActivityKindIndex(addr, kind string, height uint64, txID string, seq
 
 func KeyUserActivityKindIndexPrefix(addr, kind string) string {
 	return fmt.Sprintf("%skind|owner:%s|kind:%s|", pfxUserAct, addr, kind)
+}
+
+                                                                 
+
+var (
+	pfxGov                = regState("gov_", "On-chain parameter governance consensus state")
+	pfxArchiveGovProposal = regKV("archive_gov_prop_", "Archived finalized governance proposals")
+	pfxArchiveGovVote     = regKV("archive_gov_vote_", "Archived governance vote records")
+)
+
+func KeyGovParams() string { return pfxGov + "params" }
+func KeyGovMeta() string   { return pfxGov + "meta" }
+
+func KeyGovProposal(id uint64) string { return fmt.Sprintf("%sprop_%020d", pfxGov, id) }
+func KeyGovProposalPrefix() string    { return pfxGov + "prop_" }
+
+func KeyGovSnapshot(id uint64) string   { return fmt.Sprintf("%ssnap_%020d", pfxGov, id) }
+func KeyGovVoteBitmap(id uint64) string { return fmt.Sprintf("%svbm_%020d", pfxGov, id) }
+
+func KeyGovVotingDue(endHeight, id uint64) string {
+	return fmt.Sprintf("%svdue_%020d_%020d", pfxGov, endHeight, id)
+}
+func KeyGovVotingDuePrefix() string { return pfxGov + "vdue_" }
+func KeyGovVotingDueHeightPrefix(endHeight uint64) string {
+	return fmt.Sprintf("%svdue_%020d_", pfxGov, endHeight)
+}
+
+func KeyGovExecDue(execHeight, id uint64) string {
+	return fmt.Sprintf("%sedue_%020d_%020d", pfxGov, execHeight, id)
+}
+func KeyGovExecDuePrefix() string { return pfxGov + "edue_" }
+func KeyGovExecDueHeightPrefix(execHeight uint64) string {
+	return fmt.Sprintf("%sedue_%020d_", pfxGov, execHeight)
+}
+
+func KeyArchiveGovProposal(id uint64) string { return fmt.Sprintf("%s%020d", pfxArchiveGovProposal, id) }
+func KeyArchiveGovProposalPrefix() string    { return pfxArchiveGovProposal }
+
+func KeyArchiveGovVote(id uint64, voter string) string {
+	return fmt.Sprintf("%s%020d_%s", pfxArchiveGovVote, id, voter)
+}
+func KeyArchiveGovVotePrefix(id uint64) string {
+	return fmt.Sprintf("%s%020d_", pfxArchiveGovVote, id)
 }

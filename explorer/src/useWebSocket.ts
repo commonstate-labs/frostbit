@@ -30,8 +30,8 @@ let reconnectDelay = 1000
 let connectionGeneration = 0
 const connected = ref(false)
 
-                                  
-const subscriptions = new Map<string, { params: object; callbacks: Set<Callback> }>()
+                                              
+const subscriptions = new Map<string, { params: object; callbacks: Set<Callback>; lastHeight: number }>()
 
 function getWSUrl(): string {
   return `${baseWs()}/api/ws`
@@ -70,6 +70,7 @@ function connect() {
     reconnectDelay = 1000
                                   
     for (const [topic, sub] of subscriptions) {
+      sub.lastHeight = 0
       socket.send(JSON.stringify({ action: 'sub', topic, params: sub.params }))
     }
   }
@@ -79,7 +80,17 @@ function connect() {
     try {
       const msg = JSON.parse(e.data)
       const sub = subscriptions.get(msg.topic)
-      if (sub) sub.callbacks.forEach(cb => cb(msg.data))
+      if (!sub) return
+      if (typeof msg.height === 'number' && msg.height > 0) {
+        if (msg.height < sub.lastHeight) return
+        sub.lastHeight = msg.height
+      }
+      const payload = (msg.error || msg.code)
+        ? (msg.data && typeof msg.data === 'object' && !Array.isArray(msg.data)
+          ? { ...msg.data, error: msg.error || msg.data.error || msg.code, code: msg.code || msg.data.code }
+          : { error: msg.error || msg.code, code: msg.code })
+        : msg.data
+      sub.callbacks.forEach(cb => cb(payload))
     } catch {              }
   }
 
@@ -98,12 +109,13 @@ function connect() {
 
 function scheduleReconnect(generation: number) {
   if (reconnectTimer !== null) return
+  const jittered = Math.round(reconnectDelay * (0.75 + Math.random() * 0.5))
   const timer = window.setTimeout(() => {
     if (generation !== connectionGeneration || reconnectTimer !== timer) return
     reconnectTimer = null
-    reconnectDelay = Math.min(reconnectDelay * 2, 10000)
+    reconnectDelay = Math.min(reconnectDelay * 2, 15_000)
     connect()
-  }, reconnectDelay)
+  }, jittered)
   reconnectTimer = timer
 }
 
@@ -126,11 +138,12 @@ function updateSubscription(topic: string, params: object, callback: Callback, f
                                   
     if (forceRefresh || JSON.stringify(sub.params) !== JSON.stringify(params)) {
       sub.params = params
+      sub.lastHeight = 0
       send({ action: 'sub', topic, params })
     }
     sub.callbacks.add(callback)
   } else {
-    subscriptions.set(topic, { params, callbacks: new Set([callback]) })
+    subscriptions.set(topic, { params, callbacks: new Set([callback]), lastHeight: 0 })
     send({ action: 'sub', topic, params })
   }
 }

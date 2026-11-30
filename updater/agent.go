@@ -267,6 +267,9 @@ func (a *Agent) PrepareOnce(ctx context.Context) (*Prepared, error) {
 	if m.Asset.SHA256 == s.FailedDigest {
 		return nil, fmt.Errorf("failed release is quarantined")
 	}
+	if e = manifestCompatible(a.cfg.Info, m); e != nil {
+		return nil, e
+	}
 	nodeAsset, e := findAsset(r, m.Asset.Name)
 	if e != nil {
 		return nil, e

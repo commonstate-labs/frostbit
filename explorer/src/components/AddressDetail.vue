@@ -1,11 +1,16 @@
 <script setup lang="ts">
+import { FB_ASSET_ID } from '../../../shared/assetMetadata.mjs'
+import HistoryNotice from './HistoryNotice.vue'
+import { historySyncNotice } from '../historySyncUi'
 import { ref, watch, computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { AccountInfo, RentStatus, TxRecord } from '../types'
 import { fetchTokens, fetchTxHistory } from '../api'
-import { assetDisplayLabel, formatAssetAmount, needsAssetIdentity } from '../assetMetadata'
+import { assetDisplayLabel, formatAssetAmount, needsAssetIdentity, shortAssetID } from '../assetMetadata'
 import {
   livenessLabel, livenessClass,
   hasNonZeroAmount, hasAnyLocked, collectStakeRows,
+  isUnmanagedRentStatus, rentLedgerAvailableFB,
   parseFBBalance, parseFBBalanceObj,
 } from '../accountHelpers'
 import AssetIcon from './AssetIcon.vue'
@@ -15,6 +20,14 @@ const props = defineProps<{
   account: AccountInfo
   node?: string
 }>()
+const { locale } = useI18n()
+const zh = computed(() => locale.value !== 'en')
+const isRecycleFund = computed(() => props.account.address === '__rent_recycle_fund__')
+const fundAvailableFB = computed(() => {
+  const { balances, balances_complete, total_fb_asset } = props.account
+  if (balances?.[FB_ASSET_ID]) return balances[FB_ASSET_ID].balance
+  return balances_complete === false && total_fb_asset !== '0' ? undefined : '0'
+})
 
 const emit = defineEmits<{
   back: []
@@ -22,6 +35,8 @@ const emit = defineEmits<{
 }>()
 
 const txHistory = ref<TxRecord[]>([])
+const historySync = ref<unknown>()
+const coverage = computed(() => historySyncNotice(historySync.value, locale.value))
 const txTotalCount = ref(0)
 const txLoading = ref(false)
 const txError = ref('')
@@ -38,6 +53,7 @@ watch(() => [props.account.address, props.node, txPage.value, reloadHistory.valu
   const controller = new AbortController()
   onCleanup(() => controller.abort())
   txHistory.value = []
+  historySync.value = undefined
   if (!props.account.address) return
   txLoading.value = true
   txError.value = ''
@@ -45,6 +61,7 @@ watch(() => [props.account.address, props.node, txPage.value, reloadHistory.valu
     const offset = Math.max(0, txPage.value - 1) * TX_PAGE_SIZE
     const resp = await fetchTxHistory(props.account.address, TX_PAGE_SIZE + 1, undefined, offset, controller.signal)
     if (controller.signal.aborted) return
+    historySync.value = resp.history_sync
     txHistory.value = resp.txs || []
     txTotalCount.value = resp.total_count || 0
   } catch (e: any) {
@@ -73,7 +90,7 @@ watch(() => [props.node, props.account.address, Object.keys(props.account.balanc
   }
 }, { immediate: true })
 
-function formatBalance(val?: string, token = 'FB'): string {
+function formatBalance(val?: string, token = FB_ASSET_ID): string {
   return formatAssetAmount(val, token)
 }
 
@@ -106,22 +123,24 @@ function balanceChangeClass(idxInPage: number): string {
 function getFBBalanceDisplay(balStr?: string): string {
   const obj = parseFBBalanceObj(balStr)
   if (!obj) return '-'
-  return formatBalance(obj.balance, 'FB')
+  return formatBalance(obj.balance, FB_ASSET_ID)
 }
 
 function getFBBalanceTooltip(balStr?: string): string {
   const obj = parseFBBalanceObj(balStr)
   if (!obj) return ''
   const parts: string[] = []
-  if (obj.miner_locked && obj.miner_locked !== '0') parts.push(`Miner: ${formatBalance(obj.miner_locked, 'FB')}`)
-  if (obj.order_frozen && obj.order_frozen !== '0') parts.push(`Order: ${formatBalance(obj.order_frozen, 'FB')}`)
-  if (obj.witness_locked && obj.witness_locked !== '0') parts.push(`Witness: ${formatBalance(obj.witness_locked, 'FB')}`)
-  if (obj.liquid_locked && obj.liquid_locked !== '0') parts.push(`Liquid: ${formatBalance(obj.liquid_locked, 'FB')}`)
+  if (obj.miner_locked && obj.miner_locked !== '0') parts.push(`Miner: ${formatBalance(obj.miner_locked, FB_ASSET_ID)}`)
+  if (obj.order_frozen && obj.order_frozen !== '0') parts.push(`Order: ${formatBalance(obj.order_frozen, FB_ASSET_ID)}`)
+  if (obj.witness_locked && obj.witness_locked !== '0') parts.push(`Witness: ${formatBalance(obj.witness_locked, FB_ASSET_ID)}`)
+  if (obj.liquid_locked && obj.liquid_locked !== '0') parts.push(`Liquid: ${formatBalance(obj.liquid_locked, FB_ASSET_ID)}`)
   return parts.length > 0 ? `Locked: ${parts.join(', ')}` : ''
 }
 
 const accountExists = computed(() => props.account.exists !== false)
 const rentStatus = computed(() => accountExists.value ? props.account.rent_status : undefined)
+const rentUnmanaged = computed(() => isUnmanagedRentStatus(rentStatus.value))
+const rentAvailable = computed(() => rentLedgerAvailableFB(props.account))
 const rentPersistedStateHeight = computed(() => rentStatus.value?.last_accrued_height ?? rentStatus.value?.last_settled_height)
 const rentExemptHolding = computed(() => {
   const st = rentStatus.value
@@ -169,8 +188,8 @@ const rentRiskText = computed(() => {
   if (!st) return ''
   if (state === 'sweeping') return `The account cleanup is running in bounded pages. Its assets are not spendable while cleanup is in progress; remaining assets are moved to ${st.recycle_account}.`
   if (state === 'deferred') return `The bounded funding or cleanup work will continue at height #${st.work?.next_action_height || st.as_of_height + 1}. The account remains unable to spend funds until rent is covered.`
-  if (state === 'needs_funding') return `Persisted ledger FB cannot cover projected rent and the renewal buffer. ${formatBalance(st.required_funding_fb, 'FB')} FB still needs to be funded before normal spending can continue.`
-  return `Height #${st.as_of_height} only updates the projected spendable and pending settlement amounts; it does not write the persisted ledger every block. The ${formatBalance(st.pending_rent_fb, 'FB')} FB pending amount is settled when the account performs a funds operation or reaches its scheduled rent action.`
+  if (state === 'needs_funding') return `Persisted ledger FB cannot cover projected rent and the renewal buffer. ${formatBalance(st.required_funding_fb, FB_ASSET_ID)} FB still needs to be funded before normal spending can continue.`
+  return `Height #${st.as_of_height} only updates the projected spendable and pending settlement amounts; it does not write the persisted ledger every block. The ${formatBalance(st.pending_rent_fb, FB_ASSET_ID)} FB pending amount is settled when the account performs a funds operation or reaches its scheduled rent action.`
 })
 
 function rentExpiryText(): string {
@@ -194,17 +213,33 @@ function rentExpiryText(): string {
           <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
         </div>
         <div class="text-group">
-          <h1>Address Details</h1>
+          <h1>{{ isRecycleFund ? (zh ? '租金回收协议账户' : 'Rent recovery protocol account') : 'Address Details' }}</h1>
           <p class="mono text-indigo-400">{{ account.address }}</p>
         </div>
       </div>
     </div>
 
-    <div class="account-grid">
+    <p v-if="isRecycleFund && account.account_kind !== 'protocol'" class="empty-state-mini" role="status">
+      {{ zh ? '当前数据源未提供租金回收基金的余额。' : 'This data source has no balance data for the rent recovery fund.' }}
+    </p>
+    <div v-else class="account-grid">
                                                                                      
       <div class="account-col-left">
                            
-      <section class="panel summary-panel">
+      <section v-if="isRecycleFund" class="panel summary-panel">
+        <div class="section-title">{{ zh ? '基金概览' : 'Fund overview' }}</div>
+        <div class="profile-rows">
+          <div class="p-row">
+            <span class="p-label">{{ zh ? 'FB 总额' : 'Total FB' }}</span>
+            <span data-testid="rent-total" class="p-val mono text-amber-400">{{ account.total_fb_asset === undefined ? '—' : formatBalance(account.total_fb_asset) + ' FB' }}</span>
+          </div>
+          <div class="p-row">
+            <span class="p-label">{{ zh ? '可用 FB' : 'Available FB' }}</span>
+            <span data-testid="rent-available" class="p-val mono">{{ fundAvailableFB === undefined ? '—' : formatBalance(fundAvailableFB) + ' FB' }}</span>
+          </div>
+        </div>
+      </section>
+      <section v-else class="panel summary-panel">
         <div class="section-title">
           <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
           Overview
@@ -224,7 +259,7 @@ function rentExpiryText(): string {
           </div>
           <div class="p-row">
              <span class="p-label">Total FB Asset</span>
-             <span class="p-val mono text-amber-400">{{ formatBalance(account.total_fb_asset || '0', 'FB') }}</span>
+             <span data-testid="rent-total" class="p-val mono text-amber-400">{{ formatBalance(account.total_fb_asset || '0', FB_ASSET_ID) }}</span>
           </div>
           <template v-if="rentStatus">
             <div class="p-row">
@@ -233,52 +268,54 @@ function rentExpiryText(): string {
             </div>
             <div class="p-row">
                <span class="p-label">Ledger Available FB (persisted)</span>
-               <span data-testid="rent-available" class="p-val mono">{{ formatBalance(rentStatus.available_fb, 'FB') }}</span>
+               <span data-testid="rent-available" class="p-val mono">{{ rentAvailable ? formatBalance(rentAvailable, FB_ASSET_ID) : '—' }}</span>
             </div>
-            <div class="p-row">
-               <span class="p-label">Projected Spendable FB (not settled)</span>
-               <span data-testid="rent-spendable" class="p-val mono text-emerald-400">{{ formatBalance(rentStatus.spendable_fb, 'FB') }}</span>
-            </div>
-            <div class="p-row">
-               <span class="p-label">Rent Pending Settlement</span>
-               <span data-testid="rent-pending" class="p-val mono text-amber-400">{{ formatBalance(rentStatus.pending_rent_fb, 'FB') }}</span>
-            </div>
-            <div v-if="hasNonZeroAmount(rentStatus.unpaid_rent_fb)" class="p-row">
-               <span class="p-label">Unpaid Rent</span>
-               <span data-testid="rent-unpaid" class="p-val mono text-red-400">{{ formatBalance(rentStatus.unpaid_rent_fb, 'FB') }}</span>
-            </div>
-            <div v-if="hasNonZeroAmount(rentStatus.required_funding_fb)" class="p-row">
-               <span class="p-label">Required Funding</span>
-               <span data-testid="rent-required" class="p-val mono text-red-400">{{ formatBalance(rentStatus.required_funding_fb, 'FB') }}</span>
-            </div>
-            <div class="p-row">
-               <span class="p-label">Projected At</span>
-               <span data-testid="rent-as-of" class="p-val mono">#{{ rentStatus.as_of_height }}</span>
-            </div>
-            <div class="p-row">
-               <span class="p-label">Persisted State At</span>
-               <span data-testid="rent-persisted-at" class="p-val mono">{{ rentPersistedStateHeight === undefined ? 'Not established' : `#${rentPersistedStateHeight}` }}</span>
-            </div>
-            <div class="p-row">
-               <span class="p-label">Rent Exemption</span>
-               <span class="p-val" title="Any one of the 15 genesis assets can qualify. Each has a fixed quantity threshold of approximately 10 USD, including frozen funds and actual deposits. Assets are not added together.">{{ formatBalance(rentStatus.exempt_min, 'FB') }} FB or one genesis asset limit</span>
-            </div>
-            <div v-if="rentExemptHolding" class="p-row">
-               <span class="p-label">Qualifying Holding</span>
-               <span class="p-val mono" :title="rentStatus.exempt_asset">{{ rentExemptHolding }}</span>
-            </div>
-            <div class="p-row">
-               <span class="p-label">Rent Per Block</span>
-               <span class="p-val mono">{{ formatBalance(rentStatus.rent_per_block, 'FB') }}</span>
-            </div>
-            <div v-if="rentStatus.managed && rentDisplayState(rentStatus) !== 'exempt'" class="p-row">
-               <span class="p-label">Recycle Height</span>
-               <span class="p-val mono text-red-400">{{ rentExpiryText() }}</span>
-            </div>
-            <div v-if="rentStatus.work?.next_action_height" class="p-row">
-               <span class="p-label">Next Rent Action</span>
-               <span class="p-val mono">#{{ rentStatus.work.next_action_height }}<template v-if="rentStatus.work.phase"> · {{ rentStatus.work.phase }}</template></span>
-            </div>
+            <template v-if="!rentUnmanaged">
+              <div class="p-row">
+                 <span class="p-label">Projected Spendable FB (not settled)</span>
+                 <span data-testid="rent-spendable" class="p-val mono text-emerald-400">{{ formatBalance(rentStatus.spendable_fb, FB_ASSET_ID) }}</span>
+              </div>
+              <div class="p-row">
+                 <span class="p-label">Rent Pending Settlement</span>
+                 <span data-testid="rent-pending" class="p-val mono text-amber-400">{{ formatBalance(rentStatus.pending_rent_fb, FB_ASSET_ID) }}</span>
+              </div>
+              <div v-if="hasNonZeroAmount(rentStatus.unpaid_rent_fb)" class="p-row">
+                 <span class="p-label">Unpaid Rent</span>
+                 <span data-testid="rent-unpaid" class="p-val mono text-red-400">{{ formatBalance(rentStatus.unpaid_rent_fb, FB_ASSET_ID) }}</span>
+              </div>
+              <div v-if="hasNonZeroAmount(rentStatus.required_funding_fb)" class="p-row">
+                 <span class="p-label">Required Funding</span>
+                 <span data-testid="rent-required" class="p-val mono text-red-400">{{ formatBalance(rentStatus.required_funding_fb, FB_ASSET_ID) }}</span>
+              </div>
+              <div class="p-row">
+                 <span class="p-label">Projected At</span>
+                 <span data-testid="rent-as-of" class="p-val mono">#{{ rentStatus.as_of_height }}</span>
+              </div>
+              <div class="p-row">
+                 <span class="p-label">Persisted State At</span>
+                 <span data-testid="rent-persisted-at" class="p-val mono">{{ rentPersistedStateHeight === undefined ? 'Not established' : `#${rentPersistedStateHeight}` }}</span>
+              </div>
+              <div class="p-row">
+                 <span class="p-label">Rent Exemption</span>
+                 <span class="p-val" title="Any one of the 15 genesis assets can qualify. Each has a fixed quantity threshold of approximately 10 USD, including frozen funds and actual deposits. Assets are not added together.">{{ formatBalance(rentStatus.exempt_min, FB_ASSET_ID) }} FB or one genesis asset limit</span>
+              </div>
+              <div v-if="rentExemptHolding" class="p-row">
+                 <span class="p-label">Qualifying Holding</span>
+                 <span class="p-val mono" :title="rentStatus.exempt_asset">{{ rentExemptHolding }}</span>
+              </div>
+              <div class="p-row">
+                 <span class="p-label">Rent Per Block</span>
+                 <span class="p-val mono">{{ formatBalance(rentStatus.rent_per_block, FB_ASSET_ID) }}</span>
+              </div>
+              <div v-if="rentStatus.managed && rentDisplayState(rentStatus) !== 'exempt'" class="p-row">
+                 <span class="p-label">Recycle Height</span>
+                 <span class="p-val mono text-red-400">{{ rentExpiryText() }}</span>
+              </div>
+              <div v-if="rentStatus.work?.next_action_height" class="p-row">
+                 <span class="p-label">Next Rent Action</span>
+                 <span class="p-val mono">#{{ rentStatus.work.next_action_height }}<template v-if="rentStatus.work.phase"> · {{ rentStatus.work.phase }}</template></span>
+              </div>
+            </template>
           </template>
           <div class="p-row">
              <span class="p-label">Is Miner</span>
@@ -297,7 +334,7 @@ function rentExpiryText(): string {
             </div>
             <div class="p-row">
                <span class="p-label">Liveness Stake</span>
-               <span class="p-val mono">{{ formatBalance(String(account.liveness.stake), 'FB') }}</span>
+               <span class="p-val mono">{{ formatBalance(String(account.liveness.stake), FB_ASSET_ID) }}</span>
             </div>
             <div class="p-row">
                <span class="p-label">Join Height</span>
@@ -309,12 +346,12 @@ function rentExpiryText(): string {
             </div>
             <div v-if="account.liveness.total_slashed" class="p-row">
                <span class="p-label">Total Slashed</span>
-               <span class="p-val mono text-red-400">{{ formatBalance(String(account.liveness.total_slashed), 'FB') }}</span>
+               <span class="p-val mono text-red-400">{{ formatBalance(String(account.liveness.total_slashed), FB_ASSET_ID) }}</span>
             </div>
           </template>
           <div v-if="account.unclaimed_reward" class="p-row">
              <span class="p-label">Unclaimed Reward</span>
-             <span class="p-val text-amber-500 font-bold">{{ formatBalance(account.unclaimed_reward, 'FB') }}</span>
+             <span class="p-val text-amber-500 font-bold">{{ formatBalance(account.unclaimed_reward, FB_ASSET_ID) }}</span>
           </div>
         </div>
         <div v-if="showRentRisk" class="rent-warning">
@@ -326,7 +363,7 @@ function rentExpiryText(): string {
                                                                             
                                                                                             
                                                                                                   
-      <section class="panel">
+      <section v-if="!isRecycleFund" class="panel">
         <div class="section-title">
           <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
           Stake Holdings
@@ -350,14 +387,17 @@ function rentExpiryText(): string {
       <section class="panel balance-panel">
         <div class="section-title">
           <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-          Token Balances
+          {{ isRecycleFund && zh ? '各资产余额' : 'Token Balances' }}
         </div>
+        <p v-if="isRecycleFund && account.balances_complete === false" class="fund-balance-notice" role="status">
+          {{ zh ? '此节点使用旧版余额接口，资产列表可能不完整。' : 'This node uses an older balance API. The asset list may be incomplete.' }}
+        </p>
         <div class="balance-grid">
           <div v-for="(bal, token) in account.balances" :key="token" class="balance-card">
             <div class="b-header">
               <div class="b-header-left">
                 <AssetIcon :asset="String(token)" :size="22" />
-                <span class="token-name" :title="String(token)">{{ assetDisplayLabel(String(token)) }}</span>
+                <span class="token-name" :title="String(token)">{{ assetDisplayLabel(String(token)) || (isRecycleFund ? shortAssetID(String(token)) : '') }}</span>
               </div>
               <div class="b-amount">{{ formatBalance(bal.balance, token) }}</div>
             </div>
@@ -370,7 +410,8 @@ function rentExpiryText(): string {
             </div>
           </div>
           <div v-if="!account.balances || Object.keys(account.balances).length === 0" class="empty-state-mini">
-             No token balances found.
+             <template v-if="isRecycleFund && account.balances_complete === false">{{ zh ? '本次查询未返回资产明细。' : 'This query returned no asset entries.' }}</template>
+             <template v-else>{{ isRecycleFund && zh ? '暂无资产余额。' : 'No token balances found.' }}</template>
           </div>
         </div>
       </section>
@@ -381,7 +422,8 @@ function rentExpiryText(): string {
       <div class="panel-header-sub">
         <div class="title-meta">
           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/></svg>
-          <h3>Transaction History</h3>
+          <h3>{{ zh ? '交易历史' : 'Transaction History' }}</h3>
+          <HistoryNotice :notice="coverage" />
           <span class="count-tag">{{ txTotalCount }} Txs</span>
         </div>
         <button class="sync-btn" @click="loadTxHistory()" :disabled="txLoading">
@@ -439,8 +481,8 @@ function rentExpiryText(): string {
             </tr>
           </tbody>
         </table>
-        <div v-if="paginatedTxs.length === 0 && !txLoading" class="empty-state-mini py-20">
-           No transactions found for this address.
+        <div v-if="paginatedTxs.length === 0 && !txLoading && !txError" class="empty-state-mini py-20">
+           {{ coverage ? (zh ? '可查记录中暂无此地址的交易。' : 'No transactions for this address in the available records.') : (zh ? '该地址暂无交易。' : 'No transactions found for this address.') }}
         </div>
       </div>
       <Pagination v-model:page="txPage" :page-size="TX_PAGE_SIZE" :total="txTotalCount" />
@@ -515,6 +557,7 @@ function rentExpiryText(): string {
 .rent-warning-text { color: #cbd5e1; font-size: 0.72rem; line-height: 1.45; word-break: break-word; }
 
 .balance-grid { display: flex; flex-direction: column; gap: 10px; }
+.fund-balance-notice { color: #fbbf24; font-size: 0.8rem; margin: 0 0 12px; }
 .balance-card {
   background: rgba(0, 0, 0, 0.2); border: 1px solid rgba(255, 255, 255, 0.05);
   border-radius: 10px; padding: 12px 14px;

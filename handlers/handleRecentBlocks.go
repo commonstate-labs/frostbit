@@ -6,14 +6,20 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 
 	"dex/keys"
 	"dex/logs"
 	"dex/pb"
+	"dex/types"
 
 	"google.golang.org/protobuf/proto"
 )
+
+                                                                                
+                                                                                      
+const HeaderBlockObservedAt = "X-DEX-Block-Observed-At"
 
 type recentBlockJSON struct {
 	Height            uint64 `json:"height"`
@@ -33,19 +39,89 @@ type recentBlocksJSONResponse struct {
 	Error  string            `json:"error,omitempty"`
 }
 
-func (hm *HandlerManager) finalizedObservedAt(height uint64) int64 {
-	if hm == nil || hm.consensusManager == nil {
+func decodeObservedAt(raw []byte) int64 {
+	if len(raw) == 0 {
 		return 0
 	}
-	chits := hm.consensusManager.GetFinalizationChits(height)
-	if chits == nil {
+	var chits types.FinalizationChits
+	if err := json.Unmarshal(raw, &chits); err != nil {
 		return 0
 	}
 	return chits.ObservedAt()
 }
 
+func (hm *HandlerManager) finalizedObservedAt(height uint64) int64 {
+	if hm == nil || height == 0 {
+		return 0
+	}
+	if hm.consensusManager != nil {
+		if chits := hm.consensusManager.GetFinalizationChits(height); chits != nil {
+			if ts := chits.ObservedAt(); ts > 0 {
+				return ts
+			}
+		}
+	}
+	if hm.dbManager != nil {
+		if raw, err := hm.dbManager.GetKV(fmt.Sprintf("finalization_chits_%d", height)); err == nil {
+			return decodeObservedAt(raw)
+		}
+	}
+	return 0
+}
+
+func (hm *HandlerManager) finalizedObservedAtBatch(heights []uint64) map[uint64]int64 {
+	if hm == nil || len(heights) == 0 {
+		return nil
+	}
+	seen := make(map[uint64]struct{}, len(heights))
+	unique := make([]uint64, 0, len(heights))
+	for _, h := range heights {
+		if h == 0 {
+			continue
+		}
+		if _, ok := seen[h]; !ok {
+			seen[h] = struct{}{}
+			unique = append(unique, h)
+		}
+	}
+	if len(unique) == 0 {
+		return nil
+	}
+	sort.Slice(unique, func(i, j int) bool { return unique[i] < unique[j] })
+	out := make(map[uint64]int64, len(unique))
+	if hm.dbManager != nil {
+		keyList := make([]string, len(unique))
+		for i, h := range unique {
+			keyList[i] = fmt.Sprintf("finalization_chits_%d", h)
+		}
+		if kvs, err := hm.dbManager.GetKVs(keyList); err == nil {
+			for i, h := range unique {
+				if ts := decodeObservedAt(kvs[keyList[i]]); ts > 0 {
+					out[h] = ts
+				}
+			}
+		}
+	}
+	if hm.consensusManager != nil {
+		_, tip := hm.consensusManager.GetLastAccepted()
+		for _, h := range unique {
+			if out[h] > 0 || (hm.dbManager != nil && tip > 64 && h+64 < tip) {
+				continue
+			}
+			if chits := hm.consensusManager.GetFinalizationChits(h); chits != nil {
+				if ts := chits.ObservedAt(); ts > 0 {
+					out[h] = ts
+				}
+			}
+		}
+	}
+	return out
+}
+
 func (hm *HandlerManager) HandleGetRecentBlocks(w http.ResponseWriter, r *http.Request) {
-	hm.Stats.RecordAPICall("HandleGetRecentBlocks")
+	if hm.Stats != nil {
+		hm.Stats.RecordAPICall("HandleGetRecentBlocks")
+	}
 	bodyBytes, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, "Failed to read request body", http.StatusBadRequest)
@@ -79,102 +155,199 @@ func (hm *HandlerManager) HandleGetRecentBlocks(w http.ResponseWriter, r *http.R
 		count = 100
 	}
 
-	_, lastHeight := hm.consensusManager.GetLastAccepted()
+	wantJSON := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json")
+	writeRecentBlocks := func(jsonBlocks []recentBlockJSON, summaries []*pb.BlockSummary) {
+		if wantJSON {
+			if jsonBlocks == nil {
+				jsonBlocks = []recentBlockJSON{}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(recentBlocksJSONResponse{Blocks: jsonBlocks})
+			return
+		}
+		respBytes, marshalErr := proto.Marshal(&pb.GetRecentBlocksResponse{Blocks: summaries})
+		if marshalErr != nil {
+			http.Error(w, "Failed to marshal response", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.WriteHeader(http.StatusOK)
+		gz := gzip.NewWriter(w)
+		defer gz.Close()
+		_, _ = gz.Write(respBytes)
+	}
 
-	var summaries []*pb.BlockSummary
-	jsonBlocks := make([]recentBlockJSON, 0, count)
+	if hm.consensusManager == nil || hm.dbManager == nil {
+		writeRecentBlocks(nil, nil)
+		return
+	}
 
-	for i := 0; i < count; i++ {
-		if lastHeight == 0 {
+	tip, blockIDs, observedAt := hm.consensusManager.PeekRecentFinalizedMeta(count)
+	if tip == 0 {
+		writeRecentBlocks(nil, nil)
+		return
+	}
+	if blockIDs == nil {
+		blockIDs = make(map[uint64]string, count)
+	}
+
+	low := uint64(1)
+	if tip >= uint64(count) {
+		low = tip - uint64(count) + 1
+	}
+	span := int(tip - low + 1)
+
+	missingIDHeights := make([]uint64, 0, span)
+	metaKeys := make([]string, 0, span*3)
+	for h := tip; h >= low; h-- {
+		metaKeys = append(metaKeys, keys.KeyBlockReward(h))
+		if blockIDs[h] == "" {
+			missingIDHeights = append(missingIDHeights, h)
+			metaKeys = append(metaKeys, keys.KeyVMCommitHeight(h))
+		}
+		if wantJSON && observedAt[h] == 0 {
+			metaKeys = append(metaKeys, fmt.Sprintf("finalization_chits_%d", h))
+		}
+		if h == 1 {
 			break
 		}
-		var block *pb.Block
-		finalizedAttempted := false
-		if hm.consensusManager != nil {
-			if blockID, ok := hm.consensusManager.GetFinalizedBlockID(lastHeight); ok {
-				finalizedAttempted = true
-				b, err := hm.dbManager.GetBlockByID(blockID)
-				if err == nil && b != nil {
-					block = b
+	}
+
+	metaKVs, metaErr := hm.dbManager.GetKVs(metaKeys)
+	if metaErr != nil {
+		logs.Warn("[HandleGetRecentBlocks] Failed to batch-read metadata [%d..%d]: %v", low, tip, metaErr)
+	}
+
+	if len(missingIDHeights) > 0 && metaErr == nil {
+		minMissing := missingIDHeights[len(missingIDHeights)-1]
+		maxMissing := missingIDHeights[0]
+		stateIDs, stateErr := hm.dbManager.FinalizedStateBlockIDs(minMissing, maxMissing)
+		if stateErr != nil {
+			logs.Warn("[HandleGetRecentBlocks] Failed to batch-read finalized state block IDs [%d..%d]: %v", minMissing, maxMissing, stateErr)
+		} else {
+			var legacyHeights []uint64
+			for _, h := range missingIDHeights {
+				stateID := stateIDs[h]
+				runtimeID := string(metaKVs[keys.KeyVMCommitHeight(h)])
+				if stateID != "" && runtimeID != "" && stateID != runtimeID {
+					logs.Warn("[HandleGetRecentBlocks] Finalized block identity conflict at height %d: state=%s runtime=%s; skipping",
+						h, stateID, runtimeID)
+					continue
+				}
+				id := stateID
+				if id == "" {
+					id = runtimeID
+				}
+				if id != "" {
+					blockIDs[h] = id
 				} else {
-					logs.Warn("[HandleGetRecentBlocks] Finalized block %s at height %d not found in DB: %v",
-						blockID, lastHeight, err)
+					legacyHeights = append(legacyHeights, h)
+				}
+			}
+			if len(legacyHeights) > 0 {
+				legacyKeys := make([]string, len(legacyHeights))
+				for i, h := range legacyHeights {
+					legacyKeys[i] = keys.KeyHeightBlocks(h)
+				}
+				if legacyKVs, legacyErr := hm.dbManager.GetKVs(legacyKeys); legacyErr != nil {
+					logs.Warn("[HandleGetRecentBlocks] Failed to batch-read legacy height blocks: %v", legacyErr)
+				} else {
+					for i, h := range legacyHeights {
+						raw := legacyKVs[legacyKeys[i]]
+						if len(raw) == 0 {
+							continue
+						}
+						var ids []string
+						if err := json.Unmarshal(raw, &ids); err != nil {
+							continue
+						}
+						if len(ids) == 1 && ids[0] != "" {
+							blockIDs[h] = ids[0]
+						} else if len(ids) > 1 {
+							logs.Warn("[HandleGetRecentBlocks] Multiple candidate blocks at height %d (count=%d) without finalized identity; skipping",
+								h, len(ids))
+						}
+					}
 				}
 			}
 		}
+	}
 
-		if block == nil && !finalizedAttempted {
-			if blocksAtHeight, err := hm.dbManager.GetBlocksByHeight(lastHeight); err == nil && len(blocksAtHeight) > 1 {
-				logs.Warn("[HandleGetRecentBlocks] Multiple blocks at height %d (count=%d); returning first",
-					lastHeight, len(blocksAtHeight))
-			}
-			b, err := hm.dbManager.GetBlock(lastHeight)
-			if err == nil && b != nil {
-				block = b
-			}
+	idsToRead := make([]string, 0, len(blockIDs))
+	for h := tip; h >= low; h-- {
+		if id := blockIDs[h]; id != "" {
+			idsToRead = append(idsToRead, id)
 		}
+		if h == 1 {
+			break
+		}
+	}
+	blockSummaries, readErr := hm.dbManager.ReadBlockSummariesByIDs(idsToRead)
+	if readErr != nil {
+		logs.Warn("[HandleGetRecentBlocks] Failed to batch-read block summaries: %v", readErr)
+	}
 
-		if block == nil {
-			                                                              
-			                                                      
-			if lastHeight == 1 {
+	var jsonBlocks []recentBlockJSON
+	var summaries []*pb.BlockSummary
+	if wantJSON {
+		jsonBlocks = make([]recentBlockJSON, 0, span)
+	} else {
+		summaries = make([]*pb.BlockSummary, 0, span)
+	}
+
+	for h := tip; h >= low; h-- {
+		id := blockIDs[h]
+		if id == "" {
+			if h == 1 {
 				break
 			}
-			lastHeight--
 			continue
 		}
-
-		blockReward := hm.blockRewardAmount(block.Header.Height, block.AccumulatedReward)
-		observedAt := hm.finalizedObservedAt(block.Header.Height)
-
-		                      
-		summary := &pb.BlockSummary{
-			Height:            block.Header.Height,
-			BlockHash:         block.BlockHash,
-			TxsHash:           block.Header.TxsHash,
-			Miner:             keys.MinerAddress(block.Header.Miner),
-			TxCount:           int32(len(block.Body)),
-			AccumulatedReward: blockReward,
-			Window:            block.Header.Window,
-			StateRoot:         fmt.Sprintf("%x", block.Header.StateRoot),
+		summary, ok := blockSummaries[id]
+		if !ok || summary.Height != h {
+			logs.Warn("[HandleGetRecentBlocks] Finalized block %s at height %d missing or height mismatch in archive", id, h)
+			if h == 1 {
+				break
+			}
+			continue
 		}
-		summaries = append(summaries, summary)
-		jsonBlocks = append(jsonBlocks, recentBlockJSON{
-			Height:            summary.Height,
-			BlockHash:         summary.BlockHash,
-			TxsHash:           summary.TxsHash,
-			Miner:             summary.Miner,
-			TxCount:           summary.TxCount,
-			AccumulatedReward: blockReward,
-			BlockReward:       blockReward,
-			Timestamp:         observedAt,
-			Window:            summary.Window,
-			StateRoot:         summary.StateRoot,
-		})
-		lastHeight--
+		blockReward := decodeBlockRewardAmount(metaKVs[keys.KeyBlockReward(h)], summary.AccumulatedReward)
+		miner := keys.MinerAddress(summary.Miner)
+		stateRoot := fmt.Sprintf("%x", summary.StateRoot)
+		if wantJSON {
+			obs := observedAt[h]
+			if obs == 0 {
+				obs = decodeObservedAt(metaKVs[fmt.Sprintf("finalization_chits_%d", h)])
+			}
+			jsonBlocks = append(jsonBlocks, recentBlockJSON{
+				Height:            summary.Height,
+				BlockHash:         summary.BlockHash,
+				TxsHash:           summary.TxsHash,
+				Miner:             miner,
+				TxCount:           summary.TxCount,
+				AccumulatedReward: blockReward,
+				BlockReward:       blockReward,
+				Timestamp:         obs,
+				Window:            summary.Window,
+				StateRoot:         stateRoot,
+			})
+		} else {
+			summaries = append(summaries, &pb.BlockSummary{
+				Height:            summary.Height,
+				BlockHash:         summary.BlockHash,
+				TxsHash:           summary.TxsHash,
+				Miner:             miner,
+				TxCount:           summary.TxCount,
+				AccumulatedReward: blockReward,
+				Window:            summary.Window,
+				StateRoot:         stateRoot,
+			})
+		}
+		if h == 1 {
+			break
+		}
 	}
 
-	if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json") {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(recentBlocksJSONResponse{Blocks: jsonBlocks})
-		return
-	}
-
-	resp := &pb.GetRecentBlocksResponse{
-		Blocks: summaries,
-	}
-
-	respBytes, err := proto.Marshal(resp)
-	if err != nil {
-		http.Error(w, "Failed to marshal response", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Encoding", "gzip")
-	w.Header().Set("Content-Type", "application/x-protobuf")
-	w.WriteHeader(http.StatusOK)
-
-	gz := gzip.NewWriter(w)
-	defer gz.Close()
-	gz.Write(respBytes)
+	writeRecentBlocks(jsonBlocks, summaries)
 }

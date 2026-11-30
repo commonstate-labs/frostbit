@@ -19,30 +19,25 @@ import (
 
 var Port = ""
 
-                                                                                                     
+                                                                
 func DeriveEthereumAddress(privKey *secp256k1.PrivateKey) string {
-	                                                                                   
-	pubUncompressed := privKey.PubKey().SerializeUncompressed()
+	return addressFromUncompressedPublicKey(privKey.PubKey().SerializeUncompressed())
+}
 
-	             
+func addressFromUncompressedPublicKey(pubUncompressed []byte) string {
 	hash := sha3.NewLegacyKeccak256()
-	                                                   
 	hash.Write(pubUncompressed[1:])
-	digest := hash.Sum(nil)            
-
-	                             
-	addr := digest[12:]                  
-	return "0x" + hex.EncodeToString(addr)
+	var digest [32]byte
+	hash.Sum(digest[:0])
+	return "0x" + hex.EncodeToString(digest[12:])
 }
 
-                                                                                          
+                                                                                 
 func DeriveDexAddress(privKey *secp256k1.PrivateKey) (string, error) {
-	return AddressFromSecp256k1PubKey(privKey.PubKey().SerializeCompressed())
-}
-
-                                                                               
-func DeriveBtcBech32Address(privKey *secp256k1.PrivateKey) (string, error) {
-	return DeriveDexAddress(privKey)
+	if privKey == nil {
+		return "", errors.New("missing secp256k1 private key")
+	}
+	return DeriveEthereumAddress(privKey), nil
 }
 
                                                                                             

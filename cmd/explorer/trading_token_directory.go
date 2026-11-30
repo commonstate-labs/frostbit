@@ -11,6 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"dex/cmd/explorer/indexdb"
+	"dex/pb"
 )
 
 const (
@@ -24,6 +27,12 @@ const (
 	tradingTokenAddressQueryLimit          = 256
 	tradingTokenTypePageDefault            = 256
 	tradingTokenTypePageMax                = 1024
+	recentConfirmedTokenMaxEntries         = 32
+)
+
+var (
+	tradingTokenDirectoryLagTTL = 3 * time.Second
+	recentConfirmedTokenTTL     = 30 * time.Second
 )
 
                                                                              
@@ -75,7 +84,7 @@ func (d *tradingTokenDirectory) add(token tradingPairToken) error {
 		return fmt.Errorf("token address exceeds %d bytes", 4096)
 	}
 	if token.Type == "" {
-		token.Type = "native"
+		token.Type = "unknown"
 	}
 	if _, duplicate := d.byAddress[token.Address]; duplicate {
 		return fmt.Errorf("token directory contains duplicate address %q", token.Address)
@@ -84,6 +93,13 @@ func (d *tradingTokenDirectory) add(token tradingPairToken) error {
 	                                                                          
 	                                                                         
 	weight := int64(192 + len(token.Address) + len(token.Type) + len(token.NativeChain) + len(token.NativeContract))
+	if metadata := token.Metadata; metadata != nil {
+		if err := pb.ValidateTokenMetadata(metadata); err != nil {
+			return fmt.Errorf("invalid token directory metadata: %w", err)
+		}
+		                                                                         
+		weight += int64(192 + len(metadata.Name) + len(metadata.Symbol) + len(metadata.Description) + len(metadata.IconUri) + len(metadata.IconSha256))
+	}
 	if d.estimatedBytes+weight > tradingTokenDirectoryMaxEstimatedBytes {
 		return fmt.Errorf("token directory exceeds memory budget %d", tradingTokenDirectoryMaxEstimatedBytes)
 	}
@@ -110,17 +126,129 @@ func (s *server) ensureTradingTokenDirectoryCache() *boundedTTLCache[*tradingTok
 
 func (s *server) getTradingTokenDirectory(ctx context.Context, node string) (*tradingTokenDirectory, error) {
 	cache := s.ensureTradingTokenDirectoryCache()
-	return cache.GetOrLoad(ctx, node, tradingTokenDirectoryTTL, func(loadCtx context.Context) (*tradingTokenDirectory, int64, error) {
+	return cache.GetOrLoadWithTTL(ctx, node, func(loadCtx context.Context) (*tradingTokenDirectory, int64, time.Duration, error) {
 		                                                                         
 		                                                                           
 		sharedCtx, cancel := context.WithTimeout(context.WithoutCancel(loadCtx), tradingTokenDirectoryLoadTimeout)
 		defer cancel()
 		directory, err := s.fetchTradingTokenDirectory(sharedCtx, node)
 		if err != nil {
-			return nil, 1, err
+			return nil, 1, 0, err
 		}
-		return directory, maxInt64(1, directory.estimatedBytes), nil
+		ttl := tradingTokenDirectoryTTL
+		if s.directoryMissingRecentToken(directory) {
+			ttl = tradingTokenDirectoryLagTTL
+		}
+		return directory, maxInt64(1, directory.estimatedBytes), ttl, nil
 	})
+}
+
+                                                                               
+                                                                                
+                                                                             
+                                             
+func (s *server) invalidateTokenDirectoryForDirty(dirty indexdb.BlockDirtySet) {
+	if s == nil {
+		return
+	}
+	cache := s.tokenDirectoryCache
+	if dirty.FullRefresh {
+		if cache != nil {
+			cache.DeleteFunc(func(string) bool { return true })
+		}
+		s.clearRecentConfirmedTokens()
+		return
+	}
+	if len(dirty.CandidateTokens) == 0 {
+		return
+	}
+	seenCached := false
+	missingTokens := make(map[string]struct{})
+	if cache != nil {
+		cache.DeleteMatching(
+			func(_ string, dir *tradingTokenDirectory) bool {
+				seenCached = true
+				entryMissing := false
+				for tok := range dirty.CandidateTokens {
+					if dir != nil {
+						if _, ok := dir.byAddress[tok]; ok {
+							continue
+						}
+					}
+					entryMissing = true
+					missingTokens[tok] = struct{}{}
+				}
+				return entryMissing
+			},
+			func(_ string) bool {
+				return !seenCached || len(missingTokens) > 0
+			},
+		)
+	}
+	if !seenCached {
+		for tok := range dirty.CandidateTokens {
+			missingTokens[tok] = struct{}{}
+		}
+	}
+	if len(missingTokens) > 0 {
+		s.recordRecentConfirmedTokens(missingTokens)
+	}
+}
+
+func (s *server) clearRecentConfirmedTokens() {
+	s.recentTokensMu.Lock()
+	clear(s.recentTokens)
+	s.recentTokensMu.Unlock()
+}
+
+func (s *server) recordRecentConfirmedTokens(tokens map[string]struct{}) {
+	now := time.Now()
+	exp := now.Add(recentConfirmedTokenTTL)
+	s.recentTokensMu.Lock()
+	defer s.recentTokensMu.Unlock()
+	if s.recentTokens == nil {
+		s.recentTokens = make(map[string]time.Time, min(len(tokens), recentConfirmedTokenMaxEntries))
+	}
+	for k, t := range s.recentTokens {
+		if !now.Before(t) {
+			delete(s.recentTokens, k)
+		}
+	}
+	for tok := range tokens {
+		s.recentTokens[tok] = exp
+	}
+	for len(s.recentTokens) > recentConfirmedTokenMaxEntries {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, t := range s.recentTokens {
+			if oldestKey == "" || t.Before(oldestExp) {
+				oldestKey, oldestExp = k, t
+			}
+		}
+		delete(s.recentTokens, oldestKey)
+	}
+}
+
+func (s *server) directoryMissingRecentToken(dir *tradingTokenDirectory) bool {
+	now := time.Now()
+	s.recentTokensMu.Lock()
+	defer s.recentTokensMu.Unlock()
+	if len(s.recentTokens) == 0 {
+		return false
+	}
+	missing := false
+	for tok, exp := range s.recentTokens {
+		if !now.Before(exp) {
+			delete(s.recentTokens, tok)
+			continue
+		}
+		if dir == nil {
+			missing = true
+		} else if _, ok := dir.byAddress[tok]; !ok {
+			missing = true
+		}
+	}
+	return missing
 }
 
 func (s *server) fetchTradingTokenDirectory(ctx context.Context, node string) (*tradingTokenDirectory, error) {
@@ -238,6 +366,17 @@ func tradingTokenDirectoryStatus(err error) int {
 	return http.StatusBadGateway
 }
 
+                                                                      
+                                                          
+func (d *tradingTokenDirectory) tokenForMarket(address string) tradingPairToken {
+	if d != nil {
+		if token, exists := d.byAddress[address]; exists {
+			return token
+		}
+	}
+	return tradingPairToken{Address: address, Type: "unknown"}
+}
+
 func tokensReferencedByPairs(directory *tradingTokenDirectory, pairs []tradingPairInfo) []tradingPairToken {
 	byAddress := make(map[string]tradingPairToken, len(pairs)*2)
 	for _, pair := range pairs {
@@ -248,16 +387,7 @@ func tokensReferencedByPairs(directory *tradingTokenDirectory, pairs []tradingPa
 			if _, seen := byAddress[address]; seen {
 				continue
 			}
-			if directory != nil {
-				if token, ok := directory.byAddress[address]; ok {
-					byAddress[address] = token
-					continue
-				}
-			}
-			                                                                      
-			                                                                      
-			                                             
-			byAddress[address] = tradingPairToken{Address: address, Type: "native"}
+			byAddress[address] = directory.tokenForMarket(address)
 		}
 	}
 
@@ -296,11 +426,11 @@ func (s *server) handleTokens(w http.ResponseWriter, r *http.Request) {
 	tokenType := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type")))
 	addressesRaw := strings.TrimSpace(r.URL.Query().Get("addresses"))
 	if (tokenType == "") == (addressesRaw == "") {
-		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "exactly one of type=bridged or addresses is required"})
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "exactly one of type=all, type=bridged, or addresses is required"})
 		return
 	}
-	if tokenType != "" && tokenType != "bridged" {
-		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "type must be bridged"})
+	if tokenType != "" && tokenType != "bridged" && tokenType != "all" {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "type must be all or bridged"})
 		return
 	}
 
@@ -312,7 +442,7 @@ func (s *server) handleTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if tokenType == "bridged" {
+	if tokenType != "" {
 		s.handleTokensByType(w, r, node, directory, tokenType)
 		return
 	}
@@ -339,14 +469,16 @@ func (s *server) handleTokensByType(w http.ResponseWriter, r *http.Request, node
 		offset = parsed
 	}
 	ordered := directory.byType[tokenType]
+	if tokenType == "all" {
+		                                                                       
+		                                                                     
+		ordered = directory.order
+	}
 	if offset > len(ordered) {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "cursor is outside token directory"})
 		return
 	}
-	end := offset + limit
-	if end > len(ordered) {
-		end = len(ordered)
-	}
+	end := offset + min(limit, len(ordered)-offset)
 	tokens := make([]tradingPairToken, 0, end-offset)
 	for _, address := range ordered[offset:end] {
 		tokens = append(tokens, tokenWithIconURL(node, directory.byAddress[address]))

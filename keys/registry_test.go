@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"dex/assetid"
 	"dex/pb"
 )
 
@@ -42,24 +43,27 @@ func TestAllKeyBuildersUseRegisteredPrefix(t *testing.T) {
 		"KeyFrostConfiguredGenesis":   KeyFrostConfiguredGenesisMarker(),
 		"KeyProtocolVersion":          KeyProtocolVersion(),
 		"KeyProtocolUpgradeReceipt":   KeyProtocolUpgradeReceipt(2),
+		"KeyHolderProjectionVersion":  KeyHolderProjectionVersion(),
 
 		                            
 		"KeyPendingAnyTx": KeyPendingAnyTx("tx1"),
 		"KeyTxRaw":        KeyTxRaw("tx1"),
 
 		                        
-		"KeyAccount":          KeyAccount("addr"),
-		"KeyAccountOrderItem": KeyAccountOrderItem("addr", "oid"),
-		"KeyBalance":          KeyBalance("addr", "token"),
-		"KeyAssetClaim":       KeyAssetClaim("addr", "FB", "future_margin", "pos1"),
-		"KeyAssetClaimTotal":  KeyAssetClaimTotal("addr", "FB"),
-		"KeyAssetClaimMarker": KeyAssetClaimMarker("addr", "FB"),
-		"KeyRentOwnerMarker":  KeyRentOwnerMarker("addr", "init"),
-		"KeyRentState":        KeyRentState("addr"),
-		"KeyRentExpiry":       KeyRentExpiry(100, "addr"),
-		"KeyIndexToAccount":   KeyIndexToAccount(1),
-		"KeyFreeIdx":          KeyFreeIdx(),
-		"KeyStakeIndex":       KeyStakeIndex("00000001", "addr"),
+		"KeyAccount":                     KeyAccount("addr"),
+		"KeyAccountOrderItem":            KeyAccountOrderItem("addr", "oid"),
+		"KeyBalance":                     KeyBalance("addr", "token"),
+		"KeyBalanceFamilyPrefix":         KeyBalanceFamilyPrefix(),
+		"KeyAssetClaimTotalFamilyPrefix": KeyAssetClaimTotalFamilyPrefix(),
+		"KeyAssetClaim":                  KeyAssetClaim("addr", assetid.FB, "future_margin", "pos1"),
+		"KeyAssetClaimTotal":             KeyAssetClaimTotal("addr", assetid.FB),
+		"KeyAssetClaimMarker":            KeyAssetClaimMarker("addr", assetid.FB),
+		"KeyRentOwnerMarker":             KeyRentOwnerMarker("addr", "init"),
+		"KeyRentState":                   KeyRentState("addr"),
+		"KeyRentExpiry":                  KeyRentExpiry(100, "addr"),
+		"KeyIndexToAccount":              KeyIndexToAccount(1),
+		"KeyFreeIdx":                     KeyFreeIdx(),
+		"KeyStakeIndex":                  KeyStakeIndex("00000001", "addr"),
 
 		                      
 		"KeyOrderState":                   KeyOrderState("oid"),
@@ -134,6 +138,7 @@ func TestAllKeyBuildersUseRegisteredPrefix(t *testing.T) {
 		"KeyFrostVaultHandoverProof":          KeyFrostVaultHandoverProof("eth", 0, 2),
 		"KeyFrostMigrationStateRef":           KeyFrostMigrationStateRef("migration1"),
 		"KeyFrostBtcLockedUtxo":               KeyFrostBtcLockedUtxo(1, "txid", 0),
+		"KeyFrostBtcPendingInternalTx":        KeyFrostBtcPendingInternalTx("txid"),
 		"KeyFrostBtcUtxoFIFOIndex":            KeyFrostBtcUtxoFIFOIndex(1, 0),
 		"KeyFrostBtcUtxoFIFOSeq":              KeyFrostBtcUtxoFIFOSeq(1),
 		"KeyFrostBtcUtxoFIFOHead":             KeyFrostBtcUtxoFIFOHead(1),
@@ -327,11 +332,12 @@ func TestStatefulKeyCategorizationConsistency(t *testing.T) {
 	wantStateful := []sample{
 		{"KeyProtocolVersion", KeyProtocolVersion()},
 		{"KeyProtocolUpgradeReceipt", KeyProtocolUpgradeReceipt(2)},
+		{"KeyTokenMetadataUpgradeReceipt", KeyTokenMetadataUpgradeReceipt()},
 		{"KeyAccount", KeyAccount("addr")},
 		{"KeyBalance", KeyBalance("addr", "tok")},
-		{"KeyAssetClaim", KeyAssetClaim("addr", "FB", "future_margin", "pos1")},
-		{"KeyAssetClaimTotal", KeyAssetClaimTotal("addr", "FB")},
-		{"KeyAssetClaimMarker", KeyAssetClaimMarker("addr", "FB")},
+		{"KeyAssetClaim", KeyAssetClaim("addr", assetid.FB, "future_margin", "pos1")},
+		{"KeyAssetClaimTotal", KeyAssetClaimTotal("addr", assetid.FB)},
+		{"KeyAssetClaimMarker", KeyAssetClaimMarker("addr", assetid.FB)},
 		{"KeyRentOwnerMarker", KeyRentOwnerMarker("addr", "init")},
 		{"KeyRentState", KeyRentState("addr")},
 		{"KeyRentExpiry", KeyRentExpiry(100, "addr")},

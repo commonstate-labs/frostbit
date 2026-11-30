@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	bridgeasset "dex/frost/asset"
 	"dex/keys"
 	"dex/pb"
@@ -16,7 +17,7 @@ import (
 	"testing"
 )
 
-const fundingOwner = "fbc1qfundingowner000000000000000000000000000"
+const fundingOwner = "0xf1b000000000000000000000000000000000003e"
 
 func fundingAsset(t *testing.T) string {
 	t.Helper()
@@ -61,6 +62,9 @@ func persistFundingFixture(sv StateView) (StateView, ReadThroughFn) {
 func fundingOrder(t *testing.T, sv StateView, owner, id, base, quote string, side pb.OrderSide, amount, price int64) {
 	t.Helper()
 	giveSpotAccount(t, sv, owner)
+	                                                                        
+	                                                                     
+	seedSpotMarketConfigForTest(t, sv, base, quote)
 	ord := &pb.OrderTx{Base: &pb.BaseMessage{TxId: id, FromAddress: owner, ExecutedHeight: 1}, Op: pb.OrderOp_ADD,
 		BaseToken: base, QuoteToken: quote, Side: side, Amount: fmt.Sprint(amount), Price: fmt.Sprint(price)}
 	_, rc, err := (&OrderTxHandler{}).handleAddOrder(ord, sv)
@@ -74,7 +78,7 @@ func fundingFixture(t *testing.T, reversed bool, liquidity int64) (StateView, st
 	sv := newMemStateView()
 	asset := fundingAsset(t)
 	for _, token := range []string{asset, rent.FeeToken} {
-		sv.Set(keys.KeyToken(token), []byte{1})
+		putTestToken(t, sv, &pb.Token{Address: token})
 	}
 	giveSpotAccount(t, sv, fundingOwner)
 	giveBalance(t, sv, fundingOwner, asset, big.NewInt(5000))
@@ -179,7 +183,7 @@ func TestRentFundingCannotUseSelfTradeAsRentCredit(t *testing.T) {
 	sv := newMemStateView()
 	asset := fundingAsset(t)
 	for _, token := range []string{asset, rent.FeeToken} {
-		sv.Set(keys.KeyToken(token), []byte{1})
+		putTestToken(t, sv, &pb.Token{Address: token})
 	}
 	giveSpotAccount(t, sv, fundingOwner)
 	giveBalance(t, sv, fundingOwner, asset, big.NewInt(5000))
@@ -298,7 +302,7 @@ func (g *rentFundingFutureScanGuard) ScanWithLimitReverse(prefix string, limit i
 }
 
 func TestRentFundingCompleteMarkersSkipAbsentExternalBalanceReads(t *testing.T) {
-	initialized := "fbc1qrentfundingmarkers0000000000000000000"
+	initialized := "0xf1b000000000000000000000000000000000006a"
 	sv := newMemStateView()
 	rent.MarkOwnerInitialized(sv, initialized)
 	complete := &rentFundingAssetReadCounter{StateView: sv, owner: initialized}
@@ -311,7 +315,7 @@ func TestRentFundingCompleteMarkersSkipAbsentExternalBalanceReads(t *testing.T) 
 		t.Fatalf("complete empty owner read %d external balances", complete.assetReads)
 	}
 
-	legacy := "fbc1qrentfundinglegacy00000000000000000000"
+	legacy := "0xf1b0000000000000000000000000000000000069"
 	legacyReads := &rentFundingAssetReadCounter{StateView: newMemStateView(), owner: legacy}
 	if _, err := newRentFundingAttempt(legacyReads, nil)(legacy, 10, big.NewInt(1), nil); err != nil {
 		t.Fatal(err)
@@ -328,7 +332,7 @@ func TestRentFundingUsesAvailableUSDTBeforeScanningFutureOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, token := range []string{usdt.ID, rent.FeeToken} {
-		sv.Set(keys.KeyToken(token), []byte{1})
+		putTestToken(t, sv, &pb.Token{Address: token})
 	}
 	giveSpotAccount(t, sv, fundingOwner)
 	giveBalance(t, sv, fundingOwner, usdt.ID, big.NewInt(1_000_000))          
@@ -374,9 +378,9 @@ func TestRentFundingUsesAvailableUSDTBeforeScanningFutureOrders(t *testing.T) {
 
 func TestRentFundingFutureOrdersAreIndexedOnceAndCompleteMarkersSkipTheScan(t *testing.T) {
 	sv := newMemStateView()
-	initialized := "fbc1qrentinitialized000000000000000000000"
-	legacyA := "fbc1qrentlegacya00000000000000000000000"
-	legacyB := "fbc1qrentlegacyb00000000000000000000000"
+	initialized := "0xf1b000000000000000000000000000000000006b"
+	legacyA := "0xf1b000000000000000000000000000000000006c"
+	legacyB := "0xf1b000000000000000000000000000000000006d"
 	for _, owner := range []string{initialized, legacyA, legacyB} {
 		giveSpotAccount(t, sv, owner)
 	}
@@ -385,7 +389,7 @@ func TestRentFundingFutureOrdersAreIndexedOnceAndCompleteMarkersSkipTheScan(t *t
 		order := &pb.FutureOrderState{
 			OrderId:      fmt.Sprintf("future-index-once-%03d", i),
 			OwnerAddress: "unrelated",
-			Pair:         "FB_USDT",
+			Pair:         assetid.FB + "_USDT",
 			Price:        "1",
 			Amount:       "1",
 			Side:         int32(pb.OrderSide_BUY),
@@ -505,7 +509,7 @@ func TestRentFundingCancelsBoundedRentBlockedPageAndContinuesSameBlock(t *testin
 	sv, asset, _ := fundingFixture(t, false, 5000)
 	blockedOwners := make([]string, 0, rentFundingMakerLimit)
 	for i := 0; i < rentFundingMakerLimit; i++ {
-		owner := fmt.Sprintf("fbc1qrentblocked%02d000000000000000000000000", i)
+		owner := fmt.Sprintf("0x%040x", i)
 		blockedOwners = append(blockedOwners, owner)
 		seedMakerRentDebt(t, sv, owner)
 		fundingOrder(t, sv, owner, fmt.Sprintf("rent-blocked-%02d", i), asset, rent.FeeToken, pb.OrderSide_BUY, 1, 200_000_000+int64(i))
@@ -655,7 +659,7 @@ func TestRentFundingPostFillProbeCancelsRentBlockedTail(t *testing.T) {
 	for i := 1; i < rentFundingMakerLimit; i++ {
 		fundingOrder(t, sv, "maker", fmt.Sprintf("rent-valid-%03d", i), asset, rent.FeeToken, pb.OrderSide_BUY, 1, 100_000_000)
 	}
-	blocked := "fbc1qpostfillblocked00000000000000000000000"
+	blocked := "0xf1b0000000000000000000000000000000000054"
 	seedMakerRentDebt(t, sv, blocked)
 	fundingOrder(t, sv, blocked, "rent-blocked-tail", asset, rent.FeeToken, pb.OrderSide_BUY, 100, 95_000_000)
 	sv, read := persistFundingFixture(sv)
@@ -729,7 +733,7 @@ func TestRentFundingRepeatedCallsDoNotExhaustClosureBudget(t *testing.T) {
 	sv, _ = persistFundingFixture(sv)
 	attempt := newRentFundingAttempt(sv, nil)
 	for i := 0; i < 100; i++ {
-		if _, err := attempt(fmt.Sprintf("fbc1qbudget%02d", i), 10, nil, nil); err != nil {
+		if _, err := attempt(fmt.Sprintf("0x%040x", i), 10, nil, nil); err != nil {
 			t.Fatalf("bounded call %d: %v", i, err)
 		}
 	}
@@ -781,7 +785,7 @@ func TestRentFundingFallbackSweepsFutureOrdersWithoutColdHistory(t *testing.T) {
 	}
 	initial.Set(keys.KeyFutureMarketConfig(pair), config)
 	for _, token := range []string{asset, rent.FeeToken} {
-		initial.Set(keys.KeyToken(token), []byte{1})
+		putTestToken(t, initial, &pb.Token{Address: token})
 	}
 	                                                                    
 	for i := 0; i <= rentFundingFutureScan; i++ {

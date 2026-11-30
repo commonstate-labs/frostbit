@@ -101,4 +101,7 @@ contract SchnorrExampleTronV3 is SchnorrVaultV3 {
     function _acceptFalseDepositReturn(address token) internal view override returns (bool) {
         return token == nonstandardToken;
     }
+    function _acceptFalseWithdrawalReturn(address token) internal view override returns (bool) {
+        return token == nonstandardToken;
+    }
 }

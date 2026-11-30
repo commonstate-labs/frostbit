@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	iface "dex/interfaces"
 	"dex/pb"
 	"fmt"
@@ -87,7 +88,7 @@ func TestDistributeSlashedFBOddTotalConservesFunds(t *testing.T) {
 
 	balanceOf := func(address string) *big.Int {
 		t.Helper()
-		balance, ok := new(big.Int).SetString(GetBalance(sv, address, "FB").Balance, 10)
+		balance, ok := new(big.Int).SetString(GetBalance(sv, address, assetid.FB).Balance, 10)
 		if !ok {
 			t.Fatalf("invalid FB balance for %s", address)
 		}

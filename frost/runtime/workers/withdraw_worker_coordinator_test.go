@@ -143,17 +143,17 @@ func seedQueuedWithdraw(t *testing.T, r *testStateReader, id string) {
 	r.data[keys.KeyFrostWithdraw(id)] = data
 }
 
-func seedPendingWithdrawSignedTx(t *testing.T, r *testStateReader, jobID, txID string) *pb.FrostWithdrawSignedTx {
+func seedPendingWithdrawSignedTx(t *testing.T, r *testStateReader, jobID, label string) *pb.FrostWithdrawSignedTx {
 	t.Helper()
-	signed := &pb.FrostWithdrawSignedTx{
-		Base:  &pb.BaseMessage{TxId: txID},
-		JobId: jobID,
+	var claim pb.FrostWithdrawJobState
+	raw := r.data[keys.KeyFrostWithdrawJob(jobID)]
+	if len(raw) == 0 || proto.Unmarshal(raw, &claim) != nil || claim.Chain != "eth" || len(claim.TemplateData) == 0 {
+		t.Fatal("pending account fixture requires an existing real ETH claim template")
 	}
-	data, err := proto.Marshal(&pb.AnyTx{Content: &pb.AnyTx_FrostWithdrawSignedTx{FrostWithdrawSignedTx: signed}})
-	if err != nil {
-		t.Fatalf("marshal pending signed tx: %v", err)
-	}
-	r.data[keys.KeyPendingAnyTx(txID)] = data
+	pendingEnsureAccountContext(t, r, &claim)
+	job := &planning.Job{JobID: claim.JobId, Chain: claim.Chain, Asset: claim.Asset, VaultID: claim.VaultId, KeyEpoch: claim.KeyEpoch, WithdrawIDs: claim.WithdrawIds, TemplateHash: claim.TemplateHash, TemplateData: claim.TemplateData, BatchSeq: claim.BatchSeq, IncludesHandover: claim.IncludesHandover}
+	signed := pendingAccountPackage(t, job, r.NetworkChainID(), label)
+	pendingStorePackage(t, r, signed)
 	return signed
 }
 
@@ -184,7 +184,10 @@ func TestShouldSkipJob_PendingTx(t *testing.T) {
 	r := newTestStateReader()
 	w := &WithdrawWorker{stateReader: r}
 	job := seedRecoveredAccountClaim(t, r, "80", "80")
-	seedPendingWithdrawSignedTx(t, r, job.JobID, "0xreal-pending-id")
+	pending := seedPendingWithdrawSignedTx(t, r, job.JobID, "0xreal-pending-id")
+	if err := w.preparePendingWithdrawSignedTxs([]*planning.Job{job}); err != nil {
+		t.Fatal(err)
+	}
 	skip, reason, err := w.shouldSkipJob(job)
 	if err != nil || !skip {
 		t.Fatalf("expected skip: skip=%v err=%v", skip, err)
@@ -192,7 +195,7 @@ func TestShouldSkipJob_PendingTx(t *testing.T) {
 	if reason != "withdraw tx already pending" {
 		t.Fatalf("unexpected reason: %s", reason)
 	}
-	if cached := w.cachedWithdrawSignedTx(job.JobID); cached == nil || cached.GetBase().GetTxId() != "0xreal-pending-id" {
+	if cached := w.cachedWithdrawSignedTx(job.JobID); cached == nil || cached.GetBase().GetTxId() != pending.Base.TxId {
 		t.Fatalf("pending transaction was not recovered into worker cache: %+v", cached)
 	}
 }
@@ -250,25 +253,19 @@ func TestShouldSkipJobCachedTxUsesPointReadsWithoutPendingScan(t *testing.T) {
 	}
 }
 
-func TestFindPendingWithdrawSignedTxSkipsMalformedEntries(t *testing.T) {
+func TestPreparePendingWithdrawSignedTxSkipsMalformedEntries(t *testing.T) {
 	r := newTestStateReader()
+	job, good := pendingAccountFixture(t, r, "after-malformed", 1)
 	r.data[keys.KeyPendingAnyTx("0xmalformed")] = []byte("not protobuf")
-	missingID, err := proto.Marshal(&pb.AnyTx{Content: &pb.AnyTx_FrostWithdrawSignedTx{FrostWithdrawSignedTx: &pb.FrostWithdrawSignedTx{
-		JobId: "job-after-malformed",
-	}}})
-	if err != nil {
-		t.Fatalf("marshal pending entry without txID: %v", err)
-	}
-	r.data[keys.KeyPendingAnyTx("0xmissing-in-payload")] = missingID
-	seedPendingWithdrawSignedTx(t, r, "job-after-malformed", "0xvalid")
+	missingID := proto.Clone(good).(*pb.FrostWithdrawSignedTx)
+	missingID.Base.TxId = ""
+	r.data[keys.KeyPendingAnyTx("0xmissing-in-payload")] = mustMarshalRecoveryProto(t, &pb.AnyTx{Content: &pb.AnyTx_FrostWithdrawSignedTx{FrostWithdrawSignedTx: missingID}})
 	w := &WithdrawWorker{stateReader: r}
-
-	found, err := w.findPendingWithdrawSignedTx("job-after-malformed")
-	if err != nil {
-		t.Fatalf("find pending signed tx: %v", err)
+	if err := w.preparePendingWithdrawSignedTxs([]*planning.Job{job}); err != nil {
+		t.Fatal(err)
 	}
-	if found == nil || found.GetBase().GetTxId() != "0xvalid" {
-		t.Fatalf("matching pending tx not found after malformed entry: %+v", found)
+	if found := w.cachedWithdrawSignedTx(job.JobID); found == nil || found.GetBase().GetTxId() != good.Base.TxId {
+		t.Fatal("matching valid package not recovered after malformed or missing-ID entries")
 	}
 }
 
@@ -341,7 +338,7 @@ func TestShouldSkipJob_HappyPath(t *testing.T) {
                                                                
 
 func TestIsJobCoordinator_EmptyCommittee(t *testing.T) {
-	w := &WithdrawWorker{vaultProvider: &committeeVaultProvider{}}
+	w := &WithdrawWorker{stateReader: newTestStateReader(), vaultProvider: &committeeVaultProvider{}}
 	_, _, err := w.isJobCoordinator(&planning.Job{JobID: "j", Chain: "eth", VaultID: 0, KeyEpoch: 1})
 	if err == nil {
 		t.Fatal("expected error for empty committee")
@@ -354,7 +351,9 @@ func TestIsJobCoordinator_MatchAndMismatch(t *testing.T) {
 	idx := computeJobCoordinatorIndex(job.JobID, job.KeyEpoch, committee)
 	coord := string(committee[idx].ID)
 
-	w := &WithdrawWorker{vaultProvider: &committeeVaultProvider{members: committee}, localAddress: coord}
+	r := newTestStateReader()
+	r.data[keys.KeyLatestHeight()] = []byte("0")
+	w := &WithdrawWorker{stateReader: r, vaultProvider: &committeeVaultProvider{members: committee}, localAddress: coord}
 	isCoord, addr, err := w.isJobCoordinator(job)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

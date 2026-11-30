@@ -9,6 +9,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"dex/protocol"
 )
 
 const (
@@ -104,10 +106,12 @@ func LoadPeerManifest(path string) (*PeerManifest, error) {
 	}
 	validatorAddresses := make(map[string]struct{}, len(manifest.GenesisValidators))
 	for i, validator := range manifest.GenesisValidators {
-		address := strings.TrimSpace(validator.Address)
-		rewardAddress := strings.TrimSpace(validator.RewardAddress)
-		if address == "" || rewardAddress == "" || strings.TrimSpace(validator.SecpPublicKey) == "" {
+		address := validator.Address
+		if address == "" || validator.RewardAddress == "" || strings.TrimSpace(validator.SecpPublicKey) == "" {
 			return nil, fmt.Errorf("peers manifest %s genesis_validators[%d] requires address, reward_address, and secp_public_key", path, i)
+		}
+		if !protocol.IsCanonicalAccountAddress(address) || !protocol.IsCanonicalAccountAddress(validator.RewardAddress) {
+			return nil, fmt.Errorf("peers manifest %s genesis_validators[%d] address and reward_address must be canonical 0x addresses", path, i)
 		}
 		if !validator.IsMiner {
 			return nil, fmt.Errorf("peers manifest %s genesis_validators[%d] must set is_miner=true", path, i)
@@ -123,7 +127,7 @@ func LoadPeerManifest(path string) (*PeerManifest, error) {
 	routeAddresses := make(map[string]struct{}, len(manifest.BootstrapEndpoints))
 	routeEndpoints := make(map[string]struct{}, len(manifest.BootstrapEndpoints))
 	for i, route := range manifest.BootstrapEndpoints {
-		address := strings.TrimSpace(route.Address)
+		address := route.Address
 		endpoint := strings.TrimSpace(route.Endpoint)
 		if _, exists := validatorAddresses[address]; !exists {
 			return nil, fmt.Errorf("peers manifest %s bootstrap_endpoints[%d] address %s is not a genesis validator", path, i, address)

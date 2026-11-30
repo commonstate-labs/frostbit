@@ -1,5 +1,6 @@
+import { FB_ASSET_ID } from '../../shared/assetMetadata.mjs'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { clearDecimals, fmtAmt, fmtPairPrice, fmtPairPriceAdaptive, fmtSignedAmt, initDecimals, toRawAmt } from './utils'
+import { clearDecimals, fmtAmt, fmtPairPrice, fmtPairPriceAdaptive, fmtSignedAmt, getKnownDecimals, initDecimals, registerAssetDecimals, toRawAmt } from './utils'
 
 beforeEach(() => clearDecimals())
 
@@ -23,6 +24,32 @@ describe('token decimals', () => {
   it('rejects invalid registry precision metadata', () => {
     expect(() => initDecimals([{ symbol: 'BROKEN', decimals: -1 }])).toThrow('invalid token decimals')
   })
+
+  it('keeps fixed FB precision available before markets and immune to dynamic overrides', () => {
+    expect(getKnownDecimals(FB_ASSET_ID)).toBe(8)
+    registerAssetDecimals(FB_ASSET_ID, 18)
+    expect(fmtAmt('1787997000', FB_ASSET_ID)).toBe('17.87997')
+    clearDecimals()
+    expect(toRawAmt('1', FB_ASSET_ID)).toBe('100000000')
+  })
+
+  it('upserts only exact IDs without clearing other assets or introducing symbol aliases', () => {
+    initDecimals([{ address: 'br_first_USDT', symbol: 'USDT', decimals: 6 }])
+    registerAssetDecimals('br_second_USDT', 18)
+    expect(getKnownDecimals('br_first_USDT')).toBe(6)
+    expect(getKnownDecimals('br_second_USDT')).toBe(18)
+    expect(getKnownDecimals('USDT')).toBeUndefined()
+  })
+
+  it.each([undefined, null, -1, 256, 1.5, NaN, Infinity, '6'])(
+    'revokes stale dynamic precision when replacement metadata is %s', value => {
+      registerAssetDecimals('br_dynamic', 6)
+      registerAssetDecimals('br_dynamic', value)
+      expect(getKnownDecimals('br_dynamic')).toBeUndefined()
+      expect(fmtAmt('1000000', 'br_dynamic')).toBe('1000000 raw')
+      expect(() => toRawAmt('1', 'br_dynamic')).toThrow('token decimals unavailable')
+    },
+  )
 })
 
 describe('fmtSignedAmt', () => {

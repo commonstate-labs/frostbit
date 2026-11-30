@@ -3,6 +3,7 @@ package chain
 import (
 	"bytes"
 	"errors"
+	"strconv"
 	"testing"
 
 	"dex/keys"
@@ -19,7 +20,8 @@ func TestBTCIsolationRequiresFinalizedVersionAndReceipt(t *testing.T) {
 		{"absent", "", "", false, false}, {"legacy", "1", valid, false, false},
 		{"v2", "2", valid, false, false}, {"missing receipt", "3", "", false, true},
 		{"valid", "3", valid, true, false}, {"noncanonical version", "03", valid, false, true},
-		{"future", "4", valid, false, true}, {"wrong upgrade", "3", "version=3;activation_height=123;id=other", false, true},
+		{"future", strconv.FormatUint(protocol.CurrentVersion+1, 10), valid, false, true},
+		{"wrong upgrade", "3", "version=3;activation_height=123;id=other", false, true},
 		{"zero height", "3", "version=3;activation_height=0;id=" + protocol.UpgradeBTCIsolationV3, false, true},
 		{"noncanonical height", "3", "version=3;activation_height=0123;id=" + protocol.UpgradeBTCIsolationV3, false, true},
 	} {

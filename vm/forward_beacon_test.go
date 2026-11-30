@@ -6,6 +6,7 @@ package vm
 
 import (
 	"bytes"
+	"dex/assetid"
 	"reflect"
 	"testing"
 
@@ -79,7 +80,7 @@ func TestDeriveForwardBeacon_MissingFutureHashIsDeterministic(t *testing.T) {
 
                                                                                           
 func seedBalance(sv StateView, addr, available, witnessLocked string) {
-	SetBalance(sv, addr, "FB", &pb.TokenBalance{
+	SetBalance(sv, addr, assetid.FB, &pb.TokenBalance{
 		Balance:              available,
 		WitnessLockedBalance: witnessLocked,
 	})
@@ -87,7 +88,7 @@ func seedBalance(sv StateView, addr, available, witnessLocked string) {
 
                                                       
 func readBalance(sv StateView, addr string) *pb.TokenBalance {
-	return GetBalance(sv, addr, "FB")
+	return GetBalance(sv, addr, assetid.FB)
 }
 
 func TestApplySlashAndRefundToState_SlashReducesWitnessLockedBalance(t *testing.T) {
@@ -334,7 +335,7 @@ func TestApplyArbitrationTimeouts_ThreeRoundsThenFixedCourtRetries(t *testing.T)
 			t.Fatal("waiting recharge reached terminal status")
 		}
 		for _, a := range []string{"arb1", "arb2", "arb3", "arb4", "arb5", "arb6", "arb7", "arb8"} {
-			if got := GetBalance(sv, a, "FB").WitnessLockedBalance; got != "10000000000" {
+			if got := GetBalance(sv, a, assetid.FB).WitnessLockedBalance; got != "10000000000" {
 				t.Fatalf("offline member %s punished: %s", a, got)
 			}
 		}
@@ -483,7 +484,7 @@ func TestWitnessChallengeTxHandler_PersistsActivatedChallengeWithoutServiceCache
 	if ch.SelectionHeight != 32 || ch.RequestId != req.RequestId || ch.Status != pb.ChallengeStatus_CHALLENGE_PENDING_SELECTION || ch.RequiredStake != "1000000000" || ch.StakeAmount != "1000000000" {
 		t.Fatalf("activation used live 400 FB stake instead of reserved 40 FB or lost scheduling: %+v", ch)
 	}
-	if got := GetBalance(sv, "challenger", "FB").Balance; got != "99000000000" {
+	if got := GetBalance(sv, "challenger", assetid.FB).Balance; got != "99000000000" {
 		t.Fatalf("principal not actually deducted: %s", got)
 	}
 	if _, ok, _ := sv.Get(keys.KeyRechargeChallengeDue(43, req.RequestId)); ok {

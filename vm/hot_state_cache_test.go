@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"dex/db"
 	"dex/keys"
 	"dex/pb"
@@ -234,7 +235,7 @@ func TestHotStateCacheFutureOrderbookUsesCompactIndex(t *testing.T) {
 }
 
 func TestHotStateCacheBypassesFutureOwnerPositionPrefix(t *testing.T) {
-	owner := "fbc1qownerhotcache00000000000000000000000000"
+	owner := "0xf1b000000000000000000000000000000000004e"
 	prefix := keys.KeyFutureOwnerPositionPrefix(owner)
 	ownerPosKey := keys.KeyFutureOwnerPosition(owner, "pos1")
 	loads := 0
@@ -267,7 +268,7 @@ func TestHotStateCacheBypassesFutureOwnerPositionPrefix(t *testing.T) {
 
 func TestHotStateCacheGetTracksHotKeysOnly(t *testing.T) {
 	hotKey := keys.KeyOrderState("order1")
-	coldKey := keys.KeyBalance("alice", "FB")
+	coldKey := keys.KeyBalance("alice", assetid.FB)
 	base := map[string][]byte{hotKey: []byte("open"), coldKey: []byte("balance")}
 	loads := 0
 	load := func(key string) ([]byte, error) {

@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"bytes"
+	"dex/assetid"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -304,7 +305,7 @@ func loadProposerStakeAmounts(
 		return 0, 0, fmt.Errorf("proposal stake state is unavailable")
 	}
 
-	balanceRaw, err := reader.Get(keys.KeyBalance(account.Address, "FB"))
+	balanceRaw, err := reader.Get(keys.KeyBalance(account.Address, assetid.FB))
 	if err != nil {
 		return 0, 0, fmt.Errorf("load proposer %s stake balance: %w", account.Address, err)
 	}

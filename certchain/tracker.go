@@ -7,12 +7,14 @@ import (
 	"dex/logs"
 	"dex/pb"
 	"dex/utils"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/cockroachdb/pebble"
 	"go.dedis.ch/kyber/v3"
 	"google.golang.org/protobuf/proto"
 )
@@ -141,6 +143,27 @@ func (t *Tracker) ReloadFromDB() {
 	t.loadFromDB()
 }
 
+                                                                           
+                                                                         
+                                                                          
+                                                                            
+func (t *Tracker) ReloadFromDBChecked() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.db == nil {
+		return fmt.Errorf("certificate recovery store unavailable")
+	}
+	staged := NewTracker(t.cfg)
+	staged.db = t.db
+	if err := staged.loadFromDBMode(true); err != nil {
+		return err
+	}
+	t.prevMinerSet, t.addrIndex, t.genesisMinerSet = staged.prevMinerSet, staged.addrIndex, staged.genesisMinerSet
+	t.pending, t.pendingByHeight, t.collectedSigns = staged.pending, staged.pendingByHeight, nil
+	t.lastCheckpoint, t.lastAssembledCert, t.nextSignRetryHeight = staged.lastCheckpoint, staged.lastAssembledCert, 0
+	return nil
+}
+
                                                                                                              
 func (t *Tracker) OnFinalizedHeight(height uint64) {
 	t.mu.Lock()
@@ -196,17 +219,17 @@ func (t *Tracker) GetMinerPubKeyByIndex(index uint32) ([]byte, bool) {
 	return nil, false
 }
 
-                                                                             
-                                                                      
-func quorumThresholdForMinerCount(n int, quorum float64) int {
-	if n == 0 {
-		return 1
+func pendingSignedWeight(pending *pendingCert) (signed, total uint64) {
+	if pending == nil {
+		return 0, 0
 	}
-	q := int(float64(n)*quorum) + 1
-	if q > n {
-		q = n
+	total = committeeTotalWeight(pending.MinerSet)
+	for idx := range pending.Signatures {
+		if m := pending.MinerSet[idx]; m != nil {
+			signed += m.EffectiveWeight
+		}
 	}
-	return q
+	return signed, total
 }
 
 func (t *Tracker) refreshLatestPendingLocked() {
@@ -326,7 +349,7 @@ func (t *Tracker) OnCheckpointExecuted(height uint64, blockHash, stateRoot []byt
 		StateRoot:            stateRoot,
 		PrevCheckpoint:       prevCP,
 		MinerCount:           minerCount,
-		CommitteeVersion:     CommitteeVersionTopStakeV1,
+		CommitteeVersion:     CommitteeVersionWeightedTopStakeV3,
 		CommitteeSize:        committeeSize,
 		NextValidatorSetRoot: nextRoot,
 		Diffs:                diffs,
@@ -340,7 +363,7 @@ func (t *Tracker) OnCheckpointExecuted(height uint64, blockHash, stateRoot []byt
 		Diffs:                diffs,
 		PrevCheckpoint:       prevCP,
 		MinerCount:           minerCount,
-		CommitteeVersion:     CommitteeVersionTopStakeV1,
+		CommitteeVersion:     CommitteeVersionWeightedTopStakeV3,
 		CommitteeSize:        committeeSize,
 		NextValidatorSetRoot: append([]byte(nil), nextRoot...),
 		Digest:               digest,
@@ -357,8 +380,9 @@ func (t *Tracker) OnCheckpointExecuted(height uint64, blockHash, stateRoot []byt
 	t.persistMinerSetSnapshot(height, previousFullSet)
 	t.prevMinerSet, t.addrIndex = cloneMinerSet(nextSet)
 
-	logs.Info("[CertChain] Checkpoint %d executed: Active=%d committee=%d quorum=%d nextRoot=%x digest=%x...",
-		height, len(previousFullSet), len(committee), quorumThresholdForMinerCount(len(committee), t.cfg.Quorum), nextRoot[:8], digest[:8])
+	totalWeight := committeeTotalWeight(committee)
+	logs.Info("[CertChain] Checkpoint %d executed: Active=%d committee=%d totalWeight=%d quorumWeight=%d nextRoot=%x digest=%x...",
+		height, len(previousFullSet), len(committee), totalWeight, WeightedQuorumThreshold(totalWeight), nextRoot[:8], digest[:8])
 	if t.onDigestReady != nil && t.localAddress != "" {
 		t.scheduleLocalCertSignsLocked(height, true)
 	}
@@ -478,10 +502,11 @@ func (t *Tracker) processCertSignLocked(checkpointHeight uint64, fromAddress str
 	pending.Signatures[miner.Index] = blsSig
 	t.persistSignature(checkpointHeight, miner.Index, blsSig)
 
-	threshold := quorumThresholdForMinerCount(len(pending.MinerSet), t.cfg.Quorum)
-	logs.Debug("[CertChain] Cert sign accepted: checkpoint=%d signer=%s(idx=%d) total=%d/%d (quorum=%d)",
-		checkpointHeight, fromAddress, miner.Index, len(pending.Signatures), len(pending.MinerSet), threshold)
-	if len(pending.Signatures) >= threshold {
+	signedWeight, totalWeight := pendingSignedWeight(pending)
+	threshold := WeightedQuorumThreshold(totalWeight)
+	logs.Debug("[CertChain] Cert sign accepted: checkpoint=%d signer=%s(idx=%d,w=%d) weight=%d/%d (quorum=%d) signers=%d/%d",
+		checkpointHeight, fromAddress, miner.Index, miner.EffectiveWeight, signedWeight, totalWeight, threshold, len(pending.Signatures), len(pending.MinerSet))
+	if signedWeight >= threshold {
 		t.tryAssembleReadyLocked()
 	}
 
@@ -577,7 +602,8 @@ func (t *Tracker) tryAssembleReadyLocked() {
 }
 
 func (t *Tracker) tryAssembleLocked(pending *pendingCert) {
-	if !t.canAssembleLocked(pending) || len(pending.Signatures) < quorumThresholdForMinerCount(len(pending.MinerSet), t.cfg.Quorum) {
+	signedWeight, totalWeight := pendingSignedWeight(pending)
+	if !t.canAssembleLocked(pending) || signedWeight < WeightedQuorumThreshold(totalWeight) {
 		return
 	}
 
@@ -698,22 +724,44 @@ func (t *Tracker) persistMinerSetSnapshot(cpHeight uint64, miners map[uint32]*Mi
 }
 
 func (t *Tracker) loadMinerSetSnapshot(cpHeight uint64) (map[uint32]*MinerSnapshot, map[string]uint32) {
+	miners, addresses, _ := t.loadMinerSetSnapshotMode(cpHeight, false)
+	return miners, addresses
+}
+
+func (t *Tracker) loadMinerSetSnapshotMode(cpHeight uint64, strict bool) (map[uint32]*MinerSnapshot, map[string]uint32, error) {
 	miners := make(map[uint32]*MinerSnapshot)
 	addrIndex := make(map[string]uint32)
 	if t.db == nil {
-		return miners, addrIndex
+		return miners, addrIndex, nil
 	}
 	data, err := t.db.Get(keys.KeyCertMinerSet(cpHeight))
+	if strict && err != nil && !errors.Is(err, pebble.ErrNotFound) {
+		return nil, nil, fmt.Errorf("read certificate miner set %d: %w", cpHeight, err)
+	}
 	if err != nil || len(data) == 0 {
-		return miners, addrIndex
+		return miners, addrIndex, nil
 	}
 	var list pb.CertMinerSnapshotList
-	if proto.Unmarshal(data, &list) != nil {
-		return miners, addrIndex
+	if err := proto.Unmarshal(data, &list); err != nil {
+		if strict {
+			return nil, nil, fmt.Errorf("decode certificate miner set %d: %w", cpHeight, err)
+		}
+		return miners, addrIndex, nil
 	}
 	for _, m := range list.Miners {
 		if m == nil {
+			if strict {
+				return nil, nil, fmt.Errorf("nil miner in certificate snapshot %d", cpHeight)
+			}
 			continue
+		}
+		if strict {
+			if _, exists := miners[m.Index]; exists {
+				return nil, nil, fmt.Errorf("duplicate miner index in certificate snapshot %d", cpHeight)
+			}
+			if _, exists := addrIndex[m.Address]; exists {
+				return nil, nil, fmt.Errorf("duplicate miner address in certificate snapshot %d", cpHeight)
+			}
 		}
 		miners[m.Index] = &MinerSnapshot{
 			Index:           m.Index,
@@ -724,27 +772,44 @@ func (t *Tracker) loadMinerSetSnapshot(cpHeight uint64) (map[uint32]*MinerSnapsh
 		addrIndex[m.Address] = m.Index
 	}
 	if err := validateMinerSet(miners); err != nil {
+		if strict {
+			return nil, nil, fmt.Errorf("invalid certificate miner snapshot %d: %w", cpHeight, err)
+		}
 		logs.Warn("[CertChain] ignored invalid miner-set snapshot height=%d: %v", cpHeight, err)
-		return map[uint32]*MinerSnapshot{}, map[string]uint32{}
+		return map[uint32]*MinerSnapshot{}, map[string]uint32{}, nil
 	}
-	return miners, addrIndex
+	return miners, addrIndex, nil
 }
 
 func (t *Tracker) loadCheckpointRecord(height uint64) *pb.CheckpointCertificate {
+	record, _ := t.loadCheckpointRecordMode(height, false)
+	return record
+}
+
+func (t *Tracker) loadCheckpointRecordMode(height uint64, strict bool) (*pb.CheckpointCertificate, error) {
 	if t.db == nil || height == 0 {
-		return nil
+		return nil, nil
 	}
 	for _, key := range []string{keys.KeyCertCertificate(height), keys.KeyCertPendingCheckpoint(height), keys.KeyCertPending()} {
 		data, err := t.db.Get(key)
+		if strict && err != nil && !errors.Is(err, pebble.ErrNotFound) {
+			return nil, fmt.Errorf("read checkpoint record %q: %w", key, err)
+		}
 		if err != nil || len(data) == 0 {
 			continue
 		}
 		var record pb.CheckpointCertificate
-		if proto.Unmarshal(data, &record) == nil && record.Height == height {
-			return &record
+		if err := proto.Unmarshal(data, &record); err != nil {
+			if strict {
+				return nil, fmt.Errorf("decode checkpoint record %q: %w", key, err)
+			}
+		} else if record.Height == height {
+			return &record, nil
+		} else if strict && key != keys.KeyCertPending() {
+			return nil, fmt.Errorf("checkpoint record %q has height %d, expected %d", key, record.Height, height)
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func (t *Tracker) persistPending(pending *pendingCert) {
@@ -925,40 +990,85 @@ func (t *Tracker) persistGlobal() {
 }
 
 func (t *Tracker) restorePendingV2FromMetaLocked(meta *pb.CheckpointCertificate) *pendingCert {
-	if meta == nil || meta.Height == 0 || meta.ChainId != pb.GetDefaultChainID() || meta.CommitteeVersion != CommitteeVersionTopStakeV1 {
-		return nil
+	pending, _ := t.restorePendingV2FromMetaModeLocked(meta, false)
+	return pending
+}
+
+func (t *Tracker) restorePendingV2FromMetaModeLocked(meta *pb.CheckpointCertificate, strict bool) (*pendingCert, error) {
+	if meta == nil || meta.Height == 0 || meta.ChainId != pb.GetDefaultChainID() || meta.CommitteeVersion != CommitteeVersionWeightedTopStakeV3 {
+		if strict {
+			return nil, fmt.Errorf("invalid persisted pending certificate identity")
+		}
+		return nil, nil
+	}
+	if t.db == nil {
+		if strict {
+			return nil, fmt.Errorf("certificate recovery store unavailable")
+		}
+		return nil, nil
 	}
 	certified := false
-	if _, ok := t.GetCertificate(meta.Height); ok {
+	certificate, readErr := t.db.Get(keys.KeyCertCertificate(meta.Height))
+	if strict && readErr != nil && !errors.Is(readErr, pebble.ErrNotFound) {
+		return nil, fmt.Errorf("read certificate %d: %w", meta.Height, readErr)
+	}
+	if readErr == nil && len(certificate) > 0 {
+		if strict {
+			var record pb.CheckpointCertificate
+			if err := proto.Unmarshal(certificate, &record); err != nil {
+				return nil, fmt.Errorf("decode certificate %d: %w", meta.Height, err)
+			}
+			if record.Height != meta.Height {
+				return nil, fmt.Errorf("certificate height mismatch at %d", meta.Height)
+			}
+		}
 		if t.lastAssembledCert >= meta.Height {
-			return nil
+			return nil, nil
 		}
 		certified = true
 	}
-	fullSignerSet, _ := t.loadMinerSetSnapshot(meta.Height)
+	fullSignerSet, _, err := t.loadMinerSetSnapshotMode(meta.Height, strict)
+	if err != nil {
+		return nil, err
+	}
 	if len(fullSignerSet) == 0 || meta.MinerCount != uint32(len(fullSignerSet)) {
+		if strict {
+			return nil, fmt.Errorf("pending certificate %d missing or mismatched signer set", meta.Height)
+		}
 		logs.Warn("[CertChain] ignored pending checkpoint %d: missing or mismatched full signer set", meta.Height)
-		return nil
+		return nil, nil
 	}
 	committee, addrIndex, err := SelectTopStakeCommittee(fullSignerSet)
 	if err != nil || meta.CommitteeSize != uint32(len(committee)) {
+		if strict {
+			return nil, fmt.Errorf("pending certificate %d invalid committee metadata: %v", meta.Height, err)
+		}
 		logs.Warn("[CertChain] ignored pending checkpoint %d: invalid committee metadata", meta.Height)
-		return nil
+		return nil, nil
 	}
 	diffs, err := minerDiffsFromPB(meta.Diffs)
 	if err != nil {
+		if strict {
+			return nil, fmt.Errorf("pending certificate %d invalid diffs: %w", meta.Height, err)
+		}
 		logs.Warn("[CertChain] ignored pending checkpoint %d: %v", meta.Height, err)
-		return nil
+		return nil, nil
 	}
 	nextSet, _ := cloneMinerSet(fullSignerSet)
 	if err := applyMinerDiffs(nextSet, diffs); err != nil {
+		if strict {
+			return nil, fmt.Errorf("pending certificate %d invalid Active diff: %w", meta.Height, err)
+		}
 		logs.Warn("[CertChain] ignored pending checkpoint %d: bad Active diff: %v", meta.Height, err)
-		return nil
+		return nil, nil
 	}
 	nextRoot, err := ValidatorSetRoot(meta.ChainId, nextSet)
 	if err != nil || !bytes.Equal(nextRoot, meta.NextValidatorSetRoot) {
+		if strict {
+			return nil, fmt.Errorf("pending certificate %d next Active root mismatch: %v", meta.Height, err)
+		}
 		logs.Warn("[CertChain] ignored pending checkpoint %d: next Active-set root mismatch", meta.Height)
-		return nil
+		return nil, nil
 	}
 	pending := &pendingCert{
 		ChainID:              meta.ChainId,
@@ -982,35 +1092,56 @@ func (t *Tracker) restorePendingV2FromMetaLocked(meta *pb.CheckpointCertificate)
 			parts := strings.Split(k, "_")
 			idx, parseErr := strconv.ParseUint(parts[len(parts)-1], 10, 32)
 			if parseErr != nil {
+				if strict {
+					return nil, fmt.Errorf("invalid certificate signature key %q: %w", k, parseErr)
+				}
 				continue
 			}
 			miner := pending.MinerSet[uint32(idx)]
 			if miner == nil {
+				if strict {
+					return nil, fmt.Errorf("unknown persisted certificate signer %d at %d", idx, meta.Height)
+				}
 				continue
 			}
 			pubKey, keyErr := utils.DeserializePublicKey(miner.PubKey)
 			if keyErr == nil && utils.BLSVerifySignature(pubKey, string(pending.Digest), v) == nil {
 				pending.Signatures[uint32(idx)] = append([]byte(nil), v...)
+			} else if strict {
+				return nil, fmt.Errorf("invalid persisted certificate signature %q", k)
 			}
 		}
+	} else if strict && !errors.Is(scanErr, pebble.ErrNotFound) {
+		return nil, fmt.Errorf("scan certificate signatures %d: %w", meta.Height, scanErr)
 	}
-	return pending
+	return pending, nil
 }
 
 func (t *Tracker) loadFromDB() {
+	_ = t.loadFromDBMode(false)
+}
+
+func (t *Tracker) loadFromDBMode(strict bool) error {
 	if t.db == nil {
-		return
+		return nil
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	                                                            
-	t.genesisMinerSet, _ = t.loadMinerSetSnapshot(0)
+	var err error
+	t.genesisMinerSet, _, err = t.loadMinerSetSnapshotMode(0, strict)
+	if err != nil {
+		return err
+	}
 	if len(t.genesisMinerSet) == 0 && t.cfg.CheckpointInterval > 0 {
 		                                                                                                   
 		                                                                           
-		t.genesisMinerSet, _ = t.loadMinerSetSnapshot(t.cfg.CheckpointInterval)
-		if len(t.genesisMinerSet) > 0 {
+		t.genesisMinerSet, _, err = t.loadMinerSetSnapshotMode(t.cfg.CheckpointInterval, strict)
+		if err != nil {
+			return err
+		}
+		if len(t.genesisMinerSet) > 0 && !strict {
 			t.persistMinerSetSnapshot(0, t.genesisMinerSet)
 		}
 	}
@@ -1018,10 +1149,14 @@ func (t *Tracker) loadFromDB() {
 	                  
 	if data, err := t.db.Get(keys.KeyCertGlobal()); err == nil && len(data) > 0 {
 		var g pb.CertGlobalState
-		if proto.Unmarshal(data, &g) == nil {
+		if err := proto.Unmarshal(data, &g); err == nil {
 			t.lastCheckpoint = g.LastCheckpoint
 			t.lastAssembledCert = g.LastAssembledCert
+		} else if strict {
+			return fmt.Errorf("decode certificate global state: %w", err)
 		}
+	} else if strict && err != nil && !errors.Is(err, pebble.ErrNotFound) {
+		return fmt.Errorf("read certificate global state: %w", err)
 	}
 	if t.lastCheckpoint == 0 && len(t.genesisMinerSet) > 0 {
 		                                                                        
@@ -1031,11 +1166,27 @@ func (t *Tracker) loadFromDB() {
 
 	                                                             
 	if t.lastCheckpoint > 0 {
-		t.prevMinerSet, t.addrIndex = t.loadMinerSetSnapshot(t.lastCheckpoint)
+		t.prevMinerSet, t.addrIndex, err = t.loadMinerSetSnapshotMode(t.lastCheckpoint, strict)
+		if err != nil {
+			return err
+		}
+		if strict && len(t.prevMinerSet) == 0 {
+			return fmt.Errorf("checkpoint %d has no persisted signer set", t.lastCheckpoint)
+		}
 		                                                                                                                       
 		                                                                                    
-		if record := t.loadCheckpointRecord(t.lastCheckpoint); record != nil {
+		record, err := t.loadCheckpointRecordMode(t.lastCheckpoint, strict)
+		if err != nil {
+			return err
+		}
+		if strict && record == nil {
+			return fmt.Errorf("checkpoint %d has no persisted certificate or pending record", t.lastCheckpoint)
+		}
+		if record != nil {
 			if err := applyCertificateDiffs(t.prevMinerSet, record.Diffs); err != nil {
+				if strict {
+					return fmt.Errorf("replay checkpoint %d Active set: %w", t.lastCheckpoint, err)
+				}
 				logs.Error("[CertChain] failed to replay checkpoint %d Active set: %v", t.lastCheckpoint, err)
 				t.prevMinerSet = make(map[uint32]*MinerSnapshot)
 				t.addrIndex = make(map[string]uint32)
@@ -1056,32 +1207,65 @@ func (t *Tracker) loadFromDB() {
 		sort.Strings(keysSorted)
 		for _, k := range keysSorted {
 			var meta pb.CheckpointCertificate
-			if proto.Unmarshal(pendingMetas[k], &meta) != nil || meta.Height == 0 {
+			if err := proto.Unmarshal(pendingMetas[k], &meta); err != nil {
+				if strict {
+					return fmt.Errorf("decode pending certificate %q: %w", k, err)
+				}
 				continue
+			}
+			if meta.Height == 0 {
+				if strict {
+					return fmt.Errorf("invalid zero height pending certificate %q", k)
+				}
+				continue
+			}
+			if strict && k != keys.KeyCertPendingCheckpoint(meta.Height) {
+				return fmt.Errorf("pending certificate key %q does not match height %d", k, meta.Height)
 			}
 			if _, seen := seenPending[meta.Height]; seen {
 				continue
 			}
-			if pending := t.restorePendingV2FromMetaLocked(&meta); pending != nil {
+			pending, err := t.restorePendingV2FromMetaModeLocked(&meta, strict)
+			if err != nil {
+				return err
+			}
+			if pending != nil {
 				t.pendingByHeight[pending.Height] = pending
 				seenPending[pending.Height] = struct{}{}
 				logs.Info("[CertChain] Restored pending checkpoint %d with %d signatures", pending.Height, len(pending.Signatures))
 			}
 		}
+	} else if strict && !errors.Is(err, pebble.ErrNotFound) {
+		return fmt.Errorf("scan pending certificates: %w", err)
 	}
 	if metaData, err := t.db.Get(keys.KeyCertPending()); err == nil && len(metaData) > 0 {
 		var meta pb.CheckpointCertificate
-		if proto.Unmarshal(metaData, &meta) == nil && meta.Height > 0 {
+		if err := proto.Unmarshal(metaData, &meta); err != nil {
+			if strict {
+				return fmt.Errorf("decode legacy pending certificate: %w", err)
+			}
+		} else if meta.Height > 0 {
 			if _, seen := seenPending[meta.Height]; !seen {
-				if pending := t.restorePendingV2FromMetaLocked(&meta); pending != nil {
+				pending, err := t.restorePendingV2FromMetaModeLocked(&meta, strict)
+				if err != nil {
+					return err
+				}
+				if pending != nil {
 					t.pendingByHeight[pending.Height] = pending
 					seenPending[pending.Height] = struct{}{}
 					logs.Info("[CertChain] Restored pending checkpoint %d with %d signatures", pending.Height, len(pending.Signatures))
 				}
 			}
+		} else if strict {
+			return fmt.Errorf("invalid zero height legacy pending certificate")
 		}
+	} else if strict && err != nil && !errors.Is(err, pebble.ErrNotFound) {
+		return fmt.Errorf("read legacy pending certificate: %w", err)
 	}
 	t.refreshLatestPendingLocked()
+	if strict {
+		return nil
+	}
 	t.tryAssembleReadyLocked()
 
 	if t.lastCheckpoint > 0 {
@@ -1089,4 +1273,5 @@ func (t *Tracker) loadFromDB() {
 			t.lastCheckpoint, t.lastAssembledCert, len(t.prevMinerSet))
 	}
 	t.scheduleLocalCertSignsLocked(t.lastCheckpoint, true)
+	return nil
 }

@@ -3,12 +3,15 @@ package vm
 import (
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/rent"
 	"fmt"
 	"math/big"
 
 	"github.com/shopspring/decimal"
 )
+
+var halfBlockRewardRatio = decimal.NewFromFloat(0.5)
 
                                        
 type BlockRewardParams struct {
@@ -55,11 +58,25 @@ func CalculateBlockReward(height uint64, params BlockRewardParams) *big.Int {
 	return finalReward
 }
 
+                                                                                 
+                                                                                                                             
+func CalculateBlockRewardForChain(chainID, height uint64) *big.Int {
+	if chainID == protocol.ProductionChainID {
+		return protocol.ProductionBlockReward(height)
+	}
+	return CalculateBlockReward(height, DefaultBlockRewardParams)
+}
+
 func SplitBlockReward(totalReward *big.Int, otherMinersCount int, ratio decimal.Decimal) (proposerReward, otherMinersTotal, perMiner *big.Int) {
 	if totalReward == nil || totalReward.Sign() <= 0 {
 		return new(big.Int), new(big.Int), nil
 	}
-	otherTarget := decimal.NewFromBigInt(totalReward, 0).Mul(ratio).BigInt()
+	var otherTarget *big.Int
+	if ratio.Equal(halfBlockRewardRatio) {
+		otherTarget = new(big.Int).Rsh(totalReward, 1)
+	} else {
+		otherTarget = decimal.NewFromBigInt(totalReward, 0).Mul(ratio).BigInt()
+	}
 	if otherTarget.Sign() < 0 {
 		otherTarget = new(big.Int)
 	}

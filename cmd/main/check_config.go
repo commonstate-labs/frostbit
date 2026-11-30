@@ -47,6 +47,13 @@ func checkConfigDirectoryWithRetainedProof(dir string, retain bool) error {
 	if err := config.ValidateFreshFrostGenesisStakePolicy(cfg.Frost, manifest, genesis); err != nil {
 		return fmt.Errorf("FROST genesis ranking validation failed: %w", err)
 	}
+	ordinaryPlans, err := validateOrdinaryGenesisAccounts(genesis, peers)
+	if err != nil {
+		return fmt.Errorf("genesis ordinary account validation failed: %w", err)
+	}
+	if err := validateGenesisAllocationSupply(genesis, peers, ordinaryPlans); err != nil {
+		return fmt.Errorf("genesis allocation supply validation failed: %w", err)
+	}
 	peerManifestDigest, err := ceremony.ComputePeerManifestDigest(manifest)
 	if err != nil {
 		return fmt.Errorf("bind FROST ceremony to peer manifest: %w", err)

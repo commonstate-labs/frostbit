@@ -10,12 +10,9 @@ import (
                                        
   
                                                                                                               
-                                                                                            
-                                       
-                                             
-  
+                                                                                                                  
+                                                                                                     
                                                                                                         
-                                                                                      
 
                                       
 const (
@@ -54,6 +51,9 @@ type userActivitySeqAllocator interface {
 }
 
 func nextUserActivitySeq(sv StateView, addr string, height uint64) (uint32, error) {
+	if !activityObservationEnabled(sv) {
+		return 0, nil
+	}
 	prefix := keys.KeyUserActivityHeightPrefix(addr, height)
 	if allocator, ok := sv.(userActivitySeqAllocator); ok {
 		return allocator.NextUserActivitySeq(prefix)
@@ -69,12 +69,15 @@ func nextUserActivitySeq(sv StateView, addr string, height uint64) (uint32, erro
                                                                                
                                    
 func writeUserActivity(sv StateView, addr string, height uint64, seq uint32, data []byte) {
+	if !activityObservationEnabled(sv) {
+		return
+	}
 	sv.Set(keys.KeyUserActivity(addr, height, seq), data)
 }
 
                                                                                                           
 func recordUserActivity(sv StateView, addr string, rec *UserActivityRecord) {
-	if addr == "" || rec == nil {
+	if addr == "" || rec == nil || !activityObservationEnabled(sv) {
 		return
 	}
 	data, err := json.Marshal(rec)

@@ -6,7 +6,9 @@ package roast
 import (
 	"context"
 	"crypto/sha256"
+	"dex/frost/chain"
 	"encoding/hex"
+	"strings"
 
 	roastsession "dex/frost/runtime/session"
 	"dex/logs"
@@ -118,6 +120,22 @@ func (c *Coordinator) computeCoordinatorIndex(sess *roastsession.Session) int {
 	if len(sess.Committee) == 0 {
 		return 0
 	}
+	if strings.HasPrefix(sess.JobID, chain.WithdrawSigningSessionPrefix) {
+		members := make([]SignerInfo, len(sess.Committee))
+		for i, member := range sess.Committee {
+			members[i] = SignerInfo{ID: NodeID(member.ID), Index: uint32(member.Index)}
+		}
+		coordinator, _, err := withdrawAttemptCoordinator(sess.JobID, sess.KeyEpoch, members)
+		if err != nil {
+			return -1
+		}
+		for i, member := range sess.Committee {
+			if member.ID == string(coordinator) {
+				return i
+			}
+		}
+		return -1
+	}
 	seed := computeAggregatorSeed(sess.JobID, sess.KeyEpoch)
 	permuted := permuteCommittee(sess.Committee, seed)
 
@@ -135,6 +153,9 @@ func (c *Coordinator) computeCoordinatorIndex(sess *roastsession.Session) int {
 
                                                                               
 func (c *Coordinator) shouldRotateCoordinator(sess *roastsession.Session) bool {
+	if strings.HasPrefix(sess.JobID, chain.WithdrawSigningSessionPrefix) {
+		return false
+	}
 	blocksElapsed := c.currentHeight - sess.StartHeight
 	if blocksElapsed >= c.config.AggregatorRotateBlocks {
 		newCoordIndex := c.computeCoordinatorIndex(sess)

@@ -7,16 +7,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-	"math/rand"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"dex/config"
 	frostchain "dex/frost/chain"
@@ -44,7 +47,6 @@ type walletSubmitTxResponse struct {
 }
 
 func (s *server) handleWalletSubmitTx(w http.ResponseWriter, r *http.Request) {
-	addWalletCORS(w, r)
 	if r.Method == http.MethodOptions {
 		return
 	}
@@ -56,6 +58,9 @@ func (s *server) handleWalletSubmitTx(w http.ResponseWriter, r *http.Request) {
 	var req walletSubmitTxRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, walletSubmitTxResponse{Error: "invalid request: " + err.Error()})
+		return
+	}
+	if !s.pinConfiguredWalletRequest(w, r, &req.Node) {
 		return
 	}
 
@@ -78,22 +83,28 @@ func (s *server) handleWalletSubmitTx(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
+	ctx, cancel := context.WithTimeout(r.Context(), s.effectiveSubmitTimeout())
 	defer cancel()
 
+	if err := s.relayWalletTx(ctx, node, txBytes); err != nil {
+		writeJSON(w, walletSubmitTxResponse{Error: err.Error()})
+		return
+	}
+	writeJSON(w, walletSubmitTxResponse{Ok: true})
+}
+
+func (s *server) relayWalletTx(ctx context.Context, node string, txBytes []byte) error {
 	nodeURL := "https://" + node + "/tx"
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, nodeURL, bytes.NewReader(txBytes))
 	if err != nil {
-		writeJSON(w, walletSubmitTxResponse{Error: err.Error()})
-		return
+		return err
 	}
 	httpReq.Header.Set("Content-Type", "application/x-protobuf")
 	httpReq.Header.Set("X-DEX-Wait-Admission", "1")
 
 	resp, err := s.nodeDo(httpReq)
 	if err != nil {
-		writeJSON(w, walletSubmitTxResponse{Error: "node request failed: " + err.Error()})
-		return
+		return fmt.Errorf("node request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -103,11 +114,10 @@ func (s *server) handleWalletSubmitTx(w http.ResponseWriter, r *http.Request) {
 		if detail == "" {
 			detail = resp.Status
 		}
-		writeJSON(w, walletSubmitTxResponse{Error: "node rejected tx: " + detail})
-		return
+		return fmt.Errorf("node rejected tx: %s", detail)
 	}
 
-	writeJSON(w, walletSubmitTxResponse{Ok: true})
+	return nil
 }
 
                                                                                                                                                                                                     
@@ -136,7 +146,6 @@ func (s *server) walletChainID() uint64 {
 }
 
 func (s *server) handleWalletNonce(w http.ResponseWriter, r *http.Request) {
-	addWalletCORS(w, r)
 	if r.Method == http.MethodOptions {
 		return
 	}
@@ -148,6 +157,9 @@ func (s *server) handleWalletNonce(w http.ResponseWriter, r *http.Request) {
 	var req walletNonceRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, walletNonceResponse{Error: "invalid request"})
+		return
+	}
+	if !s.pinConfiguredWalletRequest(w, r, &req.Node) {
 		return
 	}
 	if req.Address == "" {
@@ -235,7 +247,6 @@ type walletReceiptResponse struct {
 }
 
 func (s *server) handleWalletReceipt(w http.ResponseWriter, r *http.Request) {
-	addWalletCORS(w, r)
 	if r.Method == http.MethodOptions {
 		return
 	}
@@ -247,6 +258,9 @@ func (s *server) handleWalletReceipt(w http.ResponseWriter, r *http.Request) {
 	var req walletReceiptRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, walletReceiptResponse{Error: "invalid request"})
+		return
+	}
+	if !s.pinConfiguredWalletRequest(w, r, &req.Node) {
 		return
 	}
 	if req.TxID == "" {
@@ -297,24 +311,11 @@ func (s *server) handleWalletReceipt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, walletReceiptResponse{TxID: req.TxID, Error: "receipt not found"})
 }
 
-                                                                                                                                                                                                                             
-
-                                                                                             
-func addWalletCORS(w http.ResponseWriter, r *http.Request) {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		origin = "*"
-	}
-	w.Header().Set("Access-Control-Allow-Origin", origin)
-	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-}
-
                                                                                                                                                                                 
                                              
                                                                                        
                                                                                                       
-                                                                                       
+                                                                                    
                                                                                                                
 
 type depositAddressRequest struct {
@@ -361,7 +362,6 @@ type btcIntentRegistrationResponse struct {
 const maxVaultProbe = 200                                   
 
 func (s *server) handleWalletDepositAddress(w http.ResponseWriter, r *http.Request) {
-	addWalletCORS(w, r)
 	if r.Method == http.MethodOptions {
 		return
 	}
@@ -399,8 +399,45 @@ type vaultCandidate struct {
 	keyEpoch    uint64
 }
 
-                                                                                                         
+type cachedActiveVaults struct {
+	candidates []vaultCandidate
+	chainUsed  string
+}
+
+const activeVaultsCacheTTL = 15 * time.Second
+
+func (s *server) activeVaultsCacheInstance() *boundedTTLCache[cachedActiveVaults] {
+	s.activeVaultsCacheOnce.Do(func() {
+		if s.activeVaultsCache == nil {
+			s.activeVaultsCache = newBoundedTTLCache[cachedActiveVaults](64, 512<<10, 4)
+		}
+	})
+	return s.activeVaultsCache
+}
+
+                                                                                                                                              
 func (s *server) probeActiveVaults(ctx context.Context, node, chain string) ([]vaultCandidate, string) {
+	resolvedNode := s.pickNode(node)
+	normalized := frostchain.NormalizeChain(chain)
+	cacheKey := resolvedNode + "|" + strings.ToLower(strings.TrimSpace(normalized))
+	if resolvedNode != "" {
+		if cached, err := s.activeVaultsCacheInstance().GetOrLoad(ctx, cacheKey, activeVaultsCacheTTL, func(loadCtx context.Context) (cachedActiveVaults, int64, error) {
+			boundedCtx, cancel := context.WithTimeout(context.Background(), s.timeoutOrDefault())
+			defer cancel()
+			_ = loadCtx
+			cands, used := s.probeActiveVaultsUncached(boundedCtx, resolvedNode, chain)
+			if len(cands) == 0 {
+				return cachedActiveVaults{}, 0, fmt.Errorf("no active vault")
+			}
+			return cachedActiveVaults{candidates: cands, chainUsed: used}, int64(len(cands)*128 + 64), nil
+		}); err == nil && len(cached.candidates) > 0 {
+			return cached.candidates, cached.chainUsed
+		}
+	}
+	return s.probeActiveVaultsUncached(ctx, node, chain)
+}
+
+func (s *server) probeActiveVaultsUncached(ctx context.Context, node, chain string) ([]vaultCandidate, string) {
 	normalized := frostchain.NormalizeChain(chain)
 	for _, c := range uniqueNonEmptyStrings(normalized, strings.ToUpper(normalized), strings.ToLower(chain), strings.ToUpper(chain), chain) {
 		var out []vaultCandidate
@@ -426,10 +463,20 @@ func (s *server) probeActiveVaults(ctx context.Context, node, chain string) ([]v
 			out = append(out, vaultCandidate{id: vaultID, groupPubkey: gp, chain: c, keyEpoch: keyEpoch})
 		}
 		if len(out) > 0 {
+			sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
 			return out, c
 		}
 	}
 	return nil, ""
+}
+
+func selectDeterministicVault(candidates []vaultCandidate, receiver string) vaultCandidate {
+	if len(candidates) == 1 {
+		return candidates[0]
+	}
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(receiver))))
+	idx := binary.BigEndian.Uint64(sum[:8]) % uint64(len(candidates))
+	return candidates[idx]
 }
 
 func (s *server) depositAddressBTC(ctx context.Context, w http.ResponseWriter, req *depositAddressRequest) {
@@ -443,7 +490,7 @@ func (s *server) depositAddressBTC(ctx context.Context, w http.ResponseWriter, r
 		writeJSON(w, depositAddressResponse{Error: fmt.Sprintf("no active vault found for chain %s", req.Chain)})
 		return
 	}
-	chosen := candidates[rand.Intn(len(candidates))]
+	chosen := selectDeterministicVault(candidates, receiver)
 	btcNetwork := s.btcNetworkForChain(ctx, req.Node, chainUsed)
 	netParams, err := btcNetParams(btcNetwork)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"dex/keys"
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -30,12 +31,12 @@ type Machine struct {
 
 	mu        sync.Mutex
 	cacheKey  string
-	evaluated bool
-	plans     []*plan
-	evalErr   error
-	batches   []*CandidateBatch
-	planByID  map[string]*plan
-	batchByID map[string]*CandidateBatch
+	evaluated      bool
+	plans          []*plan
+	evalErr        error
+	batches        []*CandidateBatch
+	planByID       map[string]*plan
+	batchByID      map[string]*CandidateBatch
 }
 
 func NewMachine(cfg EngineConfig, state StateReader, account string, sign SignFunc, logger logs.Logger) (*Machine, error) {
@@ -242,6 +243,7 @@ func (m *Machine) ValidateExecution(batch *CandidateBatch, execution CandidateEx
 		}
 		matchedBase := new(big.Int)
 		matchedQuote := new(big.Int)
+		var spotFees, expectedFee big.Int
 		limitPrice, err := parseUint256("arbitrage limit price", priceRaw)
 		if err != nil {
 			return fmt.Errorf("invalid arbitrage order price for %s: %w", tx.GetTxId(), err)
@@ -273,8 +275,20 @@ func (m *Machine) ValidateExecution(batch *CandidateBatch, execution CandidateEx
 			if orderSide == pb.OrderSide_SELL && price.Cmp(limitPrice) < 0 {
 				return fmt.Errorf("arbitrage SELL %s executed below limit", tx.GetTxId())
 			}
+			quote := quoteFromBase(quantity, price)
+			if wantLeg.market == plannedMarketSpot {
+				received, token := quote, wantLeg.leg.QuoteToken
+				if orderSide == pb.OrderSide_BUY {
+					received, token = quantity, wantLeg.leg.BaseToken
+				}
+				protocol.SpotTradingFee(&expectedFee, received, false)
+				if match.SpotFeeToken != token || match.SpotFee != expectedFee.String() {
+					return fmt.Errorf("arbitrage transaction %s has incorrect spot fee for maker %s", tx.GetTxId(), match.MakerOrderID)
+				}
+				spotFees.Add(&spotFees, &expectedFee)
+			}
 			matchedBase.Add(matchedBase, quantity)
-			matchedQuote.Add(matchedQuote, quoteFromBase(quantity, price))
+			matchedQuote.Add(matchedQuote, quote)
 			if matchedBase.Cmp(maxUint256) > 0 || matchedQuote.Cmp(maxUint256) > 0 {
 				return fmt.Errorf("arbitrage matched totals overflow for %s", tx.GetTxId())
 			}
@@ -301,6 +315,7 @@ func (m *Machine) ValidateExecution(batch *CandidateBatch, execution CandidateEx
 			inputSpent = matchedQuote
 			output = matchedBase
 		}
+		output.Sub(output, &spotFees)
 		if inputSpent.Sign() <= 0 || output.Sign() <= 0 {
 			return fmt.Errorf("arbitrage transaction %s has zero economic execution", tx.GetTxId())
 		}

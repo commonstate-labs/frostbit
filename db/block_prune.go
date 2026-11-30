@@ -102,7 +102,7 @@ func (manager *Manager) PruneBlockDataWithDiskUsage(currentHeight uint64, usage 
 func (manager *Manager) PruneOldBlockData(currentHeight uint64, heightsPerBlock int) (BlockPruneResult, error) {
 	res := BlockPruneResult{CurrentHeight: currentHeight}
 	settings := manager.blockPruneSettings()
-	if heightsPerBlock <= 0 || currentHeight <= settings.keepRecentHeights {
+	if (manager.cfg != nil && manager.cfg.ExplorerObserver) || heightsPerBlock <= 0 || currentHeight <= settings.keepRecentHeights {
 		return res, nil
 	}
 	res.MaxPruneHeight = currentHeight - settings.keepRecentHeights

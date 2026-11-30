@@ -50,17 +50,25 @@ func sortedStateKeys(rows map[string][]byte) []string {
 	return result
 }
 
+func effectiveWitnessMinStake(sv StateView, height uint64, fallback string) string {
+	if protocol.GovActive(networkChainIDFromView(sv), height) {
+		return strconv.FormatUint(EffectiveGovParamsAt(sv, height).WitnessMinStakeRaw, 10)
+	}
+	return fallback
+}
+
 func selectWitnessCaseMembers(sv StateView, req *pb.RechargeRequest, infos []*pb.WitnessInfo, role uint32, count uint32, beacon []byte, round uint64, minimum string) ([]string, error) {
 	type ranked struct {
 		address string
 		score   *big.Int
 	}
+	caseBondStr := effectiveWitnessCaseBond(sv, 0).String()
 	all := make([]ranked, 0, len(infos))
 	for _, info := range infos {
 		if info == nil {
 			continue
 		}
-		allowed, err := canReserveWitnessCaseAssignment(sv, req, WitnessCaseAssignment{Address: info.Address, Role: role, Amount: strconv.FormatInt(protocol.WitnessCaseBondRaw, 10)}, minimum)
+		allowed, err := canReserveWitnessCaseAssignment(sv, req, WitnessCaseAssignment{Address: info.Address, Role: role, Amount: caseBondStr}, minimum)
 		if err != nil {
 			return nil, err
 		}
@@ -99,6 +107,8 @@ func (x *Executor) selectOriginalWitnessesFromState(sv StateView, in *pb.Recharg
 		return nil, err
 	}
 	cfg := x.WitnessService.ConfigSnapshot()
+	minStake := effectiveWitnessMinStake(sv, height, cfg.MinStakeAmount)
+	caseBondStr := effectiveWitnessCaseBond(sv, height).String()
 	infos, err := witnessCaseInfos(sv)
 	if err != nil {
 		return nil, err
@@ -114,7 +124,7 @@ func (x *Executor) selectOriginalWitnessesFromState(sv StateView, in *pb.Recharg
 	if count > uint64(len(infos)) {
 		count = uint64(len(infos))
 	}
-	members, err := selectWitnessCaseMembers(sv, in, infos, WitnessCaseRoleOriginal, uint32(count), beacon, uint64(in.Round), cfg.MinStakeAmount)
+	members, err := selectWitnessCaseMembers(sv, in, infos, WitnessCaseRoleOriginal, uint32(count), beacon, uint64(in.Round), minStake)
 	if err != nil {
 		return nil, err
 	}
@@ -124,9 +134,9 @@ func (x *Executor) selectOriginalWitnessesFromState(sv StateView, in *pb.Recharg
 	req := proto.Clone(in).(*pb.RechargeRequest)
 	assignments := make([]WitnessCaseAssignment, 0, len(members))
 	for _, member := range members {
-		assignments = append(assignments, WitnessCaseAssignment{Address: member, Role: WitnessCaseRoleOriginal, Amount: strconv.FormatInt(protocol.WitnessCaseBondRaw, 10)})
+		assignments = append(assignments, WitnessCaseAssignment{Address: member, Role: WitnessCaseRoleOriginal, Amount: caseBondStr})
 	}
-	if err := reserveWitnessCaseCollateral(sv, req, assignments, cfg.MinStakeAmount); err != nil {
+	if err := reserveWitnessCaseCollateral(sv, req, assignments, minStake); err != nil {
 		return nil, err
 	}
 	req.Status = pb.RechargeRequestStatus_RECHARGE_VOTING
@@ -144,6 +154,8 @@ func (x *Executor) startArbitrationRoundFromState(sv StateView, in *pb.Challenge
 		return nil, err
 	}
 	cfg := x.WitnessService.ConfigSnapshot()
+	minStake := effectiveWitnessMinStake(sv, height, cfg.MinStakeAmount)
+	caseBondStr := effectiveWitnessCaseBond(sv, height).String()
 	ch := proto.Clone(in).(*pb.ChallengeRecord)
 	if err := witness.PrepareArbitrationRecord(ch, req, cfg); err != nil {
 		return nil, err
@@ -163,7 +175,7 @@ func (x *Executor) startArbitrationRoundFromState(sv StateView, in *pb.Challenge
 			return nil, err
 		}
 		if ch.ArbitrationRound == 3 && len(ch.FinalCourt) == 0 {
-			court, err = witness.SelectFinalCourt(infos, cfg.MinStakeAmount)
+			court, err = witness.SelectFinalCourt(infos, minStake)
 			if err != nil {
 				return nil, err
 			}
@@ -171,12 +183,12 @@ func (x *Executor) startArbitrationRoundFromState(sv StateView, in *pb.Challenge
 				assignments = append(assignments, WitnessCaseAssignment{Address: address, Role: WitnessCaseRoleCourt, Amount: "0"})
 			}
 		}
-		members, err = selectWitnessCaseMembers(sv, req, infos, WitnessCaseRoleOrdinary, ch.OrdinaryCommitteeSizes[ch.ArbitrationRound-1], beacon, ch.BallotRound+1, cfg.MinStakeAmount)
+		members, err = selectWitnessCaseMembers(sv, req, infos, WitnessCaseRoleOrdinary, ch.OrdinaryCommitteeSizes[ch.ArbitrationRound-1], beacon, ch.BallotRound+1, minStake)
 		if err != nil {
 			return nil, err
 		}
 		for _, address := range members {
-			assignments = append(assignments, WitnessCaseAssignment{Address: address, Role: WitnessCaseRoleOrdinary, Amount: strconv.FormatInt(protocol.WitnessCaseBondRaw, 10)})
+			assignments = append(assignments, WitnessCaseAssignment{Address: address, Role: WitnessCaseRoleOrdinary, Amount: caseBondStr})
 		}
 	}
 	updated, err := witness.StartArbitrationRound(ch, members, court, height, x.WitnessService.ArbitrationPeriodBlocks())
@@ -193,7 +205,7 @@ func (x *Executor) startArbitrationRoundFromState(sv StateView, in *pb.Challenge
 		}
 	}()
 	if len(assignments) > 0 {
-		if err := reserveWitnessCaseCollateral(sv, copyReq, assignments, cfg.MinStakeAmount); err != nil {
+		if err := reserveWitnessCaseCollateral(sv, copyReq, assignments, minStake); err != nil {
 			return nil, err
 		}
 	}

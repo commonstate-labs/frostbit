@@ -41,10 +41,14 @@ type TxValidator interface {
 
                                           
 func newTxPoolQueue(pool *TxPool, validator TxValidator) *txPoolQueue {
+	size := 10000
+	if pool != nil && pool.cfg != nil && pool.cfg.TxPool.MessageQueueSize > 0 {
+		size = pool.cfg.TxPool.MessageQueueSize
+	}
 	return &txPoolQueue{
 		pool:      pool,
 		validator: validator,
-		MsgChan:   make(chan *txPoolMessage, 10000),
+		MsgChan:   make(chan *txPoolMessage, size),
 	}
 }
 

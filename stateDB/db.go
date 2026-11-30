@@ -1,8 +1,10 @@
 package statedb
 
 import (
+	"bytes"
 	"dex/blocktrace"
 	"dex/logs"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,6 +34,10 @@ type DB struct {
 
 	cpRefMu sync.Mutex
 	cpCache map[uint64]*cpCacheEntry
+	                                                                     
+	                                                                        
+	holderCheckpointHeight uint64
+	holderCheckpointEntry  *cpCacheEntry
 
 	driftAudit bool
 }
@@ -98,9 +104,9 @@ func New(cfg Config) (*DB, error) {
 	switch cfg.Backend {
 	case BackendPebble:
 		if cfg.ReadOnly {
-			store, err = newPebbleStoreReadOnly(liveDir, cfg.TableCacheShards, cfg.BlockCacheSize)
+			store, err = newPebbleStoreReadOnly(liveDir, cfg)
 		} else {
-			store, err = newPebbleStore(liveDir, cfg.TableCacheShards, cfg.BlockCacheSize)
+			store, err = newPebbleStore(liveDir, cfg)
 		}
 	case BackendBadger:
 		return nil, fmt.Errorf("stateDB backend %q is not available in this build", BackendBadger)
@@ -144,8 +150,13 @@ func (s *DB) Close() error {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		s.cpRefMu.Lock()
+		s.closeErr = s.releaseHolderCheckpointCacheLocked()
+		s.cpRefMu.Unlock()
 		if s.store != nil {
-			s.closeErr = s.store.Close()
+			if err := s.store.Close(); s.closeErr == nil {
+				s.closeErr = err
+			}
 			s.store = nil
 		}
 	})
@@ -214,6 +225,12 @@ func (s *DB) pruneOldCheckpointsLocked() error {
 	s.cpRefMu.Lock()
 	toDelete := make([]uint64, 0, len(candidates))
 	for _, h := range candidates {
+		if s.holderCheckpointEntry != nil && s.holderCheckpointHeight == h {
+			if err := s.releaseHolderCheckpointCacheLocked(); err != nil {
+				s.cpRefMu.Unlock()
+				return err
+			}
+		}
 		if entry, ok := s.cpCache[h]; !ok || entry.refCount <= 0 {
 			toDelete = append(toDelete, h)
 		}
@@ -292,6 +309,48 @@ func (s *DB) AppliedBlockID(height uint64) (string, bool, error) {
 		return "", false, err
 	}
 	return blockID, blockID != "", nil
+}
+
+                                                                            
+                                                      
+func (s *DB) AppliedBlockIDs(fromHeight, toHeight uint64) (map[uint64]string, error) {
+	out := make(map[uint64]string)
+	if fromHeight > toHeight {
+		return out, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.store == nil {
+		return nil, errors.New("stateDB is not initialized")
+	}
+	prefix := kMetaAppliedBlockPrefix()
+	var startAfter []byte
+	if fromHeight > 0 {
+		startAfter = []byte(fmt.Sprintf("%020d", fromHeight-1))
+	}
+	stopScan := errors.New("stop scan")
+	err := s.store.View(func(tx kvReader) error {
+		return tx.IteratePrefix(prefix, startAfter, func(key, value []byte) error {
+			if len(key) <= len(prefix) {
+				return nil
+			}
+			h, parseErr := strconv.ParseUint(string(key[len(prefix):]), 10, 64)
+			if parseErr != nil || h < fromHeight {
+				return nil
+			}
+			if h > toHeight {
+				return stopScan
+			}
+			if len(value) > 0 {
+				out[h] = string(value)
+			}
+			return nil
+		})
+	})
+	if err != nil && !errors.Is(err, stopScan) {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *DB) checkpointInUseLocked(height uint64) bool {
@@ -403,6 +462,11 @@ func (s *DB) createCheckpointLocked(height uint64, force bool) (err error) {
 		return fmt.Errorf("checkpoint %d missing and live state is already at height %d; cannot create historical checkpoint from current live DB", height, liveHeight)
 	}
 
+	                                                                       
+	                                                                        
+	if err = s.releaseHolderCheckpointCacheAtHeight(height); err != nil {
+		return err
+	}
 	if s.checkpointInUseLocked(height) {
 		if force {
 			return fmt.Errorf("checkpoint %d cannot be force-recreated while checkpoint is in use", height)
@@ -427,10 +491,7 @@ func (s *DB) createCheckpointLocked(height uint64, force bool) (err error) {
 	}
 	durMkdir = time.Since(mkdirAt)
 
-	var preFP uint64
-	for _, fp := range s.liveFingerprints {
-		preFP ^= fp.XorHash
-	}
+	preRoot := s.getLiveFingerprintBytesLocked()
 	checkpointAt := time.Now()
 	if err = s.store.Checkpoint(cpPath, true); err != nil {
 		durCheckpoint = time.Since(checkpointAt)
@@ -438,12 +499,9 @@ func (s *DB) createCheckpointLocked(height uint64, force bool) (err error) {
 	}
 	durCheckpoint = time.Since(checkpointAt)
 
-	var postFP uint64
-	for _, fp := range s.liveFingerprints {
-		postFP ^= fp.XorHash
-	}
-	if preFP != postFP {
-		logs.Warn("[StateDB][Checkpoint] height=%d live fingerprint changed during checkpoint pre=%016x post=%016x", height, preFP, postFP)
+	postRoot := s.getLiveFingerprintBytesLocked()
+	if !bytes.Equal(preRoot, postRoot) {
+		logs.Warn("[StateDB][Checkpoint] height=%d live fingerprint changed during checkpoint pre=%016x post=%016x", height, ParseFingerprintFromBytes(preRoot), ParseFingerprintFromBytes(postRoot))
 	}
 
 	if err = s.writeCheckpointManifestLocked(height, time.Now().UnixNano()); err != nil {
@@ -469,6 +527,10 @@ func (s *DB) createCheckpointLocked(height uint64, force bool) (err error) {
 func (s *DB) openCheckpointStore(height uint64) (kvStore, error) {
 	s.cpRefMu.Lock()
 	defer s.cpRefMu.Unlock()
+	return s.openCheckpointStoreLocked(height)
+}
+
+func (s *DB) openCheckpointStoreLocked(height uint64) (kvStore, error) {
 
 	if entry, ok := s.cpCache[height]; ok {
 		entry.refCount++
@@ -486,7 +548,7 @@ func (s *DB) openCheckpointStore(height uint64) (kvStore, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("checkpoint path is not directory: %s", path)
 	}
-	inner, err := newPebbleStoreReadOnly(path, s.conf.TableCacheShards, s.conf.BlockCacheSize)
+	inner, err := newCheckpointStoreReadOnly(path, s.conf)
 	if err != nil {
 		return nil, err
 	}
@@ -495,9 +557,72 @@ func (s *DB) openCheckpointStore(height uint64) (kvStore, error) {
 	return &refCountedStore{entry: entry, db: s, height: height}, nil
 }
 
+                                                                          
+                                                                           
+func (s *DB) openHolderCheckpointStore(height uint64) (kvStore, error) {
+	if s.store == nil {
+		return nil, fmt.Errorf("state database is closed")
+	}
+	s.cpRefMu.Lock()
+	defer s.cpRefMu.Unlock()
+	if s.holderCheckpointEntry != nil && s.holderCheckpointHeight != height {
+		if err := s.releaseHolderCheckpointCacheLocked(); err != nil {
+			return nil, err
+		}
+	}
+	reader, err := s.openCheckpointStoreLocked(height)
+	if err != nil {
+		return nil, err
+	}
+	if s.holderCheckpointEntry == nil {
+		entry := s.cpCache[height]
+		entry.refCount++
+		s.holderCheckpointEntry = entry
+		s.holderCheckpointHeight = height
+	}
+	return reader, nil
+}
+
+func (s *DB) releaseHolderCheckpointCacheAtHeight(height uint64) error {
+	s.cpRefMu.Lock()
+	defer s.cpRefMu.Unlock()
+	if s.holderCheckpointEntry != nil && s.holderCheckpointHeight == height {
+		return s.releaseHolderCheckpointCacheLocked()
+	}
+	return nil
+}
+
+                                                                            
+                                                                             
+func (s *DB) releaseHolderCheckpointCacheLocked() error {
+	entry, height := s.holderCheckpointEntry, s.holderCheckpointHeight
+	s.holderCheckpointEntry, s.holderCheckpointHeight = nil, 0
+	if entry == nil {
+		return nil
+	}
+	entry.refCount--
+	if entry.refCount <= 0 {
+		err := entry.store.Close()
+		if s.cpCache[height] == entry {
+			delete(s.cpCache, height)
+		}
+		return err
+	}
+	return nil
+}
+
 type cpCacheEntry struct {
 	store    kvStore
 	refCount int32
+}
+
+                                                                           
+                                                                             
+                                                           
+func (s *DB) Sync() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.store.Sync()
 }
 
 type refCountedStore struct {
@@ -514,7 +639,9 @@ func (r *refCountedStore) Close() error {
 		r.entry.refCount--
 		if r.entry.refCount <= 0 {
 			err = r.entry.store.Close()
-			delete(r.db.cpCache, r.height)
+			if r.db.cpCache[r.height] == r.entry {
+				delete(r.db.cpCache, r.height)
+			}
 		}
 		r.db.cpRefMu.Unlock()
 	})
@@ -524,6 +651,7 @@ func (r *refCountedStore) Close() error {
 func (r *refCountedStore) Get(key []byte) ([]byte, error)       { return r.entry.store.Get(key) }
 func (r *refCountedStore) View(fn func(kvReader) error) error   { return r.entry.store.View(fn) }
 func (r *refCountedStore) Update(fn func(kvWriter) error) error { return r.entry.store.Update(fn) }
+func (r *refCountedStore) Sync() error                          { return r.entry.store.Sync() }
 func (r *refCountedStore) Checkpoint(dst string, restrict bool) error {
 	return r.entry.store.Checkpoint(dst, restrict)
 }

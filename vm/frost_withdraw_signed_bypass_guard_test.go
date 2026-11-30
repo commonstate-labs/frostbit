@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"strings"
 	"testing"
 
@@ -136,7 +137,7 @@ func TestFrostWithdrawSigned_TRX_WithoutClaimRejected(t *testing.T) {
                                                      
 func TestFrostWithdrawSigned_BTC_MissingVaultStateRejected(t *testing.T) {
 	chainName := "btc"
-	asset := "BTC"
+	asset := assetid.BTC
 	vaultID := uint32(99999)                         
 	withdrawID := "wid_btc_no_vault"
 

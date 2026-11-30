@@ -2,6 +2,7 @@ package vm
 
 import (
 	"bytes"
+	"dex/assetid"
 	"math/big"
 	"testing"
 
@@ -105,19 +106,19 @@ func TestFrostVaultDkgReveal_InvalidShareConservesBondAndSlashedStake(t *testing
 	if got := GetBalance(sv, DkgComplaintBondPoolAccount, DkgComplaintBondToken).Balance; got != "0" {
 		t.Fatalf("bond pool=%s want=0", got)
 	}
-	if got := GetBalance(sv, dealerID, "FB").MinerLockedBalance; got != "0" {
+	if got := GetBalance(sv, dealerID, assetid.FB).MinerLockedBalance; got != "0" {
 		t.Fatalf("dealer locked stake=%s want=0", got)
 	}
-	if got := GetBalance(sv, DkgSlashPoolAccount, "FB").Balance; got != dealerStake {
+	if got := GetBalance(sv, DkgSlashPoolAccount, assetid.FB).Balance; got != dealerStake {
 		t.Fatalf("slash pool=%s want=%s", got, dealerStake)
 	}
 
 	totalAfter := new(big.Int)
 	for _, raw := range []string{
-		GetBalance(sv, receiverID, "FB").Balance,
-		GetBalance(sv, DkgComplaintBondPoolAccount, "FB").Balance,
-		GetBalance(sv, dealerID, "FB").MinerLockedBalance,
-		GetBalance(sv, DkgSlashPoolAccount, "FB").Balance,
+		GetBalance(sv, receiverID, assetid.FB).Balance,
+		GetBalance(sv, DkgComplaintBondPoolAccount, assetid.FB).Balance,
+		GetBalance(sv, dealerID, assetid.FB).MinerLockedBalance,
+		GetBalance(sv, DkgSlashPoolAccount, assetid.FB).Balance,
 	} {
 		value, _ := new(big.Int).SetString(raw, 10)
 		totalAfter.Add(totalAfter, value)

@@ -242,7 +242,7 @@ func TestRealBlockProposerProposeBlockEmbedsLivenessReports(t *testing.T) {
 		selfAddress:         keyMgr.GetAddress(),
 	}
 
-	block, err := proposer.ProposeBlock("parent-10", 11, types.NodeID("11"), 0)
+	block, err := proposer.ProposeBlock("parent-10", 11, types.NodeID("11"), len(cfg.Window.Stages)-1)
 	if err != nil {
 		t.Fatalf("ProposeBlock failed: %v", err)
 	}

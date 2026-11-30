@@ -75,7 +75,9 @@ func TestFinalizingGateCancelsPollsWithoutConsumingNextSequence(t *testing.T) {
 		t.Fatalf("active query-manager polls before finalizing = %d, want 1", got)
 	}
 	qm.activePolls.Range(func(_, value interface{}) bool {
-		value.(*Poll).respondedPeers.Store(types.NodeID("peer-a"), struct{}{})
+		poll := value.(*Poll)
+		poll.respondedPeers.Store(types.NodeID("peer-a"), struct{}{})
+		poll.realRespondedPeers.Store(types.NodeID("peer-a"), struct{}{})
 		return false
 	})
 

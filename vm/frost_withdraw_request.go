@@ -4,6 +4,7 @@ package vm
 
 import (
 	"crypto/sha256"
+	"dex/assetid"
 	frostchain "dex/frost/chain"
 	"dex/keys"
 	"dex/pb"
@@ -85,9 +86,14 @@ func (h *FrostWithdrawRequestTxHandler) DryRun(tx *pb.AnyTx, sv StateView) (resu
 	requestHeight := req.Base.ExecutedHeight
 
 	                                                                                                       
-	tokenAddr := strings.TrimSpace(req.Asset)
+	tokenAddr := req.Asset
 	if txID == "" || tokenAddr == "" || to == "" || amount == "" {
 		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: "missing required fields"}, errors.New("missing required fields")
+	}
+
+	if !assetid.Valid(tokenAddr) {
+		err := errors.New("invalid withdrawal asset ID")
+		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: err.Error()}, err
 	}
 
 	                                                                          
@@ -114,7 +120,7 @@ func (h *FrostWithdrawRequestTxHandler) DryRun(tx *pb.AnyTx, sv StateView) (resu
 		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: "invalid token record"}, err
 	}
 	chain := frostchain.NormalizeChain(tokenRec.NativeChain)
-	asset := tokenRec.Address
+	asset := tokenAddr
 	if chain == "" {
 		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: "token has no native chain"}, fmt.Errorf("token has no native chain: %s", tokenAddr)
 	}

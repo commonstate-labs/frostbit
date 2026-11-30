@@ -27,11 +27,11 @@ func testPebbleConfig(dir string) Config {
 func testAggregateRoot(t *testing.T, fps []ShardFingerprint) []byte {
 	t.Helper()
 	var acc StateRootAccumulator
-	for _, fp := range fps {
-		acc.KeyCount += fp.KeyCount
-		acc.TotalKeyBytes += fp.TotalKeyBytes
-		acc.TotalValueBytes += fp.TotalValueBytes
-		xorStateDigest(&acc.XorDigest, fp.XorDigest)
+	for i := range fps {
+		fp := &fps[i]
+		if err := acc.AddShard(fp.KeyCount, fp.TotalKeyBytes, fp.TotalValueBytes, &fp.LtHash); err != nil {
+			t.Fatalf("aggregate shard %q failed: %v", fp.Shard, err)
+		}
 	}
 	return acc.RootBytes()
 }
@@ -110,28 +110,28 @@ func TestCanonicalStateUpdatesParallelMatchesSerialAndApplyRoot(t *testing.T) {
 		}
 	}
 
-	serial, serialCount, serialWorkers, err := canonicalStateUpdates(updates)
+	serial, serialCount, _, serialWorkers, err := canonicalStateUpdates(updates)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if serialWorkers != 1 || serialCount != len(serial) {
 		t.Fatalf("serial canonical workers=%d count=%d len=%d", serialWorkers, serialCount, len(serial))
 	}
-	serialPrepared, serialPrepWorkers := prepareStateApplyItems(serial, 1)
+	serialPrepared, serialDeltas, serialPrepWorkers := prepareStateApplyItems(serial, 1)
 	if serialPrepWorkers != 1 {
 		t.Fatalf("serial prep workers=%d, want 1", serialPrepWorkers)
 	}
 
 	runtime.GOMAXPROCS(4)
-	parallel, parallelCount, parallelWorkers, err := canonicalStateUpdates(updates)
+	parallel, parallelCount, _, parallelWorkers, err := canonicalStateUpdates(updates)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if parallelWorkers <= 1 || parallelCount != serialCount || !reflect.DeepEqual(serial, parallel) {
 		t.Fatalf("parallel canonical mismatch: workers=%d serialCount=%d parallelCount=%d", parallelWorkers, serialCount, parallelCount)
 	}
-	parallelPrepared, parallelPrepWorkers := prepareStateApplyItems(parallel, 1)
-	if parallelPrepWorkers <= 1 || !reflect.DeepEqual(serialPrepared, parallelPrepared) {
+	parallelPrepared, parallelDeltas, parallelPrepWorkers := prepareStateApplyItems(parallel, 1)
+	if parallelPrepWorkers <= 1 || !reflect.DeepEqual(serialPrepared, parallelPrepared) || !reflect.DeepEqual(serialDeltas, parallelDeltas) {
 		t.Fatalf("parallel apply prep mismatch: workers=%d serial=%d parallel=%d", parallelPrepWorkers, len(serialPrepared), len(parallelPrepared))
 	}
 

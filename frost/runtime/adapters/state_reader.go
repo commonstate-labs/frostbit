@@ -26,12 +26,26 @@ type dbOrderedScanner interface {
 
                                                               
 type StateDBReader struct {
-	db DBGetter
+	db             DBGetter
+	networkChainID uint64
 }
 
                                               
 func NewStateDBReader(db DBGetter) *StateDBReader {
 	return &StateDBReader{db: db}
+}
+
+                                                                           
+                                                                             
+func NewNetworkStateDBReader(db DBGetter, networkChainID uint64) *StateDBReader {
+	return &StateDBReader{db: db, networkChainID: networkChainID}
+}
+
+func (r *StateDBReader) NetworkChainID() uint64 {
+	if r == nil {
+		return 0
+	}
+	return r.networkChainID
 }
 
                               

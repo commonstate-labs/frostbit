@@ -32,7 +32,7 @@ describe('V3 explicit deployment selection and recovery', function () {
     const v1 = await tools.loadVaultArtifact(hre,'SchnorrExampleV3'), deps = await local(undefined,3), config=options('3');
     const result = await deployment.run(config,{artifact:v1,...deps});
     const frozen = path.join(directory,'old frozen artifacts');
-    require('../../dev/server5/prepare-unified-vaults').captureArtifacts(path.join(__dirname,'../artifacts'),frozen,['SchnorrExampleV3']);
+    tools.captureArtifacts(path.join(__dirname,'../artifacts'),frozen,['SchnorrExampleV3']);
     const publicOnly={...config,artifactsDir:frozen};
     Object.defineProperty(publicOnly,'privateKey',{enumerable:true,get(){throw Error('frozen recovery read key')}});
     const currentUnavailable={artifacts:{readArtifact(){throw Error('read current artifact instead of frozen')}}};

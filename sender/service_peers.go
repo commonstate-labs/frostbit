@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"dex/config"
 	"dex/pb"
 	"dex/servicepeer"
 	"dex/types"
@@ -879,10 +880,29 @@ func (sm *SenderManager) acquireArchiveServe(sourceIP string, lane archiveServeL
 		return nil, false
 	}
 	sm.archiveServeInit.Do(func() {
-		sm.archiveServeSem = make(chan struct{}, servicePeerSyncConcurrency)
-		sm.archiveOrdinarySem = make(chan struct{}, servicePeerOrdinaryConcurrency)
-		sm.archiveProofSem = make(chan struct{}, servicePeerProofConcurrency)
-		sm.liveBlockServeSem = make(chan struct{}, liveBlockServeConcurrency)
+		serve, ordinary, proof, live := servicePeerSyncConcurrency, servicePeerOrdinaryConcurrency, servicePeerProofConcurrency, liveBlockServeConcurrency
+		if sm.cfg != nil {
+			serve, ordinary, proof, live = config.ResolveSenderArchiveServe(sm.cfg.Sender)
+			if serve < 2 {
+				serve = 2
+			}
+			if ordinary < 1 {
+				ordinary = 1
+			}
+			if ordinary >= serve {
+				ordinary = serve - 1
+			}
+			if proof < 1 {
+				proof = 1
+			}
+			if live < 1 {
+				live = 1
+			}
+		}
+		sm.archiveServeSem = make(chan struct{}, serve)
+		sm.archiveOrdinarySem = make(chan struct{}, ordinary)
+		sm.archiveProofSem = make(chan struct{}, proof)
+		sm.liveBlockServeSem = make(chan struct{}, live)
 		sm.archiveServeBySource = make(map[string]archiveServeLane)
 	})
 	key := ip.Unmap().String()

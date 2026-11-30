@@ -7,6 +7,10 @@ import "math/big"
                                           
 const DefaultEMAWindow = 20
 
+                                                                                                 
+                                                                                                       
+const DefaultMarkStaleBlocks uint64 = DefaultEMAWindow
+
                                                                  
   
                                               

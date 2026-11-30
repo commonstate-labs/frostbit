@@ -27,11 +27,20 @@ func (c StorageClass) String() string {
 	}
 }
 
-                                                                         
-                                                          
-func StorageClassForKey(key string) StorageClass {
-	switch {
-	case hasAnyPrefix(key,
+type storageClassRule struct {
+	prefix string
+	class  StorageClass
+}
+
+type storageClassLookupIndex struct {
+	verPfx       string
+	v1Buckets    [256][]storageClassRule
+	otherBuckets [256][]storageClassRule
+	shortRules   []storageClassRule
+}
+
+var (
+	storageQueryPrefixes = []string{
 		withVer("query_prune_manifest_h_"),
 		withVer("trade_"),
 		withVer("future_trade_"),
@@ -41,6 +50,7 @@ func StorageClassForKey(key string) StorageClass {
 		withVer("recharge_query_recent_"),
 		withVer("recharge_reward_owner_"),
 		withVer("witness_assigned_query_"),
+		withVer("witness_history_v1_"),
 		withVer("frost_withdraw_query_"),
 		withVer("user_act_"),
 		withVer("spot_acc_order_"),
@@ -53,9 +63,8 @@ func StorageClassForKey(key string) StorageClass {
 		withVer("transfer_history_"),
 		withVer("block_reward_"),
 		withVer("frost_planning_log_"),
-	):
-		return StorageQuery
-	case hasAnyPrefix(key,
+	}
+	storageArchivePrefixes = []string{
 		withVer("archive_recharge_request_"),
 		withVer("archive_witness_vote_"),
 		withVer("archive_challenge_"),
@@ -68,15 +77,79 @@ func StorageClassForKey(key string) StorageClass {
 		withVer("archive_frost_migration_"),
 		withVer("archive_frost_artifact_"),
 		withVer("archive_frost_artifact_h_"),
+		withVer("archive_gov_prop_"),
+		withVer("archive_gov_vote_"),
 		withVer("blockdata_"),
 		withVer("height_"),
 		withVer("blockid_"),
 		withVer("txraw_"),
-	):
-		return StorageArchive
-	default:
+	}
+	storageClassIdx storageClassLookupIndex
+)
+
+func init() {
+	verPfx := withVer("")
+	idx := storageClassLookupIndex{verPfx: verPfx}
+	add := func(prefixes []string, class StorageClass) {
+		for _, p := range prefixes {
+			rule := storageClassRule{prefix: p, class: class}
+			if verPfx != "" && strings.HasPrefix(p, verPfx) && len(p) > len(verPfx) {
+				b := p[len(verPfx)]
+				idx.v1Buckets[b] = append(idx.v1Buckets[b], rule)
+				continue
+			}
+			if len(p) > 0 && (verPfx == "" || !strings.HasPrefix(verPfx, p)) {
+				idx.otherBuckets[p[0]] = append(idx.otherBuckets[p[0]], rule)
+				continue
+			}
+			idx.shortRules = append(idx.shortRules, rule)
+		}
+	}
+	                                                                             
+	add(storageQueryPrefixes, StorageQuery)
+	add(storageArchivePrefixes, StorageArchive)
+	storageClassIdx = idx
+}
+
+                                                                         
+                                                          
+func StorageClassForKey(key string) StorageClass {
+	if len(storageClassIdx.shortRules) > 0 {
+		return storageClassForKeyLinear(key)
+	}
+	verPfx := storageClassIdx.verPfx
+	if verPfx != "" && strings.HasPrefix(key, verPfx) {
+		if len(key) > len(verPfx) {
+			for _, r := range storageClassIdx.v1Buckets[key[len(verPfx)]] {
+				if strings.HasPrefix(key, r.prefix) {
+					return r.class
+				}
+			}
+		}
 		return StorageRuntime
 	}
+	if len(key) > 0 {
+		for _, r := range storageClassIdx.otherBuckets[key[0]] {
+			if strings.HasPrefix(key, r.prefix) {
+				return r.class
+			}
+		}
+	}
+	return StorageRuntime
+}
+
+func storageClassForKeyLinear(key string) StorageClass {
+	for _, p := range storageQueryPrefixes {
+		if strings.HasPrefix(key, p) {
+			return StorageQuery
+		}
+	}
+	for _, p := range storageArchivePrefixes {
+		if strings.HasPrefix(key, p) {
+			return StorageArchive
+		}
+	}
+	return StorageRuntime
 }
 
                                                                           

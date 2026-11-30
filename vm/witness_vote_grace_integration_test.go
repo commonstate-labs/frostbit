@@ -1,6 +1,7 @@
 package vm_test
 
 import (
+	"dex/assetid"
 	"fmt"
 	"testing"
 
@@ -30,6 +31,7 @@ func TestWitnessVoteGraceAcceptsNextBlockVoteAndRefundsFee(t *testing.T) {
 	selected := []string{"witness_1", "witness_2", "witness_3", "witness_4"}
 	request := &pb.RechargeRequest{
 		RequestId:         requestID,
+		NativeChain:       "btc",
 		Status:            pb.RechargeRequestStatus_RECHARGE_VOTING,
 		CreateHeight:      90,
 		DeadlineHeight:    110,
@@ -46,7 +48,7 @@ func TestWitnessVoteGraceAcceptsNextBlockVoteAndRefundsFee(t *testing.T) {
 		accountData, _ := proto.Marshal(&pb.Account{Address: address})
 		db.data[keys.KeyAccount(address)] = accountData
 		balanceData, _ := proto.Marshal(&pb.TokenBalanceRecord{Balance: &pb.TokenBalance{Balance: "100000"}})
-		db.data[keys.KeyBalance(address, "FB")] = balanceData
+		db.data[keys.KeyBalance(address, assetid.FB)] = balanceData
 	}
 
 	firstBlock := &pb.Block{
@@ -158,11 +160,11 @@ func buildGraceVoteTx(txID, address, requestID string, voteType pb.WitnessVoteTy
 				FromAddress: address,
 				Fee:         "1000",
 			},
-			Vote: &pb.WitnessVote{
+			Vote: vm.WithPassEvidenceForTest(&pb.WitnessVote{
 				RequestId:      requestID,
 				WitnessAddress: address,
 				VoteType:       voteType,
-			},
+			}, "btc"),
 		}},
 	}
 }

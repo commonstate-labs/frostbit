@@ -222,7 +222,7 @@ func TestValidatePeerManifestChainID(t *testing.T) {
 }
 
 func TestNodeDataPathUsesAddressIdentity(t *testing.T) {
-	const address = "fbc1qaddress"
+	const address = "0xf1b0000000000000000000000000000000000015"
 	if got, want := nodeDataPath("", address), filepath.Join("data", address); got != want {
 		t.Fatalf("default data path = %q, want %q", got, want)
 	}

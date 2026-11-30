@@ -18,6 +18,61 @@ import (
 
 const testGiB uint64 = 1 << 30
 
+func TestHistoryStatusIndependentOfCommitLock(t *testing.T) {
+	s, _ := newTestSyncer(t)
+	want := HistorySyncStatus{Enabled: true, State: "syncing", IndexedHeight: 301, BaseHeight: 12, GapCount: 1, LastGapStart: 292, LastGapEnd: 300}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := make(chan HistorySyncStatus, 1)
+	go func() {
+		s.publishHistoryStatus(0, want)
+		result <- s.GetHistoryStatus()
+	}()
+	select {
+	case got := <-result:
+		if got != want {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("reading or publishing history progress waited for the index commit lock")
+	}
+}
+
+func TestReplacedSourceCannotPublishOrNotify(t *testing.T) {
+	s, _ := newTestSyncer(t)
+	oldVersion := s.sourceVersion
+	old := HistorySyncStatus{Enabled: true, State: "syncing", IndexedHeight: 301}
+	s.publishHistoryStatus(oldVersion, old)
+	reported := uint64(0)
+	s.SetOnBlockIndexed(func(h uint64) { reported = h })
+	s.SetNode("https://replacement.example")
+	if s.publishHistoryStatus(oldVersion, old) {
+		t.Fatal("old source published after replacement")
+	}
+	s.forceNotifyBlockIndexed(oldVersion, 301)
+	if got := s.GetHistoryStatus(); got.State != "pending" || got.IndexedHeight != 0 || reported != 0 {
+		t.Fatalf("old source leaked progress or notification: %+v notified=%d", got, reported)
+	}
+	current := HistorySyncStatus{Enabled: true, State: "syncing", IndexedHeight: 1}
+	if !s.publishHistoryStatus(s.sourceVersion, current) || s.GetHistoryStatus() != current {
+		t.Fatal("replacement source did not publish")
+	}
+	s.notifyBlockIndexed(s.sourceVersion, 1)
+	if reported != 1 {
+		t.Fatalf("replacement source notification %d", reported)
+	}
+}
+
+func BenchmarkGetHistoryStatusDuringIndexCommit(b *testing.B) {
+	s := &Syncer{}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = s.GetHistoryStatus()
+	}
+}
+
 func TestSyncerSettersCannotDisableResourceBounds(t *testing.T) {
 	s := &Syncer{}
 	s.SetMaxBlocksPerSync(0)
@@ -60,13 +115,22 @@ func TestSyncOnceNotifiesOnlyAfterAtomicIndexCommit(t *testing.T) {
 		return diskspace.Snapshot{Path: path, TotalBytes: 100 * testGiB, FreeBytes: 50 * testGiB, FreePercent: 50}, nil
 	}
 	s.getLatestHeightOverride = fixedLatestHeight(4)
-	s.fetchBlockOverride = retainedBlocksFrom(1, nil)
+	fetch := retainedBlocksFrom(1, nil)
+	s.fetchBlockOverride = func(ctx context.Context, node string, height uint64) (*pb.Block, error) {
+		if got := s.GetHistoryStatus().IndexedHeight; got != height-1 {
+			t.Fatalf("before fetching %d, visible history height is %d", height, got)
+		}
+		return fetch(ctx, node, height)
+	}
 
 	fixedNow := time.Unix(100, 0)
 	s.indexedNotifyNow = func() time.Time { return fixedNow }
 	var callbackHeights, visibleHeights []uint64
 	var callbackErr error
 	s.SetOnBlockIndexed(func(height uint64) {
+		if status := s.GetHistoryStatus(); status.IndexedHeight != height {
+			t.Fatalf("notified height %d before history progress %+v", height, status)
+		}
 		callbackHeights = append(callbackHeights, height)
 		visibleHeight, err := idb.GetSyncHeight()
 		if err != nil {
@@ -108,16 +172,16 @@ func TestBlockIndexedNotificationThrottleForceAndDedup(t *testing.T) {
 		got = append(got, height)
 	})
 
-	s.notifyBlockIndexed(1)
-	s.notifyBlockIndexed(1)
-	s.forceNotifyBlockIndexed(1)
-	s.notifyBlockIndexed(2)
+	s.notifyBlockIndexed(0, 1)
+	s.notifyBlockIndexed(0, 1)
+	s.forceNotifyBlockIndexed(0, 1)
+	s.notifyBlockIndexed(0, 2)
 	now = now.Add(2 * time.Second)
-	s.notifyBlockIndexed(3)
-	s.notifyBlockIndexed(2)
-	s.notifyBlockIndexed(4)
-	s.forceNotifyBlockIndexed(4)
-	s.forceNotifyBlockIndexed(4)
+	s.notifyBlockIndexed(0, 3)
+	s.notifyBlockIndexed(0, 2)
+	s.notifyBlockIndexed(0, 4)
+	s.forceNotifyBlockIndexed(0, 4)
+	s.forceNotifyBlockIndexed(0, 4)
 
 	if gotText, want := fmt.Sprint(got), "[1 3 4]"; gotText != want {
 		t.Fatalf("callback heights=%s, want %s", gotText, want)
@@ -131,9 +195,9 @@ func TestBlockIndexedNotificationResetAllowsLowerHeight(t *testing.T) {
 	var got []uint64
 	s.SetOnBlockIndexed(func(height uint64) { got = append(got, height) })
 
-	s.forceNotifyBlockIndexed(100)
+	s.forceNotifyBlockIndexed(0, 100)
 	s.resetBlockIndexedNotification()
-	s.notifyBlockIndexed(1)
+	s.notifyBlockIndexed(0, 1)
 
 	if gotText, want := fmt.Sprint(got), "[100 1]"; gotText != want {
 		t.Fatalf("callback heights after reset=%s, want %s", gotText, want)
@@ -761,23 +825,23 @@ func TestSyncOnceKeepsEmptyIndexBlockedWhenSourceTipUnavailable(t *testing.T) {
 
 func TestLoadLocalBlockOnlyClassifiesMissingHeightIndexAsNotFound(t *testing.T) {
 	ioErr := errors.New("disk read failed")
-	if _, err := loadLocalBlock(&fakeLocalKVReader{errs: map[string]error{keys.KeyHeightBlocks(7): ioErr}}, 7); !errors.Is(err, ioErr) || errors.Is(err, errBlockNotFound) {
+	if _, err := loadLocalBlock(&fakeLocalKVReader{errs: map[string]error{keys.KeyVMCommitHeight(7): ioErr}}, testObserverChainID, 7); !errors.Is(err, ioErr) || errors.Is(err, errBlockNotFound) {
 		t.Fatalf("I/O error classification = %v", err)
 	}
-	if _, err := loadLocalBlock(&fakeLocalKVReader{errs: map[string]error{keys.KeyHeightBlocks(7): pebble.ErrNotFound}}, 7); !errors.Is(err, errBlockNotFound) {
+	if _, err := loadLocalBlock(&fakeLocalKVReader{errs: map[string]error{keys.KeyVMCommitHeight(7): pebble.ErrNotFound}}, testObserverChainID, 7); !errors.Is(err, errBlockNotFound) {
 		t.Fatalf("missing height index classification = %v", err)
 	}
 	reader := &fakeLocalKVReader{
-		values: map[string][]byte{keys.KeyHeightBlocks(7): []byte(`["block-7"]`)},
+		values: map[string][]byte{keys.KeyVMCommitHeight(7): []byte("block-7")},
 		errs:   map[string]error{keys.KeyBlockData("block-7"): pebble.ErrNotFound},
 	}
-	if _, err := loadLocalBlock(reader, 7); err == nil || errors.Is(err, errBlockNotFound) {
+	if _, err := loadLocalBlock(reader, testObserverChainID, 7); err == nil || errors.Is(err, errBlockNotFound) {
 		t.Fatalf("dangling height index classification = %v", err)
 	}
 }
 
 func TestLoadLocalBlockReadsIndexedBlock(t *testing.T) {
-	want := syncTestBlock(7, "block-7")
+	want := committedTestBlock(7, "parent")
 	raw, err := db.ProtoMarshal(want)
 	if err != nil {
 		t.Fatal(err)
@@ -791,11 +855,11 @@ func TestLoadLocalBlockReadsIndexedBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := &fakeLocalKVReader{values: map[string][]byte{
-		keys.KeyHeightBlocks(7):           []byte(`["block-7"]`),
-		keys.KeyBlockData("block-7"):      raw,
-		keys.KeyBlockReadModel("block-7"): modelRaw,
+		keys.KeyVMCommitHeight(7):              []byte(want.BlockHash),
+		keys.KeyBlockData(want.BlockHash):      raw,
+		keys.KeyBlockReadModel(want.BlockHash): modelRaw,
 	}}
-	got, err := loadLocalBlock(reader, 7)
+	got, err := loadLocalBlock(reader, testObserverChainID, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -834,7 +898,7 @@ func newTestSyncer(t *testing.T) (*Syncer, *indexdb.IndexDB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := New(idb, "https://node.example", time.Hour)
+	s := New(idb, "https://node.example", time.Hour, testObserverChainID)
 	t.Cleanup(func() {
 		if closer, ok := s.httpClient.Transport.(interface{ Close() error }); ok {
 			_ = closer.Close()

@@ -1,6 +1,7 @@
 package vm_test
 
 import (
+	"dex/assetid"
 	"testing"
 
 	"dex/keys"
@@ -22,9 +23,9 @@ func putWitnessSecurityState(t *testing.T, db *MockDB, key string, msg proto.Mes
 
 func TestWitnessStakeRejectDoesNotCreateGhostWitness(t *testing.T) {
 	db := NewMockDB()
-	address := "fbc1ghost"
+	address := "0xf1b0000000000000000000000000000000000006"
 	putWitnessSecurityState(t, db, keys.KeyAccount(address), &pb.Account{Address: address})
-	putWitnessSecurityState(t, db, keys.KeyBalance(address, "FB"), &pb.TokenBalanceRecord{
+	putWitnessSecurityState(t, db, keys.KeyBalance(address, assetid.FB), &pb.TokenBalanceRecord{
 		Balance: &pb.TokenBalance{Balance: "1", WitnessLockedBalance: "0"},
 	})
 
@@ -51,10 +52,10 @@ func TestWitnessStakeRejectDoesNotCreateGhostWitness(t *testing.T) {
 
 func TestWitnessUnstakePreservesOldCaseDutyUntilClaim(t *testing.T) {
 	db := NewMockDB()
-	address := "fbc1pending"
+	address := "0xf1b000000000000000000000000000000000000b"
 	stakeAmount := witness.DefaultConfig().MinStakeAmount
 	putWitnessSecurityState(t, db, keys.KeyAccount(address), &pb.Account{Address: address})
-	putWitnessSecurityState(t, db, keys.KeyBalance(address, "FB"), &pb.TokenBalanceRecord{
+	putWitnessSecurityState(t, db, keys.KeyBalance(address, assetid.FB), &pb.TokenBalanceRecord{
 		Balance: &pb.TokenBalance{Balance: "0", WitnessLockedBalance: stakeAmount},
 	})
 	putWitnessSecurityState(t, db, keys.KeyWitnessInfo(address), &pb.WitnessInfo{
@@ -105,7 +106,7 @@ func TestWitnessUnstakePreservesOldCaseDutyUntilClaim(t *testing.T) {
 		t.Fatalf("old case did not block claim without mutations: receipt=%+v err=%v", claimReceipt, claimErr)
 	}
 	after, _ := svc.GetWitnessInfo(address)
-	if !proto.Equal(after, info) || vm.GetBalance(sv, address, "FB").WitnessLockedBalance != stakeAmount {
+	if !proto.Equal(after, info) || vm.GetBalance(sv, address, assetid.FB).WitnessLockedBalance != stakeAmount {
 		t.Fatal("failed claim changed old case responsibility or locked funds")
 	}
 }
@@ -116,7 +117,7 @@ func TestWitnessVoteRejectsSignerMismatch(t *testing.T) {
 		RequestId:         "request-signer-mismatch",
 		Status:            pb.RechargeRequestStatus_RECHARGE_VOTING,
 		DeadlineHeight:    200,
-		SelectedWitnesses: []string{"fbc1victim", "fbc1witness2", "fbc1witness3"},
+		SelectedWitnesses: []string{"0xf1b0000000000000000000000000000000000095", "0xf1b0000000000000000000000000000000000097", "0xf1b0000000000000000000000000000000000098"},
 	}
 	putWitnessSecurityState(t, db, keys.KeyRechargeRequest(request.RequestId), request)
 
@@ -126,8 +127,8 @@ func TestWitnessVoteRejectsSignerMismatch(t *testing.T) {
 	handler := &vm.WitnessVoteTxHandler{}
 	handler.SetWitnessService(svc)
 	tx := &pb.AnyTx{Content: &pb.AnyTx_WitnessVoteTx{WitnessVoteTx: &pb.WitnessVoteTx{
-		Base: &pb.BaseMessage{TxId: "forged-witness-vote", FromAddress: "fbc1attacker", ExecutedHeight: 100},
-		Vote: &pb.WitnessVote{RequestId: request.RequestId, WitnessAddress: "fbc1victim", VoteType: pb.WitnessVoteType_VOTE_PASS},
+		Base: &pb.BaseMessage{TxId: "forged-witness-vote", FromAddress: "0xf1b0000000000000000000000000000000000004", ExecutedHeight: 100},
+		Vote: &pb.WitnessVote{RequestId: request.RequestId, WitnessAddress: "0xf1b0000000000000000000000000000000000095", VoteType: pb.WitnessVoteType_VOTE_PASS},
 	}}}
 
 	ops, receipt, err := handler.DryRun(tx, vm.NewStateView(db.Get, db.Scan))
@@ -153,6 +154,7 @@ func TestWitnessVoteRoundRejectsStaleVoteAndAllowsOldWitnessToRevote(t *testing.
 	db := NewMockDB()
 	request := &pb.RechargeRequest{
 		RequestId:         "request-round-1",
+		NativeChain:       "btc",
 		Status:            pb.RechargeRequestStatus_RECHARGE_VOTING,
 		Round:             1,
 		DeadlineHeight:    200,
@@ -173,7 +175,7 @@ func TestWitnessVoteRoundRejectsStaleVoteAndAllowsOldWitnessToRevote(t *testing.
 	newTx := func(id string, round uint32) *pb.AnyTx {
 		return &pb.AnyTx{Content: &pb.AnyTx_WitnessVoteTx{WitnessVoteTx: &pb.WitnessVoteTx{
 			Base: &pb.BaseMessage{TxId: id, FromAddress: "w1", ExecutedHeight: 100},
-			Vote: &pb.WitnessVote{RequestId: request.RequestId, WitnessAddress: "w1", VoteType: pb.WitnessVoteType_VOTE_PASS, Round: round},
+			Vote: vm.WithPassEvidenceForTest(&pb.WitnessVote{RequestId: request.RequestId, WitnessAddress: "w1", VoteType: pb.WitnessVoteType_VOTE_PASS, Round: round}, "btc"),
 		}}}
 	}
 
@@ -189,7 +191,7 @@ func TestWitnessVoteRoundRejectsStaleVoteAndAllowsOldWitnessToRevote(t *testing.
 
 func TestWitnessVotePersistsStatsAcrossRestart(t *testing.T) {
 	db := NewMockDB()
-	const address = "fbc1stats"
+	const address = "0xf1b0000000000000000000000000000000000093"
 	putWitnessSecurityState(t, db, keys.KeyWitnessInfo(address), &pb.WitnessInfo{
 		Address:       address,
 		StakeAmount:   witness.DefaultConfig().MinStakeAmount,
@@ -212,6 +214,7 @@ func TestWitnessVotePersistsStatsAcrossRestart(t *testing.T) {
 	for i, tc := range tests {
 		request := &pb.RechargeRequest{
 			RequestId:         tc.requestID,
+			NativeChain:       "btc",
 			Status:            pb.RechargeRequestStatus_RECHARGE_VOTING,
 			Round:             1,
 			DeadlineHeight:    200,
@@ -225,7 +228,7 @@ func TestWitnessVotePersistsStatsAcrossRestart(t *testing.T) {
 		handler.SetWitnessService(svc)
 		tx := &pb.AnyTx{Content: &pb.AnyTx_WitnessVoteTx{WitnessVoteTx: &pb.WitnessVoteTx{
 			Base: &pb.BaseMessage{TxId: tc.requestID + "-tx", FromAddress: address, ExecutedHeight: 100},
-			Vote: &pb.WitnessVote{RequestId: tc.requestID, WitnessAddress: address, VoteType: tc.voteType, Round: 1},
+			Vote: vm.WithPassEvidenceForTest(&pb.WitnessVote{RequestId: tc.requestID, WitnessAddress: address, VoteType: tc.voteType, Round: 1}, "btc"),
 		}}}
 
 		ops, receipt, err := handler.DryRun(tx, vm.NewStateView(db.Get, db.Scan))
@@ -280,7 +283,7 @@ func TestArbitrationVoteRejectsSignerMismatch(t *testing.T) {
 		Status:             pb.ChallengeStatus_CHALLENGE_ACTIVE,
 		DeadlineHeight:     200,
 		ConsensusThreshold: 100,
-		Arbitrators:        []string{"fbc1victim", "fbc1arbiter2", "fbc1arbiter3"},
+		Arbitrators:        []string{"0xf1b0000000000000000000000000000000000095", "0xf1b0000000000000000000000000000000000002", "0xf1b0000000000000000000000000000000000003"},
 	}
 	putWitnessSecurityState(t, db, keys.KeyChallengeRecord(challenge.ChallengeId), challenge)
 
@@ -290,9 +293,9 @@ func TestArbitrationVoteRejectsSignerMismatch(t *testing.T) {
 	handler := &vm.ArbitrationVoteTxHandler{}
 	handler.SetWitnessService(svc)
 	tx := &pb.AnyTx{Content: &pb.AnyTx_ArbitrationVoteTx{ArbitrationVoteTx: &pb.ArbitrationVoteTx{
-		Base:        &pb.BaseMessage{TxId: "forged-arbitration-vote", FromAddress: "fbc1attacker", ExecutedHeight: 100},
+		Base:        &pb.BaseMessage{TxId: "forged-arbitration-vote", FromAddress: "0xf1b0000000000000000000000000000000000004", ExecutedHeight: 100},
 		ChallengeId: challenge.ChallengeId,
-		Vote:        &pb.WitnessVote{RequestId: challenge.RequestId, WitnessAddress: "fbc1victim", VoteType: pb.WitnessVoteType_VOTE_PASS},
+		Vote:        &pb.WitnessVote{RequestId: challenge.RequestId, WitnessAddress: "0xf1b0000000000000000000000000000000000095", VoteType: pb.WitnessVoteType_VOTE_PASS},
 	}}}
 
 	ops, receipt, err := handler.DryRun(tx, vm.NewStateView(db.Get, db.Scan))

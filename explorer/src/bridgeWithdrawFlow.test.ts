@@ -1,18 +1,19 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, type App } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { createApp, h, nextTick, reactive, type App } from 'vue'
 import { createI18n } from 'vue-i18n'
 import en from './locales/en'
 import BridgePanel from './components/BridgePanel.vue'
-import { wallet } from './walletStore'
-import { enrichAsset } from './assetMetadata'
+import { wallet as sharedWallet } from './walletStore'
+import { enrichAsset, GENESIS_ASSET_METADATA, saveAssetMetadata } from './assetMetadata'
 import { signedResult } from './withdrawClaimFixtures.test-helper'
+import { bridgeRechargeHash, bridgeWithdrawHash, readBridgeAssetRoute } from './bridgeRechargeRoute'
 
 const mocks = vi.hoisted(() => ({ policy: vi.fn(), tokens: vi.fn(), token: vi.fn(), metadata: vi.fn(), decimals: vi.fn(), balanceUpdate: vi.fn(), availability: vi.fn(), result: vi.fn(), receipt: vi.fn(), history: vi.fn(), witnesses: vi.fn(), send: vi.fn(), connect: vi.fn(), externalExecution: vi.fn(), monitorExecution: vi.fn() }))
-vi.mock('./api', () => ({ fetchBTCIsolationPolicy: mocks.policy, fetchTokens: mocks.tokens, fetchToken: mocks.token, fetchFrostWithdrawAvailability: mocks.availability, fetchWithdrawResult: mocks.result, fetchWalletTransactionReceipt: mocks.receipt, fetchTxHistory: mocks.history, fetchWitnessRequests: mocks.witnesses, fetchRechargeRewards: vi.fn(), fetchDepositAddress: vi.fn() }))
+vi.mock('./api', () => ({ fetchFBExchangeConfig: vi.fn(async () => ({ enabled: false })), fetchBTCIsolationPolicy: mocks.policy, fetchTokens: mocks.tokens, fetchToken: mocks.token, fetchFrostWithdrawAvailability: mocks.availability, fetchWithdrawResult: mocks.result, fetchWalletTransactionReceipt: mocks.receipt, fetchTxHistory: mocks.history, fetchWitnessRequests: mocks.witnesses, fetchRechargeRewards: vi.fn(), fetchDepositAddress: vi.fn() }))
 vi.mock('./walletStore', async () => {
   const { reactive } = await import('vue')
-  return { wallet: reactive({ address: 'fbc-alice', connected: true }) }
+  return { wallet: reactive({ address: '0x215fbd5987f71575ea8324ed91994a0a58a18de8', connected: true }), walletAvailable: () => true, sendWalletTransaction: mocks.send }
 })
 vi.mock('./explorerStore', () => ({ baseHttp: () => 'http://test' }))
 vi.mock('./components/frost/WithdrawAvailableBalance.vue', () => ({ default: { emits: ['balances'], setup(_: unknown, { emit }: any) { mocks.balanceUpdate.mockImplementation(value => emit('balances', value)); return () => null } } }))
@@ -31,6 +32,7 @@ vi.mock('./externalWalletGateway', async importOriginal => {
 
 let app: App<Element> | undefined
 let mountedRoot: HTMLElement | undefined
+const wallet = sharedWallet as { address: string; connected: boolean }
 const recipient = `0x${'22'.repeat(20)}`
 async function flush() { for (let i = 0; i < 8; i++) { await Promise.resolve(); await nextTick() } }
 function button(root: HTMLElement, label: string): HTMLButtonElement {
@@ -54,15 +56,15 @@ async function selectAsset(root: HTMLElement, value: string) {
   expect(option, `Missing asset option: ${value}`).toBeDefined()
   option!.click(); await flush()
 }
-async function mount() {
+async function mount(route: { node: string; initialWithdrawAsset?: string; initialRechargeAsset?: string } = { node: 'node-1' }) {
   const root = document.createElement('div')
   document.body.appendChild(root)
   mountedRoot = root
-  app = createApp({ render: () => h(BridgePanel, { node: 'node-1' }) })
+  app = createApp({ render: () => h(BridgePanel, { ...route }) })
   app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }))
   app.mount(root)
   await flush()
-  button(root, en.bridge.tabWithdraw).click(); await flush()
+  if (!route.initialWithdrawAsset && !route.initialRechargeAsset) { button(root, en.bridge.tabWithdraw).click(); await flush() }
   return root
 }
 async function fill(root: HTMLElement) {
@@ -74,11 +76,10 @@ async function fill(root: HTMLElement) {
 describe('bridge withdrawal steps', () => {
   beforeEach(() => { mocks.policy.mockResolvedValue({ protocol_version: '1', active: false, index_ready: false, min_recharge_sats: '0', max_parts: 4096 });
     vi.clearAllMocks()
-    wallet.address = 'fbc-alice'; wallet.connected = true
+    wallet.address = '0x215fbd5987f71575ea8324ed91994a0a58a18de8'; wallet.connected = true
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() })
     vi.stubGlobal('alert', vi.fn())
     vi.stubGlobal('confirm', vi.fn(() => true))
-    vi.stubGlobal('frostbit', { sendTransaction: mocks.send })
     mocks.tokens.mockResolvedValue({ tokens: [
       { ...enrichAsset({ address: 'br_btc', native_chain: 'BTC' }), type: 'bridged' },
       { ...enrichAsset({ address: 'br_eth', native_chain: 'ETH' }), type: 'bridged' },
@@ -105,6 +106,136 @@ describe('bridge withdrawal steps', () => {
     mocks.witnesses.mockResolvedValue([])
   })
   afterEach(() => { app?.unmount(); mountedRoot?.remove(); vi.unstubAllGlobals() })
+
+  it('renders the registered withdrawal directory without registering or decoding metadata again', async () => {
+    const directory = GENESIS_ASSET_METADATA.filter(asset => asset.native_chain).map(asset => enrichAsset({
+      address: asset.address, type: 'bridged', native_chain: asset.native_chain, native_contract: asset.native_contract,
+      metadata: { version: 1, name: asset.metadata.name!, symbol: asset.metadata.symbol!, decimals: asset.metadata.decimals },
+    }))
+    const legacy = enrichAsset({ address: '0x' + '7'.repeat(64), type: 'bridged', native_chain: 'eth',
+      native_contract: '0x' + '7'.repeat(40), metadata: null, decimals: 18 })
+    mocks.tokens.mockResolvedValue({ tokens: [...directory, legacy] })
+    const selected = directory.find(asset => asset.native_chain === 'arb' && !asset.native_contract)!
+    const route = { node: 'node-1', initialWithdrawAsset: selected.address }
+
+                                                                            
+                                                                            
+    const original = enrichAsset
+    let renderEnrichments = 0
+    const guard = vi.spyOn(await import('./assetMetadata'), 'enrichAsset').mockImplementation((asset, remember = true) =>
+      original(asset, ++renderEnrichments <= 64 && remember))
+    const decode = vi.spyOn(await import('./tokenMetadata'), 'readConfirmedTokenMetadata')
+    onTestFinished(() => { guard.mockRestore(); decode.mockRestore() })
+
+    const root = await mount(route)
+    expect(root.querySelector<HTMLButtonElement>('#bridge-withdraw-asset')?.value).toBe(selected.address)
+    mocks.balanceUpdate({ [selected.address]: { balance: '1000' } }); await flush()
+    mocks.balanceUpdate({ [selected.address]: { balance: '999' } }); await flush()
+    await input(root, '#bridge-withdraw-amount', '1.25')
+    expect(root.querySelector('[data-testid="withdraw-protocol-fee"]')?.textContent).toContain('0.000125')
+    await selectAsset(root, legacy.address)
+    expect(root.querySelector('[data-testid="withdraw-protocol-fee"] output')?.textContent).toBe('—')
+    expect(button(root, en.bridge.submitWithdraw).disabled).toBe(true)
+    expect(mocks.tokens).toHaveBeenCalledTimes(1)
+    expect(mocks.token).not.toHaveBeenCalled()
+    expect(renderEnrichments).toBe(0)
+    expect(decode.mock.calls.length).toBe(0)
+  })
+
+  it('uses registered display metadata for a full 256-asset page without scanning browser storage', async () => {
+    const arb = GENESIS_ASSET_METADATA.find(token => token.native_chain === 'arb' && !token.native_contract)!
+    const selected = enrichAsset({ address: arb.address, type: 'bridged', native_chain: 'arb',
+      metadata: { version: 1, name: 'Ether', symbol: 'ETH', decimals: 18 } })
+    const directory = Array.from({ length: 255 }, (_, i) => {
+      const token = { address: '0x000000000000000000000001' + i.toString(16).padStart(40, '0'), type: 'bridged', native_chain: 'eth',
+        native_contract: '0x' + i.toString(16).padStart(40, '0') }
+      saveAssetMetadata(token, { symbol: 'USD', name: 'Wallet token ' + i, decimals: 6 })
+      return enrichAsset(token)
+    })
+    mocks.tokens.mockResolvedValue({ tokens: [...directory, selected] })
+    const reads = vi.spyOn(localStorage, 'getItem')
+    onTestFinished(() => reads.mockRestore())
+    const root = await mount({ node: 'node-1', initialWithdrawAsset: selected.address })
+    mocks.balanceUpdate({ [selected.address]: { balance: '10' } }); await flush()
+    mocks.balanceUpdate({ [selected.address]: { balance: '9' } }); await flush()
+    await input(root, '#bridge-withdraw-amount', '0.25')
+    expect(root.querySelector<HTMLButtonElement>('#bridge-withdraw-asset')?.value).toBe(selected.address)
+    expect(reads.mock.calls.filter(([key]) => key === 'frostbit.asset-metadata.v1')).toHaveLength(0)
+    expect(mocks.tokens).toHaveBeenCalledTimes(1)
+    expect(mocks.token).not.toHaveBeenCalled()
+  })
+
+  it('opens withdrawal links on the exact asset and isolates pending signatures when the route changes', async () => {
+    const first = { address: '0x' + 'a'.repeat(64), type: 'bridged', native_chain: 'ETH', decimals: 18, symbol: 'USD' }
+    const second = { ...first, address: '0x' + 'b'.repeat(64), native_chain: 'TRX', decimals: 6 }
+    expect(readBridgeAssetRoute(bridgeWithdrawHash(second.address))).toEqual({ mode: 'withdraw', assetId: second.address })
+    expect(readBridgeAssetRoute(bridgeRechargeHash(second.address))).toEqual({ mode: 'recharge', assetId: second.address })
+    expect(readBridgeAssetRoute(bridgeWithdrawHash('FB'))).toBeUndefined()
+    const route = reactive({ node: 'node-1', initialWithdrawAsset: second.address })
+    mocks.tokens.mockResolvedValue({ tokens: [first, second] })
+    const root = await mount(route)
+    const selected = () => root.querySelector<HTMLButtonElement>('#bridge-withdraw-asset')?.value
+    expect(selected()).toBe(second.address)
+    expect(mocks.tokens).toHaveBeenCalledTimes(1)
+    expect(mocks.token).not.toHaveBeenCalled()
+    await input(root, '#bridge-withdraw-address', recipient)
+    await input(root, '#bridge-withdraw-amount', '1.25')
+    let finish!: (value: unknown) => void
+    mocks.send.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    button(root, en.bridge.submitWithdraw).click(); await flush()
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith('node-1', {
+      type: 'frost_withdraw', asset: second.address, toAddress: recipient, amount: '1250000',
+    }, { signal: expect.any(AbortSignal) })
+    route.initialWithdrawAsset = first.address
+    await flush()
+    expect(mocks.send.mock.calls[0][2].signal.aborted).toBe(true)
+    expect(selected()).toBe(first.address)
+    expect(root.querySelector<HTMLInputElement>('#bridge-withdraw-amount')?.value).toBe('')
+    expect(root.querySelector<HTMLInputElement>('#bridge-withdraw-address')?.value).toBe('')
+    expect(root.querySelector<HTMLFieldSetElement>('.withdraw-fields')?.disabled).toBe(false)
+    finish({ txId: 'previous-request' }); await flush()
+    expect(selected()).toBe(first.address)
+    expect(mocks.result).not.toHaveBeenCalled()
+    expect(mocks.tokens).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a failed deep link away from default assets and recovers through manual selection', async () => {
+    const missing = '0x' + 'c'.repeat(64)
+    mocks.token.mockResolvedValue({ token: { type: 'native', address: missing, native_chain: 'ETH' } })
+    const route = reactive({ node: 'node-1', initialWithdrawAsset: missing })
+    const root = await mount(route)
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain(en.bridge.withdrawAssetUnavailable)
+    expect(root.querySelector('a[href="#bridge"]')?.textContent).toBe(en.bridge.withdrawChooseAsset)
+    expect(root.querySelector('#bridge-withdraw-asset')).toBeNull()
+    expect(mocks.token).toHaveBeenCalledExactlyOnceWith('node-1', missing, { includeNetwork: false, signal: expect.any(AbortSignal) })
+    route.initialWithdrawAsset = ''
+    await flush()
+    await selectAsset(root, 'br_eth')
+    expect(root.querySelector<HTMLButtonElement>('#bridge-withdraw-asset')?.value).toBe('br_eth')
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
+
+  it('drops stale point lookups and keeps a newly resolved off-page withdrawal asset through a balance refresh', async () => {
+    const assetId = '0x' + 'd'.repeat(64)
+    const oldID = '0x' + 'e'.repeat(64)
+    const offPage = { address: assetId, type: 'TOKEN_BRIDGED', native_chain: 'TRX', decimals: 6 }
+    const route = reactive({ node: 'node-1', initialWithdrawAsset: oldID })
+    let finish!: (value: unknown) => void
+    mocks.token.mockImplementationOnce(() => new Promise(resolve => { finish = resolve })).mockResolvedValueOnce({ token: offPage })
+    const root = await mount(route)
+    expect(root.textContent).toContain(en.bridge.withdrawAssetLoading)
+    expect(root.querySelector('#bridge-withdraw-asset')).toBeNull()
+    route.node = 'node-2'
+    route.initialWithdrawAsset = assetId
+    await flush()
+    expect(mocks.token.mock.calls[0][2].signal.aborted).toBe(true)
+    expect(mocks.token).toHaveBeenLastCalledWith('node-2', assetId, { includeNetwork: false, signal: expect.any(AbortSignal) })
+    finish({ token: { ...offPage, address: oldID } }); await flush()
+    mocks.balanceUpdate({ [assetId]: { balance: '1000' } }); await flush()
+    expect(root.querySelector<HTMLButtonElement>('#bridge-withdraw-asset')?.value).toBe(assetId)
+    expect(mocks.token).toHaveBeenCalledTimes(2)
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
 
   it('keeps search inside the asset menu and supports filtering, keyboard selection and dismissal', async () => {
     const root = await mount()
@@ -153,9 +284,13 @@ describe('bridge withdrawal steps', () => {
     expect(mocks.metadata).toHaveBeenCalledWith(expect.objectContaining({ kind: 'evm' }), '1', token.native_contract)
     expect(root.querySelector('[data-testid="withdraw-token-decimals"]')?.textContent).toContain('6')
     expect(root.querySelector('[data-testid="withdraw-protocol-fee"]')?.textContent).toContain('0.000124 NEW')
+    await openAssets(root)
+    await input(root, '[role="combobox"]', 'New token')
+    expect(Array.from(root.querySelectorAll<HTMLElement>('[role="option"]'), option => option.dataset.value)).toEqual([token.address])
+    await selectAsset(root, token.address)
     button(root, en.bridge.submitWithdraw).click(); await flush()
     expect(mocks.decimals).toHaveBeenCalledWith(expect.anything(), '1', token.native_contract)
-    expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: 'frost_withdraw', asset: token.address, toAddress: recipient, amount: '1234567' })
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith('node-1', { type: 'frost_withdraw', asset: token.address, toAddress: recipient, amount: '1234567' }, { signal: expect.any(AbortSignal) })
   })
 
   it('blocks an unreadable token precision and never guesses eight decimals', async () => {
@@ -212,7 +347,7 @@ describe('bridge withdrawal steps', () => {
     mocks.metadata.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     const root = await mount()
     button(root, en.bridge.withdrawIdentify).click(); await flush()
-    wallet.address = 'fbc-bob'; await flush()
+    wallet.address = '0x267fdff841b3fce78b0a1d977be4cce55d59d7f1'; await flush()
     finish({ symbol: 'STALE', decimals: 18 }); await flush()
     expect(root.querySelector('[data-testid="withdraw-token-decimals"]')).toBeNull()
     expect(button(root, en.bridge.submitWithdraw).disabled).toBe(true)
@@ -239,7 +374,7 @@ describe('bridge withdrawal steps', () => {
     await input(root, '#bridge-withdraw-address', recipient); await input(root, '#bridge-withdraw-amount', '1.000000000000000001')
     button(root, en.bridge.submitWithdraw).click(); await flush()
     expect(mocks.decimals).toHaveBeenCalledWith(expect.anything(), '56', second.native_contract)
-    expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: 'frost_withdraw', asset: second.address, toAddress: recipient, amount: '1000000000000000001' })
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith('node-1', { type: 'frost_withdraw', asset: second.address, toAddress: recipient, amount: '1000000000000000001' }, { signal: expect.any(AbortSignal) })
   })
 
   it('shows both numbered steps and keeps recovery collapsed; adapts BTC and account-chain guidance', async () => {
@@ -271,7 +406,7 @@ describe('bridge withdrawal steps', () => {
 
     await input(root, '#bridge-withdraw-amount', '0.0001')
     button(root, en.bridge.submitWithdraw).click(); await flush()
-    expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: 'frost_withdraw', asset: 'br_btc', toAddress: 'bc1qrecipient', amount: '10000' })
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith('node-1', { type: 'frost_withdraw', asset: 'br_btc', toAddress: 'bc1qrecipient', amount: '10000' }, { signal: expect.any(AbortSignal) })
   })
 
   it('requires explicit v3 BTC fee and part caps and includes both in wallet approval intent', async () => {
@@ -285,7 +420,7 @@ describe('bridge withdrawal steps', () => {
     budgets[0]!.value = '4000'; budgets[0]!.dispatchEvent(new Event('input', { bubbles: true }))
     budgets[1]!.value = '4'; budgets[1]!.dispatchEvent(new Event('input', { bubbles: true })); await flush()
     button(root, en.bridge.submitWithdraw).click(); await flush()
-    expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: 'frost_withdraw', asset: 'br_btc', toAddress: 'bc1qrecipient', amount: '100000000', btcProtocolVersion: 3, btcMaxTotalFee: '4000', btcMaxParts: 4 })
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith('node-1', { type: 'frost_withdraw', asset: 'br_btc', toAddress: 'bc1qrecipient', amount: '100000000', btcProtocolVersion: 3, btcMaxTotalFee: '4000', btcMaxParts: 4 }, { signal: expect.any(AbortSignal) })
   })
 
   it('marks a rotating chain in the asset list and pauses withdrawal with a height estimate', async () => {
@@ -330,13 +465,13 @@ describe('bridge withdrawal steps', () => {
     const root = await mount(); await fill(root)
     expect(root.querySelector('[data-testid="withdraw-protocol-fee"]')?.textContent).toContain('0.000125 ETH')
     button(root, en.bridge.submitWithdraw).click(); await flush()
-    expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ type: 'frost_withdraw', asset: 'br_eth', toAddress: recipient, amount: '1250000000000000000' })
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith('node-1', { type: 'frost_withdraw', asset: 'br_eth', toAddress: recipient, amount: '1250000000000000000' }, { signal: expect.any(AbortSignal) })
     expect(mocks.result).toHaveBeenCalledWith('node-1', { withdrawID: undefined, requestTxID: 'request-alice' }, expect.any(AbortSignal))
     expect(root.querySelector('#bridge-withdraw-amount')).toBeNull()
     expect(root.querySelector('[data-testid="withdraw-step-one"]')?.textContent).toContain('1.25 ETH')
     expect(root.querySelector('[data-testid="withdraw-step-one"]')?.textContent).toContain(recipient)
     expect(root.querySelector('[data-testid="withdraw-step-two"]')?.textContent).toContain(en.withdrawClaim.waitSignature)
-    expect(localStorage.setItem).toHaveBeenCalledWith(expect.stringContaining('fbc-alice'), JSON.stringify(['request-alice']))
+    expect(localStorage.setItem).toHaveBeenCalledWith(expect.stringContaining('0x215fbd5987f71575ea8324ed91994a0a58a18de8'), JSON.stringify(['request-alice']))
     button(root, en.withdrawClaim.newRequest).click(); await flush()
     expect(root.querySelector<HTMLInputElement>('#bridge-withdraw-amount')?.value).toBe('')
     expect(root.textContent).not.toContain(en.withdrawClaim.signing)
@@ -422,7 +557,7 @@ describe('bridge withdrawal steps', () => {
 
   it('shows a cancelled withdrawal as a terminal bridge-history status', async () => {
     mocks.history.mockResolvedValue({ total_count: 1, txs: [{ tx_id: 'request-alice', tx_type: 'FrostWithdrawRequest', status: 'SUCCESS', height: 10 }] })
-    mocks.result.mockResolvedValue({ version: 1, status: 'CANCELLED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: 'fbc-alice', asset: 'br_eth', chain: 'ETH', amount: '1250000000000000000', receiver: recipient })
+    mocks.result.mockResolvedValue({ version: 1, status: 'CANCELLED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: '0x215fbd5987f71575ea8324ed91994a0a58a18de8', asset: 'br_eth', chain: 'ETH', amount: '1250000000000000000', receiver: recipient })
     const root = await mount()
     button(root, en.bridge.tabHistory).click(); await flush()
     expect(root.querySelector('.status-chip')?.textContent).toContain(en.bridge.status.cancelled)
@@ -430,13 +565,13 @@ describe('bridge withdrawal steps', () => {
 
   it('cancels a queued withdrawal directly from bridge History with a fresh ownership check', async () => {
     const originalRequestTx = `0x${'aB'.repeat(12)}`
-    mocks.history.mockResolvedValue({ total_count: 1, txs: [{ tx_id: 'request-alice', tx_type: 'FrostWithdrawRequest', from_address: 'fbc-alice', status: 'SUCCESS', height: 10 }] })
+    mocks.history.mockResolvedValue({ total_count: 1, txs: [{ tx_id: 'request-alice', tx_type: 'FrostWithdrawRequest', from_address: '0x215fbd5987f71575ea8324ed91994a0a58a18de8', status: 'SUCCESS', height: 10 }] })
     mocks.result.mockResolvedValue({
       version: 1,
       status: 'QUEUED',
       withdraw_id: 'withdraw-alice-1',
       request_tx_id: 'request-alice',
-      requester: 'fbc-alice',
+      requester: '0x215fbd5987f71575ea8324ed91994a0a58a18de8',
       original_request_tx: originalRequestTx,
       asset: 'br_eth',
       chain: 'ETH',
@@ -450,25 +585,24 @@ describe('bridge withdrawal steps', () => {
     button(root, en.withdrawClaim.cancel).click(); await flush()
 
     expect(confirm).toHaveBeenCalledWith(en.withdrawClaim.cancelConfirm)
-    expect(mocks.history).toHaveBeenCalledWith('fbc-alice', 20, ['WitnessRequest', 'FrostWithdrawRequest', 'FrostWithdrawClaim', 'FrostWithdrawSigned'], 0)
+    expect(mocks.history).toHaveBeenCalledWith('0x215fbd5987f71575ea8324ed91994a0a58a18de8', 20, ['WitnessRequest', 'FrostWithdrawRequest', 'FrostWithdrawClaim', 'FrostWithdrawSigned'], 0)
     expect(mocks.result).toHaveBeenCalledWith('node-1', { requestTxID: 'request-alice', summaryOnly: true })
     expect(mocks.result).toHaveBeenCalledWith('node-1', { requestTxID: 'request-alice' })
-    expect(mocks.send).toHaveBeenCalledExactlyOnceWith({
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith('node-1', {
       type: 'frost_withdraw_cancel',
       withdrawId: 'withdraw-alice-1',
-      originalRequestTx: originalRequestTx.toLowerCase(),
     })
     expect(button(root, en.withdrawClaim.cancelSubmitted).disabled).toBe(true)
   })
 
   it('does not offer a History cancellation for another requester or a withdrawal already signing', async () => {
-    mocks.history.mockResolvedValue({ total_count: 1, txs: [{ tx_id: 'request-alice', tx_type: 'FrostWithdrawRequest', from_address: 'fbc-alice', status: 'SUCCESS', height: 10 }] })
-    mocks.result.mockResolvedValue({ version: 1, status: 'QUEUED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: 'fbc-bob', asset: 'br_eth', chain: 'ETH', amount: '1', receiver: recipient })
+    mocks.history.mockResolvedValue({ total_count: 1, txs: [{ tx_id: 'request-alice', tx_type: 'FrostWithdrawRequest', from_address: '0x215fbd5987f71575ea8324ed91994a0a58a18de8', status: 'SUCCESS', height: 10 }] })
+    mocks.result.mockResolvedValue({ version: 1, status: 'QUEUED', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: '0x267fdff841b3fce78b0a1d977be4cce55d59d7f1', asset: 'br_eth', chain: 'ETH', amount: '1', receiver: recipient })
     const root = await mount()
     button(root, en.bridge.tabHistory).click(); await flush()
     expect(Array.from(root.querySelectorAll('button')).some(item => item.textContent?.trim() === en.withdrawClaim.cancel)).toBe(false)
 
-    mocks.result.mockResolvedValue({ version: 1, status: 'SIGNING', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: 'fbc-alice', asset: 'br_eth', chain: 'ETH', amount: '1', receiver: recipient })
+    mocks.result.mockResolvedValue({ version: 1, status: 'SIGNING', withdraw_id: 'withdraw-alice-1', request_tx_id: 'request-alice', requester: '0x215fbd5987f71575ea8324ed91994a0a58a18de8', asset: 'br_eth', chain: 'ETH', amount: '1', receiver: recipient })
     button(root, en.bridge.refresh).click(); await flush()
     expect(Array.from(root.querySelectorAll('button')).some(item => item.textContent?.trim() === en.withdrawClaim.cancel)).toBe(false)
   })
@@ -478,7 +612,7 @@ describe('bridge withdrawal steps', () => {
     mocks.send.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     const root = await mount(); await fill(root)
     button(root, en.bridge.submitWithdraw).click(); await flush()
-    wallet.address = 'fbc-bob'; await flush()
+    wallet.address = '0x267fdff841b3fce78b0a1d977be4cce55d59d7f1'; await flush()
     finish({ txId: 'request-alice' }); await flush()
     expect(root.querySelector('#bridge-withdraw-amount')).not.toBeNull()
     expect(mocks.result).not.toHaveBeenCalled()

@@ -1,70 +1,31 @@
 import { reactive } from 'vue'
+import { local20Wallet, connectLocal20Wallet, disconnectLocal20Wallet, sendLocal20WalletTransaction, type Local20WalletID, type Local20TransactionOptions } from './local20Wallet'
+import type { WalletTransactionDescription } from './local20WalletActions'
 
-export interface FrostBitSignMessageResult {
-  signature: string
-  address: string
-  publicKey: string
+                                                                             
+                                                                              
+export const wallet = reactive({
+  get address() { return local20Wallet.address },
+  get connected() { return !!local20Wallet.address },
+})
+
+export async function connectWallet(id: Local20WalletID): Promise<string> {
+  await connectLocal20Wallet(id)
+  return local20Wallet.address
 }
 
-export interface FrostBitProvider {
-  requestAccounts(): Promise<string[]>
-  getAccounts(): Promise<string[]>
-  signMessage(message: string): Promise<FrostBitSignMessageResult>
-  [method: string]: any
-}
-
-export const wallet = reactive({ address: '', connected: false })
-
-declare global {
-                                                                           
-                                                                
-  interface Window { frostbit?: any }
-}
-
-let reconnectSuppressed = false
-
-function setWalletAccount(address = ''): string {
-  const next = String(address || '').trim()
-  wallet.address = next
-  wallet.connected = next.length > 0
-  return next
-}
-
-function provider(): FrostBitProvider {
-  if (!window.frostbit) throw new Error('Please install the FrostBit Wallet extension first')
-  return window.frostbit as FrostBitProvider
-}
-
-export async function connectWallet(): Promise<string> {
-  const accounts = await provider().requestAccounts()
-  const address = setWalletAccount(accounts?.[0])
-  if (!address) throw new Error('No wallet account was selected')
-  reconnectSuppressed = false
-  return address
-}
-
-                                                                          
-                                        
 export async function refreshWalletAccount(): Promise<string> {
-  if (!window.frostbit || (reconnectSuppressed && !wallet.connected)) return wallet.address
-  const accounts = await (window.frostbit as FrostBitProvider).getAccounts()
-  return setWalletAccount(accounts?.[0])
+  return local20Wallet.address
 }
 
-export async function signWalletMessage(message: string): Promise<FrostBitSignMessageResult> {
-  const result = await provider().signMessage(message)
-  if (!result || typeof result !== 'object') throw new Error('Wallet returned an invalid signature')
+export const disconnectWallet = disconnectLocal20Wallet
 
-  const signature = String(result.signature || '').trim()
-  const address = String(result.address || '').trim()
-  const publicKey = String(result.publicKey || '').trim()
-  if (!signature || !address || !publicKey) throw new Error('Wallet returned an incomplete signature')
-  return { signature, address, publicKey }
+export function walletAvailable(): boolean {
+  return !!local20Wallet.address
 }
 
-export function disconnectWallet() {
-  reconnectSuppressed = true
-  setWalletAccount()
+export async function sendWalletTransaction(node: string, payload: WalletTransactionDescription, options?: Local20TransactionOptions) {
+  return options ? sendLocal20WalletTransaction(node, payload, options) : sendLocal20WalletTransaction(node, payload)
 }
 
 export function shortAddr(addr: string) {

@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"dex/assetid"
 	"dex/config"
 	"dex/db"
 	"dex/interfaces"
@@ -240,8 +241,8 @@ func privateTestOrder(id, sender string, nonce, height uint64, proposer string) 
 			TargetHeight: height,
 			OnlyProposer: proposer,
 		},
-		BaseToken:  "BTC",
-		QuoteToken: "USDT",
+		BaseToken:  assetid.BTC,
+		QuoteToken: assetid.ETHUSDT,
 		Op:         pb.OrderOp_ADD,
 		Amount:     "1",
 		Price:      "100",
@@ -259,7 +260,7 @@ func privateTestTransfer(id, sender string, nonce uint64) *pb.AnyTx {
 		Base:         &pb.BaseMessage{TxId: id, FromAddress: sender, Nonce: nonce, Fee: fmt.Sprint(protocol.MinRuntimeFeeRaw)},
 		To:           "receiver-" + sender,
 		Amount:       "1",
-		TokenAddress: "FB",
+		TokenAddress: assetid.FB,
 	}}}
 }
 
@@ -395,7 +396,7 @@ func storePrivateTestTx(t *testing.T, pool *txpool.TxPool, dbm *db.Manager, tx *
 	if err != nil {
 		t.Fatal(err)
 	}
-	dbm.EnqueueSet(keys.KeyBalance(owner, "FB"), string(balance))
+	dbm.EnqueueSet(keys.KeyBalance(owner, assetid.FB), string(balance))
 	if err := dbm.ForceFlushHot(); err != nil {
 		t.Fatal(err)
 	}
@@ -728,18 +729,18 @@ func TestRealBlockProposerInterleavesPrivateTransactionsBetweenPublicOrders(t *t
 		t.Fatal("interleaved candidate was not cached")
 	}
 	want := []string{
-		publicSell.GetTxId(),
+		publicBuy.GetTxId(),                                              
 		privateBuy.GetTxId(),
-		publicBuy.GetTxId(),
+		publicSell.GetTxId(),
 		privateSell.GetTxId(),
 	}
 	if got := txIDs(cached.Body); !reflect.DeepEqual(got, want) {
 		t.Fatalf("interleaved candidate body = %v, want %v", got, want)
 	}
-	if got := txIDs(provider.lastPublic); !reflect.DeepEqual(got, []string{publicSell.GetTxId(), publicBuy.GetTxId()}) {
+	if got := txIDs(provider.lastPublic); !reflect.DeepEqual(got, []string{publicBuy.GetTxId(), publicSell.GetTxId()}) {
 		t.Fatalf("provider ordered public = %v", got)
 	}
-	if len(provider.lastPublic) != 2 || provider.lastPublic[0] == publicSell || provider.lastPublic[1] == publicBuy {
+	if len(provider.lastPublic) != 2 || provider.lastPublic[0] == publicBuy || provider.lastPublic[1] == publicSell {
 		t.Fatal("provider did not receive detached public transaction clones")
 	}
 	if len(preflight.projectSeen) != 2 || provider.lastPublic[0] == preflight.projectSeen[0] || provider.lastPublic[1] == preflight.projectSeen[1] {
@@ -804,8 +805,8 @@ func TestRealBlockProposerReservesPrivateCapacityAndTrimsOnlySuffix(t *testing.T
 		)
 	}
 	want := []string{
-		"public-a-proposal-scan", "private-a-proposal-scan",
-		"public-b-proposal-scan", "public-c-proposal-scan", "public-d-proposal-target", "private-b-proposal-scan",
+		"public-f-proposal-tail", "private-a-proposal-scan",
+		"public-a-proposal-scan", "public-b-proposal-scan", "public-c-proposal-scan", "private-b-proposal-scan",
 	}
 	if got := txIDs(cached.Body); !reflect.DeepEqual(got, want) {
 		t.Fatalf("full-public-scan body = %v, want %v", got, want)
@@ -885,8 +886,9 @@ func TestRealBlockProposerAcceptsPrivateCandidateLargerThanFormerFixedCap(t *tes
 		insertions = append(insertions, 0)
 	}
 	provider := &privateTxProviderProbe{
-		sender: privateSender,
-		limits: interfaces.PrivateProposalLimits{MaxTransactions: privateCount, MaxOrdersPerBook: 64},
+		sender:     privateSender,
+		hasPending: true,
+		limits:     interfaces.PrivateProposalLimits{MaxTransactions: privateCount, MaxOrdersPerBook: 64},
 		batch: &interfaces.PrivateTxBatch{
 			ID:                "large-private-candidate",
 			Transactions:      privateTxs,
@@ -1020,7 +1022,7 @@ func TestRealBlockProposerFallsBackAfterSinglePrivatePreflightFailure(t *testing
 	if !ok || cached == nil {
 		t.Fatal("ordinary fallback candidate was not cached")
 	}
-	want := []string{publicSell.GetTxId(), publicBuy.GetTxId()}
+	want := []string{publicBuy.GetTxId(), publicSell.GetTxId()}
 	if got := txIDs(cached.Body); !reflect.DeepEqual(got, want) {
 		t.Fatalf("single-preflight fallback body = %v, want %v", got, want)
 	}
@@ -1327,7 +1329,7 @@ func TestRealBlockProposerFailedPrivatePreflightRebuildsFullNormalCandidate(t *t
 	}
 	t.Cleanup(func() { RemoveCachedBlock(block.ID) })
 	cached, _ := GetCachedBlock(block.ID)
-	want := []string{protocol.GetTxId(), normalA.GetTxId(), normalB.GetTxId()}
+	want := []string{protocol.GetTxId(), normalB.GetTxId(), normalA.GetTxId()}
 	if got := txIDs(cached.Body); !reflect.DeepEqual(got, want) {
 		t.Fatalf("fallback body = %v, want full normal body %v", got, want)
 	}

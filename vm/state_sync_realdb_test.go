@@ -1,6 +1,7 @@
 package vm_test
 
 import (
+	"dex/assetid"
 	"dex/db"
 	"dex/keys"
 	"dex/logs"
@@ -25,8 +26,8 @@ func TestCommitFinalizedBlockMirrorsStateIntoStateDB(t *testing.T) {
 
 	alice := "alice_state_mirror"
 	bob := "bob_state_mirror"
-	createE2ETestAccount(t, dbMgr, alice, map[string]string{"FB": "100"})
-	createE2ETestAccount(t, dbMgr, bob, map[string]string{"FB": "0"})
+	createE2ETestAccount(t, dbMgr, alice, map[string]string{assetid.FB: "100"})
+	createE2ETestAccount(t, dbMgr, bob, map[string]string{assetid.FB: "0"})
 	require.NoError(t, dbMgr.ForceFlush())
 
 	tx := &pb.AnyTx{
@@ -38,7 +39,7 @@ func TestCommitFinalizedBlockMirrorsStateIntoStateDB(t *testing.T) {
 					Status:      pb.Status_PENDING,
 				},
 				To:           bob,
-				TokenAddress: "FB",
+				TokenAddress: assetid.FB,
 				Amount:       "10",
 			},
 		},
@@ -57,8 +58,8 @@ func TestCommitFinalizedBlockMirrorsStateIntoStateDB(t *testing.T) {
 	statefulKeys := []string{
 		keys.KeyAccount(alice),
 		keys.KeyAccount(bob),
-		keys.KeyBalance(alice, "FB"),
-		keys.KeyBalance(bob, "FB"),
+		keys.KeyBalance(alice, assetid.FB),
+		keys.KeyBalance(bob, assetid.FB),
 	}
 	for _, key := range statefulKeys {
 		_, err := dbMgr.GetKV(key)
@@ -87,8 +88,8 @@ func TestCommitFinalizedBlockRejectsPreStateRootMismatch(t *testing.T) {
 
 	alice := "alice_bad_pre_state"
 	bob := "bob_bad_pre_state"
-	createE2ETestAccount(t, dbMgr, alice, map[string]string{"FB": "100"})
-	createE2ETestAccount(t, dbMgr, bob, map[string]string{"FB": "0"})
+	createE2ETestAccount(t, dbMgr, alice, map[string]string{assetid.FB: "100"})
+	createE2ETestAccount(t, dbMgr, bob, map[string]string{assetid.FB: "0"})
 	require.NoError(t, dbMgr.ForceFlush())
 
 	wrongRoot := append([]byte(nil), dbMgr.GetStateFingerprint()...)
@@ -104,7 +105,7 @@ func TestCommitFinalizedBlockRejectsPreStateRootMismatch(t *testing.T) {
 					Status:      pb.Status_PENDING,
 				},
 				To:           bob,
-				TokenAddress: "FB",
+				TokenAddress: assetid.FB,
 				Amount:       "10",
 			},
 		},
@@ -121,5 +122,5 @@ func TestCommitFinalizedBlockRejectsPreStateRootMismatch(t *testing.T) {
 	require.ErrorContains(t, executor.CommitFinalizedBlock(block), "pre-state root mismatch")
 	committed, _ := executor.IsBlockCommitted(1)
 	require.False(t, committed)
-	require.Equal(t, "0", getE2EBalance(t, dbMgr, bob, "FB").Balance)
+	require.Equal(t, "0", getE2EBalance(t, dbMgr, bob, assetid.FB).Balance)
 }

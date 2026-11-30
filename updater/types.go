@@ -70,7 +70,7 @@ type Config struct {
 }
 
 func DefaultConfig() Config {
-	return Config{Enabled: true, GHPath: "/usr/bin/gh", PollInterval: 10 * time.Minute, CommandTimeout: 2 * time.Minute, MaxAssetBytes: 512 << 20, MaxJitter: 30 * time.Second}
+	return Config{Enabled: true, GHPath: "/usr/bin/gh", PollInterval: time.Hour, CommandTimeout: 2 * time.Minute, MaxAssetBytes: 512 << 20, MaxJitter: 30 * time.Second}
 }
 
 type Prepared struct {

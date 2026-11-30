@@ -29,8 +29,8 @@ func TestCertificateDiscoveryPreservesExecutingTrackerUntilSnapshotRestore(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	miner := certchain.MinerSnapshot{Index: 0, Address: "miner", PubKey: pubBytes, EffectiveWeight: 100}
-	active := []interfaces.CertMinerSnapshot{{Index: 0, Address: "miner", PublicKey: pubBytes, EffectiveWeight: 100}}
+	miner := certchain.MinerSnapshot{Index: 0, Address: "miner", PubKey: pubBytes, EffectiveWeight: 5}
+	active := []interfaces.CertMinerSnapshot{{Index: 0, Address: "miner", PublicKey: pubBytes, EffectiveWeight: 5}}
 	newTracker := func(store *certOverlapTestStore) *certchain.Tracker {
 		tracker := certchain.NewTracker(certchain.Config{CheckpointInterval: 5, Quorum: 0.667})
 		tracker.SetStore(store)

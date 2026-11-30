@@ -9,11 +9,11 @@ import {
 } from './witnessArbitration'
 import type { WitnessInfo, WitnessRequest, WitnessVote } from './types'
 
-const MY_ADDRESS = 'fbc1q-arbitrator'
+const MY_ADDRESS = '0x6f1a2f2a2685dcc46bb0fa335bc834130627e3a2'
 function request(patch: Partial<WitnessRequest> = {}): WitnessRequest {
   return {
     request_id: 'recharge-case', native_chain: 'eth', native_tx_hash: '0xdeposit', token_address: 'FB',
-    amount: '100000000', receiver_address: 'fbc1q-receiver', status: 'RECHARGE_ARBITRATION',
+    amount: '100000000', receiver_address: '0xd2285e8cf9eb8514102171c235c3339dbfa1bd38', status: 'RECHARGE_ARBITRATION',
     challenge_id: 'challenge-case', challenge_status: 'CHALLENGE_ACTIVE', challenge_deadline_height: 10000,
     arbitration_stage: 'ARBITRATION_ORDINARY', arbitration_round: 1, ballot_round: '1',
     arbitrators: [MY_ADDRESS, 'b', 'c', 'd'], ...patch,

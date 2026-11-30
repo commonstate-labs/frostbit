@@ -22,6 +22,13 @@ func (sm *SyncManager) lockSnapshotSwitch() bool {
 		return false
 	}
 	realStore.finalizeMu.Lock()
+	                                                                         
+	                                                                        
+	if err := realStore.recoverObserverIfNeeded(); err != nil {
+		realStore.finalizeMu.Unlock()
+		sm.Logger.Warn("[CheckpointSync] pending local commit: %v", err)
+		return false
+	}
 	realStore.GetExecutor().LockForSnapshotSwitch()
 	return true
 }

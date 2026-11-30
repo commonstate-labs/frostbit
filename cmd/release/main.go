@@ -114,8 +114,14 @@ func main() {
 	if !*skipBackend {
 		buildBackend(root, staging, envName, ver, commit)
 	}
-	copyFile(filepath.Join(root, "bin", "README.md"), filepath.Join(staging, "README.md"))
-	copyFile(filepath.Join(root, "bin", "README.en.md"), filepath.Join(staging, "README.en.md"))
+	for _, name := range []string{"README.md", "README.zh-CN.md", "README.en.md"} {
+		for _, candidate := range []string{filepath.Join(root, "bin", name), filepath.Join(root, name)} {
+			if _, err := os.Stat(candidate); err == nil {
+				copyFile(candidate, filepath.Join(staging, name))
+				break
+			}
+		}
+	}
 	launcherPath := filepath.Join(staging, "start-dex-node")
 	copyFile(filepath.Join(root, "deploy", "container-node-entrypoint.sh"), launcherPath)
 	must(os.Chmod(launcherPath, 0o555), "make node FD launcher executable")
@@ -125,10 +131,8 @@ func main() {
 	copyReleaseConfig(root, staging, envName, mode)
 	if !*skipFrontend {
 		must(stageFrontendBuildInputs(root, buildWorkspace), "stage shared frontend build inputs")
-		// Explorer imports the wallet icon from the staged wallet project.
-		walletDist := buildWallet(root, buildWorkspace)
 		explorerDist := buildFrontend(root, buildWorkspace)
-		must(stageFrontendAssets(staging, explorerDist, walletDist), "stage frontend assets")
+		must(stageFrontendAssets(staging, explorerDist), "stage frontend assets")
 	}
 
 	out := *outputFlag
@@ -136,19 +140,12 @@ func main() {
 		out = filepath.Join(dist, fmt.Sprintf("dex-%s-%s-%s.zip", ver, *targetOS, *targetArch))
 	}
 	outputDir := filepath.Dir(out)
-	walletName := walletArchiveName(ver)
 	sourceName := sourceArchiveName(ver)
-	if (!*skipFrontend && strings.EqualFold(filepath.Base(out), walletName)) ||
-		(*publish && strings.EqualFold(filepath.Base(out), sourceName)) {
+	if *publish && strings.EqualFold(filepath.Base(out), sourceName) {
 		fatal("--output conflicts with a supplementary release archive name")
 	}
 	mkdir(outputDir)
 	assets := []string{out}
-	if !*skipFrontend {
-		walletArchive := filepath.Join(outputDir, walletName)
-		must(packageWalletArchive(root, filepath.Join(staging, "wallet"), walletArchive), "package standalone wallet")
-		assets = append(assets, walletArchive)
-	}
 	must(zipTree(staging, out, "dex"), "package release archive")
 	if !*skipBackend && ver != "dev" {
 		updateAssets, assetErr := stageUpdateAssets(staging, outputDir, filepath.Join(root, "config", "env", envName), ver, commit, *targetOS, *targetArch, *upgradeMode)
@@ -736,25 +733,6 @@ func buildFrontend(root, buildWorkspace string) string {
 	runBuild(dir, npm, "run", "build")
 	dist := filepath.Join(dir, "dist")
 	must(requireRegularDirectory(dist), "validate clean Explorer build output")
-	return dist
-}
-
-func buildWallet(root, buildWorkspace string) string {
-	dir, err := prepareCleanNPMProject(
-		filepath.Join(root, "wallet"),
-		filepath.Join(buildWorkspace, "wallet"),
-		[]string{"build.js", "index.html", "manifest.json", "package.json", "package-lock.json", "vite.config.ts"},
-		[]string{"background", "content", "icons", "lib", "scripts", "src"},
-	)
-	must(err, "prepare clean Wallet build workspace")
-	npm := "npm"
-	if runtime.GOOS == "windows" {
-		npm = "npm.cmd"
-	}
-	runBuild(dir, npm, "ci", "--no-audit", "--no-fund")
-	runBuild(dir, npm, "run", "build")
-	dist := filepath.Join(dir, "dist")
-	must(requireRegularDirectory(dist), "validate clean Wallet build output")
 	return dist
 }
 

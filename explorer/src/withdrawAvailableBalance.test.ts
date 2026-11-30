@@ -5,14 +5,14 @@ import { createI18n } from 'vue-i18n'
 import en from './locales/en'
 import type { TokenInfo } from './api'
 import type { TokenBalance } from './types'
-import { wallet } from './walletStore'
+import { wallet as sharedWallet } from './walletStore'
 import { useWebSocket } from './useWebSocket'
 import WithdrawAvailableBalance from './components/frost/WithdrawAvailableBalance.vue'
 
 const mocks = vi.hoisted(() => ({ subscribe: vi.fn(), refreshSubscription: vi.fn(), unsubscribe: vi.fn() }))
 vi.mock('./walletStore', async () => {
   const { reactive } = await import('vue')
-  return { wallet: reactive({ connected: true, address: 'fbc-alice' }) }
+  return { wallet: reactive({ connected: true, address: '0x215fbd5987f71575ea8324ed91994a0a58a18de8' }) }
 })
 vi.mock('./explorerStore', async () => {
   const { reactive } = await import('vue')
@@ -32,6 +32,7 @@ vi.mock('./useWebSocket', async () => {
   }
 })
 
+const wallet = sharedWallet as { address: string; connected: boolean }
 const socketConnected = useWebSocket().connected as { value: boolean }
 const ETH: TokenInfo = { address: 'br_eth_native', symbol: 'ETH', type: 'bridged', native_chain: 'ETH', decimals: 18 }
 const ETH_USDT: TokenInfo = { address: 'br_eth_usdt', symbol: 'USDT', type: 'bridged', native_chain: 'ETH', decimals: 6 }
@@ -72,7 +73,7 @@ describe('withdrawable account balance', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     mocks.subscribe.mockReset(); mocks.refreshSubscription.mockReset(); mocks.unsubscribe.mockReset()
-    wallet.connected = true; wallet.address = 'fbc-alice'; socketConnected.value = true
+    wallet.connected = true; wallet.address = '0x215fbd5987f71575ea8324ed91994a0a58a18de8'; socketConnected.value = true
   })
   afterEach(() => { app?.unmount(); app = undefined; vi.useRealTimers() })
 
@@ -84,7 +85,7 @@ describe('withdrawable account balance', () => {
     const { root } = mount(token)
     await flush()
     expect(amount(root)).toBeNull()
-    expect(mocks.subscribe).toHaveBeenCalledWith('account', expect.objectContaining({ node: 'node-1', address: 'fbc-alice' }), expect.any(Function))
+    expect(mocks.subscribe).toHaveBeenCalledWith('account', expect.objectContaining({ node: 'node-1', address: '0x215fbd5987f71575ea8324ed91994a0a58a18de8' }), expect.any(Function))
     await deliver({ [token.address]: { balance, order_frozen_balance: '900000000000000000000', miner_locked_balance: '800000000000000000000', witness_locked_balance: '700000000000000000000' } })
     expect(amount(root)).toContain(expected)
   })
@@ -107,11 +108,11 @@ describe('withdrawable account balance', () => {
     await flush()
     const oldCallback = callback()
     await deliver({ [ETH_USDT.address]: { balance: '123456789' } })
-    wallet.address = 'fbc-bob'
+    wallet.address = '0x267fdff841b3fce78b0a1d977be4cce55d59d7f1'
     await flush()
     expect(amount(root)).toBeNull()
     expect(mocks.unsubscribe).toHaveBeenCalledWith('account', oldCallback)
-    await deliver({ [ETH_USDT.address]: { balance: '888888888' } }, 'fbc-alice', oldCallback)
+    await deliver({ [ETH_USDT.address]: { balance: '888888888' } }, '0x215fbd5987f71575ea8324ed91994a0a58a18de8', oldCallback)
     expect(amount(root)).toBeNull()
     await deliver({ [ETH_USDT.address]: { balance: '987654321' } })
     expect(amount(root)).toContain('987.654321')
@@ -177,7 +178,7 @@ describe('withdrawable account balance', () => {
     await flush()
     expect(mocks.subscribe).not.toHaveBeenCalled()
     expect(amount(root)).toBeNull()
-    wallet.connected = true; wallet.address = 'fbc-alice'
+    wallet.connected = true; wallet.address = '0x215fbd5987f71575ea8324ed91994a0a58a18de8'
     await flush()
     await deliver({ [ETH_USDT.address]: { balance: '123456789' } })
     wallet.connected = false
@@ -191,7 +192,7 @@ describe('withdrawable account balance', () => {
     await deliver({ [ETH_USDT.address]: { balance: '123456789' } })
     refreshButton(root).click()
     await flush()
-    expect(mocks.refreshSubscription).toHaveBeenCalledWith('account', expect.objectContaining({ node: 'node-1', address: 'fbc-alice' }), expect.any(Function))
+    expect(mocks.refreshSubscription).toHaveBeenCalledWith('account', expect.objectContaining({ node: 'node-1', address: '0x215fbd5987f71575ea8324ed91994a0a58a18de8' }), expect.any(Function))
     const activeCallback = mocks.refreshSubscription.mock.calls[mocks.refreshSubscription.mock.calls.length - 1]![2] as AccountCallback
     app?.unmount(); app = undefined
     expect(mocks.unsubscribe).toHaveBeenCalledWith('account', activeCallback)

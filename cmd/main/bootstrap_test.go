@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"dex/assetid"
 	"dex/config"
 	"dex/db"
 	bridgeasset "dex/frost/asset"
@@ -10,6 +11,7 @@ import (
 	"dex/liveness"
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
 	"dex/vm"
 	"encoding/hex"
 	"fmt"
@@ -80,10 +82,10 @@ func TestBuildTrustedGenesisCertMinerSetUsesOnlyConfiguredGenesisMiners(t *testi
 	}
 	cfg := config.DefaultGenesisConfig()
 	cfg.Alloc["default"] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{
-		"FB": {Balance: "1000000", MinerLockedBalance: "3200000000"},
+		assetid.FB: {Balance: "1000000", MinerLockedBalance: "3200000000"},
 	}}
 	cfg.Alloc[miners[0].Address] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{
-		"FB": {Balance: "1000000", MinerLockedBalance: "3200000900"},
+		assetid.FB: {Balance: "1000000", MinerLockedBalance: "32000000000"},
 	}}
 
 	got, err := buildTrustedGenesisCertMinerSet(miners, cfg)
@@ -93,10 +95,10 @@ func TestBuildTrustedGenesisCertMinerSetUsesOnlyConfiguredGenesisMiners(t *testi
 	if len(got) != 2 {
 		t.Fatalf("genesis validator count = %d, want 2", len(got))
 	}
-	if got[0].Index != 0 || got[0].EffectiveWeight != 3200000000 {
+	if got[0].Index != 0 || got[0].EffectiveWeight != 1 {
 		t.Fatalf("validator[0] = %+v", got[0])
 	}
-	if got[1].Index != 2 || got[1].EffectiveWeight != 3200000900 {
+	if got[1].Index != 2 || got[1].EffectiveWeight != 10 {
 		t.Fatalf("validator[1] = %+v", got[1])
 	}
 }
@@ -109,7 +111,7 @@ func TestBuildTrustedGenesisCertMinerSetFailsClosedWithoutManifestOrStake(t *tes
 
 	miner := testPeerWithIdentity(t, 0, true)
 	cfg.Alloc["default"] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{
-		"FB": {Balance: "1000000", MinerLockedBalance: "0"},
+		assetid.FB: {Balance: "1000000", MinerLockedBalance: "0"},
 	}}
 	if _, err := buildTrustedGenesisCertMinerSet([]PeerInfo{miner}, cfg); err == nil {
 		t.Fatal("zero genesis validator stake was accepted")
@@ -126,9 +128,10 @@ func TestFreshLateJoinReconstructsGenesisStateWithTrustedEndpoints(t *testing.T)
 	observer := testPeerWithIdentity(t, 99, true).Address
 
 	genesisCfg := config.DefaultGenesisConfig()
+	genesisCfg.ChainID = 51025
 	genesisCfg.Alloc = map[string]config.GenesisAlloc{
 		"default": {Balances: map[string]config.GenesisBalance{
-			"FB": {Balance: "1000000000", MinerLockedBalance: vm.MinMinerStake.String()},
+			assetid.FB: {Balance: "1000000000", MinerLockedBalance: vm.MinMinerStake.String()},
 		}},
 	}
 	frostCfg := testDualCustodyFrostConfig()
@@ -145,10 +148,11 @@ func TestFreshLateJoinReconstructsGenesisStateWithTrustedEndpoints(t *testing.T)
 		manager.InitWriteQueue(128, time.Hour)
 		t.Cleanup(manager.Close)
 		return &NodeInstance{
-			Address:       address,
-			Port:          "7000",
-			AdvertiseAddr: "observer.invalid:7000",
-			DBManager:     manager,
+			Address:        address,
+			Port:           "7000",
+			AdvertiseAddr:  "observer.invalid:7000",
+			DBManager:      manager,
+			NetworkChainID: genesisCfg.ChainID,
 		}
 	}
 
@@ -252,10 +256,10 @@ func TestSeedTrustedGenesisStateMaterializesOrdinaryAddressAllocations(t *testin
 	genesisCfg := config.DefaultGenesisConfig()
 	genesisCfg.Alloc = map[string]config.GenesisAlloc{
 		peer.Address: {Balances: map[string]config.GenesisBalance{
-			"FB": {Balance: "1000000000", MinerLockedBalance: vm.MinMinerStake.String()},
+			assetid.FB: {Balance: "1000000000", MinerLockedBalance: vm.MinMinerStake.String()},
 		}},
 		ordinary: {Balances: map[string]config.GenesisBalance{
-			"FB": {Balance: "123456"},
+			assetid.FB: {Balance: "123456"},
 		}},
 	}
 	frostCfg := testDualCustodyFrostConfig()
@@ -279,7 +283,7 @@ func TestSeedTrustedGenesisStateMaterializesOrdinaryAddressAllocations(t *testin
 	if account.Address != ordinary || account.IsMiner {
 		t.Fatalf("unexpected ordinary account: %#v", account)
 	}
-	for token, want := range map[string]string{"FB": "123456"} {
+	for token, want := range map[string]string{assetid.FB: "123456"} {
 		raw, err := manager.Get(keys.KeyBalance(ordinary, token))
 		if err != nil {
 			t.Fatalf("read %s balance: %v", token, err)
@@ -306,10 +310,10 @@ func TestSeedTrustedGenesisStateValidatesEveryOrdinaryAllocationBeforeWriting(t 
 	genesisCfg := config.DefaultGenesisConfig()
 	genesisCfg.Alloc = map[string]config.GenesisAlloc{
 		peer.Address: {Balances: map[string]config.GenesisBalance{
-			"FB": {Balance: "1000000000", MinerLockedBalance: vm.MinMinerStake.String()},
+			assetid.FB: {Balance: "1000000000", MinerLockedBalance: vm.MinMinerStake.String()},
 		}},
 		firstOrdinary: {Balances: map[string]config.GenesisBalance{
-			"FB": {Balance: "123456"},
+			assetid.FB: {Balance: "123456"},
 		}},
 		lastOrdinary: {Balances: map[string]config.GenesisBalance{
 			"UNREGISTERED": {Balance: "1"},
@@ -342,7 +346,7 @@ func TestSeedTrustedGenesisStateValidatesEveryOrdinaryAllocationBeforeWriting(t 
 	for _, key := range []string{
 		keys.KeyAccount(peer.Address),
 		keys.KeyAccount(firstOrdinary),
-		keys.KeyBalance(firstOrdinary, "FB"),
+		keys.KeyBalance(firstOrdinary, assetid.FB),
 		keys.KeyMinerBLSPublicKeyOwner(peer.BLSPublicKey),
 	} {
 		if raw, err := manager.Get(key); err == nil && len(raw) > 0 {
@@ -359,7 +363,7 @@ func TestSeedTrustedGenesisStateRejectsAggregateAllocationAboveSupplyBeforeWriti
 	fbSupply := new(big.Int).Add(new(big.Int).Set(vm.MinMinerStake), big.NewInt(100))
 	foundFB := false
 	for i := range genesisCfg.Tokens {
-		if genesisCfg.Tokens[i].Address == "FB" {
+		if genesisCfg.Tokens[i].Address == assetid.FB {
 			genesisCfg.Tokens[i].TotalSupply = fbSupply.String()
 			foundFB = true
 			break
@@ -370,10 +374,10 @@ func TestSeedTrustedGenesisStateRejectsAggregateAllocationAboveSupplyBeforeWriti
 	}
 	genesisCfg.Alloc = map[string]config.GenesisAlloc{
 		peer.Address: {Balances: map[string]config.GenesisBalance{
-			"FB": {Balance: "50", MinerLockedBalance: vm.MinMinerStake.String()},
+			assetid.FB: {Balance: "50", MinerLockedBalance: vm.MinMinerStake.String()},
 		}},
 		ordinary: {Balances: map[string]config.GenesisBalance{
-			"FB": {Balance: "51"},
+			assetid.FB: {Balance: "51"},
 		}},
 	}
 	frostCfg := testDualCustodyFrostConfig()
@@ -390,7 +394,7 @@ func TestSeedTrustedGenesisStateRejectsAggregateAllocationAboveSupplyBeforeWriti
 	before := append([]byte(nil), manager.GetStateFingerprint()...)
 
 	err = registerPeersLocally(node, []PeerInfo{peer}, genesisCfg, frostCfg)
-	if err == nil || !strings.Contains(err.Error(), "token FB allocations total") || !strings.Contains(err.Error(), "exceeds total_supply") {
+	if err == nil || !strings.Contains(err.Error(), "token "+assetid.FB+" allocations total") || !strings.Contains(err.Error(), "exceeds total_supply") {
 		t.Fatalf("aggregate genesis supply error = %v", err)
 	}
 	if err := manager.ForceFlush(); err != nil {
@@ -402,7 +406,7 @@ func TestSeedTrustedGenesisStateRejectsAggregateAllocationAboveSupplyBeforeWriti
 	for _, key := range []string{
 		keys.KeyAccount(peer.Address),
 		keys.KeyAccount(ordinary),
-		keys.KeyBalance(ordinary, "FB"),
+		keys.KeyBalance(ordinary, assetid.FB),
 		keys.KeyMinerBLSPublicKeyOwner(peer.BLSPublicKey),
 	} {
 		if raw, err := manager.Get(key); err == nil && len(raw) > 0 {
@@ -425,13 +429,13 @@ func TestGenesisBootstrapAndFreshLateJoinOrdinaryAllocationsHaveIdenticalHeightZ
 	genesisCfg := config.DefaultGenesisConfig()
 	genesisCfg.Alloc = map[string]config.GenesisAlloc{
 		"default": {Balances: map[string]config.GenesisBalance{
-			"FB": {Balance: "1000000000", MinerLockedBalance: vm.MinMinerStake.String()},
+			assetid.FB: {Balance: "1000000000", MinerLockedBalance: vm.MinMinerStake.String()},
 		}},
 		ordinaryA: {Balances: map[string]config.GenesisBalance{
-			"FB": {Balance: "111111"},
+			assetid.FB: {Balance: "111111"},
 		}},
 		ordinaryB: {Balances: map[string]config.GenesisBalance{
-			"FB": {Balance: "444444"},
+			assetid.FB: {Balance: "444444"},
 		}},
 	}
 	frostCfg := testDualCustodyFrostConfig()
@@ -483,7 +487,7 @@ func TestSeedTrustedGenesisStateRejectsMissingEndpoint(t *testing.T) {
 	genesisCfg := config.DefaultGenesisConfig()
 	genesisCfg.Alloc = map[string]config.GenesisAlloc{
 		"default": {Balances: map[string]config.GenesisBalance{
-			"FB": {Balance: "1000000000", MinerLockedBalance: vm.MinMinerStake.String()},
+			assetid.FB: {Balance: "1000000000", MinerLockedBalance: vm.MinMinerStake.String()},
 		}},
 	}
 	frostCfg := testDualCustodyFrostConfig()
@@ -716,5 +720,125 @@ func TestInitialDkgTriggerHeightPreservesFullCommitWindow(t *testing.T) {
 				t.Fatalf("initialDkgTriggerHeight(%d) = %d, want %d", test.commitWindow, got, test.wantTrigger)
 			}
 		})
+	}
+}
+
+func TestMainnet51025ProductionGenesisBootstrapAndLateJoinParity(t *testing.T) {
+	prodGenesis, err := config.LoadGenesisConfig(filepath.Join("..", "..", "config", "env", "prod", "genesis.json"))
+	if err != nil {
+		t.Fatalf("load prod genesis: %v", err)
+	}
+	peers := make([]PeerInfo, 4)
+	for i := range peers {
+		peers[i] = testPeerWithIdentity(t, i, true)
+		peers[i].Port = fmt.Sprintf("%d", 6000+i)
+		peers[i].AdvertiseAddr = fmt.Sprintf("validator-%d.invalid:%d", i, 6000+i)
+	}
+	observer := testPeerWithIdentity(t, 99, false).Address
+
+	const incentivePool = "0x661420f2dda9d1da7377e25f943b56507d00a754"
+	alloc := make(map[string]config.GenesisAlloc, len(prodGenesis.Alloc)+len(peers))
+	for addr, item := range prodGenesis.Alloc {
+		balances := make(map[string]config.GenesisBalance, len(item.Balances))
+		for token, bal := range item.Balances {
+			balances[token] = bal
+		}
+		alloc[addr] = config.GenesisAlloc{Balances: balances}
+	}
+	validatorTotal := new(big.Int).Mul(big.NewInt(int64(len(peers))*2), vm.MinMinerStake)
+	poolBal, _ := new(big.Int).SetString(alloc[incentivePool].Balances[assetid.FB].Balance, 10)
+	alloc[incentivePool].Balances[assetid.FB] = config.GenesisBalance{Balance: new(big.Int).Sub(poolBal, validatorTotal).String()}
+	for _, peer := range peers {
+		alloc[peer.Address] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{
+			assetid.FB: {Balance: vm.MinMinerStake.String(), MinerLockedBalance: vm.MinMinerStake.String()},
+		}}
+	}
+	genesisCfg := &config.GenesisConfig{
+		ChainID: protocol.ProductionChainID,
+		Tokens:  prodGenesis.Tokens,
+		Alloc:   alloc,
+	}
+	frostCfg := testDualCustodyFrostConfig()
+	frostCfg.Enabled = false
+	frostCfg.Chains = map[string]config.ChainFrostConfig{}
+
+	newNode := func(name, address string) *NodeInstance {
+		t.Helper()
+		manager, err := db.NewManager(filepath.Join(t.TempDir(), "db"), logs.NewNodeLogger(name, 0))
+		if err != nil {
+			t.Fatalf("NewManager(%s): %v", name, err)
+		}
+		manager.InitWriteQueue(128, time.Hour)
+		t.Cleanup(manager.Close)
+		return &NodeInstance{
+			Address:        address,
+			Port:           "7000",
+			AdvertiseAddr:  "observer.invalid:7000",
+			DBManager:      manager,
+			NetworkChainID: protocol.ProductionChainID,
+		}
+	}
+	genesisNode := newNode("mainnet51025-genesis", peers[0].Address)
+	lateJoinNode := newNode("mainnet51025-latejoin", observer)
+	if err := registerPeersLocally(genesisNode, peers, genesisCfg, frostCfg); err != nil {
+		t.Fatalf("genesis state seed: %v", err)
+	}
+	if err := seedTrustedGenesisState(lateJoinNode, peers, genesisCfg, frostCfg, false); err != nil {
+		t.Fatalf("latejoin state seed: %v", err)
+	}
+	if !bytes.Equal(genesisNode.DBManager.GetStateFingerprint(), lateJoinNode.DBManager.GetStateFingerprint()) {
+		t.Fatal("mainnet 51025 genesis and latejoin produced different height-0 StateDB fingerprints")
+	}
+
+	rawFBToken, err := genesisNode.DBManager.Get(keys.KeyToken(assetid.FB))
+	if err != nil {
+		t.Fatalf("read FB token: %v", err)
+	}
+	var fbToken pb.Token
+	if err := proto.Unmarshal(rawFBToken, &fbToken); err != nil {
+		t.Fatal(err)
+	}
+	wantSupply := new(big.Int).SetUint64(protocol.ProductionGenesisFBSupplyRaw)
+	if fbToken.TotalSupply != wantSupply.String() {
+		t.Fatalf("FB total_supply=%s want %s", fbToken.TotalSupply, wantSupply)
+	}
+	for _, tok := range prodGenesis.Tokens {
+		if tok.Address == assetid.FB {
+			continue
+		}
+		rawTok, err := genesisNode.DBManager.Get(keys.KeyToken(tok.Address))
+		if err != nil {
+			t.Fatalf("read bridged token %s: %v", tok.Address, err)
+		}
+		var pbTok pb.Token
+		if err := proto.Unmarshal(rawTok, &pbTok); err != nil {
+			t.Fatal(err)
+		}
+		if pbTok.TotalSupply != "0" {
+			t.Fatalf("bridged token %s total_supply=%s want 0", tok.Address, pbTok.TotalSupply)
+		}
+	}
+
+	sumFB := new(big.Int)
+	for addr := range alloc {
+		rawRec, err := genesisNode.DBManager.Get(keys.KeyBalance(addr, assetid.FB))
+		if err != nil {
+			t.Fatalf("read FB balance for %s: %v", addr, err)
+		}
+		var rec pb.TokenBalanceRecord
+		if err := proto.Unmarshal(rawRec, &rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Balance.Balance != "" {
+			v, _ := new(big.Int).SetString(rec.Balance.Balance, 10)
+			sumFB.Add(sumFB, v)
+		}
+		if rec.Balance.MinerLockedBalance != "" {
+			v, _ := new(big.Int).SetString(rec.Balance.MinerLockedBalance, 10)
+			sumFB.Add(sumFB, v)
+		}
+	}
+	if sumFB.Cmp(wantSupply) != 0 {
+		t.Fatalf("height-0 FB balance sum=%s want %s", sumFB, wantSupply)
 	}
 }

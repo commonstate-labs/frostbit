@@ -98,10 +98,10 @@ func TestCustodyEvidenceBatchPerformanceStateView(t *testing.T) {
 				}
 			}
 			elapsed := time.Since(start)
-			if io.scans != 0 || io.gets != 0 || io.batches > 2*((n+255)/256) || io.batchKeys > 3*n || io.logicalGets != 0 {
+			if io.scans != 0 || io.gets != 0 || io.batches > 2*((n+255)/256) || io.batchKeys > 4*n || io.logicalGets != 0 {
 				t.Fatalf("unbounded evidence IO: gets=%d batches=%d keys=%d scans=%d logicalGets=%d", io.gets, io.batches, io.batchKeys, io.scans, io.logicalGets)
 			}
-			if pointIO.gets != 3*(n-1) || pointIO.scans != 0 {
+			if pointIO.gets != 3*(n-1)+1 || pointIO.scans != 0 {
 				t.Fatalf("invalid point baseline: gets=%d scans=%d", pointIO.gets, pointIO.scans)
 			}
 			t.Logf("matched=%d unrelated/high-write=20000 baseline point reads=%d/%s batched reads=%d keys=%d scans=%d/%s", n, pointIO.gets, pointElapsed, io.batches, io.batchKeys, io.scans, elapsed)

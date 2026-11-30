@@ -23,6 +23,7 @@ import (
 
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 	witnessprotocol "dex/witness"
 
@@ -31,49 +32,35 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-                                         
+                                                                                                                                          
 type FrostWithdrawQueueItem struct {
-	WithdrawID          string                 `json:"withdraw_id"`
-	Requester           string                 `json:"requester,omitempty"`
-	Chain               string                 `json:"chain"`
-	Asset               string                 `json:"asset"`
-	To                  string                 `json:"to"`
-	Amount              string                 `json:"amount"`
-	Status              string                 `json:"status"`
-	TxID                string                 `json:"tx_id,omitempty"`
-	RequestTxID         string                 `json:"request_tx_id,omitempty"`
-	JobID               string                 `json:"job_id,omitempty"`
-	VaultID             *uint32                `json:"vault_id,omitempty"`
-	RequestHeight       uint64                 `json:"request_height,omitempty"`
-	PlanningLogs        []*pb.FrostPlanningLog `json:"planning_logs,omitempty"`
-	DerivedStatus       string                 `json:"derived_status,omitempty"`
-	DerivedReason       string                 `json:"derived_reason,omitempty"`
-	LastPlanningStep    string                 `json:"last_planning_step,omitempty"`
-	LastPlanningStatus  string                 `json:"last_planning_status,omitempty"`
-	LastPlanningMessage string                 `json:"last_planning_message,omitempty"`
-	LastPlanningAt      uint64                 `json:"last_planning_at,omitempty"`
-	FailureReason       string                 `json:"failure_reason,omitempty"`
-	FailureAt           uint64                 `json:"failure_at,omitempty"`
+	WithdrawID    string  `json:"withdraw_id"`
+	Requester     string  `json:"requester,omitempty"`
+	Chain         string  `json:"chain"`
+	Asset         string  `json:"asset"`
+	To            string  `json:"to"`
+	Amount        string  `json:"amount"`
+	Status        string  `json:"status"`
+	TxID          string  `json:"tx_id,omitempty"`
+	RequestTxID   string  `json:"request_tx_id,omitempty"`
+	JobID         string  `json:"job_id,omitempty"`
+	VaultID       *uint32 `json:"vault_id,omitempty"`
+	RequestHeight uint64  `json:"request_height,omitempty"`
+	DerivedStatus string  `json:"derived_status,omitempty"`
 }
 
 type FrostWithdrawJobItem struct {
-	JobID               string   `json:"job_id"`
-	Chain               string   `json:"chain"`
-	Asset               string   `json:"asset"`
-	VaultID             uint32   `json:"vault_id"`
-	Status              string   `json:"status"`
-	WithdrawCount       int      `json:"withdraw_count"`
-	WithdrawIDs         []string `json:"withdraw_ids"`
-	TotalAmount         string   `json:"total_amount"`
-	LastPlanningStep    string   `json:"last_planning_step,omitempty"`
-	LastPlanningStatus  string   `json:"last_planning_status,omitempty"`
-	LastPlanningMessage string   `json:"last_planning_message,omitempty"`
-	LastPlanningAt      uint64   `json:"last_planning_at,omitempty"`
-	FailureReason       string   `json:"failure_reason,omitempty"`
-	FailureAt           uint64   `json:"failure_at,omitempty"`
-	DerivedStatus       string   `json:"derived_status,omitempty"`
-	DerivedReason       string   `json:"derived_reason,omitempty"`
-	Synthetic           bool     `json:"synthetic,omitempty"`
+	JobID          string   `json:"job_id"`
+	Chain          string   `json:"chain"`
+	Asset          string   `json:"asset"`
+	VaultID        uint32   `json:"vault_id"`
+	Status         string   `json:"status"`
+	WithdrawCount  int      `json:"withdraw_count"`
+	WithdrawIDs    []string `json:"withdraw_ids"`
+	TotalAmount    string   `json:"total_amount"`
+	DerivedStatus  string   `json:"derived_status,omitempty"`
+	Synthetic      bool     `json:"synthetic,omitempty"`
+	lastPlanningAt uint64
 }
 
 type planningSummary struct {
@@ -81,9 +68,6 @@ type planningSummary struct {
 	LastStatus  string
 	LastMessage string
 	LastAt      uint64
-
-	FailureReason string
-	FailureAt     uint64
 }
 
 func summarizePlanningLogs(logs []*pb.FrostPlanningLog) planningSummary {
@@ -97,12 +81,6 @@ func summarizePlanningLogs(logs []*pb.FrostPlanningLog) planningSummary {
 			out.LastStep = strings.TrimSpace(log.Step)
 			out.LastStatus = strings.TrimSpace(log.Status)
 			out.LastMessage = strings.TrimSpace(log.Message)
-		}
-		if strings.EqualFold(strings.TrimSpace(log.Status), "FAILED") && strings.TrimSpace(log.Message) != "" {
-			if log.Timestamp >= out.FailureAt {
-				out.FailureAt = log.Timestamp
-				out.FailureReason = strings.TrimSpace(log.Message)
-			}
 		}
 	}
 	return out
@@ -120,21 +98,33 @@ func containsAny(s string, subs ...string) bool {
 	return false
 }
 
-func deriveWithdrawDebugStatus(chainStatus string, logs []*pb.FrostPlanningLog) (string, string) {
+func isGuardianSigningFailure(msg string) bool {
+	return containsAny(strings.ToLower(strings.TrimSpace(msg)),
+		"state=waiting_guardian",
+		"waiting_guardian:",
+		"guardian signature",
+		"guardian consensus",
+		"guardian withdrawal intent",
+		"guardian finalized state",
+		"configure guardian.endpoint",
+	)
+}
+
+func deriveWithdrawDebugStatus(chainStatus string, logs []*pb.FrostPlanningLog) string {
 	chainStatus = strings.ToUpper(strings.TrimSpace(chainStatus))
 	if chainStatus == "CANCELLED" {
-		return "CANCELLED", ""
+		return "CANCELLED"
 	}
 	if chainStatus == "SIGNED" {
-		return "SIGNED", ""
+		return "SIGNED"
 	}
 
 	summary := summarizePlanningLogs(logs)
 	if summary.LastStep == "" {
 		if chainStatus == "SIGNING" {
-			return "SIGNING", ""
+			return "SIGNING"
 		}
-		return "QUEUED", ""
+		return "QUEUED"
 	}
 
 	step := strings.ToLower(summary.LastStep)
@@ -143,46 +133,49 @@ func deriveWithdrawDebugStatus(chainStatus string, logs []*pb.FrostPlanningLog) 
 
 	switch {
 	case step == "signing" && status == "failed":
-		return "SIGN_FAILED", summary.LastMessage
+		if isGuardianSigningFailure(summary.LastMessage) {
+			return "WAIT_GUARDIAN"
+		}
+		return "SIGN_FAILED"
 	case step == "signing" && status == "ok":
-		return "SIGN_DONE", summary.LastMessage
+		return "SIGN_DONE"
 	case step == "signing" && status == "waiting":
-		return "SIGNING", summary.LastMessage
+		return "SIGNING"
 	case step == "startsigning" && status == "ok":
-		return "SIGNING", summary.LastMessage
+		return "SIGNING"
 	case step == "planbtcjob" && status == "failed":
 		if containsAny(msgLower, "insufficient utxo", "no available utxo", "utxo") {
-			return "WAIT_UTXO", summary.LastMessage
+			return "WAIT_UTXO"
 		}
 		if containsAny(msgLower, "insufficient", "balance", "available") {
-			return "WAIT_VAULT_BALANCE", summary.LastMessage
+			return "WAIT_VAULT_BALANCE"
 		}
 		if containsAny(msgLower, "youngest treasury address unavailable", "no active vault") {
-			return "WAIT_ACTIVE_VAULT", summary.LastMessage
+			return "WAIT_ACTIVE_VAULT"
 		}
-		return "PLAN_FAILED", summary.LastMessage
+		return "PLAN_FAILED"
 	case step == "selectvault" && status == "failed":
 		if containsAny(msgLower, "insufficient", "balance", "available") {
-			return "WAIT_VAULT_BALANCE", summary.LastMessage
+			return "WAIT_VAULT_BALANCE"
 		}
 		if containsAny(msgLower, "no active vault", "active vault", "status=active") {
-			return "WAIT_ACTIVE_VAULT", summary.LastMessage
+			return "WAIT_ACTIVE_VAULT"
 		}
-		return "WAIT_SELECT_VAULT", summary.LastMessage
+		return "WAIT_SELECT_VAULT"
 	case step == "compositeplan" && status == "waiting":
-		return "WAIT_VAULT_BALANCE", summary.LastMessage
+		return "WAIT_VAULT_BALANCE"
 	case status == "waiting":
-		return "PLANNING_WAITING", summary.LastMessage
+		return "PLANNING_WAITING"
 	case status == "failed":
-		return "PLANNING_FAILED", summary.LastMessage
+		return "PLANNING_FAILED"
 	case chainStatus == "SIGNING":
-		return "SIGNING", summary.LastMessage
+		return "SIGNING"
 	case step == "finishplanning" && status == "ok":
-		return "PLANNED", summary.LastMessage
+		return "PLANNED"
 	case step == "buildtemplate" && status == "ok":
-		return "PLANNED", summary.LastMessage
+		return "PLANNED"
 	default:
-		return "QUEUED", summary.LastMessage
+		return "QUEUED"
 	}
 }
 
@@ -240,6 +233,20 @@ func ensureExplorerPlanningLog(logs []*pb.FrostPlanningLog, step, status, messag
 	return append(logs, &pb.FrostPlanningLog{Step: step, Status: status, Message: message, Timestamp: timestamp})
 }
 
+func hasExplorerPlanningStep(logs []*pb.FrostPlanningLog, steps ...string) bool {
+	for _, entry := range logs {
+		if entry == nil {
+			continue
+		}
+		for _, step := range steps {
+			if strings.EqualFold(strings.TrimSpace(entry.Step), step) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func augmentWithdrawPlanningLogs(st *pb.FrostWithdrawState) []*pb.FrostPlanningLog {
 	if st == nil {
 		return nil
@@ -249,10 +256,10 @@ func augmentWithdrawPlanningLogs(st *pb.FrostWithdrawState) []*pb.FrostPlanningL
 	ts := summary.LastAt
 	jobID := strings.TrimSpace(st.JobId)
 	status := strings.ToUpper(strings.TrimSpace(st.Status))
-	if jobID != "" {
+	if jobID != "" && !hasExplorerPlanningStep(logs, "Claim", "StartSigning", "Signing") {
 		logs = ensureExplorerPlanningLog(logs, "Claim", "OK", fmt.Sprintf("Vault %d assigned to job %s", st.VaultId, jobID), &ts)
 	}
-	if status == "SIGNING" || status == "SIGNED" {
+	if (status == "SIGNING" || status == "SIGNED") && !hasExplorerPlanningStep(logs, "StartSigning", "Signing") {
 		if jobID != "" {
 			logs = ensureExplorerPlanningLog(logs, "StartSigning", "OK", fmt.Sprintf("Signing session %s started", jobID), &ts)
 		} else {
@@ -423,14 +430,22 @@ func frostWithdrawListPathWithOptions(chain, asset string, vaultID *uint32, limi
 }
 
 const (
-	explorerMaxFrostMonitorNodes = 16
-	explorerFrostMonitorWorkers  = 4
-	explorerFrostMonitorCacheTTL = 90 * time.Second
-	explorerFrostDetailCacheTTL  = 30 * time.Second
-	explorerFrostPollInterval    = 30 * time.Second
-	explorerFrostPageDefault     = 25
-	explorerFrostPageMax         = 100
-	explorerFrostDetailLogMax    = 256
+	explorerMaxFrostMonitorNodes  = 16
+	explorerFrostMonitorWorkers   = 4
+	explorerFrostMonitorCacheTTL  = 90 * time.Second
+	explorerFrostDetailCacheTTL   = 30 * time.Second
+	explorerFrostDetailShortTTL   = 5 * time.Second
+	explorerMaxFrostDetailNodes   = 20
+	explorerFrostDetailWorkers    = 8
+	explorerFrostDetailOuterCap   = 6 * time.Second
+	explorerFrostDetailMaxLoad    = 4500 * time.Millisecond
+	explorerFrostDetailPrimaryCap = 2000 * time.Millisecond
+	explorerFrostDetailFanoutCap  = 2500 * time.Millisecond
+	explorerFrostDetailNodeCap    = 1200 * time.Millisecond
+	explorerFrostPollInterval     = 30 * time.Second
+	explorerFrostPageDefault      = 25
+	explorerFrostPageMax          = 100
+	explorerFrostDetailLogMax     = 256
 )
 
 type frostWithdrawMonitorSnapshot struct {
@@ -550,10 +565,10 @@ func explorerWithdrawMonitorQueues(nodeDB *db.Manager, chain, asset string) ([]e
 		if chain != "" && !strings.EqualFold(ref.chain, chain) {
 			continue
 		}
-		if asset != "" && !strings.EqualFold(ref.asset, asset) {
+		if asset != "" && ref.asset != asset {
 			continue
 		}
-		k := strings.ToLower(ref.chain) + "\x00" + strings.ToLower(ref.asset)
+		k := strings.ToLower(ref.chain) + "\x00" + ref.asset
 		if _, ok := seen[k]; ok {
 			continue
 		}
@@ -670,7 +685,7 @@ func scanLocalFrostWithdrawMonitorQueue(nodeDB *db.Manager, ref explorerWithdraw
 		if isExplorerWithdrawTerminalStatus(st.Status) {
 			continue
 		}
-		if !strings.EqualFold(st.Chain, ref.chain) || !strings.EqualFold(st.Asset, ref.asset) {
+		if !strings.EqualFold(st.Chain, ref.chain) || st.Asset != ref.asset {
 			continue
 		}
 		st.PlanningLogs = mergeExplorerPlanningLogs(st.PlanningLogs, fetchLocalFrostWithdrawPlanningLogs(nodeDB, st.WithdrawId))
@@ -706,7 +721,7 @@ func scanLocalFrostWithdrawMonitorCompletedQueue(nodeDB *db.Manager, ref explore
 		if !isExplorerWithdrawTerminalStatus(st.Status) {
 			return
 		}
-		if !strings.EqualFold(st.Chain, ref.chain) || !strings.EqualFold(st.Asset, ref.asset) {
+		if !strings.EqualFold(st.Chain, ref.chain) || st.Asset != ref.asset {
 			return
 		}
 		seen[st.WithdrawId] = struct{}{}
@@ -907,9 +922,6 @@ func buildFrostWithdrawMonitorSnapshot(revision string, states []*pb.FrostWithdr
 	unassigned := make([]FrostWithdrawQueueItem, 0)
 	for _, source := range queue {
 		item := source
-		                                                                       
-		                                                                  
-		item.PlanningLogs = nil
 		if isExplorerWithdrawTerminalStatus(item.Status) {
 			completed = append(completed, item)
 			continue
@@ -944,7 +956,7 @@ func frostWithdrawMonitorCacheKey(revision, node, chain, asset string, limit, co
 		revision,
 		normalizeExplorerNode(node),
 		frostchain.NormalizeChain(chain),
-		strings.ToUpper(strings.TrimSpace(asset)),
+		strings.TrimSpace(asset),
 		strconv.Itoa(clampExplorerWithdrawMonitorLimit(limit)),
 		strconv.Itoa(clampExplorerWithdrawMonitorCompletedLimit(completedLimit)),
 	}, "\x00")
@@ -959,7 +971,7 @@ func (s *server) fetchFrostWithdrawMonitorSnapshot(ctx context.Context, node, ch
 		s.forceFrostWithdrawMonitorRefresh()
 	}
 	chain = frostchain.NormalizeChain(chain)
-	asset = strings.ToUpper(strings.TrimSpace(asset))
+	asset = strings.TrimSpace(asset)
 	limit = clampExplorerWithdrawMonitorLimit(limit)
 	completedLimit = clampExplorerWithdrawMonitorCompletedLimit(completedLimit)
 	primary := s.pickNode(node)
@@ -1021,15 +1033,19 @@ func (s *server) fetchMergedFrostWithdrawMonitorStates(ctx context.Context, node
 
                                                        
 type WitnessVoteItem struct {
-	BallotRound    string `json:"ballot_round,omitempty"`
-	Round          uint32 `json:"round,omitempty"`
-	RequestId      string `json:"request_id"`
-	WitnessAddress string `json:"witness_address"`
-	VoteType       int32  `json:"vote_type"`
-	Status         string `json:"status"`                                                           
-	Reason         string `json:"reason,omitempty"`
-	Timestamp      uint64 `json:"timestamp"`
-	TxId           string `json:"tx_id"`
+	BallotRound          string `json:"ballot_round,omitempty"`
+	Round                uint32 `json:"round,omitempty"`
+	RequestId            string `json:"request_id"`
+	WitnessAddress       string `json:"witness_address"`
+	VoteType             int32  `json:"vote_type"`
+	Status               string `json:"status"`                                                           
+	Reason               string `json:"reason,omitempty"`
+	Timestamp            uint64 `json:"timestamp"`
+	TxId                 string `json:"tx_id"`
+	RechargeBlockHeight  string `json:"recharge_block_height,omitempty"`
+	RechargeBlockHash    string `json:"recharge_block_hash,omitempty"`
+	ReferenceBlockHeight string `json:"reference_block_height,omitempty"`
+	ReferenceBlockHash   string `json:"reference_block_hash,omitempty"`
 }
 
 func buildFrostWithdrawQueueItems(states []*pb.FrostWithdrawState) []FrostWithdrawQueueItem {
@@ -1039,30 +1055,20 @@ func buildFrostWithdrawQueueItems(states []*pb.FrostWithdrawState) []FrostWithdr
 			continue
 		}
 		planningLogs := augmentWithdrawPlanningLogs(st)
-		summary := summarizePlanningLogs(planningLogs)
-		derivedStatus, derivedReason := deriveWithdrawDebugStatus(st.Status, planningLogs)
 		items = append(items, FrostWithdrawQueueItem{
-			WithdrawID:          st.WithdrawId,
-			Requester:           explorerWithdrawRequester(st),
-			Chain:               st.Chain,
-			Asset:               st.Asset,
-			To:                  st.To,
-			Amount:              st.Amount,
-			Status:              st.Status,
-			TxID:                st.SignedTxId,
-			RequestTxID:         st.TxId,
-			JobID:               st.JobId,
-			VaultID:             withdrawVaultIDForExplorer(st),
-			RequestHeight:       st.RequestHeight,
-			PlanningLogs:        planningLogs,
-			DerivedStatus:       derivedStatus,
-			DerivedReason:       derivedReason,
-			LastPlanningStep:    summary.LastStep,
-			LastPlanningStatus:  summary.LastStatus,
-			LastPlanningMessage: summary.LastMessage,
-			LastPlanningAt:      summary.LastAt,
-			FailureReason:       summary.FailureReason,
-			FailureAt:           summary.FailureAt,
+			WithdrawID:    st.WithdrawId,
+			Requester:     explorerWithdrawRequester(st),
+			Chain:         st.Chain,
+			Asset:         st.Asset,
+			To:            st.To,
+			Amount:        st.Amount,
+			Status:        st.Status,
+			TxID:          st.SignedTxId,
+			RequestTxID:   st.TxId,
+			JobID:         st.JobId,
+			VaultID:       withdrawVaultIDForExplorer(st),
+			RequestHeight: st.RequestHeight,
+			DerivedStatus: deriveWithdrawDebugStatus(st.Status, planningLogs),
 		})
 	}
 	return items
@@ -1124,7 +1130,7 @@ func resolveJobStatus(statuses map[string]struct{}, logs []*pb.FrostPlanningLog)
 	if _, ok := statuses["CANCELLED"]; ok {
 		return "CANCELLED"
 	}
-	if derivedStatus, _ := deriveWithdrawDebugStatus("", logs); isPlanningBlockerStatus(derivedStatus) {
+	if derivedStatus := deriveWithdrawDebugStatus("", logs); isPlanningBlockerStatus(derivedStatus) || derivedStatus == "WAIT_GUARDIAN" {
 		return derivedStatus
 	}
 	logHas := func(step, status string) bool {
@@ -1163,7 +1169,6 @@ func buildFrostWithdrawJobItems(states []*pb.FrostWithdrawState) []FrostWithdraw
 		total     uint64
 		allLogs   []*pb.FrostPlanningLog
 		bestLogAt uint64
-		failLogAt uint64
 	}
 	byID := make(map[string]*agg)
 	syntheticByID := make(map[string]FrostWithdrawJobItem)
@@ -1177,7 +1182,7 @@ func buildFrostWithdrawJobItems(states []*pb.FrostWithdrawState) []FrostWithdraw
 		}
 		planningLogs := augmentWithdrawPlanningLogs(st)
 		summary := summarizePlanningLogs(planningLogs)
-		derivedStatus, derivedReason := deriveWithdrawDebugStatus(st.Status, planningLogs)
+		derivedStatus := deriveWithdrawDebugStatus(st.Status, planningLogs)
 
 		jobID := strings.TrimSpace(st.JobId)
 		if jobID == "" {
@@ -1192,29 +1197,19 @@ func buildFrostWithdrawJobItems(states []*pb.FrostWithdrawState) []FrostWithdraw
 				continue
 			}
 			synthID := "planning:" + withdrawID
-			synth := FrostWithdrawJobItem{
-				JobID:              synthID,
-				Chain:              st.Chain,
-				Asset:              st.Asset,
-				VaultID:            st.VaultId,
-				Status:             derivedStatus,
-				WithdrawCount:      1,
-				WithdrawIDs:        []string{withdrawID},
-				TotalAmount:        st.Amount,
-				LastPlanningStep:   summary.LastStep,
-				LastPlanningStatus: summary.LastStatus,
-				LastPlanningAt:     summary.LastAt,
-				FailureReason:      summary.FailureReason,
-				FailureAt:          summary.FailureAt,
-				DerivedStatus:      derivedStatus,
-				DerivedReason:      derivedReason,
-				Synthetic:          true,
+			syntheticByID[synthID] = FrostWithdrawJobItem{
+				JobID:          synthID,
+				Chain:          st.Chain,
+				Asset:          st.Asset,
+				VaultID:        st.VaultId,
+				Status:         derivedStatus,
+				WithdrawCount:  1,
+				WithdrawIDs:    []string{withdrawID},
+				TotalAmount:    st.Amount,
+				DerivedStatus:  derivedStatus,
+				Synthetic:      true,
+				lastPlanningAt: summary.LastAt,
 			}
-			if synth.FailureReason == "" && strings.HasSuffix(strings.ToUpper(derivedStatus), "FAILED") {
-				synth.FailureReason = derivedReason
-				synth.FailureAt = summary.LastAt
-			}
-			syntheticByID[synthID] = synth
 			continue
 		}
 
@@ -1244,7 +1239,6 @@ func buildFrostWithdrawJobItems(states []*pb.FrostWithdrawState) []FrostWithdraw
 		}
 		if cur.item.DerivedStatus == "" {
 			cur.item.DerivedStatus = derivedStatus
-			cur.item.DerivedReason = derivedReason
 		}
 
 		if status := strings.ToUpper(strings.TrimSpace(st.Status)); status != "" {
@@ -1261,19 +1255,9 @@ func buildFrostWithdrawJobItems(states []*pb.FrostWithdrawState) []FrostWithdraw
 				continue
 			}
 			cur.allLogs = append(cur.allLogs, log)
-			if strings.EqualFold(strings.TrimSpace(log.Status), "FAILED") && strings.TrimSpace(log.Message) != "" {
-				if log.Timestamp >= cur.failLogAt {
-					cur.failLogAt = log.Timestamp
-					cur.item.FailureReason = strings.TrimSpace(log.Message)
-					cur.item.FailureAt = log.Timestamp
-				}
-			}
 			if log.Timestamp >= cur.bestLogAt {
 				cur.bestLogAt = log.Timestamp
-				cur.item.LastPlanningStep = log.Step
-				cur.item.LastPlanningStatus = log.Status
-				cur.item.LastPlanningMessage = log.Message
-				cur.item.LastPlanningAt = log.Timestamp
+				cur.item.lastPlanningAt = log.Timestamp
 			}
 		}
 	}
@@ -1284,15 +1268,7 @@ func buildFrostWithdrawJobItems(states []*pb.FrostWithdrawState) []FrostWithdraw
 		cur.item.WithdrawCount = len(cur.item.WithdrawIDs)
 		cur.item.TotalAmount = strconv.FormatUint(cur.total, 10)
 		cur.item.Status = resolveJobStatus(cur.statuses, cur.allLogs)
-		derivedStatus, derivedReason := deriveWithdrawDebugStatus(cur.item.Status, cur.allLogs)
-		cur.item.DerivedStatus = derivedStatus
-		if cur.item.DerivedReason == "" {
-			cur.item.DerivedReason = derivedReason
-		}
-		if cur.item.Status == "SIGNED" || cur.item.DerivedStatus == "SIGNED" || cur.item.DerivedStatus == "SIGN_DONE" {
-			cur.item.FailureReason = ""
-			cur.item.FailureAt = 0
-		}
+		cur.item.DerivedStatus = deriveWithdrawDebugStatus(cur.item.Status, cur.allLogs)
 		items = append(items, cur.item)
 	}
 	for _, synth := range syntheticByID {
@@ -1300,10 +1276,10 @@ func buildFrostWithdrawJobItems(states []*pb.FrostWithdrawState) []FrostWithdraw
 	}
 
 	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].LastPlanningAt == items[j].LastPlanningAt {
+		if items[i].lastPlanningAt == items[j].lastPlanningAt {
 			return items[i].JobID < items[j].JobID
 		}
-		return items[i].LastPlanningAt > items[j].LastPlanningAt
+		return items[i].lastPlanningAt > items[j].lastPlanningAt
 	})
 
 	return items
@@ -1382,7 +1358,7 @@ func frostWithdrawPageFilter(node, chain, asset string) string {
 	sum := sha256.Sum256([]byte(strings.Join([]string{
 		normalizeExplorerNode(node),
 		frostchain.NormalizeChain(chain),
-		strings.ToUpper(strings.TrimSpace(asset)),
+		strings.TrimSpace(asset),
 	}, "\x00")))
 	return fmt.Sprintf("%x", sum[:12])
 }
@@ -1494,7 +1470,7 @@ func (s *server) handleFrostWithdrawMonitorPage(w http.ResponseWriter, r *http.R
 	}
 	node := s.pickNode(q.Get("node"))
 	chain := frostchain.NormalizeChain(q.Get("chain"))
-	asset := strings.ToUpper(strings.TrimSpace(q.Get("asset")))
+	asset := strings.TrimSpace(q.Get("asset"))
 	limit := parseFrostWithdrawPageLimit(q.Get("limit"))
 
 	filter := frostWithdrawPageFilter(node, chain, asset)
@@ -1558,18 +1534,292 @@ func (s *server) handleFrostWithdrawMonitorPage(w http.ResponseWriter, r *http.R
 	writeJSON(w, response)
 }
 
+type FrostSigningPartyProgress struct {
+	State     string `json:"state"`
+	Timestamp uint64 `json:"timestamp,omitempty"`
+	Retrying  bool   `json:"retrying,omitempty"`
+}
+
+type FrostDualSigningProgress struct {
+	Scope          string                    `json:"scope"`
+	ChainStatus    string                    `json:"chain_status"`
+	AuthorityBasis string                    `json:"authority_basis"`
+	Operator       FrostSigningPartyProgress `json:"operator"`
+	Guardian       FrostSigningPartyProgress `json:"guardian"`
+	UpdatedAt      uint64                    `json:"updated_at,omitempty"`
+}
+
 type FrostWithdrawDetailResponse struct {
-	WithdrawID     string                 `json:"withdraw_id"`
-	Chain          string                 `json:"chain"`
-	Status         string                 `json:"status"`
-	Amount         string                 `json:"amount"`
-	Receiver       string                 `json:"receiver"`
-	Height         uint64                 `json:"height"`
-	JobID          string                 `json:"job_id,omitempty"`
-	PlanningLogs   []*pb.FrostPlanningLog `json:"planning_logs"`
-	LogSourceCount int                    `json:"log_source_count"`
-	QueriedNodes   int                    `json:"queried_nodes"`
-	Partial        bool                   `json:"partial"`
+	WithdrawID      string                    `json:"withdraw_id"`
+	Chain           string                    `json:"chain"`
+	Status          string                    `json:"status"`
+	Amount          string                    `json:"amount"`
+	Receiver        string                    `json:"receiver"`
+	Height          uint64                    `json:"height"`
+	JobID           string                    `json:"job_id,omitempty"`
+	DerivedStatus   string                    `json:"derived_status,omitempty"`
+	SigningProgress *FrostDualSigningProgress `json:"signing_progress,omitempty"`
+}
+
+func isValidExplorerJobID(jobID string) bool {
+	if len(jobID) > 256 {
+		return false
+	}
+	for i := 0; i < len(jobID); i++ {
+		if b := jobID[i]; b <= 0x20 || b >= 0x7f || b == '/' || b == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+func canonicalSigningJobID(sessionID string) string {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return ""
+	}
+	if base, _, err := frostchain.ParseWithdrawSigningSessionID(sessionID); err == nil {
+		return base
+	}
+	if strings.HasPrefix(sessionID, frostchain.WithdrawSigningSessionPrefix) {
+		rest := strings.TrimPrefix(sessionID, frostchain.WithdrawSigningSessionPrefix)
+		if idx := strings.LastIndex(rest, "_r"); idx > 0 {
+			if _, err := strconv.ParseUint(rest[idx+2:], 10, 64); err == nil {
+				return rest[:idx]
+			}
+		}
+	}
+	return sessionID
+}
+
+func extractSigningLogJobID(msg string) string {
+	s := strings.TrimSpace(msg)
+	if !strings.HasPrefix(strings.ToLower(s), "signing session ") {
+		return ""
+	}
+	fields := strings.Fields(s[len("signing session "):])
+	if len(fields) == 0 {
+		return ""
+	}
+	tok := strings.TrimSuffix(fields[0], ":")
+	if strings.EqualFold(tok, "failed") || strings.EqualFold(tok, "started") || strings.EqualFold(tok, "completed") {
+		return ""
+	}
+	return canonicalSigningJobID(tok)
+}
+
+func scopeSigningLogsForJob(targetJobID string, logs []*pb.FrostPlanningLog) ([]*pb.FrostPlanningLog, bool) {
+	signing := make([]*pb.FrostPlanningLog, 0, len(logs))
+	for _, entry := range logs {
+		if entry == nil {
+			continue
+		}
+		step := strings.ToLower(strings.TrimSpace(entry.Step))
+		if step == "startsigning" || step == "signing" {
+			signing = append(signing, entry)
+		}
+	}
+	want := canonicalSigningJobID(targetJobID)
+	if want == "" || len(signing) == 0 {
+		return signing, false
+	}
+	distinctJobs := make(map[string]struct{})
+	hasUntaggedSigning := false
+	for _, entry := range signing {
+		if id := extractSigningLogJobID(entry.Message); id != "" {
+			distinctJobs[id] = struct{}{}
+		} else if strings.EqualFold(strings.TrimSpace(entry.Step), "signing") {
+			hasUntaggedSigning = true
+		}
+	}
+	if len(distinctJobs) > 1 && hasUntaggedSigning {
+		return nil, true
+	}
+	if len(distinctJobs) == 0 {
+		return nil, hasUntaggedSigning
+	}
+	if len(distinctJobs) == 1 {
+		if _, ok := distinctJobs[want]; !ok {
+			return nil, false
+		}
+		return signing, false
+	}
+	scoped := make([]*pb.FrostPlanningLog, 0, len(signing))
+	for _, entry := range signing {
+		if extractSigningLogJobID(entry.Message) == want {
+			scoped = append(scoped, entry)
+		}
+	}
+	return scoped, false
+}
+
+func deriveDualSigningProgress(chainStatus, targetJobID string, logs []*pb.FrostPlanningLog, partial bool) (*FrostDualSigningProgress, string) {
+	cs := strings.ToUpper(strings.TrimSpace(chainStatus))
+	scope := "single"
+	if strings.TrimSpace(targetJobID) != "" {
+		scope = "btc_part"
+	}
+	progress := &FrostDualSigningProgress{Scope: scope, ChainStatus: cs}
+
+	switch cs {
+	case "SIGNED":
+		progress.AuthorityBasis = "onchain"
+		progress.Operator = FrostSigningPartyProgress{State: "CONFIRMED"}
+		progress.Guardian = FrostSigningPartyProgress{State: "CONFIRMED"}
+		return progress, "SIGNED"
+	case "CANCELLED", "PARTIALLY_CANCELLED":
+		progress.AuthorityBasis = "onchain"
+		progress.Operator = FrostSigningPartyProgress{State: "CANCELLED"}
+		progress.Guardian = FrostSigningPartyProgress{State: "CANCELLED"}
+		return progress, cs
+	case "QUEUED":
+		progress.AuthorityBasis = "onchain"
+		progress.Operator = FrostSigningPartyProgress{State: "QUEUED"}
+		progress.Guardian = FrostSigningPartyProgress{State: "QUEUED"}
+		return progress, deriveWithdrawDebugStatus(cs, logs)
+	}
+
+	scoped, ambiguous := scopeSigningLogsForJob(targetJobID, logs)
+	if ambiguous {
+		progress.AuthorityBasis = "unobserved"
+		progress.Operator = FrostSigningPartyProgress{State: "UNKNOWN"}
+		progress.Guardian = FrostSigningPartyProgress{State: "UNKNOWN"}
+		return progress, "SIGNING"
+	}
+	if len(scoped) == 0 {
+		if partial {
+			progress.AuthorityBasis = "runtime_partial"
+			progress.Operator = FrostSigningPartyProgress{State: "UNKNOWN"}
+			progress.Guardian = FrostSigningPartyProgress{State: "UNKNOWN"}
+		} else {
+			progress.AuthorityBasis = "unobserved"
+			progress.Operator = FrostSigningPartyProgress{State: "SIGNING"}
+			progress.Guardian = FrostSigningPartyProgress{State: "WAITING_OPERATOR"}
+		}
+		return progress, "SIGNING"
+	}
+
+	basis := "runtime_observed"
+	if partial {
+		basis = "runtime_partial"
+	}
+	progress.AuthorityBasis = basis
+
+	last := scoped[len(scoped)-1]
+	progress.UpdatedAt = last.Timestamp
+	step := strings.ToLower(strings.TrimSpace(last.Step))
+	status := strings.ToLower(strings.TrimSpace(last.Status))
+
+	if step == "signing" && status == "ok" {
+		progress.Operator = FrostSigningPartyProgress{State: "OBSERVED_DONE", Timestamp: last.Timestamp}
+		progress.Guardian = FrostSigningPartyProgress{State: "OBSERVED_DONE", Timestamp: last.Timestamp}
+		return progress, "SIGN_DONE"
+	}
+	if step == "signing" && status == "failed" {
+		if isGuardianSigningFailure(last.Message) {
+			progress.Operator = FrostSigningPartyProgress{State: "OBSERVED_DONE", Timestamp: last.Timestamp}
+			progress.Guardian = FrostSigningPartyProgress{State: "BLOCKED", Timestamp: last.Timestamp}
+			return progress, "WAIT_GUARDIAN"
+		}
+		progress.Operator = FrostSigningPartyProgress{State: "BLOCKED", Timestamp: last.Timestamp}
+		progress.Guardian = FrostSigningPartyProgress{State: "WAITING_OPERATOR", Timestamp: last.Timestamp}
+		return progress, "SIGN_FAILED"
+	}
+
+	var prevSigning *pb.FrostPlanningLog
+	for i := len(scoped) - 2; i >= 0; i-- {
+		if strings.EqualFold(strings.TrimSpace(scoped[i].Step), "signing") {
+			prevSigning = scoped[i]
+			break
+		}
+	}
+	if prevSigning != nil && strings.EqualFold(strings.TrimSpace(prevSigning.Status), "FAILED") {
+		if isGuardianSigningFailure(prevSigning.Message) {
+			progress.Operator = FrostSigningPartyProgress{State: "SIGNING", Timestamp: last.Timestamp, Retrying: true}
+			progress.Guardian = FrostSigningPartyProgress{State: "BLOCKED", Timestamp: prevSigning.Timestamp, Retrying: true}
+			return progress, "WAIT_GUARDIAN"
+		}
+		progress.Operator = FrostSigningPartyProgress{State: "SIGNING", Timestamp: last.Timestamp, Retrying: true}
+		progress.Guardian = FrostSigningPartyProgress{State: "WAITING_OPERATOR", Timestamp: last.Timestamp}
+		return progress, "SIGNING"
+	}
+	progress.Operator = FrostSigningPartyProgress{State: "SIGNING", Timestamp: last.Timestamp}
+	progress.Guardian = FrostSigningPartyProgress{State: "WAITING_OPERATOR", Timestamp: last.Timestamp}
+	return progress, "SIGNING"
+}
+
+func (s *server) frostWithdrawDetailOuterBudget(ctx context.Context) time.Duration {
+	budget := explorerFrostDetailOuterCap
+	if s != nil && s.timeout > 0 {
+		if ctx != nil {
+			if dl, ok := ctx.Deadline(); ok {
+				if rem := time.Until(dl); rem > 0 {
+					return min(rem, max(budget, s.timeout))
+				}
+			}
+		}
+		if s.timeout < budget {
+			budget = s.timeout
+		}
+	}
+	if ctx != nil {
+		if dl, ok := ctx.Deadline(); ok {
+			if rem := time.Until(dl); rem > 0 && rem < budget {
+				budget = rem
+			}
+		}
+	}
+	return budget
+}
+
+func frostWithdrawDetailLoadBudget(outer time.Duration) time.Duration {
+	if outer <= 0 {
+		return explorerFrostDetailMaxLoad
+	}
+	reserve := outer / 6
+	if reserve > 500*time.Millisecond {
+		reserve = 500 * time.Millisecond
+	}
+	if outer >= 1200*time.Millisecond && reserve < 200*time.Millisecond {
+		reserve = 200 * time.Millisecond
+	}
+	load := outer - reserve
+	if load > explorerFrostDetailMaxLoad {
+		load = explorerFrostDetailMaxLoad
+	}
+	if load <= 0 {
+		return outer
+	}
+	return load
+}
+
+func (s *server) frostWithdrawDetailCandidates(rawNode string) ([]string, int, bool, error) {
+	if isAutoNodeToken(rawNode) {
+		if s.gateway != nil {
+			nodes, skipped := s.gateway.HealthyOrderedNodes("", explorerMaxFrostDetailNodes)
+			if len(nodes) == 0 {
+				return nil, 0, true, errors.New("no node configured")
+			}
+			return nodes, skipped, true, nil
+		}
+		primary := s.pickNode(rawNode)
+		if primary == "" {
+			return nil, 0, true, errors.New("no node configured")
+		}
+		nodes := s.frostWithdrawLogNodes(primary)
+		return nodes, 0, true, nil
+	}
+	primary := s.pickNode(rawNode)
+	if primary == "" {
+		return nil, 0, false, errors.New("no node configured")
+	}
+	if s.gateway != nil {
+		nodes, skipped := s.gateway.HealthyOrderedNodes(primary, explorerMaxFrostDetailNodes)
+		if len(nodes) > 0 {
+			return nodes, skipped, false, nil
+		}
+	}
+	return s.frostWithdrawLogNodes(primary), 0, false, nil
 }
 
 func mergeExplorerPlanningLogsCapped(groups ...[]*pb.FrostPlanningLog) []*pb.FrostPlanningLog {
@@ -1613,108 +1863,158 @@ func mergeExplorerPlanningLogsCapped(groups ...[]*pb.FrostPlanningLog) []*pb.Fro
 }
 
 func (s *server) fetchFrostWithdrawDetailJSON(ctx context.Context, node, withdrawID string) ([]byte, error) {
+	return s.fetchFrostWithdrawDetailJSONWithJob(ctx, node, withdrawID, "")
+}
+
+func (s *server) fetchFrostWithdrawDetailJSONWithJob(ctx context.Context, node, withdrawID, jobID string) ([]byte, error) {
 	if s == nil {
 		return nil, errors.New("explorer server is not initialized")
 	}
 	s.ensureFrostWithdrawCaches()
-	primary := s.pickNode(node)
 	withdrawID = strings.TrimSpace(withdrawID)
-	if primary == "" {
-		return nil, errors.New("no node configured")
-	}
+	jobID = strings.TrimSpace(jobID)
 	if withdrawID == "" || len(withdrawID) > 256 {
 		return nil, errFrostWithdrawDetailMissing
 	}
-	cacheKey := strings.Join([]string{s.frostWithdrawMonitorRevision(), primary, withdrawID}, "\x00")
-	return s.withdrawDetailCache.GetOrLoad(ctx, cacheKey, explorerFrostDetailCacheTTL, func(context.Context) ([]byte, int64, error) {
-		timeout := s.timeout
-		if timeout <= 0 {
-			timeout = 8 * time.Second
-		}
-		loadCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	candidates, skippedUnhealthy, autoNode, err := s.frostWithdrawDetailCandidates(node)
+	if err != nil {
+		return nil, err
+	}
+	cacheNodeKey := candidates[0]
+	if autoNode {
+		cacheNodeKey = explorerAutoNode
+	}
+	outerBudget := s.frostWithdrawDetailOuterBudget(ctx)
+	cacheKey := strings.Join([]string{s.frostWithdrawMonitorRevision(), cacheNodeKey, withdrawID, jobID}, "\x00")
+	return s.withdrawDetailCache.GetOrLoadWithTTL(ctx, cacheKey, func(context.Context) ([]byte, int64, time.Duration, error) {
+		loadBudget := frostWithdrawDetailLoadBudget(outerBudget)
+		loadCtx, cancel := context.WithTimeout(context.Background(), loadBudget)
 		defer cancel()
+		loadDeadline, _ := loadCtx.Deadline()
 		path := "/frost/withdraw/status?withdraw_id=" + url.QueryEscape(withdrawID)
 
+		primaryBudget := min(loadBudget/2, explorerFrostDetailPrimaryCap)
+		if primaryBudget <= 0 {
+			primaryBudget = loadBudget
+		}
+		primaryAttempts := 1
+		if autoNode && len(candidates) > 1 {
+			primaryAttempts = 2
+		}
 		var canonical pb.GetWithdrawStatusResponse
-		if err := s.fetchProto(loadCtx, primary, path, nil, &canonical); err != nil {
+		primaryIdx := -1
+		primarySkipped := skippedUnhealthy
+		var lastErr error
+		for i := 0; i < primaryAttempts; i++ {
+			rem := time.Until(loadDeadline)
+			if rem <= 0 {
+				lastErr = context.DeadlineExceeded
+				break
+			}
+			perTry := min(primaryBudget, rem)
+			if i == 0 && primaryAttempts > 1 && perTry > primaryBudget*2/3 {
+				perTry = primaryBudget * 2 / 3
+			}
+			pCtx, pCancel := context.WithTimeout(loadCtx, perTry)
+			err := s.fetchProto(pCtx, candidates[i], path, nil, &canonical)
+			pCancel()
+			if err == nil {
+				primaryIdx = i
+				break
+			}
 			if strings.Contains(err.Error(), "status 404") {
-				return nil, 0, errFrostWithdrawDetailMissing
+				return nil, 0, 0, errFrostWithdrawDetailMissing
 			}
-			return nil, 0, err
+			lastErr = err
+			primarySkipped++
+		}
+		if primaryIdx < 0 {
+			return nil, 0, 0, lastErr
 		}
 
-		nodes := s.frostWithdrawLogNodes(primary)
-		secondaries := nodes
-		if len(secondaries) > 0 {
-			secondaries = secondaries[1:]
-		}
-		type detailResult struct {
-			logs    []*pb.FrostPlanningLog
-			lotID   string
-			chain   string
-			queried bool
-			err     error
-		}
-		results := make([]detailResult, len(secondaries))
-		workerCount := min(explorerFrostMonitorWorkers, len(secondaries))
-		if workerCount > 0 {
-			jobs := make(chan int)
-			var wg sync.WaitGroup
-			for worker := 0; worker < workerCount; worker++ {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					for index := range jobs {
-						var response pb.GetWithdrawStatusResponse
-						err := s.fetchProto(loadCtx, secondaries[index], path, nil, &response)
-						results[index] = detailResult{
-							logs: response.PlanningLogs, lotID: response.LotId, chain: response.Chain, queried: true, err: err,
+		terminal := isExplorerWithdrawTerminalStatus(canonical.Status) || strings.EqualFold(strings.TrimSpace(canonical.Status), "PARTIALLY_CANCELLED")
+		var mergedLogs []*pb.FrostPlanningLog
+		partial := false
+		if !terminal {
+			secondaries := candidates[primaryIdx+1:]
+			type detailResult struct {
+				logs    []*pb.FrostPlanningLog
+				lotID   string
+				chain   string
+				queried bool
+				err     error
+			}
+			results := make([]detailResult, len(secondaries))
+			fanoutRem := min(time.Until(loadDeadline), explorerFrostDetailFanoutCap)
+			workerCount := min(explorerFrostDetailWorkers, len(secondaries))
+			if workerCount > 0 && fanoutRem >= 50*time.Millisecond {
+				fanoutCtx, fanoutCancel := context.WithTimeout(loadCtx, fanoutRem)
+				perNodeTimeout := min(fanoutRem, explorerFrostDetailNodeCap)
+				jobs := make(chan int)
+				var wg sync.WaitGroup
+				for worker := 0; worker < workerCount; worker++ {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						for index := range jobs {
+							nodeCtx, nodeCancel := context.WithTimeout(fanoutCtx, perNodeTimeout)
+							var response pb.GetWithdrawStatusResponse
+							err := s.fetchProto(nodeCtx, secondaries[index], path, nil, &response)
+							nodeCancel()
+							results[index] = detailResult{
+								logs: response.PlanningLogs, lotID: response.LotId, chain: response.Chain, queried: true, err: err,
+							}
 						}
-					}
-				}()
-			}
-		dispatch:
-			for index := range secondaries {
-				select {
-				case jobs <- index:
-				case <-loadCtx.Done():
-					break dispatch
+					}()
 				}
+			dispatch:
+				for index := range secondaries {
+					select {
+					case jobs <- index:
+					case <-fanoutCtx.Done():
+						break dispatch
+					}
+				}
+				close(jobs)
+				wg.Wait()
+				fanoutCancel()
 			}
-			close(jobs)
-			wg.Wait()
+
+			groups := make([][]*pb.FrostPlanningLog, 0, len(results)+1)
+			groups = append(groups, canonical.PlanningLogs)
+			failedSources := 0
+			for _, result := range results {
+				if !result.queried || result.err != nil || result.lotID != canonical.LotId || !strings.EqualFold(result.chain, canonical.Chain) {
+					failedSources++
+					continue
+				}
+				groups = append(groups, result.logs)
+			}
+			mergedLogs = mergeExplorerPlanningLogsCapped(groups...)
+			partial = failedSources > 0 || primarySkipped > 0
 		}
 
-		groups := make([][]*pb.FrostPlanningLog, 0, len(results)+1)
-		groups = append(groups, canonical.PlanningLogs)
-		sourceCount := 1
-		failedSources := 0
-		for _, result := range results {
-			if !result.queried || result.err != nil || result.lotID != canonical.LotId || !strings.EqualFold(result.chain, canonical.Chain) {
-				failedSources++
-				continue
-			}
-			sourceCount++
-			groups = append(groups, result.logs)
-		}
+		progress, derivedStatus := deriveDualSigningProgress(canonical.Status, jobID, mergedLogs, partial)
 		response := FrostWithdrawDetailResponse{
-			WithdrawID:     canonical.LotId,
-			Chain:          canonical.Chain,
-			Status:         canonical.Status,
-			Amount:         canonical.Amount,
-			Receiver:       canonical.Receiver,
-			Height:         canonical.Height,
-			JobID:          canonical.TxHash,
-			PlanningLogs:   mergeExplorerPlanningLogsCapped(groups...),
-			LogSourceCount: sourceCount,
-			QueriedNodes:   len(nodes),
-			Partial:        failedSources > 0,
+			WithdrawID:      canonical.LotId,
+			Chain:           canonical.Chain,
+			Status:          canonical.Status,
+			Amount:          canonical.Amount,
+			Receiver:        canonical.Receiver,
+			Height:          canonical.Height,
+			JobID:           canonical.TxHash,
+			DerivedStatus:   derivedStatus,
+			SigningProgress: progress,
 		}
 		encoded, err := json.Marshal(response)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
-		return encoded, int64(len(encoded)), nil
+		ttl := explorerFrostDetailShortTTL
+		if terminal {
+			ttl = explorerFrostDetailCacheTTL
+		}
+		return encoded, int64(len(encoded)), ttl, nil
 	})
 }
 
@@ -1723,13 +2023,15 @@ func (s *server) handleFrostWithdrawDetail(w http.ResponseWriter, r *http.Reques
 		writeJSONStatus(w, http.StatusMethodNotAllowed, APIError{Error: "method not allowed", Code: "METHOD_NOT_ALLOWED"})
 		return
 	}
-	timeout := s.timeout
-	if timeout <= 0 {
-		timeout = 8 * time.Second
+	jobID := strings.TrimSpace(r.URL.Query().Get("job_id"))
+	if jobID != "" && !isValidExplorerJobID(jobID) {
+		writeJSONStatus(w, http.StatusBadRequest, APIError{Error: "invalid job_id", Code: "INVALID_JOB_ID"})
+		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	outerBudget := s.frostWithdrawDetailOuterBudget(r.Context())
+	ctx, cancel := context.WithTimeout(r.Context(), outerBudget)
 	defer cancel()
-	data, err := s.fetchFrostWithdrawDetailJSON(ctx, r.URL.Query().Get("node"), r.URL.Query().Get("withdraw_id"))
+	data, err := s.fetchFrostWithdrawDetailJSONWithJob(ctx, r.URL.Query().Get("node"), r.URL.Query().Get("withdraw_id"), jobID)
 	if err != nil {
 		status := http.StatusBadGateway
 		code := "WITHDRAW_DETAIL_UNAVAILABLE"
@@ -1763,6 +2065,8 @@ type WitnessRequestItem struct {
 	RequestID                   string            `json:"request_id"`
 	NativeChain                 string            `json:"native_chain"`
 	NativeTxHash                string            `json:"native_tx_hash"`
+	NativeVout                  *uint32           `json:"native_vout,omitempty"`
+	DepositEventIndex           *uint32           `json:"deposit_event_index,omitempty"`
 	NativeContract              string            `json:"native_contract,omitempty"`
 	TokenAddress                string            `json:"token_address"`
 	Amount                      string            `json:"amount"`
@@ -1776,6 +2080,7 @@ type WitnessRequestItem struct {
 	Status                      string            `json:"status"`
 	CreateHeight                uint64            `json:"create_height"`
 	SelectionHeight             uint64            `json:"selection_height,omitempty"`
+	SelectionReadyHeight        uint64            `json:"selection_ready_height,omitempty"`
 	DecisionHeight              uint64            `json:"decision_height,omitempty"`
 	VoteAcceptUntilHeight       uint64            `json:"vote_accept_until_height,omitempty"`
 	DeadlineHeight              uint64            `json:"deadline_height"`
@@ -1795,9 +2100,10 @@ type WitnessRequestItem struct {
 	ChallengeStatus             string            `json:"challenge_status,omitempty"`
 	ChallengeFinalized          bool              `json:"challenge_finalized,omitempty"`
 	ChallengeSuccess            bool              `json:"challenge_success,omitempty"`
-	ChallengeCreateHeight       uint64            `json:"challenge_create_height,omitempty"`
-	ChallengeSelectionHeight    uint64            `json:"challenge_selection_height,omitempty"`
-	ChallengeFinalizeHeight     uint64            `json:"challenge_finalize_height,omitempty"`
+	ChallengeCreateHeight         uint64            `json:"challenge_create_height,omitempty"`
+	ChallengeSelectionHeight      uint64            `json:"challenge_selection_height,omitempty"`
+	ChallengeSelectionReadyHeight uint64            `json:"challenge_selection_ready_height,omitempty"`
+	ChallengeFinalizeHeight       uint64            `json:"challenge_finalize_height,omitempty"`
 	ChallengeFinalVote          string            `json:"challenge_final_vote,omitempty"`
 	ChallengerAddress           string            `json:"challenger_address,omitempty"`
 	OriginalVotes               []WitnessVoteItem `json:"original_votes,omitempty"`
@@ -1812,14 +2118,43 @@ type WitnessRequestItem struct {
 	ArbitrationVotes            []WitnessVoteItem `json:"arbitration_votes,omitempty"`
 }
 
+func (s *server) witnessBeaconMixBlocks() uint64 {
+	if s == nil || s.cfg == nil {
+		return config.DefaultWitnessConfig().BeaconMixBlocks
+	}
+	if s.cfg.Witness.BeaconMixBlocks == 0 {
+		return 1
+	}
+	return s.cfg.Witness.BeaconMixBlocks
+}
+
+func witnessSelectionReadyHeight(selectionHeight, mix uint64) uint64 {
+	if selectionHeight == 0 {
+		return 0
+	}
+	if mix == 0 {
+		mix = 1
+	}
+	add := mix - 1
+	if selectionHeight > ^uint64(0)-add {
+		return ^uint64(0)
+	}
+	return selectionHeight + add
+}
+
                                                                                               
-func applyWitnessChallengeFields(item *WitnessRequestItem, rec *pb.ChallengeRecord) {
+func applyWitnessChallengeFields(item *WitnessRequestItem, rec *pb.ChallengeRecord, mixOverride ...uint64) {
 	if item == nil || rec == nil {
 		return
+	}
+	mix := config.DefaultWitnessConfig().BeaconMixBlocks
+	if len(mixOverride) > 0 {
+		mix = mixOverride[0]
 	}
 	item.ChallengeStatus = rec.Status.String()
 	item.ChallengeFinalized, item.ChallengeSuccess = rec.Finalized, rec.ChallengeSuccess
 	item.ChallengeCreateHeight, item.ChallengeSelectionHeight = rec.CreateHeight, rec.SelectionHeight
+	item.ChallengeSelectionReadyHeight = witnessSelectionReadyHeight(rec.SelectionHeight, mix)
 	item.ChallengeFinalizeHeight = rec.FinalizeHeight
 	                                                                       
 	                                                                            
@@ -1896,17 +2231,76 @@ func witnessChallengeBatchPath(requests []*pb.RechargeRequest) string {
 	return "/witness/challenges?" + q.Encode()
 }
 
-func (s *server) handleWitnessRequests(w http.ResponseWriter, r *http.Request) {
-	node := r.URL.Query().Get("node")
-	node = s.pickNode(node)
-	query := url.Values{"limit": {"100"}}
-	if r.URL.Query().Has("request_id") {
-		requestID := strings.TrimSpace(r.URL.Query().Get("request_id"))
-		if requestID == "" || len(requestID) > 256 {
-			http.Error(w, "invalid request_id", http.StatusBadRequest)
-			return
+func parseCanonicalUint32(raw string) (string, error) {
+	v, err := strconv.ParseUint(raw, 10, 32)
+	if err != nil || strconv.FormatUint(v, 10) != raw {
+		return "", errors.New("must be canonical uint32")
+	}
+	return raw, nil
+}
+
+func parseExplorerWitnessRequestQuery(q url.Values) (url.Values, error) {
+	hasID, hasTx, hasVout, hasIdx := q.Has("request_id"), q.Has("native_tx_hash"), q.Has("native_vout"), q.Has("deposit_event_index")
+	if hasID {
+		if hasTx || hasVout || hasIdx {
+			return nil, errors.New("request_id and event lookup parameters are mutually exclusive")
 		}
-		query = url.Values{"request_id": {requestID}}
+		requestID := strings.TrimSpace(q.Get("request_id"))
+		if requestID == "" || len(requestID) > 256 {
+			return nil, errors.New("invalid request_id")
+		}
+		return url.Values{"request_id": {requestID}}, nil
+	}
+	if !hasTx {
+		if hasVout || hasIdx {
+			return nil, errors.New("native_tx_hash is required for event lookup")
+		}
+		return url.Values{"limit": {"100"}}, nil
+	}
+	chain := frostchain.NormalizeChain(strings.TrimSpace(q.Get("chain")))
+	if !frostchain.IsValidChain(chain) {
+		return nil, errors.New("invalid chain")
+	}
+	rawHash := q.Get("native_tx_hash")
+	if rawHash == "" || len(rawHash) > 128 {
+		return nil, errors.New("invalid native_tx_hash")
+	}
+	txHash, err := protocol.CanonicalExternalTxHash(chain, rawHash)
+	if err != nil {
+		return nil, err
+	}
+	if chain == frostchain.ChainBTC {
+		if hasIdx {
+			return nil, errors.New("deposit_event_index is not valid for BTC")
+		}
+		if !hasVout {
+			return nil, errors.New("native_vout is required for BTC")
+		}
+		vout, err := parseCanonicalUint32(q.Get("native_vout"))
+		if err != nil {
+			return nil, errors.New("invalid native_vout")
+		}
+		return url.Values{"chain": {chain}, "native_tx_hash": {txHash}, "native_vout": {vout}}, nil
+	}
+	if hasVout {
+		return nil, errors.New("native_vout is not valid for account chains")
+	}
+	if !hasIdx {
+		return nil, errors.New("deposit_event_index is required for account chains")
+	}
+	idx, err := parseCanonicalUint32(q.Get("deposit_event_index"))
+	if err != nil {
+		return nil, errors.New("invalid deposit_event_index")
+	}
+	return url.Values{"chain": {chain}, "native_tx_hash": {txHash}, "deposit_event_index": {idx}}, nil
+}
+
+func (s *server) handleWitnessRequests(w http.ResponseWriter, r *http.Request) {
+	node := s.pickNode(r.URL.Query().Get("node"))
+	query, err := parseExplorerWitnessRequestQuery(r.URL.Query())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
@@ -1940,6 +2334,7 @@ func (s *server) handleWitnessRequests(w http.ResponseWriter, r *http.Request) {
 	}
 
 	                                        
+	mix := s.witnessBeaconMixBlocks()
 	items := make([]WitnessRequestItem, 0, len(resp.Requests))
 	for _, req := range resp.Requests {
 		lastVotingDeadline, shelveReason := rechargeShelveFields(req)
@@ -1960,6 +2355,7 @@ func (s *server) handleWitnessRequests(w http.ResponseWriter, r *http.Request) {
 			Status:                   req.Status.String(),
 			CreateHeight:             req.CreateHeight,
 			SelectionHeight:          req.SelectionHeight,
+			SelectionReadyHeight:     witnessSelectionReadyHeight(req.SelectionHeight, mix),
 			DecisionHeight:           req.DecisionHeight,
 			VoteAcceptUntilHeight:    req.VoteAcceptUntilHeight,
 			DeadlineHeight:           req.DeadlineHeight,
@@ -1979,8 +2375,15 @@ func (s *server) handleWitnessRequests(w http.ResponseWriter, r *http.Request) {
 			Arbitrators:              arbitratorsByReqID[req.RequestId],
 			ArbitrationVotes:         arbitrationVotesByReqID[req.RequestId],
 		}
+		if frostchain.NormalizeChain(req.NativeChain) == frostchain.ChainBTC {
+			vout := req.NativeVout
+			item.NativeVout = &vout
+		} else if req.DepositProtocol > 0 {
+			idx := req.DepositEventIndex
+			item.DepositEventIndex = &idx
+		}
 		if rec := challengeByReqID[req.RequestId]; rec != nil {
-			applyWitnessChallengeFields(&item, rec)
+			applyWitnessChallengeFields(&item, rec, mix)
 		}
 		items = append(items, item)
 	}
@@ -2025,6 +2428,7 @@ func (s *server) handleWitnessMyRequests(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	mix := s.witnessBeaconMixBlocks()
 	items := make([]WitnessRequestItem, 0, len(resp.Requests))
 	for _, req := range resp.Requests {
 		lastVotingDeadline, shelveReason := rechargeShelveFields(req)
@@ -2045,6 +2449,7 @@ func (s *server) handleWitnessMyRequests(w http.ResponseWriter, r *http.Request)
 			Status:                   req.Status.String(),
 			CreateHeight:             req.CreateHeight,
 			SelectionHeight:          req.SelectionHeight,
+			SelectionReadyHeight:     witnessSelectionReadyHeight(req.SelectionHeight, mix),
 			DecisionHeight:           req.DecisionHeight,
 			VoteAcceptUntilHeight:    req.VoteAcceptUntilHeight,
 			DeadlineHeight:           req.DeadlineHeight,
@@ -2067,7 +2472,7 @@ func (s *server) handleWitnessMyRequests(w http.ResponseWriter, r *http.Request)
 			rec = challengeByID[req.ChallengeId]
 		}
 		if rec != nil {
-			applyWitnessChallengeFields(&item, rec)
+			applyWitnessChallengeFields(&item, rec, mix)
 			item.Arbitrators = rec.Arbitrators
 			item.ArbitrationVotes = convertVotes(rec.ArbitrationVotes)
 		}
@@ -2085,17 +2490,26 @@ func convertVotes(protoVotes []*pb.WitnessVote) []WitnessVoteItem {
 		if v == nil {
 			continue
 		}
-		votes = append(votes, WitnessVoteItem{
-			BallotRound:    strconv.FormatUint(v.BallotRound, 10),
-			Round:          v.Round,
-			RequestId:      v.RequestId,
-			WitnessAddress: v.WitnessAddress,
-			VoteType:       int32(v.VoteType),
-			Status:         v.VoteType.String(),
-			Reason:         v.Reason,
-			Timestamp:      v.Timestamp,
-			TxId:           v.TxId,
-		})
+		item := WitnessVoteItem{
+			BallotRound:        strconv.FormatUint(v.BallotRound, 10),
+			Round:              v.Round,
+			RequestId:          v.RequestId,
+			WitnessAddress:     v.WitnessAddress,
+			VoteType:           int32(v.VoteType),
+			Status:             v.VoteType.String(),
+			Reason:             v.Reason,
+			Timestamp:          v.Timestamp,
+			TxId:               v.TxId,
+			RechargeBlockHash:  v.RechargeBlockHash,
+			ReferenceBlockHash: v.ReferenceBlockHash,
+		}
+		if v.RechargeBlockHeight > 0 {
+			item.RechargeBlockHeight = strconv.FormatUint(v.RechargeBlockHeight, 10)
+		}
+		if v.ReferenceBlockHeight > 0 {
+			item.ReferenceBlockHeight = strconv.FormatUint(v.ReferenceBlockHeight, 10)
+		}
+		votes = append(votes, item)
 	}
 	return votes
 }
@@ -2620,7 +3034,7 @@ func (s *server) fetchVaultWithdrawActivity(ctx context.Context, node, chain str
 			continue
 		}
 		status := st.Status
-		if derived, _ := deriveWithdrawDebugStatus(st.Status, augmentWithdrawPlanningLogs(st)); derived != "" {
+		if derived := deriveWithdrawDebugStatus(st.Status, augmentWithdrawPlanningLogs(st)); derived != "" {
 			status = derived
 		}
 		txID := strings.TrimSpace(st.SignedTxId)

@@ -105,16 +105,52 @@ func TestEmbeddedETagAndRateLimit(t *testing.T) {
 	now := time.Now()
 	f.agent.dep.Now = func() time.Time { return now }
 	f.agent.dep.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 429, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+	})}
+	if _, e := f.agent.latest(context.Background()); e == nil {
+		t.Fatal("rate limit ignored")
+	}
+	if !f.agent.nextCheck.Equal(now.Add(time.Hour)) {
+		t.Fatalf("default rate-limit backoff=%s, want 1h", f.agent.nextCheck.Sub(now))
+	}
+	f.agent.dep.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		h := make(http.Header)
-		h.Set("Retry-After", "1200")
+		h.Set("Retry-After", "7200")
 		return &http.Response{StatusCode: 429, Header: h, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
 	})}
 	if _, e := f.agent.latest(context.Background()); e == nil {
 		t.Fatal("rate limit ignored")
 	}
-	if f.agent.nextCheck.Before(now.Add(20 * time.Minute)) {
+	if f.agent.nextCheck.Before(now.Add(2 * time.Hour)) {
 		t.Fatal("retry-after ignored")
 	}
+}
+
+func TestEmbeddedIncompatibleReleaseNeverDownloadsNodeAssetLocal20WorkBound(t *testing.T) {
+	f := newEmbeddedFixture(t)
+	f.manifest.ProtocolVersion++
+	f.refresh(t)
+	for i := 0; i < 20; i++ {
+		if p, e := f.agent.PrepareOnce(context.Background()); e == nil || p != nil {
+			t.Fatalf("incompatible release accepted: %v %v", p, e)
+		}
+	}
+	if f.latestCalls != 20 || f.manifestCalls != 20 || f.nodeCalls != 0 || f.execCalls != 0 {
+		t.Fatalf("checks=%d manifests=%d nodes=%d execs=%d", f.latestCalls, f.manifestCalls, f.nodeCalls, f.execCalls)
+	}
+	wantProof := "proof:" + ManifestName("linux", "amd64")
+	if len(f.runner.events) != 20 {
+		t.Fatalf("unexpected helper calls (%d): %v", len(f.runner.events), f.runner.events)
+	}
+	for _, ev := range f.runner.events {
+		if ev != wantProof {
+			t.Fatalf("unexpected helper event: %q", ev)
+		}
+	}
+	if _, e := os.Stat(filepath.Join(f.cfg.StateDir, "state.json")); !os.IsNotExist(e) {
+		t.Fatal("incompatible release wrote state.json")
+	}
+	t.Log("20 incompatible checks: 20 metadata requests, 20 manifest downloads, 0 node binary downloads, 0 candidate executions")
 }
 func TestEmbeddedRedirectTokenIsolation(t *testing.T) {
 	c, e := restrictedClient(&http.Client{}, "https://api.github.com")

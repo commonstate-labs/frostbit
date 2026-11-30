@@ -107,8 +107,8 @@ func TestIndependentOfflineEvidenceBlocksProbationPromotion(t *testing.T) {
 
 func TestSingleOfflineReporterCannotBlockProbationPromotion(t *testing.T) {
 	cfg := defaultTestCfg()
-	cfg.WindowFloor = 5
-	cfg.WindowCeil = 5
+	cfg.WindowFloor = 10
+	cfg.WindowCeil = 10
 	cfg.MinSamples = 5
 	cfg.MinReporters = 0                                                    
 	cfg.ActivationThreshold = 0.2
@@ -127,18 +127,24 @@ func TestSingleOfflineReporterCannotBlockProbationPromotion(t *testing.T) {
 		{reporter: "honest-c"},
 		{reporter: "malicious", offline: true},
 		{reporter: "malicious", offline: true},
+		{reporter: "honest-d"},
+		{reporter: "honest-b"},
 	}
 	for i, report := range reports {
 		offline := []uint32(nil)
+		online := []uint32(nil)
 		if report.offline {
 			offline = []uint32{0}
+		} else {
+			online = []uint32{0}
 		}
-		tr.ProcessBlockWithReporter(sv, uint64(i+2), report.reporter, []uint32{0}, offline)
+		tr.ProcessBlockWithOnlineReporter(sv, uint64(i+2), report.reporter, []uint32{0}, offline, online)
 	}
+	tr.ProcessBlockWithOnlineReporter(sv, 11, "honest-b", nil, nil, nil)
 
 	info := tr.GetMinerByAddress("joiner")
-	if info == nil || info.State != StateActive || info.ActiveSinceHeight != 6 {
-		t.Fatalf("one offline reporter blocked promotion despite three sample reporters: %+v", info)
+	if info == nil || info.State != StateActive || info.ActiveSinceHeight != 11 {
+		t.Fatalf("one offline reporter blocked promotion despite sufficient positives from three reporters: %+v", info)
 	}
 	if got := tr.GetOfflineCountForTest(0); got != 3 {
 		t.Fatalf("diagnostic offline count=%d want 3", got)

@@ -37,16 +37,16 @@ func (sm *SyncManager) fastForwardAfterStateSync(targetHeight uint64, certStateR
 			certAnchorFP = statedb.ParseFingerprintFromBytes(certAnchorRoot)
 		}
 	}
-	if statedb.IsZeroFingerprintBytes(certAnchorRoot) {
-		sm.logDeepSyncAbort("fast_forward", "missing cert anchor fingerprint at targetHeight=%d", targetHeight)
-		sm.Logger.Warn("[SyncPipeline] FastForward: missing cert anchor fingerprint at targetHeight=%d", targetHeight)
+	if len(certAnchorRoot) != statedb.StateRootSize || statedb.IsZeroFingerprintBytes(certAnchorRoot) {
+		sm.logDeepSyncAbort("fast_forward", "missing/invalid cert anchor fingerprint at targetHeight=%d len=%d", targetHeight, len(certAnchorRoot))
+		sm.Logger.Warn("[SyncPipeline] FastForward: missing/invalid cert anchor fingerprint at targetHeight=%d len=%d", targetHeight, len(certAnchorRoot))
 		return false
 	}
 
 	localRoot, localFP := statedb.ReadFingerprintFromProvider(realStore.dbManager)
-	if statedb.IsZeroFingerprintBytes(localRoot) {
-		sm.logDeepSyncAbort("fast_forward", "local state fingerprint is 0 at targetHeight=%d", targetHeight)
-		sm.Logger.Warn("[SyncPipeline] FastForward: local fingerprint is 0 at targetHeight=%d", targetHeight)
+	if len(localRoot) != statedb.StateRootSize || statedb.IsZeroFingerprintBytes(localRoot) {
+		sm.logDeepSyncAbort("fast_forward", "local state fingerprint invalid at targetHeight=%d len=%d", targetHeight, len(localRoot))
+		sm.Logger.Warn("[SyncPipeline] FastForward: local fingerprint invalid at targetHeight=%d len=%d", targetHeight, len(localRoot))
 		return false
 	}
 	_, _, matched := statedb.CompareFingerprintBytes(localRoot, certAnchorRoot)

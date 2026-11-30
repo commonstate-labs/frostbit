@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"dex/assetid"
 	"dex/future"
 	"dex/interfaces"
 	"dex/keys"
@@ -293,6 +294,46 @@ func (hm *HandlerManager) readFutureCumFunding(pair string) (cumLong, cumShort, 
 	return
 }
 
+func (hm *HandlerManager) effectiveGovParamsAt(height uint64) (protocol.EffectiveGovParams, *pb.GovParams, uint64) {
+	chainID := pb.GetDefaultChainID()
+	if hm == nil || hm.dbManager == nil || !protocol.GovActive(chainID, height) {
+		return protocol.DefaultEffectiveGovParams(chainID, height), nil, chainID
+	}
+	raw, err := hm.dbManager.Get(keys.KeyGovParams())
+	if err != nil || len(raw) == 0 {
+		return protocol.DefaultEffectiveGovParams(chainID, height), nil, chainID
+	}
+	var gp pb.GovParams
+	if err := proto.Unmarshal(raw, &gp); err != nil {
+		return protocol.DefaultEffectiveGovParams(chainID, height), nil, chainID
+	}
+	kvs := make([]protocol.GovParamKV, 0, len(gp.Entries))
+	for _, ch := range gp.Entries {
+		if ch == nil {
+			continue
+		}
+		v, err := protocol.ParseStrictUint64Decimal(ch.Value)
+		if err != nil {
+			return protocol.DefaultEffectiveGovParams(chainID, height), nil, chainID
+		}
+		kvs = append(kvs, protocol.GovParamKV{Key: ch.Key, Value: v})
+	}
+	eff, err := protocol.ApplyGovOverrides(chainID, height, kvs)
+	if err != nil {
+		return protocol.DefaultEffectiveGovParams(chainID, height), nil, chainID
+	}
+	return eff, &gp, chainID
+}
+
+func (hm *HandlerManager) effectiveGovParams() protocol.EffectiveGovParams {
+	var h uint64
+	if hm != nil && hm.dbManager != nil {
+		h = hm.dbManager.GetCurrentHeight()
+	}
+	eff, _, _ := hm.effectiveGovParamsAt(h)
+	return eff
+}
+
                                                                           
                                                                            
                
@@ -309,11 +350,12 @@ func (hm *HandlerManager) deriveFutureMarketConfig(pair string) *future.MarketCo
 	if baseToken == "" && strings.Count(pair, "_") == 1 {
 		baseToken, quoteToken, _ = strings.Cut(pair, "_")
 	}
+	gp := hm.effectiveGovParams()
 	return &future.MarketConfig{
 		Pair:                     pair,
 		BaseToken:                baseToken,
-		MaxLeverage:              future.DefaultMaxLeverage,
-		MaintenanceMarginRateBps: future.DefaultMaintenanceMarginRateBps,
+		MaxLeverage:              gp.FutureDefaultMaxLeverage,
+		MaintenanceMarginRateBps: gp.FutureDefaultMaintenanceMarginRateBPS,
 		QuoteToken:               quoteToken,
 	}
 }
@@ -325,57 +367,16 @@ type futureMarketsResponse struct {
 
 type futureOrderedScanFunc func(prefix string, limit int, reverse bool) ([]interfaces.KVPair, error)
 
-const futureMarketDirectoryLimit = 4096
-
                                           
-func (hm *HandlerManager) HandleFutureMarkets(w http.ResponseWriter, _ *http.Request) {
-	handleFutureMarketsWithScan(w, hm.dbManager.ScanKVWithLimitOrdered)
-}
-
-func handleFutureMarketsWithScan(w http.ResponseWriter, scan futureOrderedScanFunc) {
-	rows, err := scan(keys.KeyFutureMarketConfigPrefix(), futureMarketDirectoryLimit+1, false)
-	if err != nil {
-		writeJSONError(w, "scan future markets error: "+err.Error())
-		return
-	}
-	if len(rows) > futureMarketDirectoryLimit {
-		writeJSONStatusError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("future market directory exceeds hard limit %d", futureMarketDirectoryLimit))
-		return
-	}
-
-	seen := make(map[string]struct{}, len(rows))
-	marketsByPair := make(map[string]marketDirectoryEntry, len(rows))
-	pairs := make([]string, 0, len(rows))
-	for _, row := range rows {
-		pair := strings.TrimPrefix(row.Key, keys.KeyFutureMarketConfigPrefix())
-		if pair == "" || row.Key != keys.KeyFutureMarketConfigPrefix()+pair {
-			continue
-		}
-		if _, exists := seen[pair]; !exists {
-			seen[pair] = struct{}{}
-			pairs = append(pairs, pair)
-		}
-		if _, exists := marketsByPair[pair]; !exists {
-			if entry, ok := marketDirectoryEntryFromConfig(pair, row.Value); ok {
-				marketsByPair[pair] = entry
-			}
-		}
-	}
-	sort.Strings(pairs)
-	markets := make([]marketDirectoryEntry, 0, len(marketsByPair))
-	for _, pair := range pairs {
-		if entry, ok := marketsByPair[pair]; ok {
-			markets = append(markets, entry)
-		}
-	}
-	writeJSONData(w, futureMarketsResponse{Pairs: pairs, Markets: markets})
+func (hm *HandlerManager) HandleFutureMarkets(w http.ResponseWriter, r *http.Request) {
+	hm.handleRegisteredMarkets(w, r, "future", keys.KeyFutureMarketConfigPrefix())
 }
 
                                                      
 func (hm *HandlerManager) HandleFutureMarket(w http.ResponseWriter, r *http.Request) {
 	pair := r.URL.Query().Get("pair")
 	if pair == "" {
-		pair = "FB_USDT"
+		pair = assetid.FB + "_" + assetid.ETHUSDT
 	}
 
 	readBigInt := func(key string) *big.Int {
@@ -404,7 +405,8 @@ func (hm *HandlerManager) HandleFutureMarket(w http.ResponseWriter, r *http.Requ
 	if emaFut.Sign() <= 0 {
 		emaFut = markPrice
 	}
-	liveRate := future.CalcFundingRate(emaFut, emaSpot, future.DefaultMaxFundingRateBps)
+	gp := hm.effectiveGovParams()
+	liveRate := future.CalcFundingRate(emaFut, emaSpot, int64(gp.FutureMaxFundingRateBPS))
 
 	                                                                                                                     
 	var settledRate int64
@@ -439,8 +441,8 @@ func (hm *HandlerManager) HandleFutureMarket(w http.ResponseWriter, r *http.Requ
 		FundingRate:              fmt.Sprintf("%d", liveRate),
 		SettledFundingBps:        fmt.Sprintf("%d", settledRate),
 		LastFundingHeight:        lastHeight,
-		NextFundingHeight:        lastHeight + future.DefaultFundingInterval,
-		FundingInterval:          future.DefaultFundingInterval,
+		NextFundingHeight:        lastHeight + gp.FutureFundingIntervalBlocks,
+		FundingInterval:          gp.FutureFundingIntervalBlocks,
 		InsuranceFund:            readBigInt(keys.KeyFutureInsuranceFund(pair)).String(),
 		MaxLeverage:              cfg.MaxLeverageOrDefault(),
 		MaintenanceMarginRateBps: cfg.MaintenanceMarginRateOrDefault(),
@@ -450,7 +452,7 @@ func (hm *HandlerManager) HandleFutureMarket(w http.ResponseWriter, r *http.Requ
 		SpotEMA:                  emaSpot.String(),
 		FutureEMA:                emaFut.String(),
 		EMAWindow:                future.DefaultEMAWindow,
-		MaxFundingBps:            future.DefaultMaxFundingRateBps,
+		MaxFundingBps:            int64(gp.FutureMaxFundingRateBPS),
 	}
 	writeJSONData(w, info)
 }
@@ -476,7 +478,7 @@ func (hm *HandlerManager) HandleFutureOrderBook(w http.ResponseWriter, r *http.R
 func handleFutureOrderBookWithScan(w http.ResponseWriter, r *http.Request, scan futureOrderedScanFunc) {
 	pair := r.URL.Query().Get("pair")
 	if pair == "" {
-		pair = "FB_USDT"
+		pair = assetid.FB + "_" + assetid.ETHUSDT
 	}
 
 	                                                                  
@@ -552,24 +554,30 @@ func parseFutureOrders(kvs []interfaces.KVPair, sideLabel string, descending boo
 func (hm *HandlerManager) HandleFutureTrades(w http.ResponseWriter, r *http.Request) {
 	pair := r.URL.Query().Get("pair")
 	if pair == "" {
-		pair = "FB_USDT"
+		pair = assetid.FB + "_" + assetid.ETHUSDT
+	}
+	if !isValidTradesPair(pair) {
+		writeJSONStatusError(w, http.StatusBadRequest, "invalid pair parameter")
+		return
 	}
 	limit := 100
 	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 {
 		limit = l
 	}
+	limit = clampTradesLimit(r, limit)
 
 	prefix := keys.KeyFutureTradeRecordPrefix(pair)
-	rawRecords, err := hm.dbManager.ScanByPrefix(prefix, limit)
+	rawRecords, err := hm.dbManager.ScanKVWithLimitOrdered(prefix, limit, false)
 	if err != nil {
 		writeJSONError(w, "scan error: "+err.Error())
 		return
 	}
 
 	records := make([]futureTradeRecord, 0, len(rawRecords))
-	for _, data := range rawRecords {
+	heights := make([]uint64, 0, len(rawRecords))
+	for _, kv := range rawRecords {
 		var trade pb.TradeRecord
-		if err := proto.Unmarshal([]byte(data), &trade); err != nil {
+		if err := proto.Unmarshal(kv.Value, &trade); err != nil {
 			continue
 		}
 		side := "buy"
@@ -580,6 +588,7 @@ func (hm *HandlerManager) HandleFutureTrades(w http.ResponseWriter, r *http.Requ
 		if len(trade.TradeId) > 4 && trade.TradeId[:4] == "liq_" {
 			tradeType = "liquidation"
 		}
+		heights = append(heights, trade.Height)
 		records = append(records, futureTradeRecord{
 			ID:      trade.TradeId,
 			Time:    trade.Timestamp,
@@ -591,6 +600,11 @@ func (hm *HandlerManager) HandleFutureTrades(w http.ResponseWriter, r *http.Requ
 			MakerID: trade.MakerOrderId,
 			TakerID: trade.TakerOrderId,
 		})
+	}
+	if observedByHeight := hm.finalizedObservedAtBatch(heights); len(observedByHeight) > 0 {
+		for i := range records {
+			records[i].ObservedAt = observedByHeight[records[i].Height]
+		}
 	}
 	                                                                                                                              
 	sort.Slice(records, func(i, j int) bool {
@@ -604,15 +618,16 @@ func (hm *HandlerManager) HandleFutureTrades(w http.ResponseWriter, r *http.Requ
 
                                                               
 type futureTradeRecord struct {
-	ID      string `json:"id"`
-	Time    string `json:"time"`
-	Height  uint64 `json:"height,omitempty"`
-	Price   string `json:"price"`
-	Amount  string `json:"amount"`
-	Side    string `json:"side"`
-	Type    string `json:"type"`                           
-	MakerID string `json:"maker_order_id,omitempty"`
-	TakerID string `json:"taker_order_id,omitempty"`
+	ID         string `json:"id"`
+	Time       string `json:"time"`
+	ObservedAt int64  `json:"observed_at,omitempty"`
+	Height     uint64 `json:"height,omitempty"`
+	Price      string `json:"price"`
+	Amount     string `json:"amount"`
+	Side       string `json:"side"`
+	Type       string `json:"type"`                           
+	MakerID    string `json:"maker_order_id,omitempty"`
+	TakerID    string `json:"taker_order_id,omitempty"`
 }
 
 func writeJSONData(w http.ResponseWriter, data interface{}) {

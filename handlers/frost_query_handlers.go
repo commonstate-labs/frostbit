@@ -522,8 +522,13 @@ func frostWithdrawMonitorCandidateScanLimit(limit int) int {
 }
 
 type frostWithdrawQueueRef struct {
-	chain string
-	asset string
+	chain             string
+	asset             string
+	vaultID           uint32
+	accountLive       bool
+	completedQuery    bool
+	legacyAssets      []string
+	legacyIndexedOnly bool
 }
 
 func parseFrostWithdrawMonitorLimit(raw string) int {
@@ -627,6 +632,16 @@ func (hm *HandlerManager) scanFrostWithdrawMonitorQueue(ref frostWithdrawQueueRe
 	if limit <= 0 || scanLimit <= 0 {
 		return nil, 0, nil
 	}
+	if ref.accountLive {
+		states, scanned, err := scanAccountFrostMonitorQueue(hm.dbManager, ref, limit, scanLimit)
+		if err != nil {
+			return nil, scanned, err
+		}
+		for _, state := range states {
+			state.PlanningLogs = mergeAndSortPlanningLogs(state.PlanningLogs, hm.collectLocalPlanningLogs(state.WithdrawId))
+		}
+		return states, scanned, nil
+	}
 	head, err := hm.readFrostWithdrawUint64(keys.KeyFrostWithdrawFIFOHead(ref.chain, ref.asset), 1)
 	if err != nil {
 		return nil, 0, err
@@ -688,6 +703,32 @@ func (hm *HandlerManager) scanFrostWithdrawMonitorCompletedQueue(ref frostWithdr
 	if limit <= 0 || scanLimit <= 0 {
 		return nil, 0, nil
 	}
+	if ref.completedQuery {
+		states, scanned, empty, err := scanAccountFrostMonitorCompleted(hm.dbManager, ref, limit, scanLimit)
+		if err != nil {
+			return nil, scanned, err
+		}
+		if empty {
+			                                                                   
+			                                                                     
+			for i, asset := range ref.legacyAssets {
+				quota := frostWithdrawMonitorQueueQuota(limit, len(ref.legacyAssets), i)
+				budget := frostWithdrawMonitorQueueQuota(scanLimit, len(ref.legacyAssets), i)
+				part, used, e := hm.scanFrostWithdrawMonitorCompletedQueue(frostWithdrawQueueRef{chain: ref.chain, asset: asset, legacyIndexedOnly: true}, quota, budget)
+				if e != nil {
+					return nil, scanned, e
+				}
+				states = append(states, part...)
+				scanned += used
+			}
+			return states, scanned, nil
+		}
+		for _, state := range states {
+			                                                                  
+			state.PlanningLogs = mergeAndSortPlanningLogs(state.PlanningLogs, hm.collectLocalPlanningLogs(state.WithdrawId))
+		}
+		return states, scanned, nil
+	}
 	states := make([]*pb.FrostWithdrawState, 0, limit)
 	seen := make(map[string]struct{}, limit)
 	addState := func(state *pb.FrostWithdrawState) {
@@ -700,7 +741,7 @@ func (hm *HandlerManager) scanFrostWithdrawMonitorCompletedQueue(ref frostWithdr
 		if !isFrostWithdrawTerminal(state.Status) {
 			return
 		}
-		if !strings.EqualFold(state.Chain, ref.chain) || !strings.EqualFold(state.Asset, ref.asset) {
+		if !strings.EqualFold(state.Chain, ref.chain) || (ref.asset != "" && !strings.EqualFold(state.Asset, ref.asset)) {
 			return
 		}
 		seen[state.WithdrawId] = struct{}{}
@@ -737,6 +778,9 @@ func (hm *HandlerManager) scanFrostWithdrawMonitorCompletedQueue(ref frostWithdr
 		loadArchived(frostWithdrawIDFromDoneIndex(pair.Key, pair.Value))
 	}
 	if len(states) >= limit {
+		return states, len(pairs), nil
+	}
+	if ref.legacyIndexedOnly {
 		return states, len(pairs), nil
 	}
 
@@ -778,6 +822,11 @@ func (hm *HandlerManager) HandleFrostWithdrawMonitor(w http.ResponseWriter, r *h
 		http.Error(w, "scan queues failed", http.StatusInternalServerError)
 		return
 	}
+	refs, completedRefs, err := hm.accountFrostMonitorQueues(refs, chain, asset)
+	if err != nil {
+		http.Error(w, "resolve account queues failed", http.StatusInternalServerError)
+		return
+	}
 	                                                                           
 	                                                                         
 	                                                                             
@@ -792,7 +841,7 @@ func (hm *HandlerManager) HandleFrostWithdrawMonitor(w http.ResponseWriter, r *h
 		if quota <= 0 {
 			continue
 		}
-		scanLimit := min(activeScanBudget, frostWithdrawMonitorCandidateScanLimit(quota))
+		scanLimit := min(activeScanBudget, frostWithdrawMonitorCandidateScanLimit(quota), frostWithdrawMonitorQueueQuota(maxFrostWithdrawMonitorScan, len(refs), i))
 		part, scanned, err := hm.scanFrostWithdrawMonitorQueue(ref, quota, scanLimit)
 		activeScanBudget -= scanned
 		if err != nil {
@@ -812,15 +861,15 @@ func (hm *HandlerManager) HandleFrostWithdrawMonitor(w http.ResponseWriter, r *h
 	}
 	completed := make([]*pb.FrostWithdrawState, 0, completedLimit)
 	completedScanBudget := maxFrostWithdrawMonitorScan
-	for i, ref := range refs {
+	for i, ref := range completedRefs {
 		if completedScanBudget <= 0 {
 			break
 		}
-		quota := frostWithdrawMonitorQueueQuota(completedLimit, len(refs), i)
+		quota := frostWithdrawMonitorQueueQuota(completedLimit, len(completedRefs), i)
 		if quota <= 0 {
 			continue
 		}
-		scanLimit := min(completedScanBudget, frostWithdrawMonitorCandidateScanLimit(quota))
+		scanLimit := min(completedScanBudget, frostWithdrawMonitorCandidateScanLimit(quota), frostWithdrawMonitorQueueQuota(maxFrostWithdrawMonitorScan, len(completedRefs), i))
 		part, scanned, err := hm.scanFrostWithdrawMonitorCompletedQueue(ref, quota, scanLimit)
 		completedScanBudget -= scanned
 		if err != nil {
@@ -2322,15 +2371,23 @@ func (hm *HandlerManager) HandleWitnessConfig(w http.ResponseWriter, r *http.Req
 		return
 	}
 	wc := hm.cfg.Witness
+	gp := hm.effectiveGovParams()
+	minStakeAmount := wc.MinStakeAmount
+	challengeStakeAmount := wc.ChallengeStakeAmount
+	if hm.dbManager != nil && protocol.GovActive(pb.GetDefaultChainID(), hm.dbManager.GetCurrentHeight()) {
+		minStakeAmount = strconv.FormatUint(gp.WitnessMinStakeRaw, 10)
+		challengeStakeAmount = strconv.FormatUint(gp.MinChallengeContribution, 10)
+	}
 	resp := map[string]any{
+		"consensus_threshold":             wc.ConsensusThreshold,
 		"unstake_lock_blocks":             wc.UnstakeLockBlocks,
 		"arbitration_period_blocks":       wc.ArbitrationPeriodBlocks,
 		"arbitration_timing_profile":      wc.ArbitrationTimingProfile,
 		"retry_interval_blocks":           wc.RetryIntervalBlocks,
 		"vote_grace_period_blocks":        wc.VoteGracePeriodBlocks,
 		"max_shelve_wait_blocks":          wc.MaxShelveWaitBlocks,
-		"min_stake_amount":                wc.MinStakeAmount,
-		"challenge_stake_amount":          wc.ChallengeStakeAmount,
+		"min_stake_amount":                minStakeAmount,
+		"challenge_stake_amount":          challengeStakeAmount,
 		"challenge_stake_ratio_bps":       wc.ChallengeStakeRatioBps,
 		"challenge_arbitration_base_cost": wc.ChallengeArbitrationBaseCost,
 		"max_challenge_stake_amount":      wc.MaxChallengeStakeAmount,
@@ -2370,6 +2427,7 @@ func (hm *HandlerManager) HandleWitnessChallengeQuote(w http.ResponseWriter, r *
 	}
 	reqPtr := hm.hydrateArchivedRechargeRequest(&req)
 
+	gp := hm.effectiveGovParams()
 	stakes := make([]string, 0, len(reqPtr.CaseCollateral))
 	seen := make(map[string]bool)
 	for _, bond := range reqPtr.CaseCollateral {
@@ -2379,15 +2437,16 @@ func (hm *HandlerManager) HandleWitnessChallengeQuote(w http.ResponseWriter, r *
 		}
 	}
 	if len(reqPtr.CaseCollateral) == 0 {
+		fallbackBond := strconv.FormatUint(gp.WitnessCaseBondRaw, 10)
 		for _, addr := range reqPtr.SelectedWitnesses {
 			if addr != "" && !seen[addr] {
 				seen[addr] = true
-				stakes = append(stakes, strconv.FormatInt(protocol.WitnessCaseBondRaw, 10))
+				stakes = append(stakes, fallbackBond)
 			}
 		}
 	}
 
-	quote, err := witness.CalculateChallengeStakeRequirement(handlerWitnessConfig(hm.cfg.Witness), stakes)
+	quote, err := witness.CalculateChallengeStakeRequirementWithMin(handlerWitnessConfig(hm.cfg.Witness), stakes, new(big.Int).SetUint64(gp.MinChallengeContribution))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

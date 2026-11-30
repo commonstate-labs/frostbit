@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"dex/assetid"
 	"dex/config"
 	"dex/db"
 	"dex/keys"
@@ -20,8 +21,8 @@ func TestFreshFrostUnequalGenesisStakeFailsBeforeStateWrites(t *testing.T) {
 	}
 	genesis := config.DefaultGenesisConfig()
 	genesis.ChainID = 51025
-	genesis.Alloc["default"] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{"FB": {MinerLockedBalance: "3200000000"}}}
-	genesis.Alloc[peers[4].Address] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{"FB": {MinerLockedBalance: "3200000001"}}}
+	genesis.Alloc["default"] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{assetid.FB: {MinerLockedBalance: "3200000000"}}}
+	genesis.Alloc[peers[4].Address] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{assetid.FB: {MinerLockedBalance: "3200000001"}}}
 	frost := testDualCustodyFrostConfig()
 	frost.Chains = map[string]config.ChainFrostConfig{"btc": configuredBootstrapChain("btc")}
 	manager, err := db.NewManager(filepath.Join(t.TempDir(), "db"), logs.NewNodeLogger("fresh-genesis-ranking", 0))

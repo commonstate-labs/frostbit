@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"dex/keys"
 	"dex/pb"
 	"dex/referral"
@@ -30,13 +31,15 @@ func TestWriteTradingFeeRecordWritesReferrerReverseIndex(t *testing.T) {
 	result := &referral.FeeResult{
 		Trader:          "alice",
 		Referrer:        "bob",
+		Maker:           "carol",
 		FullFee:         big.NewInt(10),
-		ActualFee:       big.NewInt(8),
+		ActualFee:       big.NewInt(9),
 		ReferrerRebate:  big.NewInt(2),
-		InsuranceAmount: big.NewInt(0),
+		MakerRebate:     big.NewInt(6),
+		InsuranceAmount: big.NewInt(1),
 	}
 
-	writeTradingFeeRecord(sv, result, "FB_USDT", big.NewInt(100), 7, "tx-7", 3)
+	writeTradingFeeRecord(sv, result, assetid.FB+"_USDT", big.NewInt(100), 7, "tx-7", 3)
 
 	key := keys.KeyReferralRebateRecord("bob", 7, "tx-7", 3)
 	data, exists, err := sv.Get(key)
@@ -47,7 +50,7 @@ func TestWriteTradingFeeRecordWritesReferrerReverseIndex(t *testing.T) {
 	if err := proto.Unmarshal(data, &record); err != nil {
 		t.Fatalf("unmarshal reverse index: %v", err)
 	}
-	if record.Trader != "alice" || record.Referrer != "bob" || record.ReferrerRebate != "2" {
+	if record.Trader != "alice" || record.Referrer != "bob" || record.ReferrerRebate != "2" || record.Maker != "carol" || record.MakerRebate != "6" {
 		t.Fatalf("unexpected reverse record: %+v", &record)
 	}
 }
@@ -62,7 +65,7 @@ func TestWriteTradingFeeRecordSkipsEmptyRebateReverseIndex(t *testing.T) {
 		InsuranceAmount: big.NewInt(0),
 	}
 
-	writeTradingFeeRecord(sv, result, "FB_USDT", big.NewInt(100), 7, "tx-7", 0)
+	writeTradingFeeRecord(sv, result, assetid.FB+"_USDT", big.NewInt(100), 7, "tx-7", 0)
 	if _, exists, err := sv.Get(keys.KeyReferralRebateRecord("", 7, "tx-7", 0)); err != nil || exists {
 		t.Fatalf("unexpected reverse index: exists=%v err=%v", exists, err)
 	}

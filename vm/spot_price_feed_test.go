@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"dex/keys"
 	"dex/pb"
 	"math/big"
@@ -132,14 +133,14 @@ func TestSpotSettlementRejectsSameSideTradeStates(t *testing.T) {
 	order := &pb.OrderTx{
 		Base:       &pb.BaseMessage{TxId: "taker", FromAddress: "bob", ExecutedHeight: 1},
 		BaseToken:  "ETH.USDT",
-		QuoteToken: "FB",
+		QuoteToken: assetid.FB,
 		Side:       pb.OrderSide_BUY,
 		Price:      "1120000000",
 		Amount:     "25000000",
 	}
 	states := map[string]*pb.OrderState{
-		"taker": {OrderId: "taker", Owner: "bob", Side: pb.OrderSide_BUY, BaseToken: "ETH.USDT", QuoteToken: "FB", Price: "1120000000"},
-		"maker": {OrderId: "maker", Owner: "alice", Side: pb.OrderSide_BUY, BaseToken: "ETH.USDT", QuoteToken: "FB", Price: "1120000000"},
+		"taker": {OrderId: "taker", Owner: "bob", Side: pb.OrderSide_BUY, BaseToken: "ETH.USDT", QuoteToken: assetid.FB, Price: "1120000000"},
+		"maker": {OrderId: "maker", Owner: "alice", Side: pb.OrderSide_BUY, BaseToken: "ETH.USDT", QuoteToken: assetid.FB, Price: "1120000000"},
 	}
 	trades := []SpotTradeUpdate{
 		{OrderID: "taker", TradeAmt: big.NewInt(25000000), TradePrice: big.NewInt(1120000000)},

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 
 	"dex/frost/chain"
 	"dex/keys"
@@ -142,7 +141,7 @@ func readBTCIsolationJob(sv StateView, id string) (*pb.FrostWithdrawJobState, bo
 }
 
 func sameBTCIsolationClaim(job *pb.FrostWithdrawJobState, claim *pb.FrostWithdrawClaimTx) bool {
-	return job != nil && claim != nil && sameWithdrawJobClaim(job, claim, chain.ChainBTC, strings.TrimSpace(claim.Asset)) &&
+	return job != nil && claim != nil && sameWithdrawJobClaim(job, claim, chain.ChainBTC, claim.Asset) &&
 		job.BtcProtocolVersion == claim.BtcProtocolVersion && job.BtcPartSeq == claim.BtcPartSeq &&
 		job.BtcGrossAmount == claim.BtcGrossAmount && string(job.TemplateData) == string(claim.TemplateData)
 }

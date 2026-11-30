@@ -1,6 +1,7 @@
 package vm_test
 
 import (
+	"dex/assetid"
 	"dex/keys"
 	"dex/pb"
 	"dex/vm"
@@ -18,7 +19,7 @@ func TestBuildSpecResultRejectsExecutionGuardBeforeExecutionMetadata(t *testing.
 			OnlyProposer: "miner-a",
 		},
 		To:           "bob",
-		TokenAddress: "FB",
+		TokenAddress: assetid.FB,
 		Amount:       "1",
 	}}}
 	block := &pb.Block{

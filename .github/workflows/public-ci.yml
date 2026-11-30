@@ -31,7 +31,6 @@ jobs:
           cache: npm
           cache-dependency-path: |
             explorer/package-lock.json
-            wallet/package-lock.json
 
       - name: verify public source
         shell: bash

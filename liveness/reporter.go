@@ -12,6 +12,9 @@ var _ iface.LivenessAtomicReportSink = (*LocalReporter)(nil)
 var _ iface.LivenessAtomicHeaderReporter = (*LocalReporter)(nil)
 var _ iface.LivenessOnlineReportSink = (*LocalReporter)(nil)
 var _ iface.LivenessOnlineHeaderReporter = (*LocalReporter)(nil)
+var _ iface.LivenessSourcedReportSink = (*LocalReporter)(nil)
+var _ iface.LivenessSourcedInvalidator = (*LocalReporter)(nil)
+var _ iface.LivenessHeightHeaderReporter = (*LocalReporter)(nil)
 
                                                                                     
 type MinerIndexResolver interface {
@@ -23,9 +26,11 @@ type MinerIndexResolver interface {
 type LocalReporter struct {
 	resolver MinerIndexResolver
 
-	pendingMu sync.Mutex
-	pending   map[uint32]pendingObservation
-	nextIndex uint32
+	pendingMu         sync.Mutex
+	pending           map[uint32]pendingObservation
+	nextIndex         uint32
+	latestDrainHeight uint64
+	drainHeightSet    bool
 
 	                                                                           
 	                                                                          
@@ -35,8 +40,11 @@ type LocalReporter struct {
 }
 
 type pendingObservation struct {
-	offline bool
-	online  bool
+	offline   bool
+	online    bool
+	source    iface.LivenessObservationSource
+	hasSource bool
+	pending   bool
 }
 
 type livenessReportBatch struct {
@@ -50,53 +58,65 @@ func NewLocalReporter(resolver MinerIndexResolver) *LocalReporter {
 }
 
 func (r *LocalReporter) ReportSampled(addresses []string) {
-	indexes := r.resolveIndexes(addresses)
-	r.reportIndexes(indexes, nil)
+	r.ReportLivenessWithOnline(addresses, nil, nil)
 }
 
 func (r *LocalReporter) ReportOffline(addresses []string) {
-	indexes := r.resolveIndexes(addresses)
-	r.reportIndexes(nil, indexes)
+	r.ReportLivenessWithOnline(nil, addresses, nil)
 }
 
                                                                               
                                                                       
 func (r *LocalReporter) ReportLiveness(sampled, offline []string) {
-	r.reportIndexes(r.resolveIndexes(sampled), r.resolveIndexes(offline))
+	r.ReportLivenessWithOnline(sampled, offline, nil)
 }
 
 func (r *LocalReporter) ReportLivenessWithOnline(sampled, offline, online []string) {
-	r.reportIndexesWithOnline(r.resolveIndexes(sampled), r.resolveIndexes(offline), r.resolveIndexes(online))
+	r.reportObservations(iface.LivenessObservationSource{}, false, true, r.resolveObservations(sampled, offline, online))
 }
 
-func (r *LocalReporter) reportIndexes(sampled, offline []uint32) {
-	r.reportIndexesWithOnline(sampled, offline, nil)
+func (r *LocalReporter) ReportLivenessAt(source iface.LivenessObservationSource, sampled, offline, online []string) {
+	r.reportObservations(source, true, true, r.resolveObservations(sampled, offline, online))
 }
 
-func (r *LocalReporter) reportIndexesWithOnline(sampled, offline, online []uint32) {
-	if r == nil || (len(sampled) == 0 && len(offline) == 0 && len(online) == 0) {
+func (r *LocalReporter) InvalidateLivenessAt(source iface.LivenessObservationSource, addresses []string) {
+	r.reportObservations(source, true, false, r.resolveObservations(addresses, nil, nil))
+}
+
+func (r *LocalReporter) reportObservations(source iface.LivenessObservationSource, sourced, publish bool, observations map[uint32]pendingObservation) {
+	if r == nil || len(observations) == 0 {
 		return
 	}
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
 	r.ensurePendingLocked()
-	for _, idx := range sampled {
-		if _, exists := r.pending[idx]; !exists {
-			r.pending[idx] = pendingObservation{}
-		}
+	if sourced && r.drainHeightSet && observationTooOld(source.Height, r.latestDrainHeight) {
+		return
 	}
-	for _, idx := range offline {
-		                                                                        
+	for idx, incoming := range observations {
+		incoming.source, incoming.hasSource, incoming.pending = source, sourced, publish
+		previous, exists := r.pending[idx]
+		if !exists || (sourced && !previous.hasSource) || (sourced && source.Compare(previous.source) > 0) {
+			r.pending[idx] = incoming
+			continue
+		}
+		if previous.hasSource && (!sourced || source.Compare(previous.source) < 0) {
+			continue
+		}
 		                                                                      
-		                                         
-		if !r.pending[idx].online {
-			r.pending[idx] = pendingObservation{offline: true}
+		                                                                         
+		                                                                       
+		if incoming.online && !previous.online {
+			previous.online, previous.offline, previous.pending = true, false, true
+		} else if incoming.offline && !previous.online && previous.pending {
+			previous.offline = true
 		}
+		r.pending[idx] = previous
 	}
-	for _, idx := range online {
-		                                                                                 
-		r.pending[idx] = pendingObservation{online: true}
-	}
+}
+
+func observationTooOld(sourceHeight, targetHeight uint64) bool {
+	return targetHeight > 0 && sourceHeight < targetHeight-1
 }
 
                                                                             
@@ -114,8 +134,21 @@ func (r *LocalReporter) GetLivenessReportsWithOnline() (sampled, offline, online
 	}
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
-	batch := r.drainBatchLocked()
+	batch := r.drainBatchLocked(nil)
 	return append([]uint32(nil), batch.sampled...), append([]uint32(nil), batch.offline...), append([]uint32(nil), batch.online...)
+}
+
+func (r *LocalReporter) GetLivenessReportsAt(height uint64) (sampled, offline, online []uint32) {
+	if r == nil {
+		return nil, nil, nil
+	}
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	if !r.drainHeightSet || height > r.latestDrainHeight {
+		r.latestDrainHeight, r.drainHeightSet = height, true
+	}
+	batch := r.drainBatchLocked(&height)
+	return batch.sampled, batch.offline, batch.online
 }
 
 func (r *LocalReporter) GetSampledReports() []uint32 {
@@ -126,14 +159,32 @@ func (r *LocalReporter) GetOfflineReports() []uint32 {
 	return r.getLegacyReportSide(false)
 }
 
-func (r *LocalReporter) resolveIndexes(addresses []string) []uint32 {
-	if r == nil || r.resolver == nil || len(addresses) == 0 {
+func (r *LocalReporter) resolveObservations(sampled, offline, online []string) map[uint32]pendingObservation {
+	if r == nil || r.resolver == nil {
 		return nil
 	}
-	indexes := make([]uint32, 0, len(addresses))
-	for _, addr := range addresses {
+	                                                                          
+	                                                                                
+	addresses := make(map[string]uint8, len(sampled)+len(offline)+len(online))
+	for _, addr := range sampled {
+		addresses[addr] |= 1
+	}
+	for _, addr := range offline {
+		addresses[addr] |= 2
+	}
+	for _, addr := range online {
+		addresses[addr] |= 4
+	}
+	indexes := make(map[uint32]pendingObservation, len(addresses))
+	for addr, flags := range addresses {
+		if addr == "" {
+			continue
+		}
 		if idx, ok := r.resolver.GetMinerIndex(addr); ok {
-			indexes = append(indexes, idx)
+			observation := indexes[idx]
+			observation.online = observation.online || flags&4 != 0
+			observation.offline = !observation.online && (observation.offline || flags&2 != 0)
+			indexes[idx] = observation
 		}
 	}
 	return indexes
@@ -146,7 +197,7 @@ func (r *LocalReporter) getLegacyReportSide(sampled bool) []uint32 {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
 	if r.legacyBatch == nil {
-		batch := r.drainBatchLocked()
+		batch := r.drainBatchLocked(nil)
 		r.legacyBatch = &batch
 		r.legacySampleRead = false
 		r.legacyOfflineRead = false
@@ -173,14 +224,29 @@ func (r *LocalReporter) ensurePendingLocked() {
 	}
 }
 
-func (r *LocalReporter) drainBatchLocked() livenessReportBatch {
+func (r *LocalReporter) drainBatchLocked(height *uint64) livenessReportBatch {
 	r.ensurePendingLocked()
 	if len(r.pending) == 0 {
 		return livenessReportBatch{}
 	}
 	indexes := make([]uint32, 0, len(r.pending))
-	for idx := range r.pending {
+	for idx, observation := range r.pending {
+		if height != nil {
+			if !observation.hasSource || observationTooOld(observation.source.Height, r.latestDrainHeight) {
+				delete(r.pending, idx)
+				continue
+			}
+			if observation.source.Height > *height {
+				continue
+			}
+		}
+		if !observation.pending {
+			continue
+		}
 		indexes = append(indexes, idx)
+	}
+	if len(indexes) == 0 {
+		return livenessReportBatch{}
 	}
 	sort.Slice(indexes, func(i, j int) bool { return indexes[i] < indexes[j] })
 	start := sort.Search(len(indexes), func(i int) bool { return indexes[i] >= r.nextIndex })
@@ -203,7 +269,12 @@ func (r *LocalReporter) drainBatchLocked() livenessReportBatch {
 		if observation.online {
 			batch.online = append(batch.online, idx)
 		}
-		delete(r.pending, idx)
+		if observation.hasSource {
+			observation.pending = false
+			r.pending[idx] = observation
+		} else {
+			delete(r.pending, idx)
+		}
 	}
 	last := batch.sampled[len(batch.sampled)-1]
 	if last == ^uint32(0) {

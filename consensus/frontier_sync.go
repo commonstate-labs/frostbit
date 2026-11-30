@@ -3,10 +3,13 @@ package consensus
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
+	"dex/interfaces"
 	"dex/pb"
 	"dex/servicepeer"
 	"dex/types"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"sort"
@@ -71,11 +74,25 @@ type frontierRound struct {
 	k         int
 	alpha     int
 
-	sampled    map[types.NodeID]struct{}
-	dispatched map[types.NodeID]struct{}
-	responses  map[types.NodeID]AcceptedFrontierVote
-	supporters map[types.NodeID]struct{}
-	targetID   string
+	sampled       map[types.NodeID]struct{}
+	sampleWeights map[types.NodeID]int
+	dispatched    map[types.NodeID]struct{}
+	responses     map[types.NodeID]AcceptedFrontierVote
+	supporters    map[types.NodeID]struct{}
+	targetID      string
+}
+
+func computeFrontierSampleSeed(anchorHeight uint64, anchorID string, targetHeight uint64, nonce []byte) []byte {
+	h := sha256.New()
+	h.Write([]byte("dex/accepted-frontier-sample/v1"))
+	var u8 [8]byte
+	binary.BigEndian.PutUint64(u8[:], anchorHeight)
+	h.Write(u8[:])
+	h.Write([]byte(anchorID))
+	binary.BigEndian.PutUint64(u8[:], targetHeight)
+	h.Write(u8[:])
+	h.Write(nonce)
+	return h.Sum(nil)
 }
 
 func (sm *SyncManager) frontierPollTimeout() time.Duration {
@@ -149,14 +166,31 @@ func (sm *SyncManager) execFrontierStage(session *SyncSession) *SyncError {
 	}
 	anchorID, anchorHeight := sm.store.GetLastAccepted()
 	frontierK, frontierAlpha := sm.frontierK, sm.frontierAlpha
+	exactFrontier := false
+	var voterSnapshot *interfaces.ConsensusVoterSnapshot
 	if sm.consensusParams != nil {
-		params, _, ready := sm.consensusParams.ParamsForAnchor(anchorHeight)
+		params, snap, ready := sm.consensusParams.SnapshotForAnchor(anchorHeight)
 		if !ready {
 			return &SyncError{Stage: SyncStageFrontier, Kind: SyncErrTransient,
 				Message: fmt.Sprintf("consensus voter snapshot is not ready for finalized anchor %d", anchorHeight)}
 		}
-		frontierK = params.K
-		frontierAlpha = params.AlphaConfidence
+		voterSnapshot = snap
+		exactFrontier = params.ExactWeighted
+		if exactFrontier {
+			remoteWeight := params.K - 1
+			if snap != nil {
+				_, selfW := BuildExactWeightedRemoteSample(snap, sm.nodeID)
+				remoteWeight = int(snap.TotalWeight) - selfW
+			}
+			frontierK, frontierAlpha = ResolveSmallNetworkFrontierParams(remoteWeight)
+		} else {
+			frontierK = params.K
+			frontierAlpha = params.AlphaConfidence
+		}
+	} else if weighted, ok := sm.livenessTracker.(consensusWeightedVoterSnapshotSource); ok && weighted != nil {
+		if snap := weighted.GetConsensusVoterSnapshotWithWeights(); snap != nil && snap.Height == anchorHeight {
+			voterSnapshot = snap
+		}
 	}
 	if frontierK <= 0 || frontierAlpha <= frontierK/2 || frontierAlpha > frontierK {
 		return &SyncError{Stage: SyncStageFrontier, Kind: SyncErrDeterministic,
@@ -178,43 +212,80 @@ func (sm *SyncManager) execFrontierStage(session *SyncSession) *SyncError {
 		return nil
 	}
 
-	                                                                           
-	                                                                         
-	                                                                          
-	                              
-	sampleCount := frontierK
-	if known := len(sm.transport.GetAllPeers(sm.nodeID)); known > sampleCount {
-		sampleCount = known
-	}
-	peers := sm.filterBannedPeers(sm.transport.SamplePeers(sm.nodeID, sampleCount))
-	uniquePeers := make([]types.NodeID, 0, len(peers))
-	seen := make(map[types.NodeID]struct{}, len(peers))
-	for _, peer := range peers {
-		if peer == "" || peer == sm.nodeID {
-			continue
-		}
-		if sm.livenessTracker != nil && !sm.livenessTracker.IsActive(string(peer)) {
-			continue
-		}
-		if _, exists := seen[peer]; exists {
-			continue
-		}
-		seen[peer] = struct{}{}
-		uniquePeers = append(uniquePeers, peer)
-		if len(uniquePeers) == frontierK {
-			break
-		}
-	}
-	if len(uniquePeers) < frontierK {
-		return &SyncError{Stage: SyncStageFrontier, Kind: SyncErrNetwork,
-			Message: fmt.Sprintf("only %d unique frontier peers available, need K=%d", len(uniquePeers), frontierK)}
-	}
-
 	nonce := make([]byte, 32)
 	if _, err := rand.Read(nonce); err != nil {
 		return &SyncError{Stage: SyncStageFrontier, Kind: SyncErrDeterministic,
 			Message: fmt.Sprintf("generate frontier nonce: %v", err)}
 	}
+
+	                                                                         
+	                                                                        
+	                                                                          
+	                                                                              
+	var uniquePeers []types.NodeID
+	var seen map[types.NodeID]struct{}
+	var sampleWeights map[types.NodeID]int
+	if voterSnapshot != nil {
+		var weighted []WeightedSample[types.NodeID]
+		if exactFrontier {
+			weighted, _ = BuildExactWeightedRemoteSample(voterSnapshot, sm.nodeID)
+		} else {
+			weighted = BuildWeightedReplacementSample(
+				voterSnapshot,
+				sm.nodeID,
+				frontierK,
+				computeFrontierSampleSeed(anchorHeight, anchorID, targetHeight, nonce),
+			)
+		}
+		uniquePeers = make([]types.NodeID, 0, len(weighted))
+		seen = make(map[types.NodeID]struct{}, len(weighted))
+		sampleWeights = make(map[types.NodeID]int, len(weighted))
+		totalWeight := 0
+		for _, s := range weighted {
+			if s.Value == "" || s.Value == sm.nodeID || s.Weight <= 0 {
+				continue
+			}
+			seen[s.Value] = struct{}{}
+			sampleWeights[s.Value] = s.Weight
+			uniquePeers = append(uniquePeers, s.Value)
+			totalWeight += s.Weight
+		}
+		if totalWeight != frontierK {
+			return &SyncError{Stage: SyncStageFrontier, Kind: SyncErrNetwork,
+				Message: fmt.Sprintf("weighted frontier sample weight %d != K=%d", totalWeight, frontierK)}
+		}
+	} else {
+		sampleCount := frontierK
+		if known := len(sm.transport.GetAllPeers(sm.nodeID)); known > sampleCount {
+			sampleCount = known
+		}
+		peers := sm.transport.SamplePeers(sm.nodeID, sampleCount)
+		uniquePeers = make([]types.NodeID, 0, min(len(peers), frontierK))
+		seen = make(map[types.NodeID]struct{}, min(len(peers), frontierK))
+		sampleWeights = make(map[types.NodeID]int, min(len(peers), frontierK))
+		for _, peer := range peers {
+			if peer == "" || peer == sm.nodeID {
+				continue
+			}
+			if sm.livenessTracker != nil && !sm.livenessTracker.IsActive(string(peer)) {
+				continue
+			}
+			if _, exists := seen[peer]; exists {
+				continue
+			}
+			seen[peer] = struct{}{}
+			sampleWeights[peer] = 1
+			uniquePeers = append(uniquePeers, peer)
+			if len(uniquePeers) == frontierK {
+				break
+			}
+		}
+		if len(uniquePeers) < frontierK {
+			return &SyncError{Stage: SyncStageFrontier, Kind: SyncErrNetwork,
+				Message: fmt.Sprintf("only %d unique frontier peers available, need K=%d", len(uniquePeers), frontierK)}
+		}
+	}
+
 	query := AcceptedFrontierQuery{
 		Requester:     sm.nodeID,
 		Nonce:         nonce,
@@ -223,14 +294,15 @@ func (sm *SyncManager) execFrontierStage(session *SyncSession) *SyncError {
 		TargetHeight:  targetHeight,
 	}
 	round := &frontierRound{
-		sessionID:  session.ID,
-		query:      query,
-		light:      session.Light,
-		k:          frontierK,
-		alpha:      frontierAlpha,
-		sampled:    seen,
-		responses:  make(map[types.NodeID]AcceptedFrontierVote, len(uniquePeers)),
-		supporters: make(map[types.NodeID]struct{}),
+		sessionID:     session.ID,
+		query:         query,
+		light:         session.Light,
+		k:             frontierK,
+		alpha:         frontierAlpha,
+		sampled:       seen,
+		sampleWeights: sampleWeights,
+		responses:     make(map[types.NodeID]AcceptedFrontierVote, len(uniquePeers)),
+		supporters:    make(map[types.NodeID]struct{}),
 	}
 
 	sm.Mu.Lock()
@@ -255,12 +327,18 @@ func (sm *SyncManager) execFrontierStage(session *SyncSession) *SyncError {
 	sm.Mu.Unlock()
 
 	dispatchedPeers := make(map[types.NodeID]struct{}, len(uniquePeers))
+	dispatchedWeight := 0
 	var dispatchMu sync.Mutex
 	dispatchReady := false
 	dispatchCanceled := false
 	pendingVotes := make([]AcceptedFrontierVote, 0)
 	for _, peer := range uniquePeers {
 		peer := peer
+		if sm.isPeerBanned(peer) {
+			sm.Logger.Debug("[SyncFrontier] skip locally banned sampled peer=%s weight=%d anchor=%d target=%d",
+				peer, sampleWeights[peer], anchorHeight, targetHeight)
+			continue
+		}
 		if err := transport.SendAcceptedFrontierQuery(peer, query, func(vote AcceptedFrontierVote) {
 			if vote.Peer == "" {
 				vote.Peer = peer
@@ -281,12 +359,13 @@ func (sm *SyncManager) execFrontierStage(session *SyncSession) *SyncError {
 			continue
 		}
 		dispatchedPeers[peer] = struct{}{}
+		dispatchedWeight += sampleWeights[peer]
 	}
 	dispatched := len(dispatchedPeers)
-	                                                                           
 	                                                                            
-	                                                                        
-	if dispatched < round.alpha {
+	                                                                         
+	                                                                             
+	if dispatchedWeight < round.alpha {
 		dispatchMu.Lock()
 		dispatchCanceled = true
 		pendingVotes = nil
@@ -297,7 +376,7 @@ func (sm *SyncManager) execFrontierStage(session *SyncSession) *SyncError {
 		}
 		sm.Mu.Unlock()
 		return &SyncError{Stage: SyncStageFrontier, Kind: SyncErrNetwork,
-			Message: fmt.Sprintf("dispatched %d frontier queries from fixed K=%d sample, need Alpha=%d", dispatched, round.k, round.alpha)}
+			Message: fmt.Sprintf("dispatched weight %d (%d peers) from fixed K=%d sample, need Alpha=%d", dispatchedWeight, dispatched, round.k, round.alpha)}
 	}
 	sm.Mu.Lock()
 	if sm.frontierRound != round || sm.activeSession != session || session.Stage != SyncStageFrontier {
@@ -407,12 +486,13 @@ func (sm *SyncManager) HandleAcceptedFrontierVote(vote AcceptedFrontierVote) {
 		return
 	}
 	transition := applyVerifiedFrontierVote(frontierVoteTransitionInput{
-		query:        round.query,
-		alpha:        round.alpha,
-		roundStarted: !round.startedAt.IsZero(),
-		dispatched:   round.dispatched,
-		responses:    round.responses,
-		vote:         vote,
+		query:         round.query,
+		alpha:         round.alpha,
+		roundStarted:  !round.startedAt.IsZero(),
+		dispatched:    round.dispatched,
+		sampleWeights: round.sampleWeights,
+		responses:     round.responses,
+		vote:          vote,
 	})
 	if !transition.accepted {
 		sm.Mu.Unlock()
@@ -648,21 +728,33 @@ func frontierTrustedAcceptedHeight(round *frontierRound, alpha int) (uint64, boo
 	if round == nil || alpha <= 0 {
 		return 0, false
 	}
-	heights := make([]uint64, 0, len(round.responses))
-	for _, response := range round.responses {
+	type weightedHeight struct {
+		height uint64
+		weight int
+	}
+	entries := make([]weightedHeight, 0, len(round.responses))
+	for peer, response := range round.responses {
 		if response.ObservedAnchorID != round.query.AnchorBlockID {
 			continue
 		}
 		if response.Status != AcceptedFrontierStatusOK && response.Status != AcceptedFrontierStatusBelowTarget {
 			continue
 		}
-		heights = append(heights, response.AcceptedHeight)
+		w := frontierPeerWeight(round.sampleWeights, peer)
+		if w <= 0 {
+			continue
+		}
+		entries = append(entries, weightedHeight{height: response.AcceptedHeight, weight: w})
 	}
-	if len(heights) < alpha {
-		return 0, false
+	sort.Slice(entries, func(i, j int) bool { return entries[i].height > entries[j].height })
+	acc := 0
+	for _, e := range entries {
+		acc += e.weight
+		if acc >= alpha {
+			return e.height, true
+		}
 	}
-	sort.Slice(heights, func(i, j int) bool { return heights[i] > heights[j] })
-	return heights[alpha-1], true
+	return 0, false
 }
 
 func (sm *SyncManager) invokeSafetyFaultHandler(err error) {

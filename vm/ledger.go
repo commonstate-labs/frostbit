@@ -152,6 +152,9 @@ func (l *svLedger) Post(e LedgerEntry) error {
 	if e.Reason == "" {
 		return fmt.Errorf("ledger: reason required")
 	}
+	if !activityObservationEnabled(l.sv) {
+		return nil
+	}
 
 	                                                                        
 	if e.Kind == "" {

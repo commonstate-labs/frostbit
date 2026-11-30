@@ -81,16 +81,15 @@ func cloneWitnessCaseCollateral(req *pb.RechargeRequest) (map[string]*pb.Witness
 		if err != nil {
 			return nil, err
 		}
-		minimum, _ := new(big.Int).SetString(WitnessCaseBondRaw, 10)
 		if entry.RoleMask&WitnessCaseRoleOriginal != 0 {
-			if original.Cmp(minimum) != 0 {
-				return nil, fmt.Errorf("original collateral snapshot must equal 10 FB for %s", entry.Address)
+			if original.Sign() <= 0 || committed.Cmp(original) < 0 {
+				return nil, fmt.Errorf("original collateral snapshot invalid for %s", entry.Address)
 			}
 		} else if original.Sign() != 0 {
 			return nil, fmt.Errorf("non-original member has original collateral snapshot")
 		}
 		if entry.RoleMask&(WitnessCaseRoleOriginal|WitnessCaseRoleOrdinary) != 0 {
-			if committed.Cmp(minimum) < 0 {
+			if committed.Sign() <= 0 {
 				return nil, fmt.Errorf("bonded case member has insufficient commitment")
 			}
 		} else if committed.Sign() != 0 {
@@ -157,6 +156,13 @@ func sortedWitnessCollateralAddresses(entries map[string]*pb.WitnessCaseCollater
 	return addresses
 }
 
+func effectiveWitnessCaseBond(sv StateView, height uint64) *big.Int {
+	if height == 0 {
+		height = executionHeightFromView(sv)
+	}
+	return new(big.Int).SetUint64(EffectiveGovParamsAt(sv, height).WitnessCaseBondRaw)
+}
+
 func prepareWitnessCaseAssignments(sv StateView, req *pb.RechargeRequest, assignments []WitnessCaseAssignment, minStake string) (map[string]*pb.WitnessCaseCollateral, map[string]*witnessCollateralUpdate, error) {
 	entries, err := cloneWitnessCaseCollateral(req)
 	if err != nil {
@@ -166,7 +172,7 @@ func prepareWitnessCaseAssignments(sv StateView, req *pb.RechargeRequest, assign
 	if err != nil || minimum.Sign() <= 0 {
 		return nil, nil, fmt.Errorf("invalid minimum registered stake %q", minStake)
 	}
-	bond, _ := new(big.Int).SetString(WitnessCaseBondRaw, 10)
+	bond := effectiveWitnessCaseBond(sv, 0)
 	wanted := make(map[string]*pb.WitnessCaseCollateral)
 	for _, assignment := range assignments {
 		if assignment.Address == "" || (assignment.Role != WitnessCaseRoleOriginal && assignment.Role != WitnessCaseRoleOrdinary && assignment.Role != WitnessCaseRoleCourt) {
@@ -192,7 +198,7 @@ func prepareWitnessCaseAssignments(sv StateView, req *pb.RechargeRequest, assign
 			entry.CommittedAmount = amount.String()
 		}
 		if assignment.Role == WitnessCaseRoleOriginal {
-			entry.OriginalAmount = WitnessCaseBondRaw
+			entry.OriginalAmount = amount.String()
 		}
 	}
 	updates := make(map[string]*witnessCollateralUpdate, len(wanted))
@@ -245,7 +251,7 @@ func prepareWitnessCaseAssignments(sv StateView, req *pb.RechargeRequest, assign
 		previous.CommittedAmount = wantedAmount.String()
 		previous.ReservedAmount = new(big.Int).Add(currentReservation, extra).String() // safe-math-ok: 同一增量先经 SafeAdd 聚合并校验不超过实际 stake
 		if target.RoleMask&WitnessCaseRoleOriginal != 0 {
-			previous.OriginalAmount = WitnessCaseBondRaw
+			previous.OriginalAmount = target.OriginalAmount
 		}
 		update.info.ReservedStakeAmount = nextAggregate.String()
 		updates[address] = update

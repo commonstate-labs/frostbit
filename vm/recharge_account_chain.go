@@ -163,7 +163,7 @@ func rejectUncreditableRecharge(sv StateView, stored *pb.RechargeRequest, height
 }
 
 func checkAccountChainRechargeFinalization(sv StateView, stored *pb.RechargeRequest) (bool, error) {
-	if !protocol.IsBoundDepositProtocol(stored.DepositProtocol) || !utils.IsDexAddress(stored.ReceiverAddress) {
+	if !protocol.IsBoundDepositProtocol(stored.DepositProtocol) {
 		return false, nil
 	}
 	if _, err := protocol.CanonicalExternalTxHash(stored.NativeChain, stored.NativeTxHash); err != nil {

@@ -118,6 +118,7 @@ func placeFutureMaker(t *testing.T, sv StateView, orderID, owner string, side pb
 
 func placeFutureMakerAtHeight(t *testing.T, sv StateView, orderID, owner string, side pb.OrderSide, price, amount *big.Int, createHeight uint64) {
 	t.Helper()
+	sv.Set(keys.KeyFutureMarketConfig(selfTradePair), futureMarketFixture(t, selfTradePair))
 	fos := &pb.FutureOrderState{
 		OrderId: orderID, Owner: owner, Pair: selfTradePair,
 		Side: int32(side), Price: price.String(), Amount: amount.String(),

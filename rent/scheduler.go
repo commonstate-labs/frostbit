@@ -180,16 +180,12 @@ func (r *Runtime) ProcessBlock(height uint64, touchedOwners []string) error {
 	}
 	sort.Strings(touchedQueue)
 	prefetchBatchSize := r.duePageSize()
-	for start := 0; start < len(touchedQueue); start += prefetchBatchSize {
-		end := minInt(start+prefetchBatchSize, len(touchedQueue))
+	touchedBatchSize := r.touchedBatchSize()
+	for start := 0; start < len(touchedQueue); start += touchedBatchSize {
+		end := minInt(start+touchedBatchSize, len(touchedQueue))
 		batch := touchedQueue[start:end]
-		if err := r.prefetchRentOwners(batch); err != nil {
+		if err := r.processLightTouchedBatch(batch, height); err != nil {
 			return err
-		}
-		for _, owner := range batch {
-			if err := r.settleLightOwner(owner, height); err != nil {
-				return err
-			}
 		}
 	}
 	r.stats.Owners += len(touchedQueue)
@@ -308,15 +304,84 @@ func (r *Runtime) prefetchRentOwners(owners []string) error {
 	return nil
 }
 
+func (r *Runtime) touchedBatchSize() int {
+	size := r.duePageSize()
+	if size < defaultTouchedBatchSize {
+		size = defaultTouchedBatchSize
+	}
+	return size
+}
+
+func (r *Runtime) processLightTouchedBatch(batch []string, height uint64) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	started := time.Now()
+	if err := r.prefetchLightRentBase(batch); err != nil {
+		return err
+	}
+	r.stats.PrefetchStatesDuration += time.Since(started)
+
+	classifyStart := time.Now()
+	remaining, err := r.classifyLightTouchedBatch(batch)
+	r.stats.NominalAssetDuration += time.Since(classifyStart)
+	if err != nil {
+		return err
+	}
+	if len(remaining) == 0 {
+		return nil
+	}
+
+	started = time.Now()
+	if err := r.prefetchOwnerMarkers(remaining); err != nil {
+		return err
+	}
+	r.stats.PrefetchMarkersDuration += time.Since(started)
+	started = time.Now()
+	if err := r.prefetchNominalAssetReads(remaining); err != nil {
+		return err
+	}
+	r.stats.PrefetchAssetsDuration += time.Since(started)
+
+	plans, err := r.planLightSettleOwners(remaining, height)
+	if err != nil {
+		return err
+	}
+	for i := range plans {
+		if err := r.applyLightSettleProjection(plans[i].owner, height, plans[i].projection); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
                                                                             
                                                                               
                                                                                 
 func (r *Runtime) settleLightOwner(owner string, height uint64) error {
-	settled, err := r.SettleRent(owner, height)
+	projection, err := NewService(
+		r.store,
+		WithClaimMarkerFastPath(),
+		withPrefetchedReads(r.balanceRead, r.claimMarkerRead, r.claimTotalRead),
+		withPrefetchedRentStates(r.stateRead),
+		withServiceStats(&r.serviceStats),
+	).ProjectRent(owner, height, r.policy)
 	if err != nil {
 		return err
 	}
-	r.stats.WrittenStates++
+	return r.applyLightSettleProjection(owner, height, projection)
+}
+
+func (r *Runtime) applyLightSettleProjection(owner string, height uint64, projection *RentProjection) error {
+	settled, mutated, err := r.applyRentProjection(owner, height, projection)
+	if err != nil {
+		return err
+	}
+	if mutated {
+		r.stats.WrittenStates++
+	} else {
+		r.stats.UnchangedStates++
+	}
 	if settled == nil || settled.Projection == nil {
 		return nil
 	}
@@ -338,7 +403,7 @@ func (r *Runtime) settleLightOwner(owner string, height uint64) error {
 		return err
 	}
 	if r.stateRead != nil {
-		r.stateRead[owner] = cachedRentState{state: cloneRentState(state)}
+		r.stateRead[owner] = cachedRentState{state: cloneRentState(state), exists: true}
 	}
 	return nil
 }
@@ -353,13 +418,8 @@ func (r *Runtime) settleFundingTouched(owner string, height uint64, owners []str
 		unique[touched] = struct{}{}
 	}
 	queue := sortedOwners(unique)
-	if err := r.prefetchRentOwners(queue); err != nil {
+	if err := r.processLightTouchedBatch(queue, height); err != nil {
 		return err
-	}
-	for _, touched := range queue {
-		if err := r.settleLightOwner(touched, height); err != nil {
-			return err
-		}
 	}
 	r.stats.Owners += len(queue)
 	return nil

@@ -5,8 +5,7 @@ type StateSnapshotShard struct {
 	Count           int64  `json:"count"`
 	TotalKeyBytes   int64  `json:"total_key_bytes,omitempty"`
 	TotalValueBytes int64  `json:"total_value_bytes,omitempty"`
-	XorHash         uint64 `json:"xor_hash,omitempty"`
-	XorDigest       []byte `json:"xor_digest,omitempty"`
+	LtHash          []byte `json:"lt_hash,omitempty"`
 	FirstKey        string `json:"first_key,omitempty"`
 	LastKey         string `json:"last_key,omitempty"`
 }

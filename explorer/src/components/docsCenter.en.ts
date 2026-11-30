@@ -9,18 +9,121 @@ export type EnglishDocPage = {
 export const englishDocs: EnglishDocPage[] = [
   {
     id: 'docs-home',
-    title: 'Documentation Overview',
-    summary: 'Guidance for traders, cross-chain users, witness miners, and node miners on using the system, participating in mining, understanding risk, and diagnosing unexpected behavior.',
+    title: 'Introduction',
+    summary: 'FrostBit is a layer-one blockchain for spot trading, perpetual futures, and cross-chain asset custody.',
+    sections: [
+      {
+        heading: 'What FrostBit is for',
+        body: 'Traders sign orders with their wallets. FrostBit matches and settles those orders on-chain, so every validating node can independently calculate execution prices and balance changes using the same public rules.',
+      },
+      {
+        heading: 'Key features',
+        bullets: [
+          '**Working toward fully decentralized asset custody.** For vaults with automatic rotation, the protocol selects FROST committee members from active node miners who meet the staking requirements. At the end of each term, the protocol reviews the candidates, and current members can serve another term. Each vault withdrawal requires both a threshold signature from the committee and a signature from an independent Guardian on the same payment. Neither can move the funds alone. Witnesses who have posted stake verify deposits. Participants can challenge a result during public review. A challenge that meets the funding threshold can go to arbitration. [Deposit process](#docs_center/deposit-flow) · [Vault signing](#docs_center/vault-signing)',
+          '**Designed for high TPS.** To process more transactions per second during bursts of orders and cancellations, nodes cache open orders by price. The matching engine can read these orders directly, cutting down on repeated database lookups.',
+          '**On-chain order book matching.** Both [spot markets](#docs_center/spot-trading) and [perpetual futures](#docs_center/futures-trading) use limit order books. A buy order matches the lowest available ask first, and a sell order matches the highest bid first. Each fill updates the order and its corresponding balance or margin together.',
+          '**Protocol-native sandwich arbitrage and FB staking competition.** FrostBit pairs stake-weighted VRF block selection with a built-in, proposer-local sandwich and arbitrage engine. Winning a block proposal lets a miner legally capture in-block spot and perpetual spreads while keeping public transaction order intact—turning trading activity into a direct incentive for miners to accumulate and stake more FB. [Economic Model](#docs_center/economic-model) · [Sandwich Bot and Arbitrage](#docs_center/node-mining-sandwich-arbitrage)',
+        ],
+      },
+      {
+        heading: 'Vision',
+        body: 'Explore the possibility of a fully decentralized exchange.',
+      },
+    ],
+  },
+  {
+    id: 'economic-model',
+    title: 'Economic Model',
+    summary: 'FrostBit rewards people who verify deposits, correct errors, bring traders to the market, and maintain consensus. Each role has a different source of income and a different cost when things go wrong.',
+    sections: [
+      {
+        heading: 'Witness and deposit reporting rewards',
+        body: 'A deposit submitter prepays a witness fee in FB for staked witnesses to check the external transaction. At settlement, eligible participants whose votes agree with the final decision share the fee equally. Each address counts once even if it served in several roles. An incorrect vote in a disputed case can cost a participant the collateral reserved for that case.',
+        bullets: [
+          'On chain 51025, a new request requires a witness fee of at least 0.01 FB and a separate 10 FB bond from the submitter. A final PASS returns the bond. A final FAIL burns it.',
+          'On chain 51025, a successful deposit also pays two rewards in the deposited asset. Each equals one ten-thousandth of the gross deposit, rounded down to the smallest unit. One goes to the submitter. Eligible PASS voters share the other. The recipient receives the remaining net amount. [Deposit process](#docs_center/deposit-flow)',
+        ],
+      },
+      {
+        heading: 'Challenge rewards and arbitration',
+        body: 'People who identify a mistake in a published finding can pool funds for a challenge and earn a share of the penalties if they overturn it. Each contribution must be at least 10 FB. Opening a case requires 10% of the original witnesses’ total reserved collateral for that case, rounded up, with a minimum of 10 FB. If the review period ends below the threshold, everyone gets their contribution back.',
+        bullets: [
+          'If arbitration overturns the original finding, contributors get their principal back. Eligible contributors divide 45% of the penalties actually collected in proportion to their contributions. Eligible original witnesses and ordinary arbitrators who voted correctly share another 45% equally by address. The remaining 10% is burned.',
+          'If the original finding stands, contributors lose their principal. Their contributions and any penalties collected go in equal shares to eligible participants on the opposing side. A share with no eligible recipients is burned. Final-panel members may qualify for the witness fee but receive no share of penalties or losing contributions. [Challenge and slashing rules](#docs_center/witness-mining-rewards-risk)',
+        ],
+      },
+      {
+        heading: 'Withdrawal broadcasting rewards',
+        body: 'On networks that use the SchnorrVault batch withdrawal contract, the broadcaster pays the external network fee to submit a batch signed by both the committee and the independent Guardian. Once the contract accepts the batch, it sets aside one ten-thousandth of each gross withdrawal, rounded up to the smallest unit of the withdrawn asset. The submitting address can claim those rewards later. Its net earnings depend on the external execution costs it pays. On FrostBit itself, successful FROST withdrawal claims and signature submissions each receive a refund of their runtime fee. [Withdrawal process](#docs_center/withdraw-flow)',
+      },
+      {
+        heading: 'Referral rewards and market making',
+        body: 'A referrer earns a rebate when a trader they referred pays a perpetual taker trading fee on a fill. Based on the 0.05% full taker fee before discounts, the trader saves 10% (pays 0.045%), the referrer earns 20% (0.01%), the counterparty maker earns floor(FullFee * 3 / 5) (about 0.03%), and the insurance fund receives the remainder (about 0.005%). Without a referrer, the taker pays 0.05%: about 0.03% goes to the counterparty maker and about 0.02% goes to the insurance fund.',
+        bullets: [
+          'Perpetual makers pay 0% trading fee and earn a 0.03% maker rebate paid directly from the taker’s 0.05% fee. Spot trading also charges makers 0% and splits the 0.05% taker fee into 0.04% maker rebate and 0.01% block proposer reward. A market maker can earn both rebates and spread on completed trades, while still bearing inventory and adverse-selection risk. [Fees and rebates](#docs_center/fees-rebates)',
+        ],
+      },
+      {
+        heading: 'Consensus rewards',
+        body: 'Node miners lock stake, run nodes, and participate in consensus. When a block becomes final, the protocol pools its newly issued base reward in FB, determined by block height, with its distributable runtime fees. Roughly half goes to the proposer. The other eligible active miners share the rest equally, with any rounding remainder going to the proposer. If no other miner qualifies, the proposer receives the full amount. See [Token Allocation](#docs_center/token-allocation) for supply caps and emission schedules.',
+        bullets: [
+          'Rewards go to the miner’s registered reward address. The proposer also receives the 0.01% proposer share of spot trading fees (taker fee minus maker rebate, at least 1 min-unit whenever taker fee > 0) in the assets collected. Miners pay for hardware, bandwidth, and operations, and prolonged downtime can put their stake at risk. [Consensus and block rewards](#docs_center/node-mining-consensus-rewards)',
+        ],
+      },
+      {
+        heading: 'Sandwich bots, arbitrage income, and FB staking competition',
+        body: 'FrostBit intentionally builds a local sandwich and arbitrage bot directly into the node as a core economic flywheel to attract miners to hold and stake FB. Block proposal eligibility is weighted by each active miner’s FB stake via VRF (capped at a 20% effective stake share per miner): the more FB a miner stakes, the more frequently it wins proposals and captures in-block spreads. Using its own capital in a separate arbitrage account, the proposer trades crossed quotes or closed post-prefix routes in spot and perpetual books while preserving the relative order of all public transactions.',
+        bullets: [
+          'Safe simulation and fallback: the proposer includes the strategy only if full-block VM preflight proves that every private leg fills completely against its intended makers and meets the net return threshold. Otherwise it falls back cleanly to the ordinary block.',
+          'Independent settlement and cost accounting: once the block finalizes, spread profits go directly to the separate arbitrage account, with no extra protocol rewards. When calculating net profit, include both trading fees and the FB runtime fee spent on each arbitrage transaction.',
+          'For the full stake-weight formula, execution rules, safety boundaries, and node setup steps, see [Sandwich Bot and Arbitrage](#docs_center/node-mining-sandwich-arbitrage).',
+        ],
+      },
+    ],
+  },
+  {
+    id: 'token-allocation',
+    title: 'Token Allocation',
+    summary: 'FB has a fixed hard cap of 200,000,000 tokens: 150,000,000 minted at genesis and 50,000,000 emitted through node mining. With zero VC or private-sale discounts, 92% flows to the market and community via a transparent tiered orderbook launch, low-inflation mining, and a cold-start incentive pool.',
     params: [
-      { name: 'Audience', value: 'Everyday users, traders, witness miners, and node miners' },
-      { name: 'Recommended order', value: 'Start with Quick Start, then continue to accounts, trading, cross-chain operations, or the relevant miner role' },
-      { name: 'Core goal', value: 'Reduce mistakes, clarify rewards and risks, and give users and miners a consistent troubleshooting standard' },
+      { name: 'Maximum supply', value: '200,000,000 FB (8 decimals, hard cap with no perpetual tail emission)' },
+      { name: 'Tiered orderbook launch', value: '129,000,000 FB (64.5%), released transparently in price tiers on the on-chain FB/ETH.DAI spot order book' },
+      { name: 'Node mining emission', value: '50,000,000 FB (25.0%), starting at 1 FB/block and halving every 25,000,000 blocks (~4 years) with a hard cumulative cap' },
+      { name: 'Team reserve', value: '16,000,000 FB (8.0%), held across 16 public addresses' },
+      { name: 'Ecosystem cold-start pool', value: '5,000,000 FB (2.5%), performance-based funding for weekly depth pools, early node stake grants, bug bounties, and trading contests' },
     ],
     sections: [
-      { heading: 'What is covered', bullets: ['Accounts, wallets, assets, rent, and activation fees.', 'Spot and perpetual trading, funding, liquidation, and fees.', 'Deposits, withdrawals, witness mining, node mining, rewards, and operational safety.'] },
-      { heading: 'Purpose', body: 'The documentation focuses on information users can see, actions they can take, and signals they need to interpret during routine use and troubleshooting.' },
-      { heading: 'Version and network', body: 'This handbook covers the public Explorer and the associated wallet and node workflows. Before deploying, review the target network release notes and check which flags your binary supports. Fees, stakes, and block intervals follow the selected network and transaction confirmation.' },
-      { heading: 'Start with a task', bullets: ['Begin with [First Use](#docs_center/first-use) to connect wallets, prepare funds, and complete an operation.', 'Before running a node, read [Hardware](#docs_center/node-mining-hardware) and then [Deployment](#docs_center/node-mining-deploy-join).', 'For an uncertain outcome, use [Troubleshooting](#docs_center/faq) and keep the original transaction or request ID.', 'Search includes article bodies. Copy link shares the current article; switching languages keeps it selected.'] },
+      {
+        heading: 'Allocation overview',
+        body: '| Bucket | Amount (FB) | Share | Release and custody |\n| --- | --- | --- | --- |\n| Tiered orderbook launch | 129,000,000 | 64.5% | Held in a public treasury address and offered in staged price tiers on `FB/ETH.DAI` with no private or VC discount |\n| Node mining emission | 50,000,000 | 25.0% | Emitted by block height: starts at `1 FB/block`, halves every `25,000,000` blocks, strictly capped at 50,000,000 FB |\n| Team reserve | 16,000,000 | 8.0% | Held across 16 public addresses, verifiable on-chain |\n| Ecosystem cold-start pool | 5,000,000 | 2.5% | Public address disbursed strictly by measurable contribution for cold-start incentives, node grants, and security bounties |',
+        bullets: [
+          'The 150,000,000 FB genesis supply (75%) is separated across publicly labeled pools: the orderbook launch pool (64.5%), the team reserve (8.0%, 16 public addresses), and the ecosystem cold-start pool (2.5%), all verifiable in the Explorer.',
+          'Long-term protocol maker rebates (0.04% spot, 0.03% perpetual) and perpetual referral rebates (20%) are funded atomically from live taker trading fees—they mint zero new FB and do not draw down the 2.5% cold-start pool. [Economic Model](#docs_center/economic-model)',
+        ],
+      },
+      {
+        heading: 'Low-inflation mining schedule',
+        body: 'Because FrostBit secures consensus via PoS and FROST threshold custody, block issuance is intentionally bounded at 25% of total supply (50,000,000 FB) to prevent perpetual zero-cost sell pressure.',
+        bullets: [
+          'At a nominal 5 seconds per block, issuance halves every 25,000,000 blocks (~3.96 years): starting at 1 FB/block, epoch 1 emits 25,000,000 FB, epoch 2 emits 12,500,000 FB, and epoch 3 emits 6,250,000 FB, converging strictly to the 50,000,000 FB cap.',
+          'First-epoch network issuance is about 17,280 FB per day (~3.15% annualized inflation relative to max supply), with no permanent minimum tail reward and an explicit cumulative mining cap.',
+          'As trading volume scales, miner income transitions toward the 0.01% spot taker fee share and runtime fees, while protocol burns (such as forfeited invalid deposit bonds and arbitration burn shares) offset supply. [Consensus, Blocks, and Rewards](#docs_center/node-mining-consensus-rewards)',
+        ],
+      },
+      {
+        heading: 'Tiered orderbook fair-launch schedule',
+        body: 'The orderbook launch settles in `ETH.DAI` across 10 ascending price tiers on the on-chain `FB/ETH.DAI` spot order book, filling organically with market demand (`$` values below are denominated in `ETH.DAI`).\n\n| Tier | Price | FDV | Amount(FB) | Share | Proceeds | Cumulative |\n| --- | --- | --- | --- | --- | --- | --- |\n| 1 | $0.02 | $4M | 1,000,000 | 0.50% | $20,000 | $20,000 |\n| 2 | $0.04 | $8M | 1,500,000 | 0.75% | $60,000 | $80,000 |\n| 3 | $0.08 | $16M | 1,500,000 | 0.75% | $120,000 | $200,000 |\n| 4 | $0.15 | $30M | 3,000,000 | 1.50% | $450,000 | $650,000 |\n| 5 | $0.25 | $50M | 5,000,000 | 2.50% | $1,250,000 | $1,900,000 |\n| 6 | $0.40 | $80M | 7,000,000 | 3.50% | $2,800,000 | $4,700,000 |\n| 7 | $0.60 | $120M | 20,000,000 | 10.00% | $12,000,000 | $16,700,000 |\n| 8 | $0.80 | $160M | 25,000,000 | 12.50% | $20,000,000 | $36,700,000 |\n| 9 | $1.00 | $200M | 30,000,000 | 15.00% | $30,000,000 | $66,700,000 |\n| 10 | $1.20 | $240M | 35,000,000 | 17.50% | $42,000,000 | $108,700,000 |',
+        bullets: [
+          'Strict cap on low-cost supply: only 4,000,000 FB (2.0% of total supply) is offered below $0.10, and 19,000,000 FB (9.5%) below $0.50; the remaining 110,000,000 FB (55.0%) sits between $0.60 and $1.20.',
+        ],
+      },
+      {
+        heading: 'Cold-start pool and team reserve',
+        bullets: [
+          'The 5,000,000 FB (2.5%) cold-start pool avoids indiscriminate free airdrops and funds targeted 32 FB starter grants for early community nodes, weekly orderbook depth pools, public security/stress-test bounties, and early trading competitions.',
+          'The 16,000,000 FB (8.0%) team reserve is held across 16 public addresses with no lockup, with all balances and movements publicly traceable in the Explorer.',
+        ],
+      },
     ],
   },
   {
@@ -32,15 +135,20 @@ export const englishDocs: EnglishDocPage[] = [
       { name: 'Rent-free threshold', value: 'At least 10 nominal FB, or any one of the 15 genesis assets meeting its fixed quantity threshold (about 10 USD when defined)' },
       { name: 'Rent rate', value: '100 minimum FB units per block, about 0.000001 FB' },
       { name: 'Activation fee', value: '0.01 FB when a non-FB transfer leaves the recipient below every rent exemption threshold with zero nominal FB' },
-      { name: 'Taker fee', value: '5 bps = 0.05%' },
-      { name: 'Maker fee', value: '2 bps = 0.02%' },
-      { name: 'Referral', value: 'Referrer 20%; referee 10% of Full Fee' },
+      { name: 'Spot trading fees', value: 'Taker 0.05% (0.04% maker rebate + 0.01% proposer) and maker 0%' },
+      { name: 'Futures trading fees', value: 'Taker 0.05% (0.03% maker rebate + remainder to referral/insurance) and maker 0%' },
+      { name: 'Futures referrals', value: 'Referrer 20% and referee 10% of Full Fee' },
       { name: 'Maximum leverage', value: '100x' },
       { name: 'Maint. margin', value: '50 bps = 0.5%' },
       { name: 'Funding-rate cap', value: '±75 bps, or ±0.75% per settlement' },
       { name: 'Funding interval', value: '10 blocks by default; the live value takes precedence' },
       { name: 'Active miner offline grace', value: '17,280 blocks from the first height with sufficient offline evidence' },
-      { name: 'Vault committee term', value: '120,960 blocks for modes with automatic rotation enabled' },
+      { name: 'Vault committee term', value: '120,960 blocks (about 7 days at 5 seconds per block)' },
+      { name: 'Original witness PASS evidence depth K', value: 'BTC: 2 blocks (automated witnesses use tip - 1 as the reference block, requiring at least 3 confirmations before voting PASS); ETH / BNB / Base / Arbitrum: 64 blocks; TRON: 20 blocks' },
+      { name: 'Original witness selection and voting', value: '6-block forward-beacon delay mixing 3 future block hashes; defaults to 20 initial witnesses (minimum 4 to start), 60% consensus threshold, 10-block voting period, and 1-block post-threshold grace period (live network config takes precedence)' },
+      { name: 'Deposit public challenge period', value: '300 blocks by default (use the request detail deadline height)' },
+      { name: 'Witness case collateral and exit lock', value: '10 FB per original witness per case, at least 10 FB per ordinary arbitrator per case, and no additional bond for the final court; 50-block exit lock by default with all open cases cleared' },
+      { name: 'Arbitration rounds and final court', value: '10,000 blocks per round for three-round ordinary arbitration (4 / 8 / 16 members and 75% threshold by default) and the fixed final court; the final court freezes the 4 highest-staked eligible witnesses and requires at least 3 matching votes in the same round (live network config takes precedence)' },
       { name: 'Challenge funding', value: 'At least 10 FB per contribution; admission requires max(10 FB, 10% of this case’s original witness reserves)' },
       { name: '51025 deposit request', value: 'Prepay at least 0.01 FB in witness fees; the submitter separately locks a 10 FB bond, returned on final PASS and forfeited on final FAIL' },
       { name: '51025 successful deposit rewards', value: 'The request submitter and eligible PASS witnesses each receive 0.01% of gross; the receiver gets the remainder' },
@@ -51,42 +159,11 @@ export const englishDocs: EnglishDocPage[] = [
     ],
   },
   {
-    id: 'roles-entry',
-    title: 'Roles and Entry Points',
-    summary: 'Each role needs a different view: users focus on assets, witness miners on cross-chain verification, and node miners on consensus, block production, and synchronization.',
-    params: [
-      { name: 'Everyday user', value: 'Wallet, assets, transfers, and deposit or withdrawal progress' },
-      { name: 'Trader', value: 'Spot, perpetuals, orders, positions, funding, and liquidation risk' },
-      { name: 'Witness miner', value: 'Deposit witness tasks, votes, challenges, stake, and rewards' },
-      { name: 'Node miner', value: 'Node availability, consensus, block production, synchronization, stake, and rewards' },
-    ],
-    sections: [
-      { heading: 'User entry points', bullets: ['Confirm the connected account, network, and balances before acting.', 'Review pair, price, quantity, fees, and expected slippage before trading.', 'Verify chain, asset, destination address, and processing stage before a cross-chain action.'] },
-      { heading: 'Miner entry points', body: 'Witness miners begin with assigned witness tasks and stake status. Node miners begin with node health, synchronization, and recent block activity. The roles have separate admission and availability requirements.' },
-    ],
-  },
-  {
-    id: 'core-concepts',
-    title: 'Core Concepts',
-    summary: 'The essential concepts behind accounts, transactions, blocks, order books, positions, cross-chain vaults, and finality.',
-    params: [
-      { name: 'Account', value: 'An fbc1 identity with balances, nonce, orders, positions, and activity' },
-      { name: 'Finality', value: 'The authoritative result after a transaction is included in a finalized block' },
-      { name: 'Risk', value: 'Possible balance, margin, stake, or cross-chain loss caused by an action or protocol outcome' },
-      { name: 'bps', value: 'Basis points; 1 bps equals 0.01%' },
-    ],
-    sections: [
-      { heading: 'Accounts and state', bullets: ['A signed transaction expresses an action by an account.', 'Balances, orders, positions, stake, and protocol records form the current state.', 'The account nonce orders user-authorized actions and prevents duplicate execution.'] },
-      { heading: 'Transactions and finality', body: 'A submitted transaction is not necessarily successful. Use its final receipt and finalized block to determine the authoritative result.' },
-      { heading: 'Cross-chain and vaults', body: 'Deposits, withdrawals, vault jobs, and distributed signatures have their own state transitions. Always use the relevant request detail and finalized status.' },
-    ],
-  },
-  {
     id: 'first-use',
     title: 'First Use: Complete Your First Operation',
     summary: 'Connect a wallet, prepare fees, submit one operation, and verify the final result. Start with a DEX transfer or spot order before using cross-chain or perpetual features.',
     params: [
-      { name: 'DEX identity', value: 'Your fbc1… address in FrostBit Wallet' },
+      { name: 'DEX identity', value: 'Your 0x… address in MetaMask / OKX Wallet' },
       { name: 'Two fee balances', value: 'FB for DEX transactions; the external network currency or resources for external transactions' },
       { name: 'Completion check', value: 'A successful final receipt and the expected balance, order, or deposit record' },
     ],
@@ -94,15 +171,15 @@ export const englishDocs: EnglishDocPage[] = [
       {
         heading: '1. Connect your DEX wallet',
         bullets: [
-          'Install and enable the FrostBit Wallet browser extension, create or restore your account inside the wallet, and keep your backup private. Obtain the wallet only from a project release channel you have verified.',
-          'Click “Connect Wallet”, approve the expected site in the extension, and compare the displayed fbc1… address with your intended account.',
-          'An external wallet pays for deposits, reads token details, or claims withdrawals on the external chain. It does not replace FrostBit Wallet for DEX transactions.',
+          'Install MetaMask or OKX Wallet from the official extension store, create or restore your account, and keep your backup private. See [Wallet](#docs_center/wallet-setup) for one-click connection and manual network settings.',
+          'Open [frostbit.io](https://frostbit.io), click the wallet icon in the top-right corner, and choose MetaMask or OKX Wallet. Verify the site, FrostBit (51025) mainnet, and 0x… account before approving (the page automatically prompts to add and switch to mainnet).',
+          'The connected MetaMask or OKX account signs FrostBit transactions. Use a wallet on the corresponding external network to pay for a deposit or claim a withdrawal.',
         ],
       },
       {
         heading: '2. Prepare FB and the asset you need',
         bullets: [
-          'Receive FB from an existing DEX account at your fbc1… address, then check the available balance in Account Center. External ETH, TRX, or stablecoins cannot pay DEX runtime fees.',
+          'Receive FB from an existing DEX account at your 0x… address, or use the optional FB purchase box on the deposit page when enabled, then check the available balance in Account Center. External ETH, TRX, or stablecoins cannot pay DEX runtime fees.',
           'Keep enough available FB for the displayed runtime fee. Account rent can also apply; see Account Rent for exemptions and renewal behavior.',
           'To bring in an external asset, open Bridge → Deposit and follow Deposit Flow. An external payment must reach final DEX credit before its balance can fund an order.',
         ],
@@ -112,7 +189,7 @@ export const englishDocs: EnglishDocPage[] = [
         bullets: [
           'Open the spot market under Spot / Futures. Select an available pair whose quote asset you hold. For BTC / ETH.USDT, price is ETH.USDT per BTC and quantity is BTC.',
           'Illustrative numbers only: a price of 50,000 and a buy quantity of 0.001 give a notional amount of 50 ETH.USDT. Review trading fees and the FB runtime fee separately. This is not a live quote or a suggested order.',
-          'Check side, quantity, and fees, sign in the DEX wallet, and inspect the transaction and order. An unfilled order locks funds; a partial fill affects only the executed portion, and you can cancel the remaining order.',
+          'Check side, quantity, and fees, sign in the connected MetaMask or OKX wallet, and inspect the transaction and order. An unfilled order locks funds; a partial fill affects only the executed portion, and you can cancel the remaining order.',
         ],
       },
       {
@@ -126,67 +203,44 @@ export const englishDocs: EnglishDocPage[] = [
     ],
   },
   {
-    id: 'wallet-extension',
-    title: 'Install and Use the Wallet Extension',
-    summary: 'Install FrostBit Wallet in Chrome or Edge, create or restore an account, and connect to Explorer to review signing requests.',
-    sections: [
-      {
-        heading: 'Download and install',
-        bullets: [
-          'Download and extract `frostbit-wallet-<version>.zip` from [Frostbit Releases](https://github.com/commonstate-labs/frostbit/releases/latest). The full Linux release also includes a `wallet/` directory.',
-          'Open `chrome://extensions/` in Chrome or `edge://extensions/` in Edge. Turn on Developer mode, choose Load unpacked, and select the extracted `wallet` directory that contains `manifest.json`. Open FrostBit Wallet from the toolbar.',
-          'Before updating, check your recovery phrase and private key backups. Update the files in the existing installation directory, then select Reload on the extensions page. Changing the directory can create a new extension ID.',
-        ],
-      },
-      {
-        heading: 'Build from source',
-        body: 'Download `frostbit-<version>-source.zip` from the same release and enter the extracted source root that contains `go.mod`. Run these commands with Node.js 22.12 or a later 22.x version, then use Load unpacked to select `wallet/dist/`.',
-        codeLabel: 'Bash',
-        code: `npm --prefix wallet ci
-npm --prefix wallet run build`,
-      },
-      {
-        heading: 'Create, restore, and connect',
-        bullets: [
-          'Open the extension and select Create / Import Wallet. To create a wallet, generate and back up the recovery phrase offline, then set a wallet password. To restore, import the recovery phrase or use the private key import to restore an account backed up separately. Enter credentials only in the extension you have verified. Compare the full `fbc1…` address to confirm the account.',
-          'In wallet Settings, choose the network and save its Explorer URL if needed. The extension supports the [FrostBit website](https://frostbit.io/) and local pages on `http://localhost` or `http://127.0.0.1`, such as `http://127.0.0.1:8080`.',
-          'Unlock the wallet, refresh the page, and select Connect Wallet. Check the requesting site before approving the connection. Before signing, review the network, signer, action, recipient, asset, amount, and fees. Save the TxID after submission and check the final result in Explorer. See [Connect a Wallet](#docs_center/wallet-connect).',
-        ],
-      },
-    ],
-  },
-  {
-    id: 'wallet-connect',
-    title: 'Connect a Wallet',
-    summary: 'Your DEX wallet provides identity and transaction signatures. An external wallet pays for deposits or claims withdrawals on the selected external network. Verify both accounts and networks.',
+    id: 'wallet-setup',
+    title: 'Wallet Setup & Connection',
+    summary: 'The FrostBit mainnet (Chain ID 51025) wallet RPC is live. Connect directly on frostbit.io with MetaMask or OKX Wallet to add and switch networks automatically, or configure manually using the table below.',
     params: [
-      { name: 'DEX wallet', value: 'FrostBit Wallet with an fbc1… account address' },
-      { name: 'External wallet', value: 'Choose a wallet offered for the selected chain and verify its account and network' },
-      { name: 'Private credentials', value: 'Handle seed phrases, private keys, and passwords only in your trusted wallet' },
+      { name: 'Network name', value: 'FrostBit' },
+      { name: 'RPC URL', value: '`https://frostbit.io/rpc` (live)' },
+      { name: 'Chain ID', value: '`51025` (hex `0xc751`)' },
+      { name: 'Native currency symbol', value: '`FB`' },
+      { name: 'Block explorer URL', value: '[https://frostbit.io](https://frostbit.io)' },
     ],
     sections: [
       {
-        heading: 'Connect and verify',
-        bullets: [
-          'Enable and unlock the FrostBit Wallet browser extension, click “Connect Wallet”, and approve the intended site inside the extension.',
-          'Compare the full fbc1… address. Before signing a transfer, order, stake, or DEX cross-chain request, review action, asset, quantity, recipient, and fees.',
-          'In deposit or account-chain withdrawal steps, use the external-wallet selector to choose a wallet supported for that network. Follow the displayed guidance if it is absent, locked, or incompatible.',
-          'The same 0x address can exist on several EVM networks. Check Ethereum, BNB Chain, Base, and Arbitrum separately, and use the correct network and address for TRON or BTC.',
-        ],
+        heading: 'One-click connect on frostbit.io (Recommended)',
+        body: '1. Unlock MetaMask or OKX Wallet and select your target `0x…` account.\n2. Open [https://frostbit.io](https://frostbit.io), click the wallet icon in the top-right corner, and choose **MetaMask** or **OKX Wallet** (EIP-6963 targets the selected extension directly even if multiple wallets are installed).\n3. Approve the account connection and confirm adding/switching to **FrostBit (`51025`)**. Once connected, you can view your FB balance and send transfers directly from the wallet or via the web UI.',
       },
       {
-        heading: 'The accounts can differ',
-        body: 'For a deposit, the DEX recipient determines who receives the credit and the external wallet pays the principal and network fee. For an account-chain withdrawal, the recipient is fixed in the request. The wallet paying the claim fee may differ from the recipient; changing that wallet does not redirect the payment.',
+        heading: 'MetaMask browser extension',
+        body: 'For manual setup or fixing an older `51025` network entry:\n1. Unlock MetaMask. Open the network selector at the top left (or Tokens → All networks → Manage networks) and choose Add a custom network.\n2. Enter the network name, RPC URL (`https://frostbit.io/rpc`), decimal chain ID (`51025`), currency symbol (`FB`), and block explorer URL from the table, then save.\n3. Switch to FrostBit and confirm your `0x…` account and native balance in `FB`. If an older `51025` entry causes a ledger verification error, remove it or update its RPC URL to `https://frostbit.io/rpc` and reconnect.',
+      },
+      {
+        heading: 'OKX Wallet browser extension',
+        body: '1. Unlock OKX Wallet. Open the network selector at the top of the wallet and choose Add network.\n2. Enter the settings from the table. Use the full address ending in `/rpc` for the RPC URL and the homepage for the block explorer URL. Save the network.\n3. Select FrostBit from the network selector and check your active `0x…` account.',
+      },
+      {
+        heading: 'Native transfers and verification',
+        bullets: [
+          'Once switched to FrostBit (`51025`), you can send FB directly to any `0x…` address using Send in MetaMask / OKX Wallet, or open My assets from the site wallet menu.',
+          'Native FB transfers support at most **8 decimal places** (whole numbers or up to 8 decimals work; more than 8 decimals are rejected by the mainnet RPC).',
+          'Before signing, verify the full `0x…` address, action, asset, quantity, and fees; for cross-chain deposits or account-chain withdrawals, use the page external-wallet selector and verify the exact network and address on ETH / BNB / Base / Arbitrum / TRON / BTC.',
+        ],
       },
       {
         heading: 'Recover a failed connection',
         bullets: [
-          'If the wallet is missing, enable and unlock a version of FrostBit Wallet that supports frostbit.io, allow access to the site, and refresh.',
-          'Wrong account: select the intended account inside the wallet, reconnect, and check address and balance.',
-          'No signing response: check for an existing confirmation popup before clicking again.',
-          'If the prompt says it will only sign, approval returns the signature to the requesting page, which handles submission. When a transfer from the wallet reports “Transaction admitted to the node pool”, use its TxID to check execution on-chain.',
-          'Nonce is the account transaction sequence. If there is a conflict, check whether an earlier transaction is still pending, then use “Refresh nonce” on the transfer page and keep the value returned by the node.',
-          'After a rejected signature or a timeout, check whether the original transaction was submitted. Look up its TxID if available and retry only after confirming no submission or a failed execution.',
+          'Wallet not detected: enable and unlock MetaMask or OKX Wallet, allow access to this site, and refresh; ensure another extension is not hijacking default provider injection.',
+          'Ledger verification error on chain `51025`: an older RPC entry is still saved in the wallet. Update its RPC URL to `https://frostbit.io/rpc` (or delete the old `51025` network and reconnect from the site).',
+          'Wrong account or unresponsive popup: switch to the target account inside the wallet and reconnect; resolve any pending confirmation popup before clicking again.',
+          'Nonce conflict, rejected signature, or timeout: inspect the previous transaction status first, refresh wallet network activity, and retry only after confirming no submission or a failed execution.',
         ],
       },
     ],
@@ -196,19 +250,19 @@ npm --prefix wallet run build`,
     title: 'Assets and Addresses',
     summary: 'Understand the difference between the native DEX account address and external-chain deposit or withdrawal addresses.',
     params: [
-      { name: 'DEX address', value: 'An fbc1 address used for DEX accounts and transaction signatures' },
+      { name: 'DEX address', value: 'A 0x address used for DEX accounts and transaction signatures' },
       { name: 'External-chain address', value: 'A native BTC or EVM address used for deposits, withdrawals, and vault change' },
       { name: 'Asset identity', value: 'Consensus binds the normalized chain and native contract; symbol, decimals, and icons are local UI metadata' },
     ],
     sections: [
-      { heading: 'Address rules', bullets: ['DEX account addresses use the fbc1 prefix.', 'BTC and EVM addresses remain native external-chain addresses.', 'Never substitute a DEX address for an external-chain destination.'] },
+      { heading: 'Address rules', bullets: ['DEX account addresses use 0x followed by 40 lowercase hexadecimal digits.', 'BTC and EVM addresses remain native external-chain addresses.', 'Never substitute a DEX address for an external-chain destination.'] },
       { heading: 'Balance display', body: 'Balances may include available, frozen, position margin, or cross-chain assets. Check the asset detail before assuming the full displayed amount is spendable.' },
     ],
   },
   {
     id: 'account-rent',
     title: 'Account Rent',
-    summary: 'Eligible fbc1 accounts are rent-free when nominal FB or one genesis asset meets its threshold. Otherwise keep an active FB rent period; rent is measured by block height.',
+    summary: 'Eligible 0x accounts are rent-free when nominal FB or one genesis asset meets its threshold. Otherwise keep an active FB rent period; rent is measured by block height.',
     params: [
       { name: 'Rent-free threshold', value: '10 nominal FB, or one genesis asset meeting its own threshold; do not combine different assets' },
       { name: 'Genesis thresholds', value: 'BTC 0.00013; ETH on each supported chain 0.004; BNB 0.014; TRX 30; each genesis USDT / USDC / DAI asset 10' },
@@ -233,9 +287,9 @@ npm --prefix wallet run build`,
   {
     id: 'activation-fee',
     title: 'Account Activation Fee',
-    summary: 'When a non-FB transfer leaves an fbc1 address with zero nominal FB below the exemption thresholds, the sender transfers an additional 0.01 FB to fund rent. The same rule applies to existing accounts.',
+    summary: 'When a non-FB transfer leaves a 0x address with zero nominal FB below the exemption thresholds, the sender transfers an additional 0.01 FB to fund rent. The same rule applies to existing accounts.',
     params: [
-      { name: 'Trigger', value: 'A non-FB transfer to an fbc1 address with zero nominal FB that remains below the rent exemption thresholds after receiving the asset' },
+      { name: 'Trigger', value: 'A non-FB transfer to a 0x address with zero nominal FB that remains below the rent exemption thresholds after receiving the asset' },
       { name: 'Activation fee', value: '0.01 FB' },
       { name: 'Nature', value: 'FB transferred to the recipient for rent activation, not a hidden trading fee' },
       { name: 'Important', value: 'The sender must have enough FB for both activation and transaction fees' },
@@ -251,8 +305,8 @@ npm --prefix wallet run build`,
     summary: 'Spot orders exchange assets directly. Verify pair direction and quantity units, then reconcile orders, fills, and account balances.',
     params: [
       { name: 'Entry', value: 'Spot / Futures → Spot Trading' },
-      { name: 'Taker fee', value: '5 bps = 0.05%; use the current confirmation' },
-      { name: 'Maker fee', value: '2 bps = 0.02%; use the current confirmation' },
+      { name: 'Trading fees', value: 'Taker 0.05% and maker 0% (+0.04% maker rebate)' },
+      { name: 'Fee recipient', value: '4/5 (about 0.04%) goes to the counterparty maker; the remaining 1/5 (at least 1 min-unit, about 0.01%) goes to the block proposer’s reward address' },
       { name: 'Balances', value: 'Available funds can fund orders; resting orders hold frozen funds' },
     ],
     sections: [
@@ -262,14 +316,15 @@ npm --prefix wallet run build`,
           'In BTC / ETH.USDT, quantity is BTC and the quoted payment asset is ETH.USDT. Assets from another chain, such as BNB.USDT, are separate balances.',
           'Select buy or sell, enter limit price and quantity, and review notional value, fees, available funds, and the FB runtime fee.',
           'A limit order can execute immediately against suitable orders, fill partially, or wait on the book. Use actual fills to determine execution price and quantity.',
+          'In spot trading, makers pay 0% fee and each fill charges the taker 0.05% of the received asset (base for a buyer, quote for a seller), rounded down to the smallest unit: floor(takerFee * 4 / 5) is rebated directly to the counterparty maker, and the remainder goes to the block proposer’s reward address.',
         ],
       },
       {
         heading: 'Example: a 50 ETH.USDT buy order',
         bullets: [
-          'For arithmetic only, ignoring fees and price changes: buying 0.001 BTC at 50,000 ETH.USDT per BTC has a notional value of 50 ETH.USDT. This is not a live market quote.',
-          'If 0.0004 BTC fills at that price, the filled notional is 20 ETH.USDT. The remaining 0.0006 BTC reserves a notional 30 ETH.USDT. Actual debits and reservations also reflect the displayed fees.',
-          'Find the original order and cancel its remaining 0.0006 BTC. Cancellation does not reverse the 0.0004 BTC already bought. After final confirmation, check that the remaining funds have been released.',
+          'In this example, buying 0.001 BTC at 50,000 ETH.USDT per BTC has a notional value of 50 ETH.USDT.',
+          'A single taker fill of 0.0004 BTC at that price costs 20 ETH.USDT, leaving 30 ETH.USDT reserved. Once trading fees activate, the buyer pays 0.0000002 BTC from the proceeds and receives 0.0003998 BTC.',
+          'Canceling the order removes only the remaining 0.0006 BTC from the book. After final confirmation, check that the remaining funds have been released.',
         ],
       },
       {
@@ -362,12 +417,12 @@ npm --prefix wallet run build`,
   {
     id: 'fees-rebates',
     title: 'Fees and Referral Rebates',
-    summary: 'Trading fees depend on maker/taker execution. Referral discounts and rebates are calculated from the full fee.',
+    summary: 'Spot and futures charge by execution role and have different fee recipients. Futures referral discounts and rebates are calculated from the full fee.',
     params: [
-      { name: 'Taker fee', value: '0.05%' },
-      { name: 'Maker fee', value: '0.02%' },
-      { name: 'Referrer rebate', value: '20% of Full Fee' },
-      { name: 'Referee discount', value: '10% of Full Fee' },
+      { name: 'Spot trading fees', value: 'Taker 0.05% (0.04% maker rebate + 0.01% block proposer) and maker 0%' },
+      { name: 'Futures trading fees', value: 'Taker 0.05% and maker 0% (+0.03% maker rebate paid from taker fee; remainder to referral/insurance)' },
+      { name: 'Futures referrer rebate', value: '20% of Full Fee' },
+      { name: 'Futures referee discount', value: '10% of Full Fee' },
       { name: 'Other fee sources', value: 'Runtime fees, funding, activation, and protocol-specific actions' },
       { name: 'Where to verify', value: 'Transaction, fill, fee, referral, and account-activity records' },
       { name: 'Important', value: 'Actual execution and final receipts take precedence over estimates' },
@@ -385,16 +440,18 @@ npm --prefix wallet run build`,
       { name: 'BTC evidence', value: 'txid plus the vout of the deposit output' },
       { name: 'Account-chain evidence', value: 'External transaction hash and deposit event binding recipient, asset, and amount' },
       { name: 'Completion', value: 'RECHARGE_FINALIZED with confirmed account credit' },
-      { name: 'Challenge timing', value: 'Use the request deadline height; block counts are not fixed seconds' },
+      { name: 'Challenge period', value: '300 blocks by default (use the request detail deadline height; block counts are not fixed wall-clock seconds)' },
+      { name: 'Original witness evidence depth K', value: 'BTC: 2 blocks (automated witnesses require ≥ 3 confirmations); ETH / BNB / Base / Arbitrum: 64 blocks; TRON: 20 blocks' },
       { name: '51025 request cost', value: 'At least 0.01 FB prepaid witness fee, a separate 10 FB submitter bond, and the transaction runtime fee' },
     ],
     sections: [
       {
         heading: 'Check these details on every chain',
         bullets: [
-          'Connect the DEX wallet, select asset and source network, and verify the DEX recipient field. Leaving it empty uses the current wallet fbc1… address.',
+          'Connect the DEX wallet, select asset and source network, and verify the DEX recipient field. Leaving it empty uses the current wallet 0x… address.',
           'Distinguish native coins from contract tokens. Source chain, contract address, and DEX asset ID identify a token; matching names do not combine balances.',
           'Keep external network fees in the external wallet. On 51025, a manual DEX credit request also needs an FB runtime fee, at least 0.01 FB prepaid witness fee, and another 10 FB of available balance for the submitter bond.',
+          'On an enabled network, submitting a qualifying deposit for a different address also reserves 0.01 FB. The deposit page shows the minimum per asset. At final credit, the reserve pays the receiver if their spendable FB is below the minimum runtime fee. Otherwise it returns to the submitter, or to the rent recovery account if the submitter’s refund rights have been swept.',
         ],
       },
       {
@@ -419,8 +476,19 @@ npm --prefix wallet run build`,
       },
       {
         heading: 'Witnessing, challenge window, and credit',
+        body: `Deposits do not settle on a wallet’s instant soft confirmation (\`latest\`). Each chain advances on its own external safety and finality frontier:
+
+| Source chain | Auto-discovery frontier | Original witness PASS frontier & depth K | Typical wait expectation |
+| --- | --- | --- | --- |
+| BTC | Confirmed block | \`tip - 1\`, \`K = 2\` (≥ 3 confirmations) | Advances with Bitcoin mainnet blocks (typically 30+ minutes) |
+| Ethereum (ETH) | \`finalized\` | \`finalized\`, \`K = 64\` | Waits for Ethereum finality and 64-block depth (typically ~13–18 minutes) |
+| BNB Chain (BNB) | Confirmed block | \`finalized\`, \`K = 64\` | Waits for BSC finality and 64-block depth |
+| Base | \`op-node safe\` (L1-posted batch) | \`op-node safe\`, \`K = 64\` | Sub-second soft confirmations do not count; waits for L1 batch posting (\`safe\`, typically a few minutes) |
+| Arbitrum (ARB) | \`safe\` (L1-posted batch) | \`finalized\`, \`K = 64\` | Sub-second soft confirmations do not count; discovery waits for L1 batch posting (minutes), witness PASS waits for \`finalized\` (~13–18 minutes) |
+| TRON (TRX) | \`solidified\` | \`solidified\`, \`K = 20\` | Waits for TRON solidified blocks and 20-block depth (~1 minute) |`,
         bullets: [
-          'A successful request typically progresses through witness selection, voting, and the challenge window. These stages do not yet mean the balance is available.',
+          'On-chain stages run in order: request submission → forward-beacon selection (6-block delay mixing 3 future block hashes) → original witness voting plus a 1-block grace period → 300-block default public challenge period → automatic credit (RECHARGE_FINALIZED). If original witnesses reach FAIL, the request is rejected directly after the grace period without entering public review. Earlier stages do not mean the balance is available.',
+          'Before manually submitting a deposit request, wait for the chain’s required witness depth: BTC typically needs ≥ 3 confirmations (so automated witnesses selecting tip - 1 meet depth K = 2); on Arbitrum and Base, sub-second soft confirmations shown in wallets are not yet posted in an L1 batch or finalized—ETH / BNB / Arbitrum require finalized, Base requires op-node safe, and TRON requires solidified. Submitting before the required depth is reached can leave automated witnesses abstaining and cause the voting round to time out and reselect. See [Witness Tasks and Voting](#docs_center/witness-mining-workflow) for full evidence rules.',
           'After the challenge window with no active valid dispute, the request reaches RECHARGE_FINALIZED. If challenged, inspect arbitration and use the final decision to determine credit or rejection.',
           'On 51025, final PASS returns the submitter’s 10 FB bond. It allocates two floor(gross / 10,000) shares in the deposited asset: one to the submitter and one shared by eligible PASS witnesses. The receiver gets gross minus both shares. Final FAIL forfeits the bond and pays no successful-deposit reward. The prepaid witness fee settles separately from gross.',
           'Use Bridge → History and Recharge Witnessing to check request ID, gross external amount, state, and deadline height, then verify the net credit in Account Center.',
@@ -513,7 +581,7 @@ npm --prefix wallet run build`,
       { name: 'Vault definition', value: 'A protocol address or contract that holds real external assets backing cross-chain DEX balances' },
       { name: 'Control model', value: 'The operator committee reaches its signing threshold and the fixed Guardian authorizes the same request independently' },
       { name: 'Committee source', value: 'Regular reviews select the Top K Active miners meeting maturity and stake-lock requirements' },
-      { name: 'Term review', value: '120,960 finalized blocks, about seven days at five seconds per block. Retained fixed-key genesis mode skips automatic rotation' },
+      { name: 'Term review', value: '120,960 finalized blocks, about seven days at five seconds per block' },
       { name: 'User-visible', value: 'Vault, epoch, signing stage, request status, and external payload' },
       { name: 'Miner-visible', value: 'DKG sessions, signing jobs, participant state, vault balance, and errors' },
       { name: 'Committee / Threshold', value: 'K = 4 / 8 / 20 / 32 / 64 / 100; t = 3K/4 = 3 / 6 / 15 / 24 / 48 / 75' },
@@ -558,7 +626,6 @@ npm --prefix wallet run build`,
           'The first review is due 120,960 blocks after the committee actually activates. Changes in headcount, ranking, or availability are evaluated at term end. Elapsed time depends on block production.',
           'If the member set is unchanged at review, the term renews with the same key and Key Epoch even if the ranking changed. If too few eligible candidates remain, the current committee and threshold stay in place and review continues at later heights. An active K tier never shrinks automatically.',
           'When enough eligible candidates form a different committee at term end, the new members run DKG. The old operator group and the fixed Guardian then authorize the handover. The old committee retains its signing capability until the relevant handover is complete.',
-          'Networks using retained fixed-key genesis mode keep the fixed committee and skip automatic rotation.',
         ],
       },
       {
@@ -611,30 +678,44 @@ npm --prefix wallet run build`,
   {
     id: 'explorer-backend',
     title: 'Install and Run the Explorer Backend',
-    summary: 'Run the Explorer backend and website on Linux, connect to an existing Frostbit node, and check index progress.',
+    summary: 'Run your own Explorer on Linux, connect it to FrostBit mainnet, and compare its indexing progress with the official Explorer.',
     sections: [
       {
         heading: 'Use the release bundle',
-        body: 'Download `dex-<version>-linux-amd64.zip` from [Frostbit Releases](https://github.com/commonstate-labs/frostbit/releases/latest), extract it, and enter `dex/`. The backend executable is `explorer` and the website is in `explorer_web/dist/`. Prepare the public runtime configuration for the target network, including `config.json` and `genesis.json`, and select a trusted node that is running and reachable.',
+        body: 'Download `dex-<version>-linux-amd64.zip` from [FrostBit Releases](https://github.com/commonstate-labs/frostbit/releases/latest), extract it, and enter `dex/`. The backend executable is `explorer` and the website is in `explorer_web/dist/`. Set `CONFIG_DIR` to the mainnet configuration directory. Check that `genesis.json` specifies chain ID `51025`, then set `NODE` to the host and port of a reachable, trusted node listed in the mainnet `peers.json`.',
       },
       {
-        heading: 'Start locally',
-        body: 'Set `CONFIG_DIR` to the network configuration directory and `NODE` to your node address. `--nodes` takes comma-separated `host:port` addresses. Choose one of them for `--sync-node`. Set `--data-dir` to a separate Explorer index directory.',
+        heading: 'Connect to a mainnet node',
+        body: 'Set `DEX_EXPLORER_NODE_CA_FILE` to the path of the trusted node certificate in PEM format. If the certificate name differs from the connection address, export `DEX_EXPLORER_NODE_SERVER_NAME` with the name on the certificate. Configure query credentials if the node requires them. The command uses the default HTTP listener behind an HTTPS reverse proxy on the same host and writes the Explorer index to `--data-dir`.',
         codeLabel: 'Bash',
-        code: `CONFIG_DIR=/path/to/network-config
-NODE=127.0.0.1:6000
+        code: `DEX_EXPLORER_NODE_CA_FILE="\${DEX_EXPLORER_NODE_CA_FILE:?}" \\
 ./explorer \\
-  --config-dir="$CONFIG_DIR" --listen=127.0.0.1:8080 \\
-  --nodes="$NODE" --sync-node="$NODE" \\
+  --config-dir="\${CONFIG_DIR:?}" --peers="$CONFIG_DIR/peers.json" \\
+  --sync-node="\${NODE:?}" \\
   --web-dir=./explorer_web/dist --data-dir=./explorer_data \\
   --ip-tls=false --admin-listen=""`,
       },
       {
         heading: 'Check the service and index',
-        body: 'Open [http://127.0.0.1:8080](http://127.0.0.1:8080) in a browser. Check the node list at `/api/nodes` and compare the sync status and `sync_height` at `/api/sync/status` with the target node height. The website can become available while the index is still catching up.',
+        body: 'In another terminal, set `EXPLORER_ORIGIN` to the full HTTPS address of your new Explorer. Check its node list and `sync_height`, then compare that height with the [sync status on frostbit.io](https://frostbit.io/api/sync/status). A new index takes time to catch up to mainnet.',
         codeLabel: 'Bash',
-        code: `curl -fsS http://127.0.0.1:8080/api/nodes
-curl -fsS http://127.0.0.1:8080/api/sync/status`,
+        code: `curl -fsS "\${EXPLORER_ORIGIN:?}/api/nodes"
+curl -fsS "$EXPLORER_ORIGIN/api/sync/status"`,
+      },
+      {
+        heading: 'Maintain the spot asset list',
+        body: 'The default list uses the active network’s genesis.json. To add a verified asset, pass the file path with --spot-asset-list and restart Explorer. Use the network’s chain_id and the full asset_id. The interface displays label and source. The optional decimals field formats group depth. verification_url can link to the issuer’s HTTPS confirmation. Set include_genesis to false to use only the groups in the file.',
+        codeLabel: 'JSON',
+        code: `{
+  "chain_id": 51025,
+  "include_genesis": true,
+  "assets": [{
+    "asset_id": "<FULL_ASSET_ID>",
+    "label": "Example asset",
+    "source": "Example issuer",
+    "decimals": 6
+  }]
+}`,
       },
       {
         heading: 'Build from source',
@@ -652,7 +733,7 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
     summary: 'Use global search and detail pages to inspect authoritative transaction, block, and account information.',
     params: [
       { name: 'Transaction search', value: 'Use transaction ID to inspect execution status, receipt, fee, error, and block height' },
-      { name: 'Account search', value: 'Use fbc1 address to inspect balances, nonce, orders, positions, stake, and activity' },
+      { name: 'Account search', value: 'Use 0x address to inspect balances, nonce, orders, positions, stake, and activity' },
       { name: 'Block search', value: 'Use height or block ID to inspect ordered transactions, proposer, and finality' },
     ],
     sections: [
@@ -660,8 +741,8 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
       {
         heading: 'Switch Explorer backends',
         bullets: [
-          'Open the globe menu in the upper right, enter the full HTTPS Explorer address, such as https://server1.frostbit.io, and select + to add it and switch. The default on frostbit.io is Current Explorer (same-origin), served by SSD.',
-          'For a public Explorer with direct IP access enabled, use https://PUBLIC_IP:8445. Omit credentials, query parameters, and fragments. Use the Explorer HTTPS API address here and select the miner node separately.',
+          'On [frostbit.io](https://frostbit.io), the default Current Explorer (same-origin) uses the official site’s backend.',
+          'To cross-check a record with another mainnet backend, open the globe menu in the upper right, enter a trusted or self-hosted mainnet backend URL (for example, `https://explorer.example.com`), and select + to add it and switch.',
           'Switching reloads queries and live subscriptions. Check the selected miner node, finalized height, and original transaction or request ID. Select Current Explorer (same-origin) to return to the default.',
         ],
       },
@@ -702,13 +783,22 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
     summary: 'Witness miners independently verify cross-chain deposit facts and submit on-chain votes. They do not produce blocks, and witness participation does not grant control of a vault.',
     params: [
       { name: 'Core duty', value: 'Verify external-chain transactions, vote on time, and participate in challenges and arbitration' },
-      { name: 'Minimum stake', value: 'Currently 32 FB by default; the live Witness Mining page takes precedence' },
+      { name: 'Minimum stake and case capacity', value: '32 FB minimum registration stake by default; at least 10 FB of unreserved stake is required per case to accept new assignments (the live Witness Mining page takes precedence)' },
+      { name: 'Voting and runtime-fee boundary', value: 'Original witness PASS votes can be submitted by automation connected to synchronized external nodes, or signed through the web wallet after verifying the canonical external chain and filling all four block-evidence fields; original-witness FAIL rejections and arbitration votes do not require evidence. Successful protocol votes refund the runtime fee; failed or non-compliant votes do not' },
       { name: 'Requirements', value: 'Reliable availability, independent external-chain verification, and protected signing keys' },
-      { name: 'Reward source', value: 'Rewards for correctly and timely completing valid witness tasks' },
-      { name: 'Main risk', value: 'Wrong votes may forfeit case collateral, and unfinished duties delay withdrawal. Silence or being offline is not itself fined' },
+      { name: 'Reward source', value: 'Prepaid witness fees and 51025 successful-deposit asset rewards for valid witness participation' },
+      { name: 'Main risk', value: 'Wrong votes may forfeit case collateral (10 FB), and unfinished duties delay withdrawal. Silence or being offline is not itself fined' },
     ],
     sections: [
-      { heading: 'Different from node mining', bullets: ['Witness miners verify cross-chain deposits; node miners validate transactions, participate in consensus, and produce blocks.', 'The roles have separate stake and status. New ordinary nodes register separately; genesis miners can submit witness registration automatically, but still need a successful finalized receipt.', 'One operator may perform both roles. Check duties, staked balances, monitoring, and recovery separately; simply running a node does not replace external verification.'] },
+      { heading: 'Different from node mining', bullets: ['Witness miners verify cross-chain deposits; node miners validate transactions, participate in consensus, and produce blocks.', 'The roles have separate stake and status; both require independent registration confirmed by a finalized receipt, and node-miner status does not imply witness eligibility.', 'One operator may perform both roles. Check duties, staked balances, monitoring, and recovery separately; simply running a node does not replace external verification.'] },
+      {
+        heading: 'Automation, case capacity, and runtime fees',
+        bullets: [
+          'Original witness PASS votes must commit external-chain block evidence: they can be submitted by automation connected to synchronized external nodes, or manually signed through the web wallet after verifying the canonical external chain and filling all four block-evidence fields (automation remains recommended for routine operation). Submitting wrong or orphaned block evidence risks losing the 10 FB case collateral if arbitration rules FAIL.',
+          'Each new case requires at least 10 FB of unreserved available stake for per-case collateral. Even with 32 FB registered, an account whose stake is fully reserved by open cases will not be selected for new cases.',
+          'Successfully executed original witness votes and arbitration votes refund their FB runtime fee. Failed, non-compliant, non-member, or expired votes do not refund the runtime fee.',
+        ],
+      },
       { heading: 'Who should participate', body: 'This role fits operators who can remain available, understand external-chain confirmation rules, independently verify evidence, and accept responsibility for each vote.' },
       { heading: 'Hardware and external data', body: 'When running a DEX node too, follow Recommended Hardware and Capacity. Witness work also requires available, synchronized external RPCs. Self-hosted Bitcoin, EVM, and TRON nodes require additional CPU, RAM, SSD capacity, and synchronization space; the DEX 1.5 TB requirement does not cover all those chains.' },
     ],
@@ -725,11 +815,11 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
       { name: 'Return destination', value: 'Available FB balance of the original witness staking address' },
     ],
     sections: [
-      { heading: 'Register and stake', bullets: ['Use a long-lived fbc1 account and reserve enough FB for transaction fees.', 'Verify that external-chain data sources, networking, time, and alerting can operate continuously.', 'In Protocol → Witness Miner, enter the stake amount and select **Register & Stake**. Keep enough available FB after staking.', 'Check the finalized registration receipt, witness status, and staked amount. Registration makes the account eligible for selection when it meets the protocol requirements.'] },
+      { heading: 'Register and stake', bullets: ['Use a long-lived 0x account and reserve enough FB for transaction fees.', 'Verify that external-chain data sources, networking, time, and alerting can operate continuously.', 'In Protocol → Witness Miner, enter the stake amount and select **Register & Stake**. Keep enough available FB after staking.', 'Check the finalized registration receipt, witness status, and staked amount. Registration makes the account eligible for selection when it meets the protocol requirements.'] },
       {
         heading: '1. Request exit',
         bullets: [
-          'Open Protocol → Witness Miner and connect the original fbc1 staking wallet on the same network. Keep enough available FB to pay for both the exit request and the claim.',
+          'Open Protocol → Witness Miner and connect the original 0x staking wallet on the same network. Keep enough available FB to pay for both the exit request and the claim.',
           'In the active witness card, select **Request exit** and confirm the wallet signature. Save the TxID and check the transaction details for finalized success.',
           'Once the request succeeds, the status changes to `UNSTAKING` and new case assignments stop. Record the execution height as the starting point for the lock.',
         ],
@@ -762,15 +852,54 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
   {
     id: 'witness-mining-workflow',
     title: 'Witness Tasks and Voting',
-    summary: 'A witness task moves through request creation, witness selection, independent verification, on-chain voting, public challenge, and possible arbitration.',
+    summary: 'A witness task moves through forward-beacon selection, atomic case-collateral reservation, independent external verification with block-evidence voting, grace and challenge periods, and possible arbitration.',
     params: [
-      { name: 'Verify', value: 'Transaction hash, asset, amount, destination, confirmations, and uniqueness' },
-      { name: 'Voting rule', value: 'Vote only from independently verified evidence' },
-      { name: 'Deadline rule', value: 'Finish within the voting window; never guess when evidence is unavailable' },
+      { name: 'Selection and voting cadence', value: '6-block forward-beacon delay mixing 3 future block hashes; defaults to 20 selected witnesses (minimum 4 to start) reserving 10 FB each; 10-block voting period, 60% threshold, 1-block grace period, 300-block public challenge period; 20-block reselection cooldown' },
+      { name: 'Original PASS evidence', value: 'Requires recharge-block and reference-block heights and canonical hashes; VM runs O(1) validation referenceHeight - rechargeHeight + 1 >= K; FAIL, ABSTAIN, and arbitration votes do not require evidence fields' },
+      { name: 'External min depth K', value: 'BTC: 2 blocks (automated witnesses use tip - 1, requiring ≥ 3 confirmations); ETH / BNB / Base / Arbitrum: 64 blocks; TRON: 20 blocks' },
+      { name: 'Voting entry boundary', value: 'Automation connected to synchronized external nodes is recommended; the web wallet also supports original-witness PASS with four manually entered block-evidence fields, as well as original-witness FAIL rejections and arbitration votes' },
     ],
     sections: [
-      { heading: 'Standard workflow', bullets: ['Record request ID, chain, asset, and external transaction identifier when selected.', 'Use a trusted external-chain node to verify existence, confirmation, amount, and destination.', 'Check that the same external transaction or output has not already been consumed.', 'Submit PASS, FAIL, or a supported abstention result, then confirm the vote finalized successfully.', 'Watch the challenge period and independently recheck evidence if selected for arbitration.'] },
-      { heading: 'When verification is unavailable', body: 'If an external node is behind, sources disagree, or evidence is insufficient, repair the source or abstain as the protocol allows. A submitted vote is not a successful vote until its final receipt confirms execution.' },
+      {
+        heading: 'Selection, voting, grace, and challenge cadence',
+        bullets: [
+          'After submission, a deposit request waits for forward-beacon selection with a 6-block delay mixing 3 future block hashes to prevent grinding. Selection defaults to 20 witnesses (minimum 4 to start) and enters original voting only after the entire group atomically reserves 10 FB per witness for the case.',
+          'The default voting period is 10 blocks with a 60% consensus threshold. Once the threshold is reached, a 1-block grace period lets remaining selected witnesses submit their votes. PASS then enters the default 300-block public challenge period, while FAIL rejects the request directly after the grace period.',
+          'A split original-witness round (both PASS and FAIL votes without reaching consensus threshold) automatically triggers protocol arbitration with no public funding.',
+          'If eligible candidates or unreserved stake are insufficient, or if a voting round times out, reselection retries after a 20-block cooldown; requests that cannot recover over the long term are conservatively rejected.',
+        ],
+      },
+      {
+        heading: 'Original witness PASS block evidence and per-chain depth',
+        body: `| Chain | Min depth K | Auto-witness reference block | Challenge / arbitration frontier | Notes |
+| --- | --- | --- | --- | --- |
+| BTC | 2 | tip - 1 | tip | Guards against 1-block tip orphans; requires at least 3 confirmations before voting PASS |
+| ETH / BNB / Arbitrum | 64 | finalized | finalized | Both reference block and verification frontier use finalized |
+| Base | 64 | op-node safe | op-node safe | Both reference block and verification frontier use op-node safe |
+| TRON | 20 | solidified | solidified | Both reference block and verification frontier use solidified |`,
+        bullets: [
+          'Every original-witness PASS vote must commit four external block-evidence fields: recharge block height, canonical recharge block hash, reference block height, and canonical reference block hash. BTC and TRON hashes must be 64 lowercase hex characters; EVM chains (ETH / BNB / Base / Arbitrum) require 0x plus 64 lowercase hex characters.',
+          'During execution, the VM performs only O(1) deterministic format and depth checks: referenceHeight - rechargeHeight + 1 >= K, without querying external chains. Non-compliant PASS votes fail immediately without modifying state and do not refund the runtime fee.',
+          'FAIL, ABSTAIN, and arbitration-stage votes do not require these four external evidence fields.',
+        ],
+      },
+      {
+        heading: 'Automation and web-wallet boundary',
+        bullets: [
+          'In the original-witness stage, the web wallet provides four block-evidence inputs with live per-chain depth and canonical lowercase hex validation, EIP-712 clear signing, and Explorer pre-submission checks. For manual BTC votes, still choose tip - 1 as the reference block (at least 3 confirmations) to guard against 1-block orphans; automation connected to synchronized external nodes remains recommended for routine operations.',
+          'During arbitration, participants may still submit PASS or FAIL through either the web wallet or automation after independently verifying the external chain.',
+          'Automated witnesses abstain from voting whenever confirmation depth is below K under the chain’s reference-block rule or external nodes are not ready—they never fabricate reference blocks or copy other witnesses. Always confirm vote execution from the finalized receipt.',
+        ],
+      },
+      {
+        heading: 'Evidence verification in challenges and arbitration',
+        bullets: [
+          'Challenge monitors and arbitrators inspect each original PASS vote’s committed fields: verify that both the recharge block and reference block lie on the local canonical chain, the reference block has reached the chain’s verification frontier, and the deposit transaction sits in the committed recharge block matching the requested asset, amount, and recipient (for BTC, also excluding internal protocol vault change and migration outputs).',
+          'If the deposit itself is false, or fewer than ceil(consensusThreshold% × selectedWitnessCount) original PASS votes have valid verified evidence, vote FAIL. A single forged evidence vote does not penalize an honest majority that still meets the threshold.',
+          'Automatic no-funding arbitration triggered by a split original-witness round judges strictly by the external deposit facts rather than the original PASS evidence-vote threshold.',
+          'If external RPC state is uncertain or a committed reference block has not yet reached the local verification frontier, conservatively abstain or wait for synchronization rather than guessing.',
+        ],
+      },
     ],
   },
   {
@@ -780,8 +909,9 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
     params: [
       { name: 'Witness fee', value: 'Collected into escrow before work; eligible rewards are paid automatically at final settlement' },
       { name: 'Case collateral', value: '10 FB per original witness per case; at least 10 FB per ordinary arbitrator per case' },
+      { name: 'Public challenge period', value: '300 blocks by default; public challenge contributions are accepted only during this window (use the request deadline height)' },
       { name: 'Challenge threshold', value: 'max(10 FB, 10% of this case’s original-witness collateral snapshot)' },
-      { name: 'Ordinary arbitration', value: 'Three expanding rounds; current configurable implementation defaults are 4/8/16 members and 75%, not confirmed final protocol parameters' },
+      { name: 'Ordinary arbitration', value: 'Three expanding rounds (4 / 8 / 16 members and 75% threshold by default; live network config takes precedence)' },
       { name: 'Round deadline', value: '10,000 blocks for each ordinary or final-court round' },
       { name: 'Final court', value: 'Four fixed members; three matching votes in the same round are required' },
       { name: 'Vote meaning', value: 'PASS means the deposit evidence is valid; FAIL means it is invalid' },
@@ -803,6 +933,7 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
         'The first contribution creates CHALLENGE_FUNDING. Each new contribution must be at least 10 FB and is actually deducted from available FB into the same case; multiple addresses may contribute.',
         'Once total contributions reach the threshold, the deposit becomes RECHARGE_CHALLENGED and the challenge becomes CHALLENGE_PENDING_SELECTION, waiting for its future-block selection beacon.',
         'If the public period ends before funding reaches the threshold, every contributor automatically receives the exact principal back. Ordinary arbitration and final-court retries do not collect that principal again.',
+        'Apart from public-funded challenges during the challenge period, a split original-witness round (both PASS and FAIL votes without reaching threshold) triggers automatic protocol arbitration with no public funding and no fabricated contributor principal.',
         'Include reproducible evidence: the external transaction, block height, output index where applicable, asset, destination, amount, and confirmations. Confirm the finalized receipt and case state after submission.',
       ] },
       { heading: 'Challenge states', level: 3,
@@ -816,7 +947,7 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
       },
       { heading: 'Ordinary arbitration: three rounds', level: 3, bullets: [
         'Ordinary arbitration has three rounds with increasing planned committee sizes. Each round lasts 10,000 blocks and may finish early when the required number of votes agrees.',
-        'The current implementation defaults are 4, 8, and 16 planned members with a 75% threshold. These values are configurable implementation defaults, not confirmed final protocol parameters.',
+        'Ordinary arbitration defaults to 4, 8, and 16 planned members with a 75% threshold (live network config takes precedence).',
         'The voting threshold uses the planned committee size. Fewer selected or online participants do not reduce it. Votes from different rounds never combine to reach a threshold.',
         'At the start of the third ordinary round, freeze the four highest-staked eligible ACTIVE registered witnesses as this case’s final court. Rank by total registration stake, with address order breaking ties. If fewer than four qualify, wait for a scheduled selection retry.',
         'If the third ordinary round expires without a result, freeze the ordinary-stage positions and enter the final court.',
@@ -840,6 +971,7 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
         'Repeated rounds do not create duplicate collateral. Reservations across cases cannot exceed real locked stake, and one case cannot consume collateral reserved for another.',
         'Original-stage positions are frozen independently. During ordinary arbitration, a later valid directional vote may correct an earlier ordinary vote; the last valid direction freezes when that stage ends.',
         'A frozen original or ordinary position opposite to the final result forfeits the address’s case collateral once and excludes it from all case rewards. Later correct court voting cannot erase that responsibility.',
+        'If arbitration reaches a final FAIL—whether because the deposit is invalid or because original PASS evidence is insufficient or forged—the deposit is not credited and every address with a frozen original-witness PASS position forfeits its case collateral (10 FB) and loses all case reward eligibility.',
         'Silence and continued offline periods are not fined. Remaining case collateral is released from its reservation at closure; registration stake still follows the safe-exit requirements.',
       ] },
       { heading: 'Distribution when the challenge succeeds', level: 3, bullets: [
@@ -873,12 +1005,14 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
     ],
     sections: [
       { heading: 'Checklist', bullets: ['Registration and stake remain valid, with enough available FB for fees.', 'External-chain nodes are synchronized and independent sources agree on confirmations.', 'Pending, voted, and challenged tasks continue to update; check automatic rewards, refunds, and withdrawable exit stake separately.', 'Vote transactions finalize without nonce, signature, balance, or timeout errors.'] },
-      { heading: 'Failure order', body: 'Pause automated voting, preserve task and external evidence, then isolate local networking, external data, wallet signing, or on-chain execution. Resume only after read-only verification agrees; never backfill expired tasks or bypass verification.' },
+      { heading: 'Failure order', body: 'Pause automated voting and keep the task and its external evidence. Check node connectivity, the external data source, the wallet signature, and the transaction receipt. Resume submissions once read-only checks agree. Skip expired tasks.' },
       { heading: 'Symptoms and next steps', body: `| Symptom | Check first | Next step |
 | --- | --- | --- |
 | No new tasks | Registration, stake, reserved case collateral, and new requests on the network | No assignments alone do not prove downtime; verify candidate eligibility |
 | RPC timeouts or frozen external height | Network, source height, connectivity, and rate limits | Repair or switch to a verified source; do not guess votes |
 | Failed vote | Final receipt, current round, deadline, balance, and nonce | Check inclusion before retrying a still-valid, unexecuted task |
+| Original witness PASS fails and charges runtime fee | Whether all four evidence fields are present, block hashes use canonical lowercase hex, depth meets >= K, and the committed blocks match the request’s source chain | Provide 64-char lowercase hex for BTC/TRON or 0x + 64-char lowercase hex for EVM with depth >= K (BTC 2 / EVM 64 / TRON 20) on the matching canonical chain; synced automation remains recommended for routine submissions |
+| BTC has 2 confirmations but automated witness has not voted PASS | Current BTC confirmations, the tip - 1 reference-block rule, and local confirmations config | Normal protection: automated witnesses select tip - 1 as the reference block to guard against 1-block tip orphans, so at least 3 confirmations are needed to reach K = 2; if local confirmations is set higher, wait until that local threshold is met |
 | Exit stake cannot be claimed | Lock period and all old case duties | Finish existing duties and claim when eligible |` },
     ],
   },
@@ -889,7 +1023,7 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
     params: [
       { name: 'Core duty', value: 'Stay synchronized, validate blocks, participate in consensus, and produce blocks when eligible' },
       { name: 'Minimum stake', value: 'Currently 32 FB by default' },
-      { name: 'Addressing', value: 'DEX accounts use fbc1; advertise_addr must be reachable by peers' },
+      { name: 'Addressing', value: 'DEX accounts use 0x; advertise_addr must be reachable by peers' },
       { name: 'Main risk', value: 'Downtime reduces earnings; equivocation or key compromise can cause removal or slashing' },
     ],
     sections: [
@@ -906,7 +1040,7 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
       { name: 'Recommended memory', value: '64 GB RAM' },
       { name: 'Required storage', value: 'SSD with node data capacity ≥ 1.5 TB; prefer NVMe and do not use HDD for node data' },
       { name: 'Recommended OS', value: 'Ubuntu 24.04 LTS, x86_64' },
-      { name: 'Networking', value: 'Public bandwidth ≥ 100 Mbps (about 12.5 MB/s), stable public endpoint; example port 6000/TCP and 6000/UDP, subject to network configuration' },
+      { name: 'Networking', value: 'Public bandwidth ≥ 100 Mbps (about 12.5 MB/s), stable public endpoint; mainnet default port 19000/TCP and 19000/UDP, subject to network configuration' },
     ],
     sections: [
       { heading: 'What this baseline covers', body: 'This is a recommended deployment baseline for one DEX node, not a measured minimum or a promise of TPS, sync time, or returns. Consider CPU model, physical cores, and memory together; shared vCPU counts do not guarantee equivalent sustained performance. Allocate additional resources for Explorer indexing, load generators, or external-chain nodes.' },
@@ -918,7 +1052,7 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
         'Self-hosted Bitcoin, EVM, or TRON nodes require separate SSD, memory, and sync headroom. The 1.5 TB baseline does not include their databases.',
       ] },
       { heading: 'Network and isolation', bullets: [
-        'The registered public host:port must be reachable by other nodes over the configured TCP and UDP ports. Do not advertise localhost, private addresses, or endpoints without working inbound routing.',
+        'Register the public host and port of the node. From another host, verify that the advertised port accepts inbound TCP and UDP traffic.',
         'Public bandwidth must be at least 100 Mbps (about 12.5 MB/s). Check the provider’s public allowance, shared limits, and traffic caps, maintain stable bidirectional connectivity, and monitor throughput, packet loss, and peer latency. A negotiated NIC rate such as 10 GbE does not establish guaranteed public bandwidth.',
         'Restrict management access to operator sources; do not expose SSH, secret services, or debug endpoints without access controls.',
         'Run one identity per process. For FROST, run at most one participant on a host and distribute participants across independent control domains.',
@@ -933,17 +1067,17 @@ sudo docker info --format '{{.DockerRootDir}}'` },
   {
     id: 'node-mining-deploy-join',
     title: 'Quick Node Deployment',
-    summary: 'Use the network-published digest-pinned Docker image with no source checkout, Git, or local build. After preparing network configuration and key files, two commands start synchronization and complete initial registration. These examples target Linux / Ubuntu.',
+    summary: 'Run the Docker image from the FrostBit mainnet release on Linux / Ubuntu. Prepare the mainnet configuration and keys, start synchronization, then register the node.',
     params: [
       { name: 'Prepare', value: 'Ubuntu host, frostbit-node from the release, the published image digest and five configuration files, and separately stored key files' },
-      { name: 'Open ports', value: '6000/TCP and 6000/UDP' },
+      { name: 'Open ports', value: '19000/TCP and 19000/UDP' },
       { name: 'Minimum total stake', value: 'Currently 32 FB by default' },
       { name: 'Automated', value: 'Pinned-image pull, strict configuration checks, address derivation, unique public-IP selection, secret installation, node startup, and duplicate-safe registration' },
     ],
     sections: [
       {
         heading: 'Prepare once',
-        body: 'From the target network release, obtain frostbit-node, the image reference including its sha256 digest, and the matching config.json, genesis.json, frost_default.json, witness_default.json, and peers.json. Put the five public files in one directory and keep the node secp256k1 private key outside the release directory. When FROST is enabled, retain the original independent 32-byte wrap key: the tool never derives, generates, or overwrites it. Use an independent long-lived fbc1 reward address.',
+        body: 'From the FrostBit mainnet release, obtain frostbit-node, the image reference including its sha256 digest, and the matching config.json, genesis.json, frost_default.json, witness_default.json, and peers.json. Put the five public files in one directory and keep the node secp256k1 private key outside the release directory. When FROST is enabled, retain the original independent 32-byte wrap key: the tool never derives, generates, or overwrites it. Use an independent long-lived 0x reward address.',
         codeLabel: 'Bash',
         code: `sudo apt-get update
 sudo apt-get install -y docker.io
@@ -952,8 +1086,8 @@ cd /path/to/extracted/frostbit-release`,
         bullets: [
           'The private-key file must contain exactly one 64-character hexadecimal token, must not be a symlink, and must not be group/world-writable. Never put the key in argv, environment variables, the repository, or an image.',
           'Fund the derived hot address with at least 32 FB plus fees. 3200000000 raw units equals 32 FB.',
-          'Use the versioned image and SHA-256 digest from the release page. If the target network has yet to provide the matching artifacts, wait for its release before running the commands below.',
-          'A template or configuration from another network cannot replace the published trust root.',
+          'Set `FROSTBIT_NODE_IMAGE` to the complete image reference from the mainnet release, including `@sha256:` and its digest. Start only once you have the image reference and matching mainnet configuration.',
+          'Verify that the configuration specifies mainnet chain ID 51025 and uses the trust root published with that release.',
         ],
       },
       {
@@ -961,15 +1095,14 @@ cd /path/to/extracted/frostbit-release`,
         body: 'frostbit-node pulls the release image by digest, validates all five public files, chain ID, and trust manifest inside that image, and passes the private key through a read-only file descriptor to derive the miner address. A single usable public IPv4 is selected automatically; NAT, multiple public addresses, or ambiguous detection require an explicit inbound-mapped endpoint. No source checkout, Git installation, or Go toolchain is required.',
         codeLabel: 'Bash',
         code: `sudo ./frostbit-node up \\
-  --image REGISTRY.example/frostbit-node:vX.Y.Z@sha256:REPLACE_WITH_RELEASE_DIGEST \\
+  --image "\${FROSTBIT_NODE_IMAGE:?}" \\
   --network-dir /secure-import/network-release/config/runtime \\
   --private-key-file /secure-import/miner/private_key \\
   --frost-wrap-key-file /secure-import/miner/frost_wrap_key \\
-  --reward-address REPLACE_WITH_FIXED_FBC_REWARD_ADDRESS \\
-  --explorer-url https://REPLACE_WITH_NETWORK_EXPLORER`,
+  --reward-address REPLACE_WITH_FIXED_0X_REWARD_ADDRESS`,
         bullets: [
           'Omit --frost-wrap-key-file when FROST is disabled. Existing FROST data must keep its original wrap key; a database backup cannot decrypt signing shares without it.',
-          'For NAT, multiple public IPs, or failed automatic selection, append --advertise-endpoint YOUR_PUBLIC_IPV4:6000. The script never calls a third-party “what is my IP” service.',
+          'For NAT, multiple public IPs, or failed automatic selection, append --advertise-endpoint YOUR_PUBLIC_IPV4:19000. The script never calls a third-party “what is my IP” service.',
           'Image ID, configuration digest, identity, and endpoint are bound to the container and data volume. A mismatched rerun fails instead of silently replacing them or creating another identity.',
         ],
       },
@@ -984,10 +1117,10 @@ sudo ./frostbit-node register --confirm-ready`,
         bullets: [
           'The container is running and the node is not syncing; finalized height advances and its block ID matches several trusted nodes at the same height.',
           'From another host, verify inbound TCP and UDP reachability for the advertised endpoint and check that peer, signature, state-root, and storage errors are not persistent.',
-          'The hot address can fund 32 FB plus fees, and you verified the reward address, Explorer network, and chain ID.',
+          'The hot address can fund 32 FB plus fees, and you verified the reward address, mainnet configuration, and chain ID 51025. Commands read the node-generated configuration without Explorer.',
           'A dynamic one- or two-block lag is display state, not a permanent registration lock. What matters is that synchronization is inactive and the common-height block ID matches.',
           'Registration first queries current miner state. An exact identity, reward, and endpoint match is a no-op; any mismatch stops before MinerTx ADD can become an unintended top-up.',
-          'Submitted only means submitted. Save and query tx_id, then verify its final receipt and MinerLockedBalance in Explorer.',
+          'Submitted only means submitted. Save tx_id and use local status to check miner registration and locked stake; query the receipt with miner-register status --tx-id=<tx_id>. The webpage can provide an independent view.',
           'After a timeout or disconnect, normal register refuses to create a new nonce. Only for an unresolved result, append --resubmit-unresolved; it sends the identical raw transaction from the state file.',
           'Successful first registration starts in Probation. Stay synchronized and publicly reachable until protocol conditions promote it to Active; immediate block production is not guaranteed.',
           'An already registered node does not register again on restart. Repeating the same command is a no-op only when the on-chain identity matches exactly.',
@@ -1017,8 +1150,8 @@ sudo docker restart frostbit-node`,
         heading: 'Switch the key source and start the node',
         body: 'Stop the old instance and confirm it has exited. In the native dex binary, use `./dex --help` to check for `--keystore`, `--keystore-import-from`, and `--delete-keystore-import-source`. Replace the miner key FD argument with the keystore arguments. Keep the existing network configuration, peers, bootstrap mode, listen and advertised addresses, miner address, data directory, and `--resume=true`. Continue supplying the original FROST wrap key through its own FD when FROST is enabled.',
         codeLabel: 'Bash · Registered latejoin miner with FROST disabled',
-        code: `MINER_ADDRESS='REPLACE_WITH_REGISTERED_FBC_ADDRESS'
-MINER_ENDPOINT='YOUR_PUBLIC_IPV4:6000'
+        code: `MINER_ADDRESS='REPLACE_WITH_REGISTERED_0X_ADDRESS'
+MINER_ENDPOINT='YOUR_PUBLIC_IPV4:19000'
 ./dex \\
   --config-dir /etc/dex/miner \\
   --peers /etc/dex/miner/peers.json \\
@@ -1059,7 +1192,103 @@ MINER_ENDPOINT='YOUR_PUBLIC_IPV4:6000'
     ],
     sections: [
       { heading: 'Normal operation', bullets: ['The node continuously receives and validates transactions, blocks, and consensus messages.', 'It samples and votes each round, and builds, signs, and broadcasts a candidate when proposer-eligible.', 'Finalization commits state and distributes rewards, visible in explorer reward records.', 'An active miner that did not produce the block may still receive the active-miner share.'] },
-      { heading: 'Evaluate returns', body: 'Returns depend on active miner count, uptime, proposer eligibility, and network reward parameters. Measure producer rewards, active shares, operating costs, and slashing over a meaningful period.' },
+      { heading: 'Evaluate returns and staking competition', body: 'Proposal eligibility is drawn via stake-weighted VRF from each active miner’s locked FB share, with a 20% effective weight cap per miner. Beyond base block rewards, active-miner shares, and the 0.01% spot taker fee share, winning a block proposal unlocks FrostBit’s built-in local sandwich and arbitrage engine to capture in-block spreads. Adding FB stake directly raises proposal frequency and potential returns, though real profitability still depends on total network stake, uptime, operating costs, and slashing risk over a meaningful period. See [Sandwich Bot and Arbitrage](#docs_center/node-mining-sandwich-arbitrage).' },
+    ],
+  },
+  {
+    id: 'node-mining-sandwich-arbitrage',
+    title: 'Sandwich Bot and Arbitrage',
+    summary: 'FrostBit includes a native, proposer-local sandwich and arbitrage engine: miners who win stake-weighted VRF proposals can legally capture in-block spot and perpetual spreads without reordering public transactions, turning MEV into an open competition to hold and stake FB.',
+    params: [
+      { name: 'Core flywheel', value: 'Higher FB stake share → higher VRF proposal rate → more sandwich/arbitrage opportunities (20% single-miner cap)' },
+      { name: 'Markets covered', value: 'In-block spot and perpetual cross-order sandwiching + post-prefix 2–3 hop spot closed routes (best winner taken)' },
+      { name: 'Order boundary', value: 'Public transactions keep their original relative order; private legs are ordinary limit orders' },
+      { name: 'Key & fund isolation', value: 'Requires a separate arbitrage account distinct from the miner address; never touches miner stake' },
+      { name: 'Private slot budget', value: 'Up to 100 reserved slots per block; every unused slot is backfilled with public transactions' },
+    ],
+    sections: [
+      {
+        heading: 'Why FrostBit supports sandwich bots natively: FB staking competition',
+        body: 'On many chains, MEV leaks to opaque off-chain extraction networks without reinforcing native token demand. FrostBit brings orderly, rule-bounded in-block arbitrage directly into the validator client and ties execution rights to stake-weighted VRF block production, creating a transparent demand engine for FB.',
+        bullets: [
+          'Stake share drives proposal probability: in each proposal window, VRF eligibility uses `threshold = min(ExpectedProposers × min(minerStake / totalMinerStake, 0.20), 1)`, with default window expectations of 5 / 15 / 30 / 50 proposers. After meeting the 32 FB minimum, an active miner can top up locked FB on its hot identity at any time to increase its win rate.',
+          '20% single-miner weight cap prevents centralization: capping effective stake share at 20% rewards larger stakers with materially higher proposal frequency while keeping competition spread across at least five independent miners.',
+          'Volume → arbitrage profit → FB accumulation flywheel: higher spot and perpetual trading volume generates more crossed limit quotes and temporary imbalances. Because only the winning block proposer can run the local sandwich strategy for that height, miners have a direct economic incentive to acquire and stake more FB.',
+        ],
+      },
+      {
+        heading: 'Two built-in strategies and how execution works',
+        body: 'The `arbitrage` engine runs strictly inside the local proposer process—it never submits transactions to the shared txpool and never broadcasts them independently. Once a miner becomes eligible to propose at a height, consensus builds the exact same ordered public prefix it would normally propose, runs one detached VM projection to record real orderbook traces, and pits two strategies against each other so only the global winner is signed:',
+        bullets: [
+          'Strategy 1 — In-block cross-order sandwiching (spot and perpetuals): inspects public limit orders in the ordered prefix that actually execute and rest at the front of their book (ignoring market orders, cancels/closes, and self-trades). For an earlier low ask and a later crossed high bid, it schedules `public ask → private BUY → public bid → private SELL`; for the reverse order, `public bid → private SELL → public ask → private BUY`. On perpetuals, leg one opens the position and leg two is an ordinary `is_close=true` IOC reduce-only order against the real book, leaving zero open position or resting order on success. Compatible opportunities across independent pairs are combined via a bounded 16-state beam search without overlapping one pair or reusing a maker.',
+          'Strategy 2 — Post-prefix multi-hop closed routes (2–3 hop spot cycles): scans the projected orderbook snapshot right after the public prefix for 2-hop or 3-hop closed spot cycles with no hardcoded token list, automatically supporting dynamically created tokens.',
+          'No wasted block capacity: consensus temporarily withholds at most 100 slots for private legs during projection and restores every unused slot with the untouched public suffix during final assembly—so a 3-leg strategy in a 5,000-tx block still packs 4,997 public transactions plus 3 private transactions.',
+          'Single full-block preflight and clean fallback: consensus weaves the winning batch into the block, recomputes commitments, and runs one complete VM preflight (including protocol hooks and conservation audits). The candidate is published only if every private leg succeeds, fills in full against its exact intended makers, and meets `minProfitBps`; otherwise the proposer publishes the unchanged ordinary block.',
+        ],
+      },
+      {
+        heading: 'Protocol boundaries: order-preserving and fail-closed',
+        body: 'Native sandwich support is intentionally bounded by consensus rules. Every private leg is a standard limit-order transaction validated identically by all nodes—there is no special VM bundle privilege.',
+        bullets: [
+          'Public order stays untouched: the engine never reorders, front-runs by reshuffling, or drops public prefix transactions. Private legs are inserted strictly between existing positions as limit orders bounded by each public maker’s signed limit price.',
+          'Height and proposer binding: every private leg signs exact `target_height` and `only_proposer` (the only field referencing the miner address). Once a block is broadcast, peers can observe the opportunity, but cannot validly replay those signed legs at another height or under another proposer.',
+          'Mandatory separate arbitrage account: `FromAddress`, balance sizing, nonces, fees, and signatures all use the independent arbitrage account. Startup fails closed if the derived arbitrage address matches the miner address—it never falls back to miner stake or miner funds.',
+          'Closed public config schema: any private-key, seed, or password-like field placed under `Arbitrage` in `config.json` is rejected at startup so secrets cannot leak into shared config files.',
+        ],
+      },
+      {
+        heading: 'Configuration reference (config.json)',
+        body: 'All strategy controls live under `Arbitrage` in the node-local `config.json` and contain no secrets. Omitted fields inherit defaults:\n\n| Field | Default | Meaning |\n| --- | --- | --- |\n| `enabled` | `false` | Enables the engine by default; can remain `false` and be turned on per process via `--enable-arbitrage` |\n| `txFee` | `"1000"` | Per-leg runtime fee in FB smallest units (minimum `"1000"`) |\n| `capitalBps` | `10000` | Max share of the arbitrage account’s spendable start-token balance per group in bps (`10000` = 100%, `5000` = 50%) |\n| `minProfitBps` | `0` | Minimum net return threshold in bps (1 bps = 0.01%), checked at quote time and again after full-block VM preflight |\n| `maxOrdersPerBook` | `64` | Maximum orders analyzed per book (`1..4096`) |\n| `maxCycleEvaluations` | `4096` | Per-block comparison budget (`1..1000000`), consumed round-robin across pairs so one busy pair cannot stall proposal time |',
+        codeLabel: 'JSON · Example Arbitrage policy in config.json',
+        code: `{
+  "Arbitrage": {
+    "enabled": true,
+    "txFee": "1000",
+    "capitalBps": 5000,
+    "minProfitBps": 10,
+    "maxOrdersPerBook": 64,
+    "maxCycleEvaluations": 4096
+  }
+}`,
+      },
+      {
+        heading: 'How to enable on a miner node',
+        body: 'Generate a dedicated secp256k1 private key for the independent arbitrage account (never reuse the miner key), fund it with the starting trading assets you want the bot to deploy (such as `ETH.DAI`, `FB`, or target spot/perpetual quote tokens), and keep enough available FB to cover runtime fees for every leg.',
+        codeLabel: 'Bash · Native Linux node with an independent key descriptor',
+        code: `MINER_ADDRESS='REPLACE_WITH_REGISTERED_MINER_0X_ADDRESS'
+ARBITRAGE_ADDRESS='REPLACE_WITH_INDEPENDENT_ARBITRAGE_0X_ADDRESS'
+MINER_ENDPOINT='YOUR_PUBLIC_IPV4:19000'
+
+exec 3</secure/miner.key
+exec 4</secure/arbitrage-account.key
+./dex \\
+  --config-dir /etc/dex/miner \\
+  --peers /etc/dex/miner/peers.json \\
+  --bootstrap-mode latejoin \\
+  --advertise-addr "$MINER_ENDPOINT" \\
+  --expected-address "$MINER_ADDRESS" \\
+  --data-dir "/var/lib/dex/$MINER_ADDRESS" \\
+  --resume=true \\
+  --private-key-fd 3 \\
+  --enable-arbitrage \\
+  --arbitrage-private-key-fd 4 \\
+  --expected-arbitrage-address "$ARBITRAGE_ADDRESS" \\
+  --no-simulator`,
+        bullets: [
+          'Pin the public address with `--expected-arbitrage-address`: startup aborts if the key derives a different address or collides with `--expected-address`.',
+          'For official Docker image deployments, mount the separate arbitrage key read-only at `/run/secrets/dex-arbitrage/private_key` (mode `0600`) and pass `--enable-arbitrage` plus `--expected-arbitrage-address=<address>` to the node arguments; the container entrypoint opens it on its own file descriptor so the key never enters argv or environment variables.',
+          'During coordinated protocol upgrades, keep `Arbitrage.enabled` disabled (and omit `--enable-arbitrage`) until the rolling upgrade completes.',
+        ],
+      },
+      {
+        heading: 'Accounting, capital management, and risks',
+        bullets: [
+          'Proceeds settle to the arbitrage account: once finalized, profits appear directly in the separate arbitrage account’s balances and explorer activity—there is no extra per-trade protocol subsidy.',
+          'Account for FB fees on non-FB routes: routes can start and end in any token held by the arbitrage account. For FB routes, `minProfitBps` is net of leg runtime fees; for non-FB start tokens (such as `ETH.DAI`), `minProfitBps` measures native token ROI and does not convert the separate FB fee into that token—set a conservative threshold so thin spreads do not lose money after FB gas.',
+          'Consensus competition: multiple eligible miners may propose in the same window; only the block that reaches finality executes its arbitrage batch, while non-finalized candidates consume no chain assets.',
+          'Hot-wallet sizing: because the arbitrage key signs automatically in memory, isolate it from your miner hot key and long-term reward payout address, fund it only with working capital you are comfortable keeping online, and sweep accumulated profits periodically to cold storage.',
+        ],
+      },
     ],
   },
   {
@@ -1103,10 +1332,10 @@ MINER_ENDPOINT='YOUR_PUBLIC_IPV4:6000'
       { heading: 'Built-in updates for native Linux nodes', bullets: [
         'Run ./dex --help to check for --auto-update. On supported builds, checks run in the background every ten minutes by default. A candidate must come from an official immutable GitHub Release and match the chain, platform, protocol, and database requirements. Verification requires a GitHub CLI with gh release verify-asset. The current version stays running if no compatible release can be verified.',
         'A node exits on its own for an update only when it verifies that its systemd service restarts after exit code 75 and the node does not use --keystore. A manually started node or a node using a keystore continues running until a clean shutdown. The update takes effect on the next startup, when manual unlock still requires the operator to enter the passphrase in a terminal.',
-        'The new version is confirmed only after listener, chain progress, and persisted state checks pass. If the candidate fails, the next launch through the original entry point returns to the previously confirmed version. --auto-update=false disables new checks while keeping the confirmed cached version available. Follow the network announcement for coordinated protocol upgrades.',
+        'The new version is confirmed only after listener, chain progress, and persisted state checks pass. If the candidate fails, the next launch through the original entry point returns to the previously confirmed version. --auto-update=false disables new checks while keeping the confirmed cached version available. Follow the mainnet announcement for coordinated protocol upgrades.',
       ] },
       { heading: 'Planned upgrade for digest-pinned Docker nodes', bullets: [
-        'Read the target network upgrade instructions and check chain parameters, database compatibility, and migration requirements. Record the current image ID, configuration version, finalized height, and matching block ID.',
+        'Read the mainnet upgrade instructions and check chain parameters, database compatibility, and migration requirements. Record the current image ID, configuration version, finalized height, and matching block ID.',
         'Pull the new digest-pinned image from the official release and review its upgrade notes while the current node keeps running. Do not replace the published digest with a locally built candidate tag.',
         'Stop this node and confirm the process exits before saving a consistent data copy and configuration. Do not stop all miners together.',
         'After the old container is stopped and backed up, `sudo docker rm frostbit-node` may release its name, but never add -v. frostbit-node up intentionally rejects an image different from the original deployment and is not an upgrade command. Follow the target release migration procedure, preserving the identity, secrets, named volume, and --resume=true; never delete intent state to bypass the guard.',
@@ -1143,62 +1372,34 @@ sudo docker logs --tail 100 frostbit-node` },
   },
   {
     id: 'node-mining-exit-incident',
-    title: 'Exit Mining and Incident Response',
-    summary: 'Redeem from the miner’s hot wallet to end mining on-chain. The network returns any remaining principal automatically after the freeze and any applicable vault handover. Check outstanding duties before shutting down.',
+    title: 'Mining Exit and Incident Response',
+    summary: 'Request exit on the miner host, then track finalized confirmation, locked principal and custody duties. The protocol returns the remaining stake once release conditions are met.',
     params: [
-      { name: 'Entry point', value: 'Trade → Account → Staking (Mining) → Redeem' },
-      { name: 'Freeze', value: '100 blocks from the exit transaction’s execution height. A pending vault handover can delay release.' },
-      { name: 'Return destination', value: 'The fixed payout address bound to the miner. The network returns any remaining principal automatically.' },
-      { name: 'Priority', value: 'Key and asset safety > network finality > availability > display consistency' },
-      { name: 'Evidence', value: 'Configuration, logs, database state, heights, block IDs, resource metrics, and action history' },
+      { name: 'Exit command', value: 'frostbit-node exit on the miner host; frostbit-node status for read-only queries' },
+      { name: 'Release', value: 'At least 100 blocks after the exit height; custody may extend the lock' },
+      { name: 'Signing identity', value: 'The miner hot identity; a separate payout address cannot sign the exit' },
     ],
     sections: [
-      {
-        heading: '1. Redeem from the miner account',
-        bullets: [
-          'Connect the miner’s hot wallet on the correct network. In **Trade → Account → Staking (Mining)**, check the locked FB balance and the fixed payout address. Keep enough available FB to pay the transaction fee.',
-          'Select **Redeem** and confirm the wallet signature. This requests exit for the whole mining stake. Save the TxID and check for finalized success in transaction details.',
-          'Record the displayed exit height `H` and check that the account has entered the exit state. Use the receipt to distinguish a completed exit request from a pending or failed one.',
-        ],
-      },
-      {
-        heading: '2. Verify the automatic return',
-        bullets: [
-          'The earliest release is at finalized height `H + 100`. Pending vault handover can keep the principal locked beyond that height. Follow finalized height and the locked balance as the network progresses.',
-          'The network returns the actual remaining principal to the fixed payout address. An older account without a separate payout address receives it at its hot address. Check the recipient’s available FB in address details, or connect that wallet and look for **Stake Unlocked** in **My Messages**. Confirm the mining lock at the hot address has cleared. Check block rewards separately at the payout address.',
-          'Offline removal starts automatic unbonding. Check the exit height, locked balance, and any recorded slashing before submitting a new transaction. Slashing can reduce the amount ultimately returned.',
-        ],
-      },
-      {
-        heading: '3. Finish any other duties before shutdown',
-        bullets: [
-          'A miner that only participates in consensus can stop its node after the exit request finalizes successfully and its remaining signing duties are complete. The network processes the later release even while that node is offline.',
-          'If the miner serves a FROST vault, open **Protocol → Vault DKG** and review the active epoch, old and new committees, and handover status. The latest DKG’s new committee list covers that round. Keep the signing service, original shares, and latest nonce state available until your current and transitional duties end. Check these duties even if mining stake has already been released.',
-          'If the account also serves as a witness, complete [the witness exit and claim process](#docs_center/witness-mining-join-exit) separately.',
-        ],
-      },
-      {
-        heading: 'When redeem or release is blocked',
-        bullets: [
-          'An active DKG session or pending vault handover can block Redeem. Check the receipt and the relevant vault’s handover progress before retrying.',
-          'If Redeem is disabled or the transaction failed, check the hot address, network, locked stake, available FB, and the original TxID. During a confirmed exit, monitor the existing lock and payout instead of redeeming again.',
-        ],
-      },
-      { heading: 'Incident response', body: 'If a node hot key may be compromised, isolate the instance and stop further signing. Preserve state and compare with several trusted peers. Prefer a verified checkpoint or documented repair path; do not delete data, force a reorg, or overwrite a live database with an old backup.' },
-    ],
-  },
-  {
-    id: 'safety-tips',
-    title: 'Safety Tips',
-    summary: 'Protect signing authority, verify every address and network, and use conservative operational procedures.',
-    params: [
-      { name: 'Users', value: 'Protect wallet keys and verify every transaction, chain, asset, address, and amount' },
-      { name: 'Miners', value: 'Separate hot and cold keys, restrict services, monitor continuously, and preserve evidence' },
-      { name: 'Shared control', value: 'Use explicit roles, independent verification, approval records, and recovery procedures' },
-    ],
-    sections: [
-      { heading: 'User safety', bullets: ['Verify chain, asset, address, amount, fee, and order side before signing.', 'Never share seed phrases or private keys.', 'Use transaction and request IDs to track results instead of repeatedly submitting.'] },
-      { heading: 'Operator safety', bullets: ['Back up configuration and key material securely.', 'Restrict service exposure and monitor disk pressure.', 'Do not bypass signature, root, VRF, frontier, or template validation.'] },
+      { heading: 'Use the page to observe and the miner host to act', body: 'Miner status & guide shows public chain state, exit progress and custody responsibilities without a connected wallet. Join, exit and endpoint changes use the miner command line. The page does not receive miner keys, sign transactions or pause/restart servers. An unavailable status query cannot establish that duties have ended.' },
+      { heading: '1. Check identity and outstanding duties', bullets: [
+        'Run sudo ./frostbit-node status. Verify the hot address, chain ID, fixed payout address, locked FB and current or transitional vault membership. The query does not open a private key.',
+        'Use a release image and node supporting local miner RPC. No Explorer is required. Replacing the wrapper alone does not add commands to an older image. Keep enough available FB for the exit fee.',
+        'An active DKG session or handover may block exit. A serving committee member who leaves mining can still have custody duties and protected stake.',
+      ] },
+      { heading: '2. Submit exit and verify finalized success', bullets: [
+        'The exit command signs on the miner host, saves the signed transaction before submission, and waits for confirmation. It does not pause consensus or stop the process.',
+        'Submission alone is not success. Retain the TxID and original journal; after a timeout, rerun the same exit command to reconcile or resend the same transaction without replacing its nonce.',
+        'Exit code 2 means pending and 1 means an error. For code 0, also inspect outcome. The status command supports --json for automation.',
+      ], codeLabel: 'Bash · Run on the intended miner host', code: `sudo ./frostbit-node status
+sudo ./frostbit-node exit --wait=2m
+sudo ./frostbit-node status --watch --wait=2m` },
+      { heading: '3. Follow principal release and handover', bullets: [
+        'The earliest release is at finalized height H + 100. Current custody membership and unfinished protected handovers can extend the lock. Term expiry, an empty vault or a confirmed mining exit does not by itself end custody.',
+        'The protocol returns the actual remaining stake automatically to the fixed payout address. No separate claim transaction is needed. Check the recipient balance and the hot address mining lock; zero locked stake alone does not prove a historical refund.',
+        'After finalized exit, a miner with no custody or other duties need not stay online merely for the freeze period. mining_and_custody_clear only checks mining and custody, not every service role.',
+        'Keep vault signing services, original shares and current nonce state available through the actual handover. Complete witness and Guardian duties separately before stopping their services.',
+      ] },
+      { heading: 'Incident response', body: 'If a node hot key may be compromised, isolate the instance and prevent further signing. Preserve evidence and compare state with several trusted peers. Use verified checkpoints or documented repair procedures; do not delete data, force a reorg or overwrite a live database with an old backup.' },
     ],
   },
   {
@@ -1221,7 +1422,7 @@ sudo docker logs --tail 100 frostbit-node` },
       },
       {
         heading: 'Balances, rent, and transaction results',
-        body: '| Symptom | Check | Next action | Retry condition |\n| --- | --- | --- | --- |\n| Available balance below total | Frozen orders, margin, stake, and activity | Reconcile fills and remaining quantity; manage the relevant order or position | Wait for final release before spending the balance |\n| Rent warning / cancelled orders | Rent status, recycle height, and required funding in Account | Add the required FB before cleanup starts. If cleanup is in progress, stop funding the address and check its activity history | Confirm rent status and spendable FB first |\n| Failed DEX transaction / nonce error | Receipt, active wallet account, and earlier pending transactions | Correct funds, fees, or parameters. For a transfer nonce conflict, check the earlier transaction before refreshing the nonce | Check the original receipt and any runtime fee before retrying |\n| Position remains after Close | Close transaction, fills, and remaining position | Distinguish pending, partial execution, and failure | Inspect the previous request before acting on the remainder |',
+        body: '| Symptom | Check | Next action | Retry condition |\n| --- | --- | --- | --- |\n| Available balance below total | Frozen orders, margin, stake, and activity | Reconcile fills and remaining quantity; manage the relevant order or position | Wait for final release before spending the balance |\n| Rent warning / cancelled orders | Rent status, recycle height, and required funding in Account | Add the required FB before cleanup starts. If cleanup is in progress, stop funding the address and check its activity history | Confirm rent status and spendable FB first |\n| Failed DEX transaction / nonce error | Receipt, active wallet account, and earlier pending transactions | Correct funds, fees, or parameters. For a nonce conflict, check the earlier transaction and refresh wallet network activity before retrying | Check the original receipt and any runtime fee before retrying |\n| Position remains after Close | Close transaction, fills, and remaining position | Distinguish pending, partial execution, and failure | Inspect the previous request before acting on the remainder |',
       },
       {
         heading: 'If further investigation is needed',
@@ -1249,14 +1450,13 @@ sudo docker logs --tail 100 frostbit-node` },
 
 export const englishTreeTitles: Record<string, string> = {
   start: 'Quick Start',
-  'docs-home-node': 'Documentation Overview',
+  'docs-home-node': 'Introduction',
+  'economic-model-node': 'Economic Model',
+  'token-allocation-node': 'Token Allocation',
   'first-use-node': 'First Use: Complete Your First Operation',
   'parameter-cheatsheet-node': 'Parameter Cheat Sheet',
-  'roles-entry-node': 'Roles and Entry Points',
-  'core-concepts-node': 'Core Concepts',
   account: 'Accounts and Assets',
-  'wallet-extension-node': 'Install and Use the Wallet Extension',
-  'wallet-connect-node': 'Connect a Wallet',
+  'wallet-setup-node': 'Wallet Setup & Connection',
   'asset-address-node': 'Assets and Addresses',
   'account-rent-node': 'Account Rent',
   'activation-fee-node': 'Account Activation Fee',
@@ -1292,12 +1492,12 @@ export const englishTreeTitles: Record<string, string> = {
   'node-mining-deploy-join-node': 'Quick Node Deployment',
   'node-mining-keystore-node': 'Miner Key Encryption and Manual Unlock',
   'node-mining-consensus-rewards-node': 'Consensus, Blocks, and Rewards',
+  'node-mining-sandwich-arbitrage-node': 'Sandwich Bot and Arbitrage',
   'node-mining-operations-node': 'Operations and Security',
   'node-mining-maintenance-node': 'Upgrades, Backups, and Migration',
   'node-mining-sync-slow-node': 'Lagging Sync and Slow Blocks',
   'node-mining-exit-incident-node': 'Exit and Incident Response',
   'risk-faq': 'Risk and FAQ',
-  'safety-tips-node': 'Safety Tips',
   'faq-node': 'Frequently Asked Questions',
   'glossary-node': 'Glossary',
 }

@@ -75,12 +75,12 @@ func TestRegisterRoutesOperatorControlAPIDoesNotExposeBroadDebugRoutes(t *testin
 	mux := http.NewServeMux()
 	hm.RegisterRoutes(mux)
 
-	for _, path := range []string{"/pause", "/debug/toggle_miner"} {
+	for _, path := range []string{"/pause"} {
 		if _, pattern := mux.Handler(httptest.NewRequest(http.MethodPost, path, nil)); pattern == "" {
 			t.Fatalf("operator route %s was not registered", path)
 		}
 	}
-	for _, path := range []string{"/logs", "/orderbook/debug", "/frost/metrics"} {
+	for _, path := range []string{"/logs", "/orderbook/debug", "/frost/metrics", "/debug/toggle_miner"} {
 		if _, pattern := mux.Handler(httptest.NewRequest(http.MethodGet, path, nil)); pattern != "" {
 			t.Fatalf("broad debug route %s registered as %q", path, pattern)
 		}

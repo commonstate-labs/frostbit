@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"errors"
 	"testing"
 
@@ -63,10 +64,10 @@ func assertFormalMinerExitUntouched(t *testing.T, sv StateView, tracker *livenes
 	if !tracker.IsRegistered(hot) {
 		t.Fatal("failing miner exit unregistered the liveness member")
 	}
-	if got := GetBalance(sv, hot, "FB"); got.Balance != "7" || got.MinerLockedBalance != "125" {
+	if got := GetBalance(sv, hot, assetid.FB); got.Balance != "7" || got.MinerLockedBalance != "125" {
 		t.Fatalf("failing miner exit changed hot balance: %+v", got)
 	}
-	if got := GetBalance(sv, reward, "FB"); got.Balance != "0" || got.MinerLockedBalance != "0" {
+	if got := GetBalance(sv, reward, assetid.FB); got.Balance != "0" || got.MinerLockedBalance != "0" {
 		t.Fatalf("failing miner exit changed reward balance: %+v", got)
 	}
 	if _, exists, err := sv.Get(keys.KeyMinerExitRecord(hot)); err != nil || !exists {

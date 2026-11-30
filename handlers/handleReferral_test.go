@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"dex/assetid"
 	"dex/db"
 	"dex/keys"
 	"dex/logs"
@@ -20,7 +21,7 @@ func TestHandleReferralRebatesCursorPagesDiscountHistory(t *testing.T) {
 	hm, dbManager := newReferralTestHandler(t)
 	for height := uint64(1); height <= 3; height++ {
 		putReferralFeeRecord(t, dbManager, keys.KeyTradingFeeRecord("alice", height, fmt.Sprintf("tx-%d", height), 0), &pb.TradingFeeRecord{
-			Trader: "alice", Pair: "FB_USDT", Notional: "100", FullFee: "10",
+			Trader: "alice", Pair: assetid.FB + "_USDT", Notional: "100", FullFee: "10",
 			ActualFee: "9", ReferrerRebate: "0", Height: height, TxId: fmt.Sprintf("tx-%d", height),
 		})
 	}
@@ -77,8 +78,8 @@ func TestHandleReferralRebatesUsesReferrerReverseIndex(t *testing.T) {
 	hm, dbManager := newReferralTestHandler(t)
 	for height := uint64(8); height <= 9; height++ {
 		record := &pb.TradingFeeRecord{
-			Trader: fmt.Sprintf("invitee-%d", height), Referrer: "bob", Pair: "FB_USDT",
-			Notional: "100", FullFee: "10", ActualFee: "9", ReferrerRebate: "2",
+			Trader: fmt.Sprintf("invitee-%d", height), Referrer: "bob", Maker: "carol", Pair: assetid.FB + "_USDT",
+			Notional: "100", FullFee: "10", ActualFee: "9", ReferrerRebate: "2", MakerRebate: "6",
 			Height: height, TxId: fmt.Sprintf("tx-%d", height),
 		}
 		putReferralFeeRecord(t, dbManager, keys.KeyReferralRebateRecord("bob", height, record.TxId, 0), record)
@@ -86,7 +87,7 @@ func TestHandleReferralRebatesUsesReferrerReverseIndex(t *testing.T) {
 	flushReferralTestDB(t, dbManager)
 
 	page := requestReferralPage(t, hm, "/referral/rebates?address=bob&kind=rebate&limit=1")
-	if len(page.Records) != 1 || page.Records[0].Height != 9 || page.Records[0].Trader != "invitee-9" {
+	if len(page.Records) != 1 || page.Records[0].Height != 9 || page.Records[0].Trader != "invitee-9" || page.Records[0].Maker != "carol" || page.Records[0].MakerRebate != "6" {
 		t.Fatalf("unexpected rebate page: %+v", page.Records)
 	}
 	if !page.HasMore || page.NextCursor == "" {

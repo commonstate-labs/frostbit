@@ -3,6 +3,7 @@ package withdrawresult
 import (
 	"bytes"
 	"context"
+	"dex/assetid"
 	"encoding/hex"
 	"errors"
 	"math/big"
@@ -367,14 +368,14 @@ func TestPendingResultNeedsNoSigningOrExternalRecords(t *testing.T) {
 func TestCancelledResultIsTerminalAndReturnsRefundAuditFields(t *testing.T) {
 	rows := records{}
 	rows.put(keys.KeyArchiveFrostWithdraw("w"), &pb.FrostWithdrawState{
-		WithdrawId: "w", TxId: "r", Status: "CANCELLED", Requester: "fbc-requester",
+		WithdrawId: "w", TxId: "r", Status: "CANCELLED", Requester: "0x1111111111111111111111111111111111111111",
 		CancelTxId: "cancel-1", CancelHeight: 42, Chain: "BTC", Asset: "btc-token", Amount: "10000", To: "bc1qreceiver",
 	})
 	result, err := Resolve(context.Background(), rows.get, "w", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Status != "CANCELLED" || result.Requester != "fbc-requester" || result.CancelTxID != "cancel-1" || result.CancelHeight != 42 {
+	if result.Status != "CANCELLED" || result.Requester != "0x1111111111111111111111111111111111111111" || result.CancelTxID != "cancel-1" || result.CancelHeight != 42 {
 		t.Fatalf("unexpected cancelled result: %+v", result)
 	}
 	if result.Calldata != "" || result.RawTxHex != "" {
@@ -387,7 +388,7 @@ func legacyRequestProof(t *testing.T) (*pb.AnyTx, []byte) {
 	identity := utils.GenerateTestIdentity(77)
 	tx := &pb.AnyTx{Content: &pb.AnyTx_FrostWithdrawRequestTx{FrostWithdrawRequestTx: &pb.FrostWithdrawRequestTx{
 		Base:  &pb.BaseMessage{FromAddress: identity.Address, Nonce: 3, Fee: "100", ChainId: 1},
-		Chain: "ETH", Asset: "asset-legacy", To: "0x2222222222222222222222222222222222222222", Amount: "100",
+		Chain: "ETH", Asset: assetid.ETH, To: "0x2222222222222222222222222222222222222222", Amount: "100",
 	}}}
 	if _, err := txverify.SignWithPrivateKey(tx, identity.PrivateKeyHex); err != nil {
 		t.Fatal(err)
@@ -403,7 +404,7 @@ func TestLegacyQueuedResultReturnsVerifiedOriginalRequestProof(t *testing.T) {
 	original, raw := legacyRequestProof(t)
 	rows := records{}
 	rows.put(keys.KeyFrostWithdraw("w"), &pb.FrostWithdrawState{
-		WithdrawId: "w", TxId: original.GetTxId(), Status: "QUEUED", Chain: "ETH", Asset: "asset-legacy",
+		WithdrawId: "w", TxId: original.GetTxId(), Status: "QUEUED", Chain: "ETH", Asset: assetid.ETH,
 		Amount: "100", To: "0x2222222222222222222222222222222222222222",
 	})
 	rows[keys.KeyTxRaw(original.GetTxId())] = raw
@@ -438,7 +439,7 @@ func TestLegacySummaryDoesNotExpandTxRaw(t *testing.T) {
 	original, _ := legacyRequestProof(t)
 	rows := records{}
 	rows.put(keys.KeyFrostWithdraw("w"), &pb.FrostWithdrawState{
-		WithdrawId: "w", TxId: original.GetTxId(), Status: "QUEUED", Chain: "ETH", Asset: "asset-legacy",
+		WithdrawId: "w", TxId: original.GetTxId(), Status: "QUEUED", Chain: "ETH", Asset: assetid.ETH,
 		Amount: "100", To: "0x2222222222222222222222222222222222222222",
 	})
 	reads := 0

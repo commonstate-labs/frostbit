@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 
 	"dex/frost/chain"
 	"dex/frost/chain/btc"
@@ -20,7 +19,7 @@ import (
                                                                         
 func prepareBTCIsolationClaim(sv StateView, claim *pb.FrostWithdrawClaimTx, parent *FrostWithdrawRequest) (*pb.FrostWithdrawJobState, *validatedBTCWithdraw, []WriteOp, error) {
 	if claim == nil || claim.Base == nil || claim.BtcProtocolVersion != 3 || len(claim.WithdrawIds) != 1 ||
-		parent == nil || claim.WithdrawIds[0] != parent.WithdrawID || strings.TrimSpace(claim.Asset) != parent.Asset || claim.BatchSeq != "" || claim.IncludesHandover {
+		parent == nil || claim.WithdrawIds[0] != parent.WithdrawID || claim.Asset != parent.Asset || claim.BatchSeq != "" || claim.IncludesHandover {
 		return nil, nil, nil, fmt.Errorf("BTC v3 claim requires one parent")
 	}
 	l, err := readBTCIsolationLedger(parent)
@@ -54,7 +53,7 @@ func prepareBTCIsolationClaim(sv StateView, claim *pb.FrostWithdrawClaimTx, pare
 	if len(validated.utxos) != 1 || len(validated.utxos[0].OriginId) != 32 {
 		return nil, nil, nil, fmt.Errorf("BTC input origin is not initialized")
 	}
-	if err := validateBTCWithdrawCoordinator(validated, claim.JobId, claim.KeyEpoch, claim.Base.FromAddress); err != nil {
+	if err := validateFirstBTCWithdrawCoordinator(sv, claim, validated); err != nil {
 		return nil, nil, nil, err
 	}
 	outputTotal := uint64(0)
@@ -158,13 +157,17 @@ func (h *FrostWithdrawClaimTxHandler) dryRunBTCIsolationClaim(claim *pb.FrostWit
 	if err != nil {
 		return fail(err)
 	}
+	markerOps, err := btcPendingChangeMarkerOps(sv, validated.template, job.JobId)
+	if err != nil {
+		return fail(err)
+	}
 	snap := sv.Snapshot()
 	defer func() {
 		if resultErr != nil || receipt == nil || receipt.Status != "SUCCEED" {
 			_ = sv.Revert(snap)
 		}
 	}()
-	applyFrostWithdrawTransactionOps(sv, reservation)
+	applyFrostWithdrawTransactionOps(sv, append(reservation, markerOps...))
 	sv.Del(amountKey)
 	sv.Del(keys.KeyFrostBtcUtxoFIFOIndex(input.VaultId, seq))
 	sv.Set(keys.KeyFrostWithdrawJob(job.JobId), jobData)

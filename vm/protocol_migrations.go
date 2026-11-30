@@ -15,6 +15,7 @@ import (
                                                            
 func (x *Executor) SetNetworkChainID(chainID uint64) {
 	x.networkChainID = chainID
+	x.protocolUpgradeSchedule = protocol.UpgradeSchedule(chainID)
 }
 
 func protocolVersionFromState(sv StateView) (uint64, error) {
@@ -36,10 +37,13 @@ func protocolVersionFromState(sv StateView) (uint64, error) {
                                                                             
                                                                          
 func (x *Executor) applyProtocolMigrations(sv StateView, height uint64) error {
+	if view, ok := sv.(interface{ BindExecutionHeight(uint64) }); ok {
+		view.BindExecutionHeight(height)
+	}
 	if x == nil || sv == nil || x.networkChainID == 0 {
 		return nil
 	}
-	if err := protocol.ValidateUpgradeSchedule(x.networkChainID); err != nil {
+	if err := protocol.ValidateUpgradeScheduleEntries(x.networkChainID, x.protocolUpgradeSchedule); err != nil {
 		return err
 	}
 	version, err := protocolVersionFromState(sv)
@@ -50,7 +54,7 @@ func (x *Executor) applyProtocolMigrations(sv StateView, height uint64) error {
 		return fmt.Errorf("state protocol version %d is newer than binary support %d", version, protocol.CurrentVersion)
 	}
 
-	for _, upgrade := range protocol.UpgradeSchedule(x.networkChainID) {
+	for _, upgrade := range x.protocolUpgradeSchedule {
 		if height < upgrade.ActivationHeight {
 			break
 		}
@@ -82,7 +86,7 @@ func (x *Executor) applyProtocolMigrations(sv StateView, height uint64) error {
 			sv.Set(receiptKey, []byte(receiptValue))
 		}
 	}
-	return nil
+	return x.applyTokenMetadataMigration(sv, height)
 }
 
 func applyProtocolUpgrade(sv StateView, upgrade protocol.Upgrade) error {
@@ -91,6 +95,9 @@ func applyProtocolUpgrade(sv StateView, upgrade protocol.Upgrade) error {
 		return migrateBTCFeeConfigV2(sv)
 	case protocol.UpgradeBTCIsolationV3:
 		return migrateBTCIsolationV3(sv)
+	case protocol.UpgradeLocal20EVMFee:
+		                                                               
+		return nil
 	default:
 		return fmt.Errorf("binary does not implement migration %q", upgrade.ID)
 	}

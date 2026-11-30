@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { FB_ASSET_ID } from '../../../../shared/assetMetadata.mjs'
 import { ref, onMounted, onUnmounted, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { Search, Users } from 'lucide-vue-next'
 import type { WitnessInfo } from '../../types'
 import { subscribe, unsubscribe } from '../../useWebSocket'
 import { fmtAmt } from '../../utils'
@@ -33,7 +35,7 @@ function addRaw(a: string, b?: string): string {
 }
 
 function formatStake(amount?: string): string {
-  return fmtAmt(amount || '0', 'FB')
+  return fmtAmt(amount || '0', FB_ASSET_ID)
 }
 
 function getStatusClass(status: string): string {
@@ -66,156 +68,141 @@ const searchResult = computed<WitnessInfo | null | false>(() => {
 </script>
 
 <template>
-  <div class="witness-list-dashboard">
-    <header class="header-section">
-      <div class="header-left">
-        <div class="icon-orb purple">
-          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+  <section class="witness-list-dashboard" :aria-label="t('witnessRegistry.title')">
+    <div class="registry-bar">
+      <h2 class="registry-title">
+        <Users :size="18" aria-hidden="true" />
+        {{ t('witnessRegistry.title') }}
+      </h2>
+      <dl class="registry-stats">
+        <div><dt>{{ t('witnessRegistry.totalWitnesses') }}</dt><dd>{{ stats.total }}</dd></div>
+        <div><dt>{{ t('witnessRegistry.active') }}</dt><dd class="active-value">{{ stats.active }}</dd></div>
+        <div><dt>{{ t('witnessRegistry.candidates') }}</dt><dd>{{ stats.candidates }}</dd></div>
+        <div>
+          <dt>{{ t('witnessRegistry.totalStaked') }}</dt>
+          <dd>{{ formatStake(stats.totalStake) }} <span class="unit">FB</span></dd>
         </div>
-        <div class="title-meta">
-          <h3 class="premium-title">{{ t('witnessRegistry.title') }}</h3>
-          <p class="premium-subtitle">{{ t('witnessRegistry.subtitle') }}</p>
-        </div>
-      </div>
-    </header>
-
-                  
-    <div class="stats-matrix">
-      <div class="matrix-card">
-        <span class="matrix-label">{{ t('witnessRegistry.totalWitnesses') }}</span>
-        <span class="matrix-value">{{ stats.total }}</span>
-      </div>
-      <div class="matrix-card emerald">
-        <span class="matrix-label">{{ t('witnessRegistry.active') }}</span>
-        <span class="matrix-value">{{ stats.active }}</span>
-      </div>
-      <div class="matrix-card amber">
-        <span class="matrix-label">{{ t('witnessRegistry.candidates') }}</span>
-        <span class="matrix-value">{{ stats.candidates }}</span>
-      </div>
-      <div class="matrix-card purple">
-        <span class="matrix-label">{{ t('witnessRegistry.totalStaked') }}</span>
-        <span class="matrix-value">{{ formatStake(stats.totalStake.toString()) }}</span>
-      </div>
+      </dl>
+      <label class="registry-search">
+        <Search :size="15" aria-hidden="true" />
+        <input v-model="searchAddr" type="search" spellcheck="false" autocomplete="off"
+          :aria-label="t('witnessRegistry.subtitle')" :placeholder="t('witnessRegistry.searchPlaceholder')" />
+      </label>
     </div>
 
-                   
-    <div class="search-section">
-      <input v-model="searchAddr" :placeholder="t('witnessRegistry.searchPlaceholder')" class="search-input" />
-      <div v-if="searchAddr.trim()" class="search-result">
-        <template v-if="searchResult">
-          <span class="mono addr">{{ searchResult.address }}</span>
-          <span :class="['status-pill', getStatusClass(searchResult.status)]">{{ getStatusLabel(searchResult.status) }}</span>
-          <span class="kv"><em>{{ t('witnessRegistry.stake') }}</em><b class="mono">{{ formatStake(searchResult.stake_amount) }}</b></span>
-          <span class="kv"><em>{{ t('witnessRegistry.passFail') }}</em><b><span class="pass">{{ searchResult.pass_count || 0 }}</span> / <span class="fail">{{ searchResult.fail_count || 0 }}</span></b></span>
-          <span class="kv"><em>{{ t('witnessMiner.activeCases') }}</em><b class="mono">{{ searchResult.active_case_count ?? '--' }}</b></span>
-          <span class="kv"><em>{{ t('witnessMiner.reservedStake') }}</em><b class="mono">{{ searchResult.reserved_stake_amount == null ? '--' : formatStake(searchResult.reserved_stake_amount) }}</b></span>
-        </template>
-        <div v-else class="not-found">{{ t('witnessRegistry.notRegistered') }}</div>
-      </div>
+    <div v-if="searchAddr.trim()" class="search-result" role="status">
+      <template v-if="searchResult">
+        <span class="result-address">{{ searchResult.address }}</span>
+        <span :class="['status-pill', getStatusClass(searchResult.status)]">{{ getStatusLabel(searchResult.status) }}</span>
+        <dl class="result-fields">
+          <div><dt>{{ t('witnessRegistry.stake') }}</dt><dd>{{ formatStake(searchResult.stake_amount) }} FB</dd></div>
+          <div>
+            <dt>{{ t('witnessRegistry.passFail') }}</dt>
+            <dd><span class="active-value">{{ searchResult.pass_count || 0 }}</span> / <span class="fail-value">{{ searchResult.fail_count || 0 }}</span></dd>
+          </div>
+          <div><dt>{{ t('witnessMiner.activeCases') }}</dt><dd>{{ searchResult.active_case_count ?? '—' }}</dd></div>
+          <div>
+            <dt>{{ t('witnessMiner.reservedStake') }}</dt>
+            <dd>{{ searchResult.reserved_stake_amount == null ? '—' : formatStake(searchResult.reserved_stake_amount) + ' FB' }}</dd>
+          </div>
+        </dl>
+      </template>
+      <span v-else>{{ t('witnessRegistry.notRegistered') }}</span>
     </div>
-  </div>
+  </section>
 </template>
 
 <style scoped>
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-
 .witness-list-dashboard {
-  font-family: 'Outfit', sans-serif;
-  color: #fff;
-  background: rgba(13, 17, 23, 0.4);
-  border: 1px solid rgba(255, 255, 255, 0.05);
-  border-radius: 16px;
-  padding: 16px 20px;
-  backdrop-filter: blur(20px);
+  container-type: inline-size;
+  min-width: 0;
+  border: 1px solid #243042;
+  border-radius: 10px;
+  background: #0b1321;
+  color: #e2e8f0;
 }
 
-.header-section {
+.registry-bar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(180px, 24%);
+  align-items: center;
+  gap: 18px;
+  padding: 9px 14px;
+}
+
+.registry-title, .registry-search, .registry-stats, .result-fields, .result-fields > div {
   display: flex;
   align-items: center;
-  margin-bottom: 14px;
 }
 
-.header-left { display: flex; align-items: center; gap: 12px; }
+.registry-title { gap: 8px; margin: 0; font-size: 0.94rem; font-weight: 650; }
+.registry-title svg { flex: none; color: #a5b4fc; }
+.registry-stats { flex-wrap: wrap; row-gap: 4px; margin: 0; }
+.registry-stats > div { padding: 0 12px; border-left: 1px solid #293446; }
+.registry-stats dt, .result-fields dt { color: #a2aec2; font-size: 0.75rem; line-height: 1.25; }
+.registry-stats dd, .result-fields dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.registry-stats dd { margin-top: 2px; font-size: 0.94rem; line-height: 1.15; font-weight: 650; }
+.unit { color: #a2aec2; font-size: 0.72rem; }
+.active-value { color: #6ee7b7; }
+.fail-value { color: #fda4af; }
 
-.icon-orb {
-  width: 34px; height: 34px;
-  border-radius: 10px;
-  display: flex; align-items: center; justify-content: center;
+.registry-search {
+  gap: 7px;
+  min-width: 0;
+  padding: 0 9px;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  background: #080f1a;
+  color: #94a3b8;
+  cursor: text;
 }
-.icon-orb.purple {
-  background: linear-gradient(135deg, rgba(139, 92, 246, 0.2), rgba(168, 85, 247, 0.2));
-  border: 1px solid rgba(139, 92, 246, 0.3);
-  color: #a78bfa;
-}
-
-.premium-title { font-size: 1rem; font-weight: 700; letter-spacing: -0.02em; margin: 0; }
-.premium-subtitle { font-size: 0.72rem; color: #64748b; margin: 2px 0 0; }
-
-.stats-matrix {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
-  margin-bottom: 14px;
-}
-
-.matrix-card {
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px solid rgba(255, 255, 255, 0.04);
-  padding: 10px 12px;
-  border-radius: 10px;
-  display: flex; flex-direction: column; gap: 2px;
-}
-.matrix-label { font-size: 0.6rem; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em; }
-.matrix-value { font-size: 1.2rem; font-weight: 800; }
-.matrix-card.emerald .matrix-value { color: #10b981; }
-.matrix-card.amber .matrix-value { color: #f59e0b; }
-.matrix-card.purple .matrix-value { color: #a78bfa; }
-
-.search-section { display: flex; flex-direction: column; gap: 10px; }
-.search-input {
+.registry-search:focus-within { outline: 2px solid #818cf8; outline-offset: 1px; }
+.registry-search svg { flex: none; }
+.registry-search input {
   width: 100%;
-  background: rgba(0, 0, 0, 0.3);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 10px;
-  padding: 9px 14px;
-  color: #e2e8f0;
-  font-size: 0.8rem;
-  font-family: 'JetBrains Mono', monospace;
+  min-width: 0;
+  height: 32px;
+  background: transparent;
+  border: 0;
   outline: none;
-  transition: border-color 0.2s;
+  color: #e2e8f0;
+  font: inherit;
+  font-size: 0.78rem;
 }
-.search-input:focus { border-color: rgba(139, 92, 246, 0.5); }
+.registry-search input::placeholder { color: #94a3b8; }
+
 .search-result {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px;
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px solid rgba(255, 255, 255, 0.04);
-  border-radius: 10px;
-  padding: 10px 14px;
-  font-size: 0.78rem; color: #94a3b8;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 14px;
+  border-top: 1px solid #243042;
+  color: #cbd5e1;
+  font-size: 0.78rem;
 }
-.search-result .addr { color: #a78bfa; }
-.kv { display: inline-flex; align-items: center; gap: 6px; }
-.kv em { font-style: normal; font-size: 0.62rem; color: #475569; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
-.kv b { font-weight: 600; color: #cbd5e1; }
-.not-found { color: #f87171; font-weight: 600; }
+.result-address { min-width: 0; overflow-wrap: anywhere; color: #c7d2fe; font-family: var(--font-mono); }
+.result-fields { flex-wrap: wrap; gap: 6px 16px; margin: 0; }
+.result-fields > div { gap: 6px; }
+.status-pill { border-radius: 4px; padding: 2px 6px; font-size: 0.71rem; font-weight: 650; }
+.status-pill.active { background: #11342e; color: #6ee7b7; }
+.status-pill.candidate { background: #392d19; color: #fcd34d; }
+.status-pill.exiting { background: #242a47; color: #c7d2fe; }
+.status-pill.slashed { background: #3c222a; color: #fda4af; }
 
-.mono { font-family: 'JetBrains Mono', monospace; font-size: 0.78rem; }
-
-.status-pill {
-  display: inline-block;
-  padding: 3px 10px;
-  border-radius: 9999px;
-  font-size: 0.68rem;
-  font-weight: 600;
-  text-transform: uppercase;
+@container (max-width: 840px) {
+  .registry-bar { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+  .registry-search { grid-column: 2; grid-row: 1; }
+  .registry-stats { grid-column: 1 / -1; grid-row: 2; }
+  .registry-stats > div:first-child { padding-left: 0; border-left: 0; }
 }
-.status-pill.active { background: rgba(16, 185, 129, 0.15); color: #10b981; }
-.status-pill.candidate { background: rgba(245, 158, 11, 0.15); color: #f59e0b; }
-.status-pill.exiting { background: rgba(99, 102, 241, 0.15); color: #6366f1; }
-.status-pill.slashed { background: rgba(239, 68, 68, 0.15); color: #ef4444; }
 
-.pass { color: #10b981; }
-.fail { color: #ef4444; }
+@container (max-width: 500px) {
+  .registry-bar { padding: 8px 10px; }
+  .registry-title { font-size: 0.85rem; }
+  .registry-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.25fr); align-items: start; }
+  .registry-stats > div { padding: 0 7px; }
+  .registry-stats > div:last-child { padding-right: 0; }
+  .registry-search input { height: 36px; }
+}
 </style>
-

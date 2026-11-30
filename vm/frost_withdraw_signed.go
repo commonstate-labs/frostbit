@@ -4,6 +4,7 @@ package vm
 
 import (
 	"bytes"
+	"dex/assetid"
 	"dex/frost/artifact"
 	"dex/frost/chain"
 	"dex/frost/chain/btc"
@@ -56,6 +57,10 @@ func (h *FrostWithdrawSignedTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]Wri
 	}
 	if len(withdrawIDs) == 0 {
 		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: "empty withdraw_ids"}, errors.New("empty withdraw_ids")
+	}
+	if signed.Asset != "" && !assetid.Valid(signed.Asset) {
+		err := errors.New("invalid withdrawal asset ID")
+		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: err.Error()}, err
 	}
 	if chain.NormalizeChain(signed.Chain) == chain.ChainBTC {
 		if job, found, err := readBTCIsolationJob(sv, jobID); err != nil {
@@ -114,7 +119,7 @@ func (h *FrostWithdrawSignedTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]Wri
 	if txChain := strings.TrimSpace(signed.Chain); txChain != "" && chain.NormalizeChain(txChain) != chainName {
 		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: "tx chain mismatch with withdraw"}, errors.New("tx chain mismatch with withdraw")
 	}
-	if txAsset := strings.TrimSpace(signed.Asset); txAsset != "" && !strings.EqualFold(txAsset, asset) {
+	if signed.Asset != "" && signed.Asset != asset {
 		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: "tx asset mismatch with withdraw"}, errors.New("tx asset mismatch with withdraw")
 	}
 
@@ -223,6 +228,9 @@ func (h *FrostWithdrawSignedTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]Wri
 		}
 		if created {
 			btcChangeAmount = changeAmount
+		}
+		if err := deleteBTCPendingChangeMarker(sv, template); err != nil {
+			return nil, &Receipt{TxID: txID, Status: "FAILED", Error: "failed to clear BTC pending change marker"}, err
 		}
 		                                                                                      
 		advanceBtcUtxoFIFOHead(sv, vaultID)
@@ -441,6 +449,7 @@ func (h *FrostWithdrawSignedTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]Wri
 	ops = append(ops, archiveWriteOp(keys.KeyFrostPermanentWithdrawJob(jobID), jobData, "frost_permanent_job"))
 	ops = append(ops, deleteWriteOp(keys.KeyFrostWithdrawJob(jobID), "frost_withdraw_job_prune"))
 	ops = append(ops, deleteWriteOp(keys.KeyFrostWithdrawActiveJob(chainName, jobState.VaultId, jobState.KeyEpoch, jobID), "frost_withdraw_active_prune"))
+	ops = append(ops, deleteWriteOp(keys.KeyFrostGuardianSignature(chainName, jobState.VaultId, jobState.KeyEpoch, jobID, jobState.TemplateHash), "frost_guardian_sig_prune"))
 	if chainName == chain.ChainBTC {
 		ops = append(ops, deleteWriteOp(keys.KeyFrostBtcWithdrawActiveChild(asset, jobID), "frost_btc_active_child_prune"))
 	}

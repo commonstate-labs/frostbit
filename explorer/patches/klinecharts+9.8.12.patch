@@ -1,0 +1,21 @@
+diff --git a/node_modules/klinecharts/dist/index.esm.js b/node_modules/klinecharts/dist/index.esm.js
+--- a/node_modules/klinecharts/dist/index.esm.js
++++ b/node_modules/klinecharts/dist/index.esm.js
+@@ -12096,4 +12096,8 @@
+         }
+         this._processEvent(this._makeCompatEvent(downEvent, touch), this._handler.touchStartEvent);
++        // A second press at a different point starts a new click sequence.
++        if (this._tapTimeoutId !== null && this._mouseTouchMoveWithDownInfo(this._getCoordinate(touch), this._tapCoordinate).manhattanDistance >= 30) {
++            this._resetTapTimeout();
++        }
+         if (this._tapTimeoutId === null) {
+             this._tapCount = 0;
+@@ -12136,4 +12140,8 @@
+         }
+         this._processEvent(this._makeCompatEvent(downEvent), this._handler.mouseDownEvent);
++        // A second press at a different point starts a new click sequence.
++        if (this._clickTimeoutId !== null && this._mouseTouchMoveWithDownInfo(this._getCoordinate(downEvent), this._clickCoordinate).manhattanDistance >= 5) {
++            this._resetClickTimeout();
++        }
+         if (this._clickTimeoutId === null) {
+             this._clickCount = 0;

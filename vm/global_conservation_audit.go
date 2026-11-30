@@ -281,6 +281,18 @@ func coalesceWriteOpsForConservation(diff []WriteOp) []WriteOp {
 	if len(diff) <= 1 {
 		return diff
 	}
+	strictlyOrdered := diff[0].Key != ""
+	if strictlyOrdered {
+		for i := 1; i < len(diff); i++ {
+			if diff[i].Key == "" || diff[i-1].Key >= diff[i].Key {
+				strictlyOrdered = false
+				break
+			}
+		}
+		if strictlyOrdered {
+			return diff
+		}
+	}
 	last := make(map[string]WriteOp, len(diff))
 	firstOld := make(map[string]WriteOp, len(diff))
 	seen := make(map[string]struct{}, len(diff))

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"dex/assetid"
 	"dex/pb"
 
 	"google.golang.org/protobuf/proto"
@@ -63,6 +64,9 @@ func TestFrostWithdrawMonitorSnapshotSingleflightUsesOnlySelectedNode(t *testing
 	var startedOnce sync.Once
 
 	srv := newFrostWithdrawV2TestServer(nodes, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Query().Get("asset") != assetid.BTC {
+			return nil, fmt.Errorf("withdrawal lookup rewrote AssetID: %s", req.URL.Query().Get("asset"))
+		}
 		switch req.URL.Host {
 		case nodes[0]:
 			primaryCalls.Add(1)
@@ -73,12 +77,12 @@ func TestFrostWithdrawMonitorSnapshotSingleflightUsesOnlySelectedNode(t *testing
 				return nil, req.Context().Err()
 			}
 			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.FrostWithdrawStateList{States: []*pb.FrostWithdrawState{{
-				WithdrawId: "primary-withdraw", Chain: "btc", Asset: "BTC", Status: "QUEUED", RequestHeight: 10,
+				WithdrawId: "primary-withdraw", Chain: "btc", Asset: assetid.BTC, Status: "QUEUED", RequestHeight: 10,
 			}}})
 		case nodes[1]:
 			secondaryCalls.Add(1)
 			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.FrostWithdrawStateList{States: []*pb.FrostWithdrawState{{
-				WithdrawId: "secondary-withdraw", Chain: "btc", Asset: "BTC", Status: "SIGNED", RequestHeight: 99,
+				WithdrawId: "secondary-withdraw", Chain: "btc", Asset: assetid.BTC, Status: "SIGNED", RequestHeight: 99,
 			}}})
 		default:
 			return nil, fmt.Errorf("unexpected node %q", req.URL.Host)
@@ -91,7 +95,7 @@ func TestFrostWithdrawMonitorSnapshotSingleflightUsesOnlySelectedNode(t *testing
 	for i := 0; i < callers; i++ {
 		go func() {
 			<-start
-			snapshot, err := srv.fetchFrostWithdrawMonitorSnapshot(context.Background(), "node-0", "BTC", "BTC", 20, 20, false)
+			snapshot, err := srv.fetchFrostWithdrawMonitorSnapshot(context.Background(), "node-0", "BTC", assetid.BTC, 20, 20, false)
 			if err == nil && (snapshot == nil || len(snapshot.States) != 1 || snapshot.States[0].WithdrawId != "primary-withdraw") {
 				err = fmt.Errorf("unexpected snapshot: %+v", snapshot)
 			}
@@ -115,7 +119,7 @@ func TestFrostWithdrawMonitorSnapshotSingleflightUsesOnlySelectedNode(t *testing
 	}
 
 	                                                                        
-	if _, err := srv.fetchFrostWithdrawMonitorSnapshot(context.Background(), nodes[0], "btc", "BTC", 20, 20, false); err != nil {
+	if _, err := srv.fetchFrostWithdrawMonitorSnapshot(context.Background(), nodes[0], "btc", assetid.BTC, 20, 20, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := primaryCalls.Load(); got != 1 {
@@ -240,7 +244,7 @@ func TestFrostWithdrawDetailAloneFansOutAndKeepsPrimaryCanonicalFields(t *testin
 		case nodes[0]:
 			calls[0].Add(1)
 			response = &pb.GetWithdrawStatusResponse{
-				LotId: "withdraw-1", Chain: "btc", Status: "SIGNED", Amount: "100", Receiver: "bc1-primary", Height: 123, TxHash: "primary-job",
+				LotId: "withdraw-1", Chain: "btc", Status: "SIGNING", Amount: "100", Receiver: "bc1-primary", Height: 123, TxHash: "primary-job",
 				PlanningLogs: frostWithdrawV2Logs(0, 200),
 			}
 		case nodes[1]:
@@ -264,22 +268,18 @@ func TestFrostWithdrawDetailAloneFansOutAndKeepsPrimaryCanonicalFields(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertSanitizedWithdrawJSON(t, string(data))
 	var detail FrostWithdrawDetailResponse
 	if err := json.Unmarshal(data, &detail); err != nil {
 		t.Fatal(err)
 	}
-	if detail.WithdrawID != "withdraw-1" || detail.Chain != "btc" || detail.Status != "SIGNED" || detail.Amount != "100" ||
+	if detail.WithdrawID != "withdraw-1" || detail.Chain != "btc" || detail.Status != "SIGNING" || detail.Amount != "100" ||
 		detail.Receiver != "bc1-primary" || detail.Height != 123 || detail.JobID != "primary-job" {
 		t.Fatalf("secondary node overwrote canonical detail fields: %+v", detail)
 	}
-	if detail.QueriedNodes != len(nodes) || detail.LogSourceCount != len(nodes) || detail.Partial {
-		t.Fatalf("unexpected detail source metadata: %+v", detail)
-	}
-	if len(detail.PlanningLogs) != explorerFrostDetailLogMax {
-		t.Fatalf("planning logs = %d, want capped %d", len(detail.PlanningLogs), explorerFrostDetailLogMax)
-	}
-	if first, last := detail.PlanningLogs[0].Timestamp, detail.PlanningLogs[len(detail.PlanningLogs)-1].Timestamp; first != 44 || last != 299 {
-		t.Fatalf("deduplicated/capped log range = %d..%d, want 44..299", first, last)
+	if detail.DerivedStatus != "SIGN_DONE" || detail.SigningProgress == nil || detail.SigningProgress.AuthorityBasis != "runtime_observed" ||
+		detail.SigningProgress.UpdatedAt != 299 || detail.SigningProgress.Operator.State != "OBSERVED_DONE" || detail.SigningProgress.Guardian.State != "OBSERVED_DONE" {
+		t.Fatalf("unexpected derived signing progress from secondary logs: %+v", detail)
 	}
 	for i := range calls {
 		if got := calls[i].Load(); got != 1 {
@@ -295,6 +295,59 @@ func TestFrostWithdrawDetailAloneFansOutAndKeepsPrimaryCanonicalFields(t *testin
 		if got := calls[i].Load(); got != 1 {
 			t.Fatalf("cached detail calls to node %d = %d, want 1", i, got)
 		}
+	}
+}
+
+func TestFrostWithdrawDetailSkipsSecondaryFanoutForTerminalStatus(t *testing.T) {
+	nodes := []string{"primary.example:443", "secondary-a.example:443", "secondary-b.example:443"}
+	var calls [3]atomic.Int32
+	srv := newFrostWithdrawV2TestServer(nodes, func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Host {
+		case nodes[0]:
+			calls[0].Add(1)
+			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.GetWithdrawStatusResponse{
+				LotId: "withdraw-done", Chain: "btc", Status: "SIGNED", Amount: "100", Receiver: "bc1-primary", Height: 123, TxHash: "signed-tx",
+				PlanningLogs: frostWithdrawV2Logs(0, 200),
+			})
+		case nodes[1]:
+			calls[1].Add(1)
+			return nil, fmt.Errorf("terminal withdraw must not query secondary-a")
+		case nodes[2]:
+			calls[2].Add(1)
+			return nil, fmt.Errorf("terminal withdraw must not query secondary-b")
+		default:
+			return nil, fmt.Errorf("unexpected node %q", req.URL.Host)
+		}
+	})
+
+	data, err := srv.fetchFrostWithdrawDetailJSON(context.Background(), "node-0", "withdraw-done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSanitizedWithdrawJSON(t, string(data))
+	if len(data) >= 1024 {
+		t.Fatalf("terminal detail payload = %d bytes, want compact <1024 bytes", len(data))
+	}
+	if calls[0].Load() != 1 || calls[1].Load() != 0 || calls[2].Load() != 0 {
+		t.Fatalf("calls = [%d,%d,%d], want [1,0,0]", calls[0].Load(), calls[1].Load(), calls[2].Load())
+	}
+	var detail FrostWithdrawDetailResponse
+	if err := json.Unmarshal(data, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.DerivedStatus != "SIGNED" || detail.SigningProgress == nil || detail.SigningProgress.AuthorityBasis != "onchain" ||
+		detail.SigningProgress.Operator.State != "CONFIRMED" || detail.SigningProgress.Guardian.State != "CONFIRMED" {
+		t.Fatalf("unexpected terminal signing progress: %+v", detail)
+	}
+}
+
+func TestMergeExplorerPlanningLogsCappedDeduplicatesAndBounds(t *testing.T) {
+	merged := mergeExplorerPlanningLogsCapped(frostWithdrawV2Logs(0, 200), frostWithdrawV2Logs(100, 300), frostWithdrawV2Logs(150, 250))
+	if len(merged) != explorerFrostDetailLogMax {
+		t.Fatalf("merged logs = %d, want capped %d", len(merged), explorerFrostDetailLogMax)
+	}
+	if first, last := merged[0].Timestamp, merged[len(merged)-1].Timestamp; first != 44 || last != 299 {
+		t.Fatalf("deduplicated/capped log range = %d..%d, want 44..299", first, last)
 	}
 }
 

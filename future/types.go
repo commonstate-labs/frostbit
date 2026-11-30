@@ -1,6 +1,7 @@
 package future
 
 import (
+	"dex/protocol"
 	"fmt"
 	"math/big"
 )
@@ -235,6 +236,73 @@ func positionConservativeLiquidationPrice(pos *Position, margin *big.Int, mmRate
 	return price
 }
 
+                                                                              
+                                                                                
+                                                                                
+                                            
+func ProjectedPositionMargin(margin, pending *big.Int) *big.Int {
+	eff := new(big.Int)
+	if margin != nil && margin.Sign() > 0 {
+		eff.Set(margin)
+	}
+	if pending != nil && pending.Sign() < 0 {
+		eff.Add(eff, pending) // safe-math-ok: 保守扣除应付资金费，负值立即夹零
+		if eff.Sign() < 0 {
+			eff.SetInt64(0)
+		}
+	}
+	return eff
+}
+
+                                                                             
+                                                                               
+                                                           
+func CalcConservativeLiquidationPrice(pos *Position, margin *big.Int, mmRateBps uint64) *big.Int {
+	return positionConservativeLiquidationPrice(pos, margin, mmRateBps)
+}
+
+                                                                             
+                                                              
+                                                                
+                                                                 
+func CalcPositionBankruptPrice(pos *Position) *big.Int {
+	if pos == nil || pos.Quantity == nil || pos.Quantity.Sign() <= 0 {
+		return new(big.Int)
+	}
+	num := positionEntryNotionalNumerator(pos)
+	margin := new(big.Int)
+	if pos.Margin != nil && pos.Margin.Sign() > 0 {
+		margin.Set(pos.Margin)
+	}
+	ms := new(big.Int).Mul(margin, PriceScale) // safe-math-ok: 精确破产价缩放分子，随后除正数量
+	if pos.Side == Long {
+		if pos.ClosePnLRemainder != nil {
+			num.Sub(num, pos.ClosePnLRemainder)
+		}
+		num.Sub(num, ms)
+		if num.Sign() <= 0 {
+			return new(big.Int)
+		}
+		price, rem := new(big.Int), new(big.Int)
+		price.QuoRem(num, pos.Quantity, rem)
+		if rem.Sign() > 0 {
+			price.Add(price, big.NewInt(1))
+		}
+		return price
+	}
+	if pos.Side == Short {
+		if pos.ClosePnLRemainder != nil {
+			num.Add(num, pos.ClosePnLRemainder)
+		}
+		num.Add(num, ms)
+		if num.Sign() <= 0 {
+			return new(big.Int)
+		}
+		return new(big.Int).Quo(num, pos.Quantity)
+	}
+	return new(big.Int)
+}
+
                                                                                
                                                                             
                                 
@@ -397,6 +465,38 @@ func incrementalClosePnL(pos *Position, closeQty, closePrice *big.Int) *big.Int 
 	return pnl
 }
 
+                                                                          
+                                                                               
+                                                          
+func PreviewPositionCloseBankrupt(pos *Position, pendingFunding, closeQty, tradePrice *big.Int) bool {
+	if pos == nil || pos.Status != StatusOpen || pos.Quantity == nil || pos.Quantity.Sign() <= 0 ||
+		closeQty == nil || closeQty.Sign() <= 0 || tradePrice == nil || tradePrice.Sign() <= 0 {
+		return false
+	}
+	projMargin := new(big.Int)
+	if pos.Margin != nil {
+		projMargin.Set(pos.Margin)
+	}
+	proj := clonePositionForUpdate(pos)
+	if pendingFunding != nil && pendingFunding.Sign() < 0 {
+		projMargin.Add(projMargin, pendingFunding) // safe-math-ok: 只读保守扣除负资金费，非正立即判穿仓
+		if projMargin.Sign() <= 0 {
+			return true
+		}
+		proj.Margin = projMargin
+		resetMarginBasis(proj)
+	} else if projMargin.Sign() <= 0 {
+		return true
+	}
+	qty := new(big.Int).Set(closeQty)
+	if qty.Cmp(proj.Quantity) > 0 {
+		qty.Set(proj.Quantity)
+	}
+	relMargin := previewMarginRelease(proj, qty)
+	segPnL := incrementalClosePnL(proj, qty, tradePrice)
+	return new(big.Int).Add(relMargin, segPnL).Sign() < 0 // safe-math-ok: 有符号平仓权益比较，负值表示穿仓
+}
+
                                                                             
   
                                                                                         
@@ -549,7 +649,7 @@ type MarketConfig struct {
 const (
 	DefaultMaxLeverage              uint64 = 100
 	DefaultMaintenanceMarginRateBps uint64 = 50
-	DefaultNoFillOrderTTLBlocks     uint64 = 1000
+	DefaultNoFillOrderTTLBlocks     uint64 = protocol.DefaultNoFillOrderTTLBlocks
 )
 
 func (cfg *MarketConfig) MaxLeverageOrDefault() uint64 {
@@ -606,10 +706,45 @@ type ADLCandidate struct {
 	Quantity   *big.Int                   
 }
 
-                             
+                                                                                
+                                                                              
+type LiquidationDeleverageBatch struct {
+	LongQty         *big.Int
+	LongMarginLost  *big.Int
+	LongShortfall   *big.Int
+	ShortQty        *big.Int
+	ShortMarginLost *big.Int
+	ShortShortfall  *big.Int
+}
+
+func (b *LiquidationDeleverageBatch) Add(res *LiquidationResult) {
+	if b == nil || res == nil || res.Quantity == nil || res.Quantity.Sign() <= 0 {
+		return
+	}
+	if res.Side == Long {
+		b.LongQty = biAdd(b.LongQty, res.Quantity)
+		b.LongMarginLost = biAdd(b.LongMarginLost, res.MarginLost)
+		if res.NeedsADL && res.ADLShortfall != nil && res.ADLShortfall.Sign() > 0 {
+			b.LongShortfall = biAdd(b.LongShortfall, res.ADLShortfall)
+		}
+	} else if res.Side == Short {
+		b.ShortQty = biAdd(b.ShortQty, res.Quantity)
+		b.ShortMarginLost = biAdd(b.ShortMarginLost, res.MarginLost)
+		if res.NeedsADL && res.ADLShortfall != nil && res.ADLShortfall.Sign() > 0 {
+			b.ShortShortfall = biAdd(b.ShortShortfall, res.ADLShortfall)
+		}
+	}
+}
+
+func (b LiquidationDeleverageBatch) IsEmpty() bool {
+	return (b.LongQty == nil || b.LongQty.Sign() <= 0) && (b.ShortQty == nil || b.ShortQty.Sign() <= 0)
+}
+
+                                               
 type ADLResult struct {
-	Reduced      []ADLReducedPosition
-	TotalCovered *big.Int                         
+	Reduced         []ADLReducedPosition
+	TotalCovered    *big.Int                                                      
+	TotalReducedQty *big.Int                                     
 }
 
                                       
@@ -618,7 +753,7 @@ type ADLReducedPosition struct {
 	Owner           string
 	ReducedQuantity *big.Int                
 	SettlePrice     *big.Int                               
-	GrossProfit     *big.Int                                                 
-	WithheldProfit  *big.Int                               
-	PaidProfit      *big.Int                                                          
+	GrossProfit     *big.Int                                                                       
+	WithheldProfit  *big.Int                                                                 
+	PaidProfit      *big.Int                                                                                         
 }

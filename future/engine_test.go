@@ -664,8 +664,12 @@ func TestEngine_Liquidation_WithADL(t *testing.T) {
 	if new(big.Int).Add(insBal, paid).Cmp(sc(550)) != 0 {
 		t.Fatalf("insurance payout is not conserved: balance=%s paid=%s start+margin=%s", insBal, paid, sc(550))
 	}
-	if withheld.Sign() != 0 {
-		t.Fatalf("insurance was sufficient, but ADL still withheld user profit=%s", withheld)
+	                                                                                
+	                                                                              
+	                                                                            
+	                                                                         
+	if withheld.Cmp(sc(200)) != 0 || paid.Cmp(sc(500)) != 0 || insBal.Cmp(sc(50)) != 0 {
+		t.Fatalf("withheld/paid/insBal=%s/%s/%s, want 200/500/50", withheld, paid, insBal)
 	}
 }
 
@@ -698,70 +702,87 @@ func TestLiquidatePartial_DepositsLostMarginToInsurance(t *testing.T) {
 	}
 }
 
-func TestExecuteADL_CoversWithWithheldPnLAndRecordsResidual(t *testing.T) {
+func TestDeleverageBatch_ZeroInsuranceDoesNotStallAndRecordsResidual(t *testing.T) {
 	e, ps, ins, ba, mp := newTestEngine()
 	pair := "BTC_USDT"
 	_ = e.ProcessTradeForPosition("bob", pair, Short, sc(1), sc(50000), sc(500), 100)
 	mp.prices[pair] = sc(49900)
-	_ = ins.SetBalance(pair, sc(20))
+	_ = ins.SetBalance(pair, new(big.Int))                                                                                         
 
-	result, err := e.ExecuteADL(pair, Short, sc(150))
+	results, err := e.DeleverageLiquidatedBatch(pair, sc(49900), LiquidationDeleverageBatch{
+		LongQty: sc(1), LongShortfall: sc(150),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result == nil || result.TotalCovered.Cmp(sc(100)) != 0 {
-		t.Fatalf("ADL covered = %v, want %s", result, sc(100))
+	if len(results) != 1 || results[0].TotalCovered.Cmp(sc(100)) != 0 || results[0].TotalReducedQty.Cmp(sc(1)) != 0 {
+		t.Fatalf("ADL result = %+v, want covered=100 reducedQty=1", results)
 	}
 	shortfall, _ := ins.GetShortfall(pair)
-	if shortfall.Cmp(sc(50)) != 0 {
-		t.Fatalf("residual shortfall = %s, want %s", shortfall, sc(50))
+	if shortfall.Cmp(sc(0)) != 0 {
+		                                                                                                
+		t.Fatalf("residual shortfall = %s, want 0 (L_net=100 fully covered by withheld=100)", shortfall)
 	}
 	bal, _ := ba.GetAvailableBalance("bob", "USDT")
-	if bal.Cmp(sc(520)) != 0 {
-		t.Fatalf("bob should retain 20%% profit plus margin, got %s want %s", bal, sc(520))
+	if bal.Cmp(sc(500)) != 0 {
+		t.Fatalf("bob should recover margin 500 with 0 paid profit, got %s", bal)
 	}
 	pos, _ := ps.GetPosition("bob_BTC_USDT_2_100")
 	if pos == nil || pos.Status != StatusADLClosed || pos.Quantity.Sign() != 0 || pos.Margin.Sign() != 0 {
 		t.Fatalf("bob position not fully ADL closed: %+v", pos)
 	}
-	if pos.RealizedPnL.Cmp(sc(20)) != 0 || pos.ADLWithheldPnL.Cmp(sc(80)) != 0 {
-		t.Fatalf("bob paid/withheld ADL profit=%s/%s, want %s/%s", pos.RealizedPnL, pos.ADLWithheldPnL, sc(20), sc(80))
+	if pos.RealizedPnL.Sign() != 0 || pos.ADLWithheldPnL.Cmp(sc(100)) != 0 {
+		t.Fatalf("bob paid/withheld ADL profit=%s/%s, want 0/%s", pos.RealizedPnL, pos.ADLWithheldPnL, sc(100))
 	}
-	if got := result.Reduced[0]; got.GrossProfit.Cmp(sc(100)) != 0 || got.PaidProfit.Cmp(sc(20)) != 0 || got.WithheldProfit.Cmp(sc(80)) != 0 {
+	if got := results[0].Reduced[0]; got.GrossProfit.Cmp(sc(100)) != 0 || got.PaidProfit.Sign() != 0 || got.WithheldProfit.Cmp(sc(100)) != 0 {
 		t.Fatalf("ADL result gross/paid/withheld=%s/%s/%s", got.GrossProfit, got.PaidProfit, got.WithheldProfit)
 	}
 }
 
-func TestExecuteADL_ReservesProtectedProfitAcrossCandidates(t *testing.T) {
+func TestDeleverageBatch_ProtectsInFlightUnrealizedPnLAndWaterfallWithholds(t *testing.T) {
+	                                                                                 
+	                                                                        
+	                                                                           
+	                                                          
+	                                                                             
+	                                                                     
 	e, ps, ins, ba, mp := newTestEngine()
 	const pair = "BTC_USDT"
 	mp.prices[pair] = sc(100)
-	_ = ins.SetBalance(pair, sc(4))
-	for _, owner := range []string{"bob", "carol"} {
-		if err := ps.SetPosition(&Position{
-			ID: owner + "-short", Owner: owner, Pair: pair, Side: Short,
-			EntryPrice: sc(110), Quantity: sc(1), Margin: sc(10), Status: StatusOpen,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	_ = ins.SetBalance(pair, sc(5))                                                 
+	_ = ps.SetPosition(&Position{
+		ID: "bob-short", Owner: "bob", Pair: pair, Side: Short,
+		EntryPrice: sc(110), Quantity: sc(1), Margin: sc(5), Status: StatusOpen,
+	})
+	_ = ps.SetPosition(&Position{
+		ID: "carol-short", Owner: "carol", Pair: pair, Side: Short,
+		EntryPrice: sc(110), Quantity: sc(1), Margin: sc(20), Status: StatusOpen,
+	})
+	_ = ps.SetPosition(&Position{
+		ID: "dave-long", Owner: "dave", Pair: pair, Side: Long,
+		EntryPrice: sc(110), Quantity: sc(1), Margin: sc(20), Status: StatusOpen,
+	})
 
-	result, err := e.ExecuteADL(pair, Short, sc(20))
+	results, err := e.DeleverageLiquidatedBatch(pair, sc(100), LiquidationDeleverageBatch{
+		LongQty: sc(1), LongMarginLost: sc(5), LongShortfall: sc(5),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result == nil || result.TotalCovered.Cmp(sc(20)) != 0 || len(result.Reduced) != 2 {
-		t.Fatalf("ADL result=%+v, want two candidates covering %s", result, sc(20))
+	if len(results) != 1 || results[0].TotalCovered.Cmp(sc(5)) != 0 || len(results[0].Reduced) != 1 {
+		t.Fatalf("ADL result=%+v, want bob covered 5", results)
 	}
-	for _, owner := range []string{"bob", "carol"} {
-		pos, _ := ps.GetPosition(owner + "-short")
-		if pos.Status != StatusADLClosed || pos.RealizedPnL.Cmp(sc(2)) != 0 || pos.ADLWithheldPnL.Cmp(sc(8)) != 0 {
-			t.Fatalf("%s ADL state=%+v, want paid/withheld %s/%s", owner, pos, sc(2), sc(8))
-		}
-		balance, _ := ba.GetAvailableBalance(owner, "USDT")
-		if balance.Cmp(sc(12)) != 0 {
-			t.Fatalf("%s balance=%s, want margin 10 + protected profit 2", owner, balance)
-		}
+	bobPos, _ := ps.GetPosition("bob-short")
+	if bobPos.Status != StatusADLClosed || bobPos.RealizedPnL.Cmp(sc(5)) != 0 || bobPos.ADLWithheldPnL.Cmp(sc(5)) != 0 {
+		t.Fatalf("bob state=%+v, want StatusADLClosed paid=5 withheld=5", bobPos)
+	}
+	bobBal, _ := ba.GetAvailableBalance("bob", "USDT")
+	if bobBal.Cmp(sc(10)) != 0 {
+		t.Fatalf("bob balance=%s, want margin 5 + paid 5", bobBal)
+	}
+	carolPos, _ := ps.GetPosition("carol-short")
+	if carolPos.Status != StatusOpen || carolPos.Quantity.Cmp(sc(1)) != 0 {
+		t.Fatalf("carol should remain open, got %+v", carolPos)
 	}
 	insurance, _ := ins.GetBalance(pair)
 	shortfall, _ := ins.GetShortfall(pair)
@@ -770,7 +791,7 @@ func TestExecuteADL_ReservesProtectedProfitAcrossCandidates(t *testing.T) {
 	}
 }
 
-func TestExecuteADL_FullyInsuredUsesSeparateCloseStatus(t *testing.T) {
+func TestDeleverageBatch_FullyInsuredUsesSeparateCloseStatus(t *testing.T) {
 	e, ps, ins, ba, mp := newTestEngine()
 	const pair = "BTC_USDT"
 	pos := &Position{
@@ -785,13 +806,15 @@ func TestExecuteADL_FullyInsuredUsesSeparateCloseStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := e.ExecuteADL(pair, Short, sc(10))
+	results, err := e.DeleverageLiquidatedBatch(pair, sc(100), LiquidationDeleverageBatch{
+		LongQty: sc(1), LongMarginLost: sc(5), LongShortfall: sc(5),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	back, _ := ps.GetPosition(pos.ID)
-	if result == nil || len(result.Reduced) != 1 || result.Reduced[0].WithheldProfit.Sign() != 0 {
-		t.Fatalf("fully insured reduction result=%+v", result)
+	if len(results) != 1 || len(results[0].Reduced) != 1 || results[0].Reduced[0].WithheldProfit.Sign() != 0 {
+		t.Fatalf("fully insured reduction result=%+v", results)
 	}
 	if back == nil || back.Status != StatusInsuredDeleveraged || back.RealizedPnL.Cmp(sc(10)) != 0 || back.ADLWithheldPnL.Sign() != 0 {
 		t.Fatalf("fully insured reduction was mislabeled as ADL: %+v", back)
@@ -802,103 +825,98 @@ func TestExecuteADL_FullyInsuredUsesSeparateCloseStatus(t *testing.T) {
 	}
 }
 
-func TestExecuteADL_DoesNotBreakProfitFloorWithoutInsurance(t *testing.T) {
+func TestDeleverageBatch_BidirectionalJointBudgetDoesNotDrainInsurance(t *testing.T) {
+	                                                                           
+	                                                                           
+	                                                                  
 	e, ps, ins, ba, mp := newTestEngine()
 	const pair = "BTC_USDT"
 	mp.prices[pair] = sc(100)
-	pos := &Position{
-		ID: "bob-short", Owner: "bob", Pair: pair, Side: Short,
-		EntryPrice: sc(110), Quantity: sc(1), Margin: sc(10), Status: StatusOpen,
-	}
-	if err := ps.SetPosition(pos); err != nil {
-		t.Fatal(err)
+	_ = ins.SetBalance(pair, sc(110))
+	for _, p := range []*Position{
+		{ID: "s_degen", Owner: "s1", Pair: pair, Side: Short, EntryPrice: sc(102), Quantity: sc(5), Margin: sc(5), Status: StatusOpen},
+		{ID: "s_whale", Owner: "s2", Pair: pair, Side: Short, EntryPrice: sc(140), Quantity: sc(5), Margin: sc(10000), Status: StatusOpen},
+		{ID: "open_l", Owner: "l1", Pair: pair, Side: Long, EntryPrice: sc(60), Quantity: sc(5), Margin: sc(100), Status: StatusOpen},
+		{ID: "h_l", Owner: "l2", Pair: pair, Side: Long, EntryPrice: sc(102), Quantity: sc(5), Margin: sc(200), Status: StatusOpen},
+	} {
+		if err := ps.SetPosition(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	result, err := e.ExecuteADL(pair, Short, sc(10))
+	results, err := e.DeleverageLiquidatedBatch(pair, sc(100), LiquidationDeleverageBatch{
+		LongQty: sc(5), LongMarginLost: sc(10), LongShortfall: sc(190),
+		ShortQty: sc(5), ShortMarginLost: sc(100), ShortShortfall: sc(100),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result == nil || result.TotalCovered.Sign() != 0 || len(result.Reduced) != 0 {
-		t.Fatalf("ADL bypassed the profit floor without insurance: %+v", result)
+	if len(results) != 2 {
+		t.Fatalf("want both sides deleveraged, got %+v", results)
 	}
-	back, _ := ps.GetPosition(pos.ID)
-	balance, _ := ba.GetAvailableBalance("bob", "USDT")
+	totalWithheld := new(big.Int).Add(results[0].TotalCovered, results[1].TotalCovered)
+	if totalWithheld.Cmp(sc(210)) != 0 {
+		t.Fatalf("joint withheld=%s, want %s", totalWithheld, sc(210))
+	}
+	insBal, _ := ins.GetBalance(pair)
+	if insBal.Cmp(sc(110)) != 0 {
+		t.Fatalf("insurance leaked: got %s want %s", insBal, sc(110))
+	}
+	l1Bal, _ := ba.GetAvailableBalance("l1", "USDT")
+	if l1Bal.Cmp(sc(100)) != 0 {
+		t.Fatalf("open_l balance=%s, want margin only %s", l1Bal, sc(100))
+	}
 	shortfall, _ := ins.GetShortfall(pair)
-	if back.Status != StatusOpen || back.Quantity.Cmp(sc(1)) != 0 || balance.Sign() != 0 || shortfall.Cmp(sc(10)) != 0 {
-		t.Fatalf("protected ADL state position=%+v balance=%s shortfall=%s", back, balance, shortfall)
+	if shortfall.Cmp(sc(80)) != 0 {
+		t.Fatalf("uncovered shortfall=%s, want %s", shortfall, sc(80))
 	}
 }
 
-func TestExecuteADL_RoundingOvershootDoesNotOverWithhold(t *testing.T) {
+func TestDeleverageBatch_Tier2ClosesLosingCounterpartyAndAdjusts1RawDust(t *testing.T) {
+	                                                                                           
+	                                                                                    
+	                                                                
 	e, ps, ins, ba, mp := newTestEngine()
-	pair := "BTC_USDT"
+	const pair = "BTC_USDT"
 	entry := new(big.Int).Mul(big.NewInt(100), PriceScale)
-	mark := new(big.Int).Mul(big.NewInt(975), new(big.Int).Div(PriceScale, big.NewInt(10)))
+	mark := new(big.Int).Mul(big.NewInt(993), new(big.Int).Div(PriceScale, big.NewInt(10)))
 	pos := &Position{
-		ID: "bob_adl_rounding", Owner: "bob", Pair: pair, Side: Short,
-		EntryPrice: entry, Quantity: big.NewInt(10), Margin: big.NewInt(1000), Status: StatusOpen,
+		ID: "tier2_long", Owner: "bob", Pair: pair, Side: Long,
+		EntryPrice:             entry,
+		EntryNotionalNumerator: new(big.Int).Mul(entry, big.NewInt(10)),
+		Quantity:               big.NewInt(10),
+		Margin:                 big.NewInt(9),
+		ClosePnLRemainder:      big.NewInt(-99_000_000),
+		Status:                 StatusOpen,
 	}
-	if err := ps.SetPosition(pos); err != nil {
-		t.Fatal(err)
-	}
+	_ = ps.SetPosition(pos)
 	mp.prices[pair] = mark
-	_ = ins.SetBalance(pair, big.NewInt(1))
+	_ = ins.SetBalance(pair, big.NewInt(5))
 
-	result, err := e.ExecuteADL(pair, Short, big.NewInt(1))
+	results, err := e.DeleverageLiquidatedBatch(pair, mark, LiquidationDeleverageBatch{
+		ShortQty: big.NewInt(1),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result == nil || result.TotalCovered.Sign() != 0 || len(result.Reduced) != 0 {
-		t.Fatalf("ADL must not reduce a position by 2 PnL to cover 1: %+v", result)
+	if len(results) != 1 || results[0].TotalReducedQty.Cmp(big.NewInt(1)) != 0 {
+		t.Fatalf("tier2 result=%+v", results)
 	}
-	bal, _ := ba.GetAvailableBalance("bob", "USDT")
-	back, _ := ps.GetPosition(pos.ID)
-	if bal.Sign() != 0 || back.Quantity.Cmp(big.NewInt(10)) != 0 || back.Margin.Cmp(big.NewInt(1000)) != 0 {
-		t.Fatalf("rounding-only ADL mutated user funds/position: balance=%s qty=%s margin=%s", bal, back.Quantity, back.Margin)
+	back, _ := ps.GetPosition("tier2_long")
+	if back.Quantity.Cmp(big.NewInt(9)) != 0 || back.Margin.Cmp(big.NewInt(8)) != 0 {
+		t.Fatalf("tier2 post-close qty/margin=%s/%s, want 9/8", back.Quantity, back.Margin)
 	}
-	shortfall, _ := ins.GetShortfall(pair)
-	if shortfall.Cmp(big.NewInt(1)) != 0 {
-		t.Fatalf("uncovered indivisible dust=%s, want 1", shortfall)
+	insBal, _ := ins.GetBalance(pair)
+	if insBal.Cmp(big.NewInt(6)) != 0 {
+		t.Fatalf("tier2 loss must enter insurance: got %s want 6", insBal)
 	}
-	if back.RealizedPnL != nil && back.RealizedPnL.Sign() != 0 {
-		t.Fatalf("skipped ADL changed realized PnL: %s", back.RealizedPnL)
-	}
-}
-
-func TestExecuteADL_RoundingUsesLargestNonOvershootingQuantity(t *testing.T) {
-	e, ps, ins, ba, mp := newTestEngine()
-	pair := "BTC_USDT"
-	entry := new(big.Int).Mul(big.NewInt(100), PriceScale)
-	mark := new(big.Int).Mul(big.NewInt(975), new(big.Int).Div(PriceScale, big.NewInt(10)))
-	pos := &Position{
-		ID: "bob_adl_rounding_partial", Owner: "bob", Pair: pair, Side: Short,
-		EntryPrice: entry, Quantity: big.NewInt(10), Margin: big.NewInt(1000), Status: StatusOpen,
-	}
-	if err := ps.SetPosition(pos); err != nil {
-		t.Fatal(err)
-	}
-	mp.prices[pair] = mark
-	_ = ins.SetBalance(pair, big.NewInt(1))
-
-	result, err := e.ExecuteADL(pair, Short, big.NewInt(3))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result == nil || result.TotalCovered.Cmp(big.NewInt(2)) != 0 || len(result.Reduced) != 1 || result.Reduced[0].ReducedQuantity.Cmp(big.NewInt(1)) != 0 {
-		t.Fatalf("ADL reduction = %+v, want qty=1 covering exactly 2", result)
-	}
-	back, _ := ps.GetPosition(pos.ID)
-	bal, _ := ba.GetAvailableBalance("bob", "USDT")
-	if back.Quantity.Cmp(big.NewInt(9)) != 0 || back.Margin.Cmp(big.NewInt(900)) != 0 || bal.Cmp(big.NewInt(101)) != 0 {
-		t.Fatalf("partial ADL state qty/margin/balance=%s/%s/%s, want 9/900/101", back.Quantity, back.Margin, bal)
-	}
-	shortfall, _ := ins.GetShortfall(pair)
-	if shortfall.Cmp(big.NewInt(1)) != 0 {
-		t.Fatalf("residual shortfall=%s, want 1", shortfall)
+	bobBal, _ := ba.GetAvailableBalance("bob", "USDT")
+	if bobBal.Sign() != 0 {
+		t.Fatalf("bob refund=%s, want 0", bobBal)
 	}
 }
 
-func TestExecuteADL_MaintainsLiquidationIndex(t *testing.T) {
+func TestDeleverageBatch_MaintainsLiquidationIndex(t *testing.T) {
 	const pair = "BTC_USDT"
 
 	setup := func(t *testing.T) (*Engine, *mockPositionStore, *mockLiquidationIndex, *Position, *big.Int) {
@@ -937,7 +955,9 @@ func TestExecuteADL_MaintainsLiquidationIndex(t *testing.T) {
 	t.Run("full reduction removes stale entry", func(t *testing.T) {
 		e, ps, liq, pos, _ := setup(t)
 
-		if _, err := e.ExecuteADL(pair, Short, big.NewInt(3)); err != nil {
+		if _, err := e.DeleverageLiquidatedBatch(pair, new(big.Int).Set(PriceScale), LiquidationDeleverageBatch{
+			LongQty: big.NewInt(3), LongShortfall: big.NewInt(3),
+		}); err != nil {
 			t.Fatal(err)
 		}
 		back, _ := ps.GetPosition(pos.ID)
@@ -955,7 +975,9 @@ func TestExecuteADL_MaintainsLiquidationIndex(t *testing.T) {
 	t.Run("partial reduction replaces stale price", func(t *testing.T) {
 		e, ps, liq, pos, oldPrice := setup(t)
 
-		if _, err := e.ExecuteADL(pair, Short, big.NewInt(1)); err != nil {
+		if _, err := e.DeleverageLiquidatedBatch(pair, new(big.Int).Set(PriceScale), LiquidationDeleverageBatch{
+			LongQty: big.NewInt(1), LongShortfall: big.NewInt(1),
+		}); err != nil {
 			t.Fatal(err)
 		}
 		back, _ := ps.GetPosition(pos.ID)
@@ -1013,7 +1035,9 @@ func TestExecuteADL_MaintainsLiquidationIndex(t *testing.T) {
 		}
 		oldPrice := new(big.Int).Set(oldRow.price)
 
-		if _, err := e.ExecuteADL(pair, Long, big.NewInt(1)); err != nil {
+		if _, err := e.DeleverageLiquidatedBatch(pair, markPrice, LiquidationDeleverageBatch{
+			ShortQty: big.NewInt(1), ShortShortfall: big.NewInt(1),
+		}); err != nil {
 			t.Fatal(err)
 		}
 		back, _ := ps.GetPosition(pos.ID)
@@ -1535,9 +1559,11 @@ func TestApplyPendingFundingForPair_SettlesReceiverBeforePayerADL(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	half := new(big.Int).Quo(sc(1), big.NewInt(2))
-	if bob == nil || bob.Status != StatusOpen || bob.Quantity.Cmp(half) != 0 {
-		t.Fatalf("Bob should be ADL-reduced only after funding settlement: %+v", bob)
+	                                                                               
+	                                                                            
+	                                                   
+	if bob == nil || bob.Status != StatusADLClosed || bob.Quantity.Sign() != 0 {
+		t.Fatalf("Bob should be fully ADL-closed only after funding settlement: %+v", bob)
 	}
 	if bob.SettledFunding.Cmp(sc(10)) != 0 || bob.LastCumulativeFunding.Cmp(big.NewInt(1000)) != 0 {
 		t.Fatalf("Bob lost funding on the ADL-reduced quantity: settled=%s lastCum=%s", bob.SettledFunding, bob.LastCumulativeFunding)
@@ -1546,10 +1572,8 @@ func TestApplyPendingFundingForPair_SettlesReceiverBeforePayerADL(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	                                                                           
-	                                                              
-	if bobBalance.Cmp(sc(22)) != 0 {
-		t.Fatalf("Bob balance=%s, want funding 10 + ADL margin 10 + protected profit 2", bobBalance)
+	if bobBalance.Cmp(sc(32)) != 0 {
+		t.Fatalf("Bob balance=%s, want funding 10 + margin 20 + paid profit 2", bobBalance)
 	}
 	insurance, err := ins.GetBalance(pair)
 	if err != nil {
@@ -1932,5 +1956,96 @@ func TestCheckAndProcessLiquidations_HealthyPositionLastCumPreserved(t *testing.
 	}
 	if back.Status != StatusOpen {
 		t.Fatalf("healthy position should stay Open, got %v", back.Status)
+	}
+}
+
+func TestCheckAndProcessLiquidations_PositivePendingFundingDoesNotDelayLiquidation(t *testing.T) {
+	e, ps, ins, ba, mp, cf := newTestEngineFull()
+	pair := "BTC_USDT"
+	_ = ins.SetBalance(pair, sc(1000))
+	                                                                                         
+	                                                                                            
+	                                                                                         
+	mp.prices[pair] = new(big.Int).Mul(big.NewInt(994), new(big.Int).Quo(new(big.Int).Set(PriceScale), big.NewInt(10)))
+	_ = cf.SetCumulativeFunding(pair, big.NewInt(-200), big.NewInt(-200))
+	_ = ps.SetPosition(&Position{
+		ID: "long_underwater", Owner: "alice", Pair: pair, Side: Long,
+		EntryPrice: sc(100), Quantity: sc(1), Margin: sc(1), Status: StatusOpen,
+		OpenHeight: 1, LastCumulativeFunding: big.NewInt(0),
+	})
+	_ = ps.SetPosition(&Position{
+		ID: "short_counter", Owner: "bob", Pair: pair, Side: Short,
+		EntryPrice: sc(100), Quantity: sc(1), Margin: sc(50), Status: StatusOpen,
+		OpenHeight: 1, LastCumulativeFunding: big.NewInt(0),
+	})
+
+	liqs, _, err := e.CheckAndProcessLiquidations(pair)
+	if err != nil {
+		t.Fatalf("CheckAndProcessLiquidations: %v", err)
+	}
+	if len(liqs) != 1 || liqs[0].PositionID != "long_underwater" {
+		t.Fatalf("expected long_underwater to be liquidated despite positive pending funding, got %+v", liqs)
+	}
+	back, _ := ps.GetPosition("long_underwater")
+	if back.Status != StatusLiquidated {
+		t.Fatalf("status=%v, want StatusLiquidated", back.Status)
+	}
+	                                                                  
+	bal, _ := ba.GetAvailableBalance("alice", "USDT")
+	if bal.Sign() <= 0 {
+		t.Fatalf("expected positive pending funding to credit Available balance, got %s", bal)
+	}
+}
+
+type countingLiqIndex struct {
+	upserts int
+	removes int
+}
+
+func (c *countingLiqIndex) Upsert(string, string, Side, *big.Int) error { c.upserts++; return nil }
+func (c *countingLiqIndex) Remove(string, string, Side, *big.Int) error { c.removes++; return nil }
+func (c *countingLiqIndex) FindLongsAtRisk(string, *big.Int) ([]string, error)  { return nil, nil }
+func (c *countingLiqIndex) FindShortsAtRisk(string, *big.Int) ([]string, error) { return nil, nil }
+
+func TestSettlePendingFundingForPair_ReturnsZeroMarginAndSkipsUnchangedLiqIndex(t *testing.T) {
+	_, ps, ins, ba, mp, cf := newTestEngineFull()
+	idx := &countingLiqIndex{}
+	e := NewEngine(ps, ins, ba, mp, cf, idx)
+	pair := "BTC_USDT"
+	mp.prices[pair] = sc(100)
+	_ = cf.SetCumulativeFunding(pair, big.NewInt(75), big.NewInt(75))
+
+	                                                                                                                   
+	_ = ps.SetPosition(&Position{
+		ID: "p_zero", Owner: "alice", Pair: pair, Side: Long,
+		EntryPrice: sc(100), Quantity: sc(1), Margin: big.NewInt(50_000_000), Status: StatusOpen,
+		OpenHeight: 1, LastCumulativeFunding: big.NewInt(0),
+	})
+	                                                                          
+	_ = ps.SetPosition(&Position{
+		ID: "p_dec", Owner: "bob", Pair: pair, Side: Long,
+		EntryPrice: sc(100), Quantity: sc(1), Margin: sc(10), Status: StatusOpen,
+		OpenHeight: 1, LastCumulativeFunding: big.NewInt(0),
+	})
+	                                                                               
+	_ = ps.SetPosition(&Position{
+		ID: "p_recv", Owner: "carol", Pair: pair, Side: Short,
+		EntryPrice: sc(100), Quantity: sc(1), Margin: sc(10), Status: StatusOpen,
+		OpenHeight: 1, LastCumulativeFunding: big.NewInt(0),
+	})
+
+	zeroIDs, err := e.SettlePendingFundingForPair(pair)
+	if err != nil {
+		t.Fatalf("SettlePendingFundingForPair: %v", err)
+	}
+	if len(zeroIDs) != 1 || zeroIDs[0] != "p_zero" {
+		t.Fatalf("zeroMarginIDs=%v, want [p_zero]", zeroIDs)
+	}
+	pZero, _ := ps.GetPosition("p_zero")
+	if pZero.Status != StatusOpen || pZero.Margin.Sign() != 0 {
+		t.Fatalf("p_zero should remain Open with margin=0 for unified VM liquidation, got status=%v margin=%s", pZero.Status, pZero.Margin)
+	}
+	if idx.upserts != 1 || idx.removes != 0 {
+		t.Fatalf("liqIndex upserts=%d removes=%d, want 1/0 (only margin-decreased payer)", idx.upserts, idx.removes)
 	}
 }

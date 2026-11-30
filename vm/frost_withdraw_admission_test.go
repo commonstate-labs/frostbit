@@ -394,6 +394,24 @@ func TestFrostWithdrawAdmissionRejectsStaticInvalidWithoutMutation(t *testing.T)
 		build func(*testing.T) *frostWithdrawAdmissionFixture
 	}{
 		{
+			name: "withdrawal asset ID with leading space",
+			build: func(t *testing.T) *frostWithdrawAdmissionFixture {
+				f := newEVMWithdrawAdmissionFixture(t, "1000")
+				f.tokenAddr = " " + f.tokenAddr
+				return f
+			},
+		},
+		{
+			name: "valid token record stored under a different asset ID",
+			build: func(t *testing.T) *frostWithdrawAdmissionFixture {
+				f := newEVMWithdrawAdmissionFixture(t, "1000")
+				raw := f.base[keys.KeyToken(f.tokenAddr)]
+				f.tokenAddr = "0x" + strings.Repeat("e", 64)
+				f.base[keys.KeyToken(f.tokenAddr)] = raw
+				return f
+			},
+		},
+		{
 			name: "BTC wrong network",
 			build: func(t *testing.T) *frostWithdrawAdmissionFixture {
 				f := newBTCWithdrawAdmissionFixture(t, "10000")
@@ -442,6 +460,14 @@ func TestFrostWithdrawAdmissionRejectsStaticInvalidWithoutMutation(t *testing.T)
 			build: func(t *testing.T) *frostWithdrawAdmissionFixture {
 				f := newEVMWithdrawAdmissionFixture(t, "1000")
 				f.destination = "0x" + strings.Repeat("0", 40)
+				return f
+			},
+		},
+		{
+			name: "EVM Vault contract destination",
+			build: func(t *testing.T) *frostWithdrawAdmissionFixture {
+				f := newEVMWithdrawAdmissionFixture(t, "1000")
+				f.destination = admissionEVMVault
 				return f
 			},
 		},

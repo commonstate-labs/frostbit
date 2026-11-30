@@ -24,6 +24,7 @@ type kvStore interface {
 	Get(key []byte) ([]byte, error)
 	View(fn func(tx kvReader) error) error
 	Update(fn func(tx kvWriter) error) error
+	Sync() error
 	Checkpoint(destDir string, flushWAL bool) error
 	IsNotFound(err error) bool
 	Close() error

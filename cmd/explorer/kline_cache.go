@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"dex/cmd/explorer/indexdb"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -19,8 +20,8 @@ const (
 	explorerKLineDefaultCount  = 1000
 	explorerKLineMaxCount      = 5000
 	explorerKLineMinTradeLimit = 256
-	explorerKLineMaxTradeLimit = 50000
-	explorerKLineCacheDuration = 10 * time.Second
+	explorerKLineMaxTradeLimit = 5000
+	explorerKLineCacheDuration = 3 * time.Second
 )
 
 var explorerKLineAllowedBuckets = []uint64{1, 5, 20, 100}
@@ -29,6 +30,7 @@ type explorerKLineCandle struct {
 	StartHeight     uint64 `json:"start_height"`
 	EndHeight       uint64 `json:"end_height"`
 	LastTradeHeight uint64 `json:"last_trade_height,omitempty"`
+	StartTimeMs     int64  `json:"start_time_ms,omitempty"`
 	Open            string `json:"open"`
 	High            string `json:"high"`
 	Low             string `json:"low"`
@@ -54,10 +56,36 @@ func (s *server) handleFutureKLines(w http.ResponseWriter, r *http.Request) {
 	s.handleExplorerKLines(w, r, explorerKLineMarketFuture)
 }
 
+func invalidateExplorerKLineCache(dirty indexdb.BlockDirtySet) {
+	if dirty.FullRefresh {
+		explorerKLineCache.DeleteFunc(func(string) bool { return true })
+		return
+	}
+	if len(dirty.SpotPairs) == 0 && len(dirty.FuturePairs) == 0 {
+		return
+	}
+	explorerKLineCache.DeleteFunc(func(key string) bool {
+		parts := strings.SplitN(key, "|", 4)
+		if len(parts) < 3 {
+			return false
+		}
+		switch parts[0] {
+		case explorerKLineMarketSpot:
+			_, hit := dirty.SpotPairs[parts[2]]
+			return hit
+		case explorerKLineMarketFuture:
+			_, hit := dirty.FuturePairs[parts[2]]
+			return hit
+		default:
+			return false
+		}
+	})
+}
+
 func (s *server) handleExplorerKLines(w http.ResponseWriter, r *http.Request, market string) {
 	node := s.pickNode(r.URL.Query().Get("node"))
-	pair := r.URL.Query().Get("pair")
-	if node == "" || pair == "" {
+	pair := strings.TrimSpace(r.URL.Query().Get("pair"))
+	if pair == "" || (node == "" && s.indexDB == nil) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(APIError{Error: "missing node or pair parameter", Code: "INVALID_PARAMS"})
@@ -66,7 +94,7 @@ func (s *server) handleExplorerKLines(w http.ResponseWriter, r *http.Request, ma
 	count := parseExplorerKLineCount(r.URL.Query().Get("count"))
 	buckets := parseExplorerKLineBuckets(r.URL.Query().Get("buckets"))
 
-	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
+	ctx, cancel := context.WithTimeout(r.Context(), s.timeoutOrDefault())
 	defer cancel()
 	resp, err := s.getExplorerKLines(ctx, node, market, pair, count, buckets)
 	if err != nil {
@@ -85,16 +113,30 @@ func (s *server) getExplorerKLines(ctx context.Context, node, market, pair strin
 	if len(buckets) == 0 {
 		buckets = append([]uint64(nil), explorerKLineAllowedBuckets...)
 	}
-	                                                                         
-	                                                                          
-	                                                                  
 	cacheCount := explorerKLineCacheCount(count)
-	cacheKey := fmt.Sprintf("%s|%s|%s|%d|%s", market, node, pair, cacheCount, explorerKLineBucketKey(buckets))
+	scope := node
+	if s.indexDB != nil {
+		scope = "local"
+	}
+	cacheKey := fmt.Sprintf("%s|%s|%s|%d|%s", market, scope, pair, cacheCount, explorerKLineBucketKey(buckets))
 	base, err := explorerKLineCache.GetOrLoad(ctx, cacheKey, explorerKLineCacheDuration, func(loadCtx context.Context) (explorerKLineResponse, int64, error) {
-		                                                                      
-		boundedCtx, cancel := context.WithTimeout(context.Background(), s.timeout)
-		defer cancel()
 		_ = loadCtx
+		if s.indexDB != nil {
+			if localBuckets, _, ready, localErr := s.indexDB.GetKLines(market, pair, buckets, cacheCount); localErr == nil && ready {
+				resp := convertIndexDBKLines(market, pair, localBuckets)
+				encoded, err := json.Marshal(resp)
+				if err != nil {
+					return explorerKLineResponse{}, 0, err
+				}
+				return resp, int64(len(encoded)), nil
+			}
+		}
+		if node == "" {
+			return explorerKLineResponse{}, 0, fmt.Errorf("local kline index unavailable and no node configured")
+		}
+		                                                                      
+		boundedCtx, cancel := context.WithTimeout(context.Background(), s.timeoutOrDefault())
+		defer cancel()
 		tradeLimit := explorerKLineTradeBudget(cacheCount)
 		var (
 			trades []TradeRecord
@@ -119,6 +161,34 @@ func (s *server) getExplorerKLines(ctx context.Context, node, market, pair strin
 		return explorerKLineResponse{}, err
 	}
 	return sliceExplorerKLines(base, count), nil
+}
+
+func convertIndexDBKLines(market, pair string, src map[string][]indexdb.KLineCandle) explorerKLineResponse {
+	out := explorerKLineResponse{
+		Market:  market,
+		Pair:    pair,
+		Buckets: make(map[string][]explorerKLineCandle, len(src)),
+	}
+	for bucketKey, rows := range src {
+		candles := make([]explorerKLineCandle, len(rows))
+		for i, c := range rows {
+			candles[i] = explorerKLineCandle{
+				StartHeight:     c.StartHeight,
+				EndHeight:       c.EndHeight,
+				LastTradeHeight: c.LastTradeHeight,
+				StartTimeMs:     c.StartTimeMs,
+				Open:            c.Open,
+				High:            c.High,
+				Low:             c.Low,
+				Close:           c.Close,
+				Volume:          c.Volume,
+				Trades:          c.Trades,
+				Liquidations:    c.Liquidations,
+			}
+		}
+		out.Buckets[bucketKey] = candles
+	}
+	return out
 }
 
                                                                             
@@ -199,6 +269,7 @@ func buildExplorerKLines(market, pair string, trades []TradeRecord, count int, b
 					StartHeight:     start,
 					EndHeight:       start + bucket - 1,
 					LastTradeHeight: tr.Height,
+					StartTimeMs:     max(0, tr.ObservedAt),
 					Open:            tr.Price,
 					High:            tr.Price,
 					Low:             tr.Price,
@@ -207,6 +278,8 @@ func buildExplorerKLines(market, pair string, trades []TradeRecord, count int, b
 				}
 				byStart[start] = c
 				starts = append(starts, start)
+			} else if c.StartTimeMs <= 0 && tr.ObservedAt > 0 {
+				c.StartTimeMs = tr.ObservedAt
 			}
 			c.LastTradeHeight = tr.Height
 			c.Close = tr.Price

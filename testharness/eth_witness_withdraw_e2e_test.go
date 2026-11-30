@@ -1,7 +1,9 @@
 package testharness
 
 import (
+	"dex/assetid"
 	"fmt"
+	"strings"
 	"testing"
 
 	"dex/config"
@@ -50,7 +52,7 @@ func TestETH_WitnessToWithdraw_E2E(t *testing.T) {
 	stake := config.DefaultWitnessConfig().MinStakeAmount
 	for _, addr := range h.Committee {
 		                                                           
-		h.SeedAccount(addr, "FB", "10000000000")
+		h.SeedAccount(addr, assetid.FB, "10000000000")
 		h.SubmitTxExpectSuccess(BuildWitnessStakeTx(addr, pb.OrderOp_ADD, stake))
 	}
 
@@ -58,7 +60,7 @@ func TestETH_WitnessToWithdraw_E2E(t *testing.T) {
 	seedETHVault(t, h, chainName, 0)
 
 	                                                      
-	h.SeedAccount(requester, "FB", "1000000")
+	h.SeedAccount(requester, assetid.FB, "1000000")
 
 	                                  
 	reqTx := BuildWitnessRequestTx(requester, nativeChain, nativeTxHash, 0, nil, nativeContract, rechargeAmt, receiver, rechargeFee)
@@ -89,7 +91,7 @@ func TestETH_WitnessToWithdraw_E2E(t *testing.T) {
 			break
 		}
 		                                                                                                
-		raw, ok := h.RawGet(keys.KeyBalance(w, "FB"))
+		raw, ok := h.RawGet(keys.KeyBalance(w, assetid.FB))
 		var balance pb.TokenBalanceRecord
 		if !ok || proto.Unmarshal(raw, &balance) != nil || balance.GetBalance().GetWitnessLockedBalance() != stake {
 			t.Fatalf("witness %s must retain its real staked balance %s before voting", w, stake)
@@ -130,8 +132,8 @@ func TestETH_WitnessToWithdraw_E2E(t *testing.T) {
 		Amount: withdrawAmt,
 	}
 	                             
-	h.SeedAccount(receiver+"_fb_fund", "FB", "0")                                              
-	h.RawSet(keys.KeyBalance(receiver, "FB"), mustMarshalFBBalance(t, "10000"))
+	h.SeedAccount(receiver+"_fb_fund", assetid.FB, "0")                                              
+	h.RawSet(keys.KeyBalance(receiver, assetid.FB), mustMarshalFBBalance(t, "10000"))
 	h.SubmitTxExpectSuccess(&pb.AnyTx{Content: &pb.AnyTx_FrostWithdrawRequestTx{FrostWithdrawRequestTx: wdReq}})
 
 	                
@@ -198,7 +200,7 @@ func TestTRX_WithdrawSigned_RejectedByVM(t *testing.T) {
 		TemplateHash:       []byte{0xaa},
 	}
 	             
-	h.SeedAccount(h.Committee[0], "FB", "100000")
+	h.SeedAccount(h.Committee[0], assetid.FB, "100000")
 
 	spec, err := h.MineBlock(&pb.AnyTx{Content: &pb.AnyTx_FrostWithdrawSignedTx{FrostWithdrawSignedTx: signed}})
 	if err != nil {
@@ -267,6 +269,9 @@ func buildWitnessVoteTx(witnessAddr, requestID string, voteType pb.WitnessVoteTy
 			RequestId:      requestID,
 			WitnessAddress: witnessAddr,
 			VoteType:       voteType,
+			                                                                     
+			RechargeBlockHeight: 100, RechargeBlockHash: "0x" + strings.Repeat("aa", 32),
+			ReferenceBlockHeight: 99 + protocol.RechargeEvidenceDepthK("eth"), ReferenceBlockHash: "0x" + strings.Repeat("bb", 32),
 		},
 	}}}
 }
@@ -275,8 +280,8 @@ func assertETHSignedRejectedWhenTemplateHashEmpty(t *testing.T, h *Harness, chai
 	t.Helper()
 	                                      
 	from := h.Committee[0]
-	if bal := h.GetBalance(from, "FB"); bal == "0" {
-		h.RawSet(keys.KeyBalance(from, "FB"), mustMarshalFBBalance(t, "100000"))
+	if bal := h.GetBalance(from, assetid.FB); bal == "0" {
+		h.RawSet(keys.KeyBalance(from, assetid.FB), mustMarshalFBBalance(t, "100000"))
 	}
 
 	bad := &pb.FrostWithdrawSignedTx{

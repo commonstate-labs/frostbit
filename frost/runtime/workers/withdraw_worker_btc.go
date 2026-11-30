@@ -216,24 +216,46 @@ func (w *WithdrawWorker) validateBTCSignaturePreSubmit(job *planning.Job, templa
 	if proto.Unmarshal(cfgData, &cfg) != nil || len(cfg.GuardianPubkey) != 32 {
 		return fmt.Errorf("invalid BTC guardian configuration")
 	}
-	hashes, err := template.ComputeTaprootSighash(scriptPubkeys, btc.SighashDefault)
+	hashes, operators, err := prepareBTCDualSignatureContext(template, group, cfg.GuardianPubkey, scriptPubkeys, inputTweaks)
 	if err != nil {
 		return err
 	}
+	return verifyPreparedBTCDualSignatures(hashes, operators, cfg.GuardianPubkey, inputSigs, guardianSigs)
+}
+
+func prepareBTCDualSignatureContext(template *btc.BTCTemplate, group, guardian []byte, scripts, tweaks [][]byte) ([][]byte, [][]byte, error) {
+	if template == nil || len(scripts) != len(template.Inputs) || len(tweaks) != len(template.Inputs) || len(guardian) != 32 {
+		return nil, nil, fmt.Errorf("BTC dual custody context mismatch")
+	}
+	hashes, err := template.ComputeTaprootSighash(scripts, btc.SighashDefault)
+	if err != nil {
+		return nil, nil, err
+	}
+	operators := make([][]byte, len(template.Inputs))
 	for i := range template.Inputs {
 		operator, err := utils.NormalizeSecp256k1XOnlyPubKey(group)
-		if len(inputTweaks[i]) == 32 {
-			operator, err = utils.ComputeTweakedXOnlyPubkey(group, inputTweaks[i])
-		} else if len(inputTweaks[i]) != 0 {
-			return fmt.Errorf("invalid BTC input tweak")
+		if len(tweaks[i]) == 32 {
+			operator, err = utils.ComputeTweakedXOnlyPubkey(group, tweaks[i])
+		} else if len(tweaks[i]) != 0 {
+			return nil, nil, fmt.Errorf("invalid BTC input tweak")
 		}
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
-		if err := template.ValidateInputPolicy(i, operator, cfg.GuardianPubkey, scriptPubkeys[i]); err != nil {
-			return err
+		if err := template.ValidateInputPolicy(i, operator, guardian, scripts[i]); err != nil {
+			return nil, nil, err
 		}
-		for _, side := range []struct{ key, sig []byte }{{operator, inputSigs[i]}, {cfg.GuardianPubkey, guardianSigs[i]}} {
+		operators[i] = operator
+	}
+	return hashes, operators, nil
+}
+
+func verifyPreparedBTCDualSignatures(hashes, operators [][]byte, guardian []byte, inputSigs, guardianSigs [][]byte) error {
+	if len(hashes) != len(inputSigs) || len(hashes) != len(guardianSigs) || len(hashes) != len(operators) {
+		return fmt.Errorf("BTC dual custody signature/input count mismatch")
+	}
+	for i := range hashes {
+		for _, side := range []struct{ key, sig []byte }{{operators[i], inputSigs[i]}, {guardian, guardianSigs[i]}} {
 			ok, e, p := verifySignatureWithRecover(pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340, side.key, hashes[i], side.sig)
 			if e != nil || p != nil || !ok {
 				return fmt.Errorf("BTC dual custody signature verification failed for input %d", i)

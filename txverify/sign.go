@@ -35,9 +35,21 @@ func SignWithSigner(tx *pb.AnyTx, signer interfaces.NodeSigner) (string, error) 
 	if tx == nil {
 		return "", fmt.Errorf("nil transaction")
 	}
+	if len(tx.GetTransaction().GetEvmRawTx()) != 0 {
+		return "", fmt.Errorf("EVM transfer must be signed by its wallet")
+	}
+	if stake := tx.GetWitnessStakeTx(); len(stake.GetWalletSignature()) != 0 || stake.GetValidUntilHeight() != 0 {
+		return "", fmt.Errorf("wallet witness registration must be signed by its wallet")
+	}
 	base := tx.GetBase()
 	if base == nil {
 		return "", fmt.Errorf("missing base message")
+	}
+	if base.WalletValidUntilHeight != 0 {
+		return "", fmt.Errorf("typed wallet action must be signed by its wallet")
+	}
+	if err := validateAssetReferences(tx); err != nil {
+		return "", err
 	}
 	if signer == nil {
 		return "", fmt.Errorf("missing private key")
@@ -55,6 +67,11 @@ func SignWithSigner(tx *pb.AnyTx, signer interfaces.NodeSigner) (string, error) 
 	base.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)] = append([]byte(nil), pubBytes...)
 
 	txID := tx.GenerateTxID()
+	if tx.GetIssueTokenTx() != nil {
+		if err := validateIssuanceID(txID); err != nil {
+			return "", err
+		}
+	}
 	base.TxId = txID
 	digest := sha256.Sum256([]byte(txID))
 	sig, err := signer.Sign(digest[:])

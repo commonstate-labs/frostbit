@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { FB_ASSET_ID } from '../../shared/assetMetadata.mjs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, type App, type Component } from 'vue'
 import { createI18n } from 'vue-i18n'
@@ -8,12 +9,13 @@ import WithdrawDetail from './components/frost/WithdrawDetailModal.vue'
 import MigrationDetail from './components/frost/MigrationTransactionDialog.vue'
 import en from './locales/en'
 import { setDetailNodeContext } from './detailRoutes'
+import { clearDecimals } from './utils'
 
-const mocks = vi.hoisted(() => ({ tx: vi.fn(), withdraw: vi.fn(), migration: vi.fn(), tokens: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn() }))
+const mocks = vi.hoisted(() => ({ tx: vi.fn(), withdraw: vi.fn(), migration: vi.fn(), tokens: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), mermaidRender: vi.fn(async (_id: string, _flow: string) => ({ svg: '<svg />' })) }))
 vi.mock('./api', async importOriginal => ({ ...await importOriginal<any>(), fetchTx: mocks.tx, fetchFrostWithdrawDetail: mocks.withdraw, fetchFrostMigrationDetail: mocks.migration, fetchTokens: mocks.tokens }))
 vi.mock('./useWebSocket', () => ({ subscribe: mocks.subscribe, unsubscribe: mocks.unsubscribe }))
-vi.mock('./components/frost/WithdrawClaimPanel.vue', () => ({ default: { emits: ['result'], template: `<button data-claim-panel @click="$emit('result', { withdraw_id: 'withdraw-1', asset: 'custom-asset', vault_id: 7 })" />` } }))
-vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), render: vi.fn(async () => ({ svg: '<svg />' })) } }))
+vi.mock('./components/frost/WithdrawClaimPanel.vue', () => ({ default: { props: ['detailManaged', 'detail', 'detailLoading', 'detailError'], emits: ['result'], template: `<button data-claim-panel :data-detail-managed="String(!!detailManaged)" @click="$emit('result', { withdraw_id: 'withdraw-1', asset: 'custom-asset', vault_id: 7 })" />` } }))
+vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), render: mocks.mermaidRender } }))
 
 let app: App<Element> | undefined
 let root: HTMLDivElement
@@ -30,14 +32,226 @@ beforeEach(() => { vi.clearAllMocks(); mocks.tokens.mockResolvedValue({ tokens: 
 afterEach(() => { app?.unmount(); app = undefined; document.body.innerHTML = ''; setDetailNodeContext('') })
 
 describe('independent detail content', () => {
+  const diagnostic = (overrides: Record<string, unknown> = {}) => ({
+    state: 'waiting_previous', node: 'node-1', tx_nonce: '3', finalized_nonce: '0', pending_first_gap_nonce: '0', observed_height: '100', ...overrides,
+  })
+  const pendingTx = (overrides: Record<string, unknown> = {}) => ({
+    tx_id: 'pending-gap', tx_type: 'Transaction', status: 'PENDING', nonce: 3, details: { token_address: 'FB' }, pending_diagnostics: diagnostic(), ...overrides,
+  })
+
+  it('explains a nonce gap without claiming success or asking for another payment', async () => {
+    mocks.tx.mockResolvedValue({ transaction: pendingTx() })
+    mount(TxDetail, { txId: 'pending-gap', node: 'node-1', presentation: 'page' }); await flush()
+    expect(root.querySelector('.status-badge')?.textContent).toContain('Waiting for earlier transactions')
+    const notice = root.querySelector('[data-testid="tx-pending-diagnostics"]')
+    expect(notice?.textContent).toContain('nonce 3')
+    expect(notice?.textContent).toContain('earliest missing nonce is 0')
+    expect(notice?.textContent).toContain('has not succeeded')
+    expect(notice?.textContent).toContain('before sending the same payment again')
+    expect(mocks.tx).toHaveBeenCalledTimes(1)
+    expect(mocks.subscribe).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['pending', diagnostic({ state: 'pending', pending_first_gap_nonce: '4' }), 'Awaiting block inclusion'],
+    ['unknown', { state: 'unknown', node: 'node-1' }, 'Status unavailable'],
+    ['legacy', undefined, 'Pending'],
+    ['invalid', diagnostic({ tx_nonce: 'not-a-number' }), 'Status unavailable'],
+    ['missing node', diagnostic({ node: '' }), 'Status unavailable'],
+  ])('shows conservative pending state for %s observations', async (_name, pending_diagnostics, label) => {
+    mocks.tx.mockResolvedValue({ transaction: pendingTx({ pending_diagnostics }) })
+    mount(TxDetail, { txId: 'pending-gap', node: 'node-1', presentation: 'page' }); await flush()
+    expect(root.querySelector('.status-badge')?.textContent?.trim()).toBe(label)
+    expect(root.textContent).not.toContain('earliest missing nonce')
+  })
+
+  it.each([
+    ['SUCCEED', 100, 'Confirmed'], ['FAILED', 100, 'Reverted'], ['PENDING', 100, 'Executed'],
+  ])('gives executed status %s priority over an old gap observation', async (status, executed_height, label) => {
+    mocks.tx.mockResolvedValue({ transaction: pendingTx({ status, executed_height }) })
+    mount(TxDetail, { txId: 'pending-gap', node: 'node-1', presentation: 'page' }); await flush()
+    expect(root.querySelector('.status-badge')?.textContent?.trim()).toBe(label)
+    expect(root.querySelector('[data-testid="tx-pending-diagnostics"]')).toBeNull()
+  })
+
+  it('renders uint64 nonce strings exactly even when the legacy numeric field is rounded', async () => {
+    mocks.tx.mockResolvedValue({ transaction: pendingTx({ nonce: 9007199254740992, pending_diagnostics: diagnostic({ tx_nonce: '9007199254740993', finalized_nonce: '9007199254740990', pending_first_gap_nonce: '9007199254740991' }) }) })
+    mount(TxDetail, { txId: 'pending-gap', node: 'node-1', presentation: 'page' }); await flush()
+    expect(root.querySelector('[data-testid="tx-pending-diagnostics"]')?.textContent).toContain('nonce 9007199254740993')
+    expect(root.querySelector('[data-testid="tx-pending-diagnostics"]')?.textContent).toContain('missing nonce is 9007199254740991')
+    expect(root.querySelector('.summary-card')?.textContent).toContain('9007199254740993')
+  })
+
+  it('refreshes exactly one detail request and clears an obsolete gap when the node no longer finds it', async () => {
+    mocks.tx.mockResolvedValueOnce({ transaction: pendingTx() }).mockResolvedValueOnce({ error: 'upstream private details', error_code: 'transaction_not_found' })
+    mount(TxDetail, { txId: 'pending-gap', node: 'node-1', presentation: 'page' }); await flush()
+    root.querySelector<HTMLButtonElement>('[data-testid="tx-refresh"]')!.click(); await flush()
+    expect(mocks.tx).toHaveBeenCalledTimes(2)
+    expect(mocks.tx.mock.calls[1]![0]).toEqual({ node: 'node-1', tx_id: 'pending-gap' })
+    expect(root.textContent).toContain('has not necessarily been cancelled')
+    expect(root.textContent).not.toContain('upstream private details')
+    expect(root.querySelector('[data-testid="tx-pending-diagnostics"]')).toBeNull()
+    expect(root.querySelector('[data-testid="tx-refresh"]')).not.toBeNull()
+    expect(mocks.subscribe).not.toHaveBeenCalled()
+  })
+
+  it('does not refetch an inline transaction until refresh is requested', async () => {
+    mocks.tx.mockResolvedValue({ transaction: pendingTx({ pending_diagnostics: { state: 'unknown', node: 'node-1' } }) })
+    mount(TxDetail, { tx: pendingTx(), node: 'node-1', presentation: 'inline' }); await flush()
+    expect(mocks.tx).not.toHaveBeenCalled()
+    expect(root.textContent).toContain('earliest missing nonce is 0')
+    root.querySelector<HTMLButtonElement>('[data-testid="tx-refresh"]')!.click(); await flush()
+    expect(mocks.tx).toHaveBeenCalledTimes(1)
+    expect(root.querySelector('.status-badge')?.textContent).toContain('Status unavailable')
+  })
+
+  it('keeps an inline not-found observation across same-ID pending props and releases it on identity changes', async () => {
+    mocks.tx.mockResolvedValue({ error: 'payload missing', error_code: 'transaction_not_found' })
+    const props = reactive({ tx: pendingTx(), node: 'node-1', presentation: 'inline' })
+    mount(TxDetail, props); await flush()
+    root.querySelector<HTMLButtonElement>('[data-testid="tx-refresh"]')!.click(); await flush()
+    expect(root.textContent).toContain('has not necessarily been cancelled')
+    props.tx = pendingTx(); await flush()
+    expect(root.textContent).toContain('has not necessarily been cancelled')
+    expect(root.querySelector('[data-testid="tx-pending-diagnostics"]')).toBeNull()
+    expect(mocks.tx).toHaveBeenCalledTimes(1)
+
+    props.node = 'other-node'
+    props.tx = pendingTx({ pending_diagnostics: { state: 'unknown', node: 'other-node' } }); await flush()
+    expect(root.querySelector('.error-msg-box')).toBeNull()
+    expect(root.querySelector('.status-badge')?.textContent).toContain('Status unavailable')
+    root.querySelector<HTMLButtonElement>('[data-testid="tx-refresh"]')!.click(); await flush()
+    expect(root.textContent).toContain('has not necessarily been cancelled')
+    props.tx = pendingTx({ tx_id: 'new-identity', pending_diagnostics: { state: 'unknown', node: 'other-node' } }); await flush()
+    expect(root.querySelector('.error-msg-box')).toBeNull()
+    expect(root.querySelector('h1')?.textContent).toBe('new-identity')
+    expect(mocks.tx).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([['SUCCEED', 0, 'Confirmed'], ['FAILED', 0, 'Reverted'], ['PENDING', 100, 'Executed']])('promotes matching inline terminal props %s after a failed refresh', async (status, executed_height, label) => {
+    mocks.tx.mockResolvedValue({ error: 'payload missing', error_code: 'transaction_not_found' })
+    const props = reactive({ tx: pendingTx(), node: 'node-1', presentation: 'inline' })
+    mount(TxDetail, props); await flush()
+    root.querySelector<HTMLButtonElement>('[data-testid="tx-refresh"]')!.click(); await flush()
+    props.tx = pendingTx({ status, executed_height }); await flush()
+    expect(root.querySelector('.error-msg-box')).toBeNull()
+    expect(root.querySelector('.status-badge')?.textContent?.trim()).toBe(label)
+    props.tx = pendingTx(); await flush()
+    expect(root.querySelector('.status-badge')?.textContent?.trim()).toBe(label)
+    expect(root.querySelector('[data-testid="tx-pending-diagnostics"]')).toBeNull()
+    expect(mocks.tx).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves a manual inline query during same-ID pending updates and rejects its late result after terminal props', async () => {
+    const query = delayed<any>()
+    mocks.tx.mockReturnValue(query.promise)
+    const props = reactive({ tx: pendingTx(), node: 'node-1', presentation: 'inline' })
+    mount(TxDetail, props); await flush()
+    root.querySelector<HTMLButtonElement>('[data-testid="tx-refresh"]')!.click(); await flush()
+    const signal = mocks.tx.mock.calls[0]![1] as AbortSignal
+    props.tx = pendingTx(); await flush()
+    expect(signal.aborted).toBe(false)
+    expect(mocks.tx).toHaveBeenCalledTimes(1)
+    props.tx = pendingTx({ status: 'SUCCEED', executed_height: 101 }); await flush()
+    expect(signal.aborted).toBe(true)
+    expect(root.querySelector('.status-badge')?.textContent?.trim()).toBe('Confirmed')
+    query.resolve({ error: 'payload missing', error_code: 'transaction_not_found' }); await flush()
+    expect(root.querySelector('.status-badge')?.textContent?.trim()).toBe('Confirmed')
+    expect(root.querySelector('.error-msg-box')).toBeNull()
+    expect(root.querySelector('[data-testid="tx-pending-diagnostics"]')).toBeNull()
+    expect(mocks.tx).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains a not-found observation through presentation changes and modal close/reopen', async () => {
+    mocks.tx.mockResolvedValue({ error: 'payload missing', error_code: 'transaction_not_found' })
+    const props = reactive({ tx: pendingTx(), node: 'node-1', presentation: 'inline', show: true })
+    mount(TxDetail, props); await flush()
+    root.querySelector<HTMLButtonElement>('[data-testid="tx-refresh"]')!.click(); await flush()
+    props.presentation = 'modal'; await flush()
+    expect(document.body.textContent).toContain('has not necessarily been cancelled')
+    props.show = false; await flush()
+    props.show = true; await flush()
+    expect(document.body.textContent).toContain('has not necessarily been cancelled')
+    expect(document.body.querySelector('[data-testid="tx-pending-diagnostics"]')).toBeNull()
+    expect(mocks.tx).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not erase the last failed observation when a manual retry is cancelled by a presentation change', async () => {
+    const retry = delayed<any>()
+    mocks.tx.mockResolvedValueOnce({ error: 'payload missing', error_code: 'transaction_not_found' }).mockReturnValueOnce(retry.promise)
+    const props = reactive({ tx: pendingTx(), node: 'node-1', presentation: 'inline' })
+    mount(TxDetail, props); await flush()
+    root.querySelector<HTMLButtonElement>('[data-testid="tx-refresh"]')!.click(); await flush()
+    root.querySelector<HTMLButtonElement>('[data-testid="tx-refresh"]')!.click(); await flush()
+    const signal = mocks.tx.mock.calls[1]![1] as AbortSignal
+    props.presentation = 'page'; await flush()
+    expect(signal.aborted).toBe(true)
+    expect(root.textContent).toContain('has not necessarily been cancelled')
+    expect(root.querySelector('[data-testid="tx-pending-diagnostics"]')).toBeNull()
+    retry.resolve({ transaction: pendingTx() }); await flush()
+    expect(root.textContent).toContain('has not necessarily been cancelled')
+    expect(mocks.tx).toHaveBeenCalledTimes(2)
+  })
+
+  it('loads a modal first opened after mounting closed', async () => {
+    mocks.tx.mockResolvedValue({ transaction: pendingTx() })
+    const props = reactive({ txId: 'pending-gap', node: 'node-1', presentation: 'modal', show: false })
+    mount(TxDetail, props); await flush()
+    expect(mocks.tx).not.toHaveBeenCalled()
+    props.show = true; await flush()
+    expect(mocks.tx).toHaveBeenCalledTimes(1)
+    expect(document.body.querySelector('.status-badge')?.textContent).toContain('Waiting for earlier transactions')
+  })
+
+  it('copies terminal prop scalars so an in-place pending regression cannot revive a gap', async () => {
+    mocks.tx.mockResolvedValue({ error: 'payload missing', error_code: 'transaction_not_found' })
+    const props = reactive({ tx: pendingTx(), node: 'node-1', presentation: 'inline' })
+    mount(TxDetail, props); await flush()
+    root.querySelector<HTMLButtonElement>('[data-testid="tx-refresh"]')!.click(); await flush()
+    props.tx.status = 'SUCCEED'; await flush()
+    expect(root.querySelector('.status-badge')?.textContent?.trim()).toBe('Confirmed')
+    props.tx.status = 'PENDING'; await flush()
+    expect(root.querySelector('.status-badge')?.textContent?.trim()).toBe('Confirmed')
+    expect(root.querySelector('[data-testid="tx-pending-diagnostics"]')).toBeNull()
+    expect(mocks.tx).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a gap observation from an old node after switching the selected node', async () => {
+    const old = delayed<any>(), current = delayed<any>()
+    mocks.tx.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+    const props = reactive({ txId: 'pending-gap', node: 'first-node', presentation: 'page' })
+    mount(TxDetail, props)
+    const signal = mocks.tx.mock.calls[0]![1] as AbortSignal
+    props.node = 'second-node'; await flush()
+    expect(signal.aborted).toBe(true)
+    current.resolve({ transaction: pendingTx({ pending_diagnostics: diagnostic({ node: 'second-node', state: 'pending', pending_first_gap_nonce: '4' }) }) }); await flush()
+    old.resolve({ transaction: pendingTx({ pending_diagnostics: diagnostic({ node: 'first-node' }) }) }); await flush()
+    expect(root.querySelector('.status-badge')?.textContent).toContain('Awaiting block inclusion')
+    expect(root.textContent).not.toContain('earliest missing nonce')
+  })
+
+  it.each([false, true])('links a successful issuance to its exact AssetID, including indexed summaries (%s)', async indexed_summary => {
+    const txID = `0x${'ab'.repeat(32)}`
+    mocks.tx.mockResolvedValue({ transaction: { tx_id: txID, tx_type: 'IssueToken', status: 'SUCCEED', indexed_summary, details: { symbol: 'USDT' } } })
+    mount(TxDetail, { txId: txID, node: 'node:19000', presentation: 'page' }); await flush()
+    expect(root.querySelector('.holder-entry-link')?.getAttribute('href')).toBe(`#asset/${txID}?node=node%3A19000`)
+  })
+  it.each([['IssueToken', 'FAILED'], ['IssueToken', 'PENDING'], ['Transaction', 'SUCCEED']])('omits holder entry for %s %s', async (tx_type, status) => {
+    const txID = `0x${'ab'.repeat(32)}`
+    mocks.tx.mockResolvedValue({ transaction: { tx_id: txID, tx_type, status } })
+    mount(TxDetail, { txId: txID, node: 'node-1', presentation: 'page' }); await flush()
+    expect(root.querySelector('.holder-entry-link')).toBeNull()
+  })
   it('keeps the chosen query node in transaction address and block links', async () => {
     setDetailNodeContext('old-node')
-    mocks.tx.mockResolvedValue({ transaction: { tx_id: 'linked', tx_type: 'Transaction', executed_height: 12, from_address: 'fbc1qfrom', to_address: 'fbc1qto', details: {} } })
+    mocks.tx.mockResolvedValue({ transaction: { tx_id: 'linked', tx_type: 'Transaction', executed_height: 12, fee: '1000', from_address: '0xc3fafdd19991fe843bd9e577d0fab8c319dd1f6d', to_address: '0xab38d36573d597d012cb651c1889161f5a16dbe6', details: {} } })
     mount(TxDetail, { txId: 'linked', node: 'chosen-node', presentation: 'page' }); await flush()
     const hrefs = Array.from(root.querySelectorAll('a')).map(a => a.getAttribute('href'))
     expect(hrefs).toContain('#block/12?node=chosen-node')
-    expect(hrefs).toContain('#address/fbc1qfrom?node=chosen-node')
-    expect(hrefs).toContain('#address/fbc1qto?node=chosen-node')
+    expect(hrefs).toContain('#address/0xc3fafdd19991fe843bd9e577d0fab8c319dd1f6d?node=chosen-node')
+    expect(hrefs).toContain('#address/0xab38d36573d597d012cb651c1889161f5a16dbe6?node=chosen-node')
+    expect(root.querySelector('.summary-card')?.textContent).toContain('0.00001 FB')
+    expect(root.querySelector('.summary-card')?.textContent).not.toContain('GAS')
   })
   it('loads one transaction in page mode, ignores superseded responses and aborts on exit', async () => {
     const first = delayed<any>(), second = delayed<any>()
@@ -69,8 +283,8 @@ describe('independent detail content', () => {
     const signal = mocks.withdraw.mock.calls[0]![2] as AbortSignal
     props.node = 'node-2'; await flush()
     expect(signal.aborted).toBe(true)
-    second.resolve({ withdraw_id: 'withdraw-1', chain: 'ETH', asset: 'ETH', status: 'SIGNED', amount: '123', receiver: 'receiver-new', planning_logs: [], queried_nodes: 1, log_source_count: 1 }); await flush()
-    first.resolve({ withdraw_id: 'withdraw-1', chain: 'BTC', status: 'CANCELLED', amount: '123', receiver: 'receiver-old', planning_logs: [] }); await flush()
+    second.resolve({ withdraw_id: 'withdraw-1', chain: 'ETH', asset: 'ETH', status: 'SIGNED', amount: '123', receiver: 'receiver-new', height: 10 }); await flush()
+    first.resolve({ withdraw_id: 'withdraw-1', chain: 'BTC', status: 'CANCELLED', amount: '123', receiver: 'receiver-old', height: 9 }); await flush()
     expect(root.textContent).toContain('receiver-new')
     expect(root.textContent).not.toContain('receiver-old')
     expect(root.querySelector('.modal-root')).toBeNull()
@@ -86,6 +300,48 @@ describe('independent detail content', () => {
     mount(TxDetail, { txId: 'asset-tx', node: 'node-1', presentation: 'page' }); await flush()
     expect(mocks.tokens).toHaveBeenCalledExactlyOnceWith('node-1', { addresses: ['custom-asset'] }, expect.any(AbortSignal))
     expect(root.textContent).toContain('123 raw')
+  })
+
+  it('renders an indexed transaction after its node payload is unavailable', async () => {
+    const from = '0xcb73fffab80793641be51b39e5cb8cadf7d192bf'
+    const to = '0xb97795ad51a8102b1f11df86fe765a45b9e3adf5'
+    const txId = '0x31bd85fbd5d1b0a5966589464be8e0b80ec4bc7a4f3db284f01cd870a85df760'
+    mocks.tx.mockResolvedValue({ transaction: {
+      tx_id: txId, tx_type: 'Transaction', indexed_summary: true, executed_height: 32,
+      status: 'SUCCEED', from_address: from, to_address: to, index: 0, nonce: 0,
+      value: '100000000', fee: '1008',
+    } })
+
+    mount(TxDetail, { txId, node: 'chosen-node', presentation: 'page' }); await flush()
+
+    expect(root.querySelector('h1')?.textContent).toBe(txId)
+    expect(root.querySelector('.status-badge')?.textContent?.trim()).toBe('Confirmed')
+    expect(root.querySelector('.indexed-summary-notice')?.textContent).toContain('Explorer index')
+    expect(Array.from(root.querySelectorAll('.summary-card .v'), value => value.textContent?.trim()))
+      .toEqual(['# 32', '0', '0', '0.00001008 FB'])
+    expect(root.querySelector('a[href^="#block/"]')).toBeNull()
+    expect(root.querySelector(`a[href="#address/${from}?node=chosen-node"]`)).not.toBeNull()
+    expect(root.querySelector(`a[href="#address/${to}?node=chosen-node"]`)).not.toBeNull()
+    expect(root.querySelector('.value-tag')?.textContent).toContain('100000000')
+    expect(root.querySelector('.value-tag')?.textContent).toContain('Asset unavailable')
+    expect(root.querySelector('.value-tag')?.textContent).not.toContain('FB')
+    expect(root.querySelector('.raw-data-card')).toBeNull()
+    expect(root.querySelector('.signature-card')).toBeNull()
+    expect(mocks.tokens).not.toHaveBeenCalled()
+  })
+
+  it('keeps full-payload cards out of a signed-withdrawal summary', async () => {
+    mocks.tx.mockResolvedValue({ transaction: {
+      tx_id: 'withdraw-summary', tx_type: 'FrostWithdrawSigned', indexed_summary: true,
+      executed_height: 32, status: 'SUCCEED',
+    } })
+
+    mount(TxDetail, { txId: 'withdraw-summary', node: 'node-1', presentation: 'page' }); await flush()
+
+    expect(root.querySelector('.indexed-summary-notice')).not.toBeNull()
+    expect(root.querySelector('.summary-card .text-orange-400')?.textContent).toBe('-')
+    expect(root.querySelector('.signed-result-card')).toBeNull()
+    expect(root.querySelector('.template-card')).toBeNull()
   })
 
   it('loads a migration page with no DKG list and cancels when hidden', async () => {
@@ -107,7 +363,17 @@ describe('independent detail content', () => {
 })
 
 describe('search navigation', () => {
-  it.each([['123', '#block/123'], ['block-123-hash', '#block/block-123-hash'], ['fbc1qabcdefabcdef', '#address/fbc1qabcdefabcdef'], ['A'.repeat(64), '#tx/0x' + 'a'.repeat(64)]])('routes %s directly without prefetching the detail', async (query, expected) => {
+  it.each([
+    ['123', '#block/123'],
+    ['block-123-hash', '#block/block-123-hash'],
+    ['0x80773f3400667f1ea1bb1fb2f06a2adf4c8f77fa', '#address/0x80773f3400667f1ea1bb1fb2f06a2adf4c8f77fa'],
+    ['bc1' + 'a'.repeat(61), '#address/bc1' + 'a'.repeat(61)],
+    ['A'.repeat(64), '#tx/0x' + 'a'.repeat(64)],
+    [FB_ASSET_ID, '#asset/' + FB_ASSET_ID],
+    ['tx:' + FB_ASSET_ID, '#tx/' + FB_ASSET_ID],
+    ['asset:0x' + 'a'.repeat(64), '#asset/0x' + 'a'.repeat(64)],
+    ['0x' + '0'.repeat(20) + 'c'.repeat(44), '#tx/0x' + '0'.repeat(20) + 'c'.repeat(44)],
+  ])('routes %s directly without prefetching the detail', async (query, expected) => {
     mount(SearchPanel, { nodes: ['node-1'], defaultNode: 'node-1' })
     const input = root.querySelector('input')!
     input.value = query; input.dispatchEvent(new Event('input')); await flush()
@@ -119,11 +385,56 @@ describe('search navigation', () => {
     expect(mocks.unsubscribe).toHaveBeenCalledWith('recent_blocks', expect.any(Function))
   })
 
-  it('offers block and miner URLs, including the correct quick inspect block link', async () => {
+  it('offers height, block hash, and miner URLs with the current node', async () => {
+    setDetailNodeContext('node-1')
     mount(SearchPanel, { nodes: ['node-1'], defaultNode: 'node-1' })
-    mocks.subscribe.mock.calls[0]![2]({ blocks: [{ height: 42, block_hash: 'block-42-hash', miner: 'fbc1qminer' }] }); await flush()
-    expect(root.querySelector('.mini-inspect')?.getAttribute('href')).toBe('#block/block-42-hash')
-    expect(root.querySelector('.height-badge')?.getAttribute('href')).toBe('#block/42')
-    expect(root.querySelector('.miner-cell a')?.getAttribute('href')).toBe('#address/fbc1qminer')
+    mocks.subscribe.mock.calls[0]![2]({ blocks: [{ height: 42, block_hash: 'block-42-hash', miner: '0x2d11dbd87a0b7f20b9dfe4215ab3b18e37d089b2' }] }); await flush()
+    expect(root.querySelector('.block-hash')?.getAttribute('href')).toBe('#block/block-42-hash?node=node-1')
+    expect(root.querySelector('.block-height')?.getAttribute('href')).toBe('#block/42?node=node-1')
+    expect(root.querySelector('.miner-cell a')?.getAttribute('href')).toBe('#address/0x2d11dbd87a0b7f20b9dfe4215ab3b18e37d089b2?node=node-1')
+  })
+
+  it('renders precise FB rewards with no token catalog, including legacy and zero rewards', async () => {
+    clearDecimals()
+    mount(SearchPanel, { nodes: ['node-1'], defaultNode: 'node-1' })
+    expect(mocks.subscribe).toHaveBeenCalledExactlyOnceWith('recent_blocks', { node: 'node-1', count: 100 }, expect.any(Function))
+    mocks.subscribe.mock.calls[0]![2]({ blocks: [
+      { height: 42, block_reward: '125000001', accumulated_reward: '1', tx_count: 2 },
+      { height: 41, accumulated_reward: '1', tx_count: 1 },
+      { height: 40, block_reward: '0', accumulated_reward: '125000001', tx_count: 0 },
+      { height: 39, block_reward: '9007199254740993', tx_count: 1 },
+    ] })
+    await flush()
+    expect(Array.from(root.querySelectorAll('.reward-val'), value => value.textContent)).toEqual([
+      '1.25000001 FB', '0.00000001 FB', '0 FB', '90,071,992.54740993 FB',
+    ])
+  })
+
+  it('splits operator and guardian signing nodes in WithdrawDetail without rendering execution trace logs', async () => {
+    mocks.withdraw.mockResolvedValue({
+      withdraw_id: 'withdraw-guard-1', chain: 'btc', status: 'SIGNING', amount: '100000', receiver: 'tb1pdest', height: 100,
+      derived_status: 'WAIT_GUARDIAN',
+      signing_progress: {
+        scope: 'single', chain_status: 'SIGNING', authority_basis: 'runtime_observed',
+        operator: { state: 'OBSERVED_DONE', timestamp: 2000 },
+        guardian: { state: 'BLOCKED', timestamp: 2000 },
+      },
+    })
+    mount(WithdrawDetail, { withdrawId: 'withdraw-guard-1', node: 'node-1', presentation: 'page', show: true })
+    await flush()
+    expect(mocks.withdraw).toHaveBeenCalledTimes(1)
+    expect(root.querySelector('[data-claim-panel]')?.getAttribute('data-detail-managed')).toBe('true')
+    expect(root.querySelector('.status-val')?.textContent).toContain('Waiting Guardian')
+    expect(root.querySelector('.logs-section')).toBeNull()
+    expect(root.querySelector('.log-timeline')).toBeNull()
+    expect(root.textContent).not.toContain('Execution Trace')
+    expect(root.textContent).not.toContain('Logs from')
+    const flowCalls = mocks.mermaidRender.mock.calls.map(args => String(args[1] || ''))
+    const latestFlow = flowCalls[flowCalls.length - 1] || ''
+    expect(latestFlow).toContain('Operator Threshold Sign')
+    expect(latestFlow).toContain('Guardian Sign')
+    expect(latestFlow).toContain('Waiting Guardian')
+    expect(latestFlow).toContain('style E1 fill:#059669')
+    expect(latestFlow).toContain('style M fill:#d97706')
   })
 })

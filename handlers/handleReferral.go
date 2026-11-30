@@ -65,6 +65,8 @@ type rebateRecord struct {
 	FullFee        string `json:"full_fee"`
 	ActualFee      string `json:"actual_fee"`
 	ReferrerRebate string `json:"referrer_rebate"`
+	Maker          string `json:"maker,omitempty"`
+	MakerRebate    string `json:"maker_rebate,omitempty"`
 	Height         uint64 `json:"height"`
 	TxID           string `json:"tx_id"`
 	Trader         string `json:"trader,omitempty"`
@@ -174,6 +176,7 @@ func decodeRebateRecord(data []byte) (rebateRecord, bool) {
 	return rebateRecord{
 		Pair: record.Pair, Notional: record.Notional, FullFee: record.FullFee,
 		ActualFee: record.ActualFee, ReferrerRebate: record.ReferrerRebate,
+		Maker: record.Maker, MakerRebate: record.MakerRebate,
 		Height: record.Height, TxID: record.TxId, Trader: record.Trader,
 	}, true
 }

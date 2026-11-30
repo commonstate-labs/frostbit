@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"dex/blocktrace"
 	dbpkg "dex/db"
 	"dex/keys"
@@ -70,17 +71,14 @@ func (x *Executor) applyResult(res *SpecResult, b *pb.Block, finalDiff []WriteOp
 			blocktrace.F("stateOps", stateOps), blocktrace.F("receipts", receiptCount), blocktrace.F("err", err),
 		)
 	}()
-	                                                    
-	                                    
-	                                                                       
-	                                                                         
-	                                                                             
+	                                                                          
+	                                                                            
+	                                                                            
 	if committed, blockHash := x.isRuntimeBlockCommitted(b.Header.Height); committed {
-		if blockHash == b.BlockHash {
-			return nil
+		if blockHash != b.BlockHash {
+			return fmt.Errorf("block at height %d already committed with different hash: %s vs %s",
+				b.Header.Height, blockHash, b.BlockHash)
 		}
-		return fmt.Errorf("block at height %d already committed with different hash: %s vs %s",
-			b.Header.Height, blockHash, b.BlockHash)
 	}
 
 	_, strictStateSeparation := x.DB.(*dbpkg.Manager)
@@ -381,7 +379,7 @@ func (x *Executor) updateStakeIndexFromDiff(diff []WriteOp) int {
 		if address == "" {
 			continue
 		}
-		balOp, ok := byKey[keys.KeyBalance(address, "FB")]
+		balOp, ok := byKey[keys.KeyBalance(address, assetid.FB)]
 		if !ok || balOp.Del {
 			continue
 		}

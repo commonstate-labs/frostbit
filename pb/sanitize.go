@@ -23,6 +23,8 @@ const (
 	MaxTotalSize    = 2 << 20                                               
 	                                                                                               
 	MaxPushQuerySize = MaxTotalSize + (16 << 10)
+	                                                                                        
+	MaxLocal20EVMRawTxSize = 256
 )
 
                                              
@@ -34,7 +36,9 @@ type fieldLimit struct {
 
                                                                                 
 var overrides = map[string]fieldLimit{
-	"pb.PushQuery.container": {maxBytes: MaxTotalSize},
+	"pb.WitnessStakeTx.wallet_signature": {maxBytes: 65},
+	"pb.PushQuery.container":             {maxBytes: MaxTotalSize},
+	"pb.Transaction.evm_raw_tx":          {maxBytes: MaxLocal20EVMRawTxSize},
 	                                                                         
 	                                                                
 	"pb.PushQuery.signature":  {maxBytes: 128},
@@ -66,6 +70,10 @@ var overrides = map[string]fieldLimit{
 	"pb.FrostWithdrawSignedTx.withdraw_ids":        {maxRepeated: 500},
 	"pb.FrostWithdrawSignedTx.input_sigs":          {maxRepeated: 500},
 	"pb.FrostWithdrawSignedTx.script_pubkeys":      {maxRepeated: 500},
+	"pb.FrostGuardianSignatureTx.job_id":           {maxBytes: 256},
+	"pb.FrostGuardianSignatureTx.template_hash":    {maxBytes: 32},
+	"pb.FrostGuardianSignatureTx.signatures":       {maxBytes: 128, maxRepeated: 500},
+	"pb.FrostGuardianSignatureState.signatures":    {maxBytes: 128, maxRepeated: 500},
 	"pb.FrostWithdrawCancelTx.original_request_tx": {maxBytes: 16 * 1024},
 	                                                                         
 	                                                                    
@@ -100,6 +108,17 @@ var overrides = map[string]fieldLimit{
 	"pb.BatchGetShortTxRequest.short_hashes": {maxRepeated: 5000},
 	                          
 	"pb.BatchGetShortTxResponse.transactions": {maxRepeated: 5000},
+	                                 
+	"pb.GovProposalTx.title":       {maxBytes: 128},
+	"pb.GovProposalTx.description": {maxBytes: 1024},
+	"pb.GovProposalTx.changes":     {maxRepeated: 32},
+	"pb.GovParamChange.key":        {maxBytes: 64},
+	"pb.GovParamChange.value":      {maxBytes: 32},
+	"pb.GovProposal.title":         {maxBytes: 128},
+	"pb.GovProposal.description":   {maxBytes: 1024},
+	"pb.GovProposal.changes":       {maxRepeated: 32},
+	"pb.GovProposal.status_reason": {maxBytes: 256},
+	"pb.GovParams.entries":         {maxRepeated: 64},
 }
 
 var ErrDataBloat = errors.New("data bloat rejected")

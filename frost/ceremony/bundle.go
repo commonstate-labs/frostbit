@@ -40,7 +40,7 @@ func validateNodeBundleFormat(manifest *PublicManifest, format NodeBundleShareFo
 		return nil
 	case NodeBundlePlaintextGenesis51025:
 		if manifest == nil || manifest.Plan.NetworkChainID != PlaintextGenesisChainID {
-			return errors.New("plaintext genesis shares are permitted only for DEX chain 51025")
+			return fmt.Errorf("plaintext genesis shares are permitted only for dev chain %d", PlaintextGenesisChainID)
 		}
 		return nil
 	default:

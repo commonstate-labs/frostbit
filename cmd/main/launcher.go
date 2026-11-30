@@ -39,6 +39,7 @@ type NodeConfig struct {
 	ArbitrageKeyManager *utils.KeyManager                                   
 	ArbitrageAddress    string                                                               
 	Port                string                                 
+	KeystorePath        string                                                                    
 	DataPath            string                                      
 	ListenAddr          string                                                                        
 	AdvertiseAddr       string                                                                    
@@ -241,6 +242,7 @@ func NewNodeLauncher(cfg NodeConfig) (*NodeLauncher, error) {
 		Address:                     address,
 		Port:                        cfg.Port,
 		DataPath:                    dataPath,
+		KeystorePath:                cfg.KeystorePath,
 		ListenAddr:                  listenAddr,
 		AdvertiseAddr:               normalizeAdvertiseAddr(cfg.AdvertiseAddr, cfg.Port),
 		FrostWrapKey:                frostWrapKey,
@@ -440,6 +442,19 @@ func (nl *NodeLauncher) Start(ctx context.Context, peers []PeerInfo) error {
 			logs.Warn("Node %d: phase2.5 ForceFlush failed: %v", node.ID, err)
 		}
 	}
+	                                                                         
+	                                                                             
+	rs, ok := node.ConsensusManager.Node.GetBlockStore().(*consensus.RealBlockStore)
+	if !ok {
+		return fmt.Errorf("phase 2.5 recovery requires real block store")
+	}
+	if err := rs.RecoverDurableRuntimeTail(); err != nil {
+		return fmt.Errorf("phase 2.5 (runtime finalized tail recovery) failed: %w", err)
+	}
+	if node.startCertSigning != nil {
+		node.startCertSigning()
+		node.startCertSigning = nil
+	}
 
 	                                                                      
 	                                                                            
@@ -573,6 +588,11 @@ func (nl *NodeLauncher) stop(ctx context.Context) error {
 	                        
 	if node.FrostRuntime != nil {
 		node.FrostRuntime.Stop()
+	}
+
+	                                                                         
+	if node.LocalMinerRPC != nil {
+		_ = node.LocalMinerRPC.Close()
 	}
 
 	                           

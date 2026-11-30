@@ -19,12 +19,12 @@ func TestVRFInputCanonicalVector(t *testing.T) {
 		7,
 		3,
 		"block-6-parent",
-		types.NodeID("fbc1qvrfvector"),
+		types.NodeID("0xf1b0000000000000000000000000000000000089"),
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const expected = "b28495ad22d02f0977afe20447b98834fdf9d6f90e8b8ef06f2a1b8b42f27899"
+	const expected = "db9d50c8b45c869200aa210e3e8eda2fbcfcb00c3fdd2947c07e0874748acd98"
 	if got := hex.EncodeToString(digest); got != expected {
 		t.Fatalf("VRF input digest=%s want=%s", got, expected)
 	}

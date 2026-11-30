@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"dex/arbitrage"
+	"dex/assetid"
 	"dex/certchain"
 	"dex/config"
 	"dex/consensus"
@@ -17,7 +18,7 @@ import (
 	"dex/liveness"
 	"dex/logs"
 	"dex/pb"
-
+	"dex/protocol"
 	"dex/sender"
 	"dex/txpool"
 	"dex/txverify"
@@ -27,6 +28,7 @@ import (
 	"dex/witness"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/http/pprof"
@@ -35,6 +37,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -44,6 +47,8 @@ import (
 
                            
 type NodeInstance struct {
+	startCertSigning            func()
+	observerReplayFromGenesis   bool
 	ID                          int
 	KeyManager                  *utils.KeyManager
 	ArbitrageKeyManager         *utils.KeyManager
@@ -52,6 +57,8 @@ type NodeInstance struct {
 	Port                        string
 	ListenAddr                  string
 	AdvertiseAddr               string
+	KeystorePath                string
+	LocalMinerRPC               *http.Server
 	DataPath                    string
 	Server                      *http.Server                   
 	HTTP3Server                 *http3.Server                      
@@ -207,6 +214,13 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 		return fmt.Errorf("failed to init db: %v", err)
 	}
 	node.DBManager = dbManager
+	if node.observerReplayFromGenesis {
+		if err := checkObserverAccount(dbManager.GetState, node.Address); err != nil {
+			dbManager.Close()
+			return err
+		}
+		node.Logger.Info("[Explorer] Local observer replays verified finalized blocks for indexed history")
+	}
 
 	                              
 	maxBatchSize := cfg.Database.MaxBatchSize
@@ -220,7 +234,18 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 	dbManager.InitWriteQueue(maxBatchSize, flushInterval)
 
 	                                                              
-	validator := &TestValidator{ChainID: chainID}
+	startupHeight, _, err := dbManager.GetFinalizedStateHeight()
+	if err != nil {
+		return fmt.Errorf("load finalized height for transaction admission: %w", err)
+	}
+	var validatorConsensus atomic.Pointer[consensus.ConsensusNodeManager]
+	validator := &TestValidator{ChainID: chainID, FinalizedHeight: func() uint64 {
+		if manager := validatorConsensus.Load(); manager != nil {
+			_, height := manager.GetLastAccepted()
+			return height
+		}
+		return startupHeight
+	}}
 
 	                                                                            
 	if node.Emergency == nil {
@@ -242,6 +267,12 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 	                                                                                    
 	senderManager := sender.NewSenderManager(dbManager, node.Address, node.ListenAddr, txPool, node.ID, node.Logger, cfg)
 	node.SenderManager = senderManager
+	txPool.SetRebroadcast(senderManager.BroadcastTx)
+	if cfg.ExplorerObserver {
+		if err := senderManager.ConfigureObserverSyncPeers(os.Getenv("DEX_OBSERVER_SYNC_PINS_FILE")); err != nil {
+			return fmt.Errorf("configure observer sync peers: %w", err)
+		}
+	}
 	if err := senderManager.ConfigureServiceIdentity(keyMgr, node.AdvertiseAddr, chainID); err != nil {
 		                                                                       
 		                                                                         
@@ -252,7 +283,7 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 	}
 
 	                                                                                                      
-	consCfg := consensus.NewRuntimeConfig(cfg.Consensus, cfg.Window)
+	consCfg := nodeConsensusConfig(cfg, node.observerReplayFromGenesis)
 
 	                     
 	packetLossRate := cfg.Network.PacketLossRate
@@ -284,6 +315,7 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 	senderManager.SetFinalizedBlockLookup(consensusManager)
 	consensusManager.SetEmergencyStop(node.Emergency)                                           
 	node.ConsensusManager = consensusManager
+	validatorConsensus.Store(consensusManager)
 	txPool.SetSyncPressureReader(consensusManager)
 
 	                                                                           
@@ -352,47 +384,49 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 				localKeyMgr := keyMgr
 				localSenderMgr := senderManager
 				localCertTracker := certTracker
-				certTracker.SetOnDigestReady(node.Address, func(cpHeight uint64, digest []byte, signerIndex uint32, isActive bool) {
-					if !isActive || localTxPool == nil || localKeyMgr == nil {
-						return
-					}
-					blsSig, err := localKeyMgr.SignBLS(digest)
-					if err != nil {
-						logs.Warn("[CertChain] Auto-sign failed: %v", err)
-						return
-					}
+				node.startCertSigning = func() {
+					certTracker.SetOnDigestReady(node.Address, func(cpHeight uint64, digest []byte, signerIndex uint32, isActive bool) {
+						if !isActive || localTxPool == nil || localKeyMgr == nil {
+							return
+						}
+						blsSig, err := localKeyMgr.SignBLS(digest)
+						if err != nil {
+							logs.Warn("[CertChain] Auto-sign failed: %v", err)
+							return
+						}
 
-					                                                                                               
-					myPubBytes, expectedIndex, found := localCertTracker.GetPendingMinerByAddress(cpHeight, node.Address)
-					if !found || expectedIndex != signerIndex {
-						logs.Warn("[CertChain] Auto-sign context disappeared: checkpoint=%d signer=%d", cpHeight, signerIndex)
-						return
-					}
-					myPub, deserErr := utils.DeserializePublicKey(myPubBytes)
-					if deserErr != nil {
-						logs.Warn("[CertChain] Pre-verify: deserialize own pubKey failed (signer=%d): %v", signerIndex, deserErr)
-						return
-					}
-					if verErr := utils.BLSVerifySignature(myPub, string(digest), blsSig); verErr != nil {
-						logs.Error("[CertChain] Pre-verify failed (signer=%d cp=%d): %v", signerIndex, cpHeight, verErr)
-						return
-					}
+						                                                                                               
+						myPubBytes, expectedIndex, found := localCertTracker.GetPendingMinerByAddress(cpHeight, node.Address)
+						if !found || expectedIndex != signerIndex {
+							logs.Warn("[CertChain] Auto-sign context disappeared: checkpoint=%d signer=%d", cpHeight, signerIndex)
+							return
+						}
+						myPub, deserErr := utils.DeserializePublicKey(myPubBytes)
+						if deserErr != nil {
+							logs.Warn("[CertChain] Pre-verify: deserialize own pubKey failed (signer=%d): %v", signerIndex, deserErr)
+							return
+						}
+						if verErr := utils.BLSVerifySignature(myPub, string(digest), blsSig); verErr != nil {
+							logs.Error("[CertChain] Pre-verify failed (signer=%d cp=%d): %v", signerIndex, cpHeight, verErr)
+							return
+						}
 
-					anyTx, signErr := buildCertSignTx(node.Address, cpHeight, signerIndex, digest, blsSig, localKeyMgr)
-					if signErr != nil {
-						logs.Warn("[CertChain] Auto-sign tx failed: %v", signErr)
-						return
-					}
-					if err := localTxPool.SubmitTx(anyTx, "127.0.0.1", nil); err != nil {
-						logs.Debug("[CertChain] Auto-submit CertSignTx failed: %v", err)
-					} else {
-						logs.Info("[CertChain] Auto-submitted CertSignTx for checkpoint %d (signer=%d)", cpHeight, signerIndex)
-					}
-					                                                                                                
-					if localSenderMgr != nil {
-						localSenderMgr.BroadcastTx(anyTx)
-					}
-				})
+						anyTx, signErr := buildCertSignTx(node.Address, cpHeight, signerIndex, digest, blsSig, localKeyMgr)
+						if signErr != nil {
+							logs.Warn("[CertChain] Auto-sign tx failed: %v", signErr)
+							return
+						}
+						if err := localTxPool.SubmitTx(anyTx, "127.0.0.1", nil); err != nil {
+							logs.Debug("[CertChain] Auto-submit CertSignTx failed: %v", err)
+						} else {
+							logs.Info("[CertChain] Auto-submitted CertSignTx for checkpoint %d (signer=%d)", cpHeight, signerIndex)
+						}
+						                                                                                                
+						if localSenderMgr != nil {
+							localSenderMgr.BroadcastTx(anyTx)
+						}
+					})
+				}
 			}
 		}
 	}
@@ -413,12 +447,43 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 		cfg,
 	)
 	node.HandlerManager = handlerManager
+	if err := handlerManager.BindFrostGuardianNetwork(node.NetworkChainID); err != nil {
+		return fmt.Errorf("bind guardian network: %w", err)
+	}
 	handlerManager.SetPeerGateLiveness(livenessTracker)
 	handlerManager.SetKeyManager(keyMgr)
-	handlerManager.SetNodeAdvertiseAddr(nodeAdvertiseAddr(node))
 	handlerManager.SetEmergencyStop(node.Emergency)
 	handlerManager.SetOperatorControlAPI(node.EnableOperatorControlAPI)
 
+	return nil
+}
+
+func nodeConsensusConfig(cfg *config.Config, replayHistory bool) *consensus.Config {
+	runtime := consensus.NewRuntimeConfig(cfg.Consensus, cfg.Window)
+	if cfg.ExplorerObserver && replayHistory {
+		                                                                   
+		                                                                   
+		runtime.Sync.DeepLagStateSyncThreshold = math.MaxUint64
+	}
+	return runtime
+}
+
+                                                                             
+                                                                           
+func checkObserverAccount(read func(string) ([]byte, bool, error), address string) error {
+	raw, found, err := read(keys.KeyAccount(address))
+	if err != nil {
+		return fmt.Errorf("check local observer account: %w", err)
+	}
+	if found {
+		var account pb.Account
+		if err := proto.Unmarshal(raw, &account); err != nil {
+			return fmt.Errorf("decode local observer account: %w", err)
+		}
+		if account.IsMiner {
+			return fmt.Errorf("--observer-replay-from-genesis cannot be used by a registered miner")
+		}
+	}
 	return nil
 }
 
@@ -577,6 +642,14 @@ func startHTTPServerWithSignal(node *NodeInstance, readyChan chan<- int, errorCh
 	}
 	defer tcpListener.Close()
 	defer tcpServer.Close()
+
+	localRPC, err := startLocalMinerRPC(node)
+	if err != nil {
+		errorChan <- err
+		return err
+	}
+	node.LocalMinerRPC = localRPC
+	defer localRPC.Close()
 
 	logs.Info("Node %d: Starting HTTP/3 and TCP TLS servers on %s", node.ID, quicListenAddr)
 
@@ -842,7 +915,7 @@ func bootstrapMinersToTracker(tracker *liveness.Tracker, dbm *db.Manager) error 
 	}
 	count := 0
 	for _, m := range miners {
-		balData, err := dbm.Get(keys.KeyBalance(m.Address, "FB"))
+		balData, err := dbm.Get(keys.KeyBalance(m.Address, assetid.FB))
 		if err != nil || len(balData) == 0 {
 			return fmt.Errorf("genesis miner %s has no FB balance: %w", m.Address, err)
 		}
@@ -963,7 +1036,7 @@ func buildTrustedGenesisCertMinerSet(peers []PeerInfo, genesisCfg *config.Genesi
 		if err != nil {
 			return nil, fmt.Errorf("genesis miner %d (%s): %w", peer.Index, peer.Address, err)
 		}
-		weight := stake.Uint64()
+		weight := protocol.ConsensusWeight(stake.Uint64())
 
 		snapshots = append(snapshots, certchain.MinerSnapshot{
 			Index:           uint32(peer.Index),

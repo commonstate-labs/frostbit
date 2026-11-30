@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"dex/keys"
 	"dex/pb"
 	"fmt"
@@ -33,6 +34,13 @@ func (h *IssueTokenTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *Re
 			Status: "FAILED",
 			Error:  "invalid issue token transaction",
 		}, fmt.Errorf("invalid issue token transaction")
+	}
+	if !assetid.ValidIssued(issueTx.Base.TxId) {
+		err := fmt.Errorf("invalid or reserved issuance transaction ID")
+		return nil, &Receipt{TxID: issueTx.Base.TxId, Status: "FAILED", Error: err.Error()}, err
+	}
+	if err := validateIssueTokenMetadata(issueTx, sv); err != nil {
+		return nil, &Receipt{TxID: issueTx.Base.TxId, Status: "FAILED", Error: err.Error()}, err
 	}
 
 	                                       
@@ -79,7 +87,10 @@ func (h *IssueTokenTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *Re
 
 	                             
 	tokenKey := keys.KeyToken(tokenAddress)
-	_, tokenExists, _ := sv.Get(tokenKey)
+	_, tokenExists, err := sv.Get(tokenKey)
+	if err != nil {
+		return nil, &Receipt{TxID: issueTx.Base.TxId, Status: "FAILED", Error: "read token failed"}, err
+	}
 	if tokenExists {
 		return nil, &Receipt{
 			TxID:   issueTx.Base.TxId,
@@ -88,8 +99,7 @@ func (h *IssueTokenTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *Re
 		}, fmt.Errorf("token already exists: %s", tokenAddress)
 	}
 
-	                                                                                     
-	                                                           
+	                                                                           
 	token := &pb.Token{
 		Address:      tokenAddress,
 		Owner:        issueTx.Base.FromAddress,
@@ -98,7 +108,11 @@ func (h *IssueTokenTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *Re
 		CanFreeze:    issueTx.CanFreeze,
 		CanBurn:      issueTx.CanBurn,
 		Type:         pb.TokenType_TOKEN_NATIVE,
-		CreateHeight: 0,                                                     
+		CreateHeight: 0,                                                                   
+	}
+	if issueTx.Metadata != nil {
+		token.Metadata = proto.Clone(issueTx.Metadata).(*pb.TokenMetadata)
+		token.CreateHeight, _ = sv.(interface{ ExecutionHeight() (uint64, bool) }).ExecutionHeight()
 	}
 
 	tokenData, err := proto.Marshal(token)

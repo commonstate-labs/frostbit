@@ -145,7 +145,7 @@ func TestArbitrationAcceptanceUnderfundedRefund(t *testing.T) {
 	for _, address := range req.SelectedWitnesses {
 		voteTx := &pb.AnyTx{Content: &pb.AnyTx_WitnessVoteTx{WitnessVoteTx: &pb.WitnessVoteTx{
 			Base: &pb.BaseMessage{TxId: "funding-vote-" + address, FromAddress: address, ExecutedHeight: height},
-			Vote: &pb.WitnessVote{RequestId: requestID, WitnessAddress: address, VoteType: pb.WitnessVoteType_VOTE_PASS, Round: req.Round},
+			Vote: WithPassEvidenceForTest(&pb.WitnessVote{RequestId: requestID, WitnessAddress: address, VoteType: pb.WitnessVoteType_VOTE_PASS, Round: req.Round}, req.NativeChain),
 		}}}
 		writes, receipt, err := (&WitnessVoteTxHandler{witnessSvc: svc}).DryRun(voteTx, sv)
 		if err != nil || receipt == nil || receipt.Status != "SUCCEED" {

@@ -250,10 +250,7 @@ func Activate(ctx context.Context, cfg Config, dep Dependencies, p Prepared) err
 	}
 	                                                                        
 	                                                                 
-	candidate := cfg.Info
-	candidate.Version = p.Version
-	candidate.Commit = p.Commit
-	if e = compatible(cfg.Info, candidate, p.Manifest); e != nil {
+	if e = manifestCompatible(cfg.Info, p.Manifest); e != nil {
 		return e
 	}
 	s.HighReleaseID = p.ReleaseID

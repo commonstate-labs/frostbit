@@ -49,13 +49,13 @@ func TestRechargeRewardExplorerProxyKeepsBatchAndNodeError(t *testing.T) {
 	calls := 0
 	srv := newFrostWithdrawV2TestServer([]string{node}, func(request *http.Request) (*http.Response, error) {
 		calls++
-		if request.URL.Path != "/witness/rewards" || request.URL.Query().Get("owner") != "fbc1owner" ||
+		if request.URL.Path != "/witness/rewards" || request.URL.Query().Get("owner") != "0xf1b000000000000000000000000000000000000a" ||
 			len(request.URL.Query()["request_id"]) != 2 || request.URL.Query().Has("node") {
 			t.Fatalf("proxy changed reward query: %s", request.URL.String())
 		}
 		return &http.Response{StatusCode: 500, Header: http.Header{"Content-Type": []string{"text/plain"}}, Body: io.NopCloser(strings.NewReader("cold KV failed")), Request: request}, nil
 	})
-	query := url.Values{"node": {node}, "owner": {"fbc1owner"}, "request_id": {"a", "b"}}
+	query := url.Values{"node": {node}, "owner": {"0xf1b000000000000000000000000000000000000a"}, "request_id": {"a", "b"}}
 	recorder := httptest.NewRecorder()
 	srv.handleFutureProxy("/witness/rewards")(recorder, httptest.NewRequest(http.MethodGet, "/api/witness/rewards?"+query.Encode(), nil))
 	if calls != 1 || recorder.Code != 500 || !strings.Contains(recorder.Body.String(), "cold KV failed") {

@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"dex/assetid"
 	"dex/config"
 	"dex/frost/ceremony"
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
 	"dex/updater"
 	"dex/utils"
 	"errors"
@@ -92,10 +94,8 @@ func runMain() error {
 	if err := validateSimulatorTargetTxsPerBlock(opts.SimulatorTargetTxsPerBlock); err != nil {
 		return err
 	}
-	if opts.KeystorePath != "" {
-		if err := hardenRuntimeSecretMemory(); err != nil {
-			return fmt.Errorf("protect process before loading secrets: %w", err)
-		}
+	if err := utils.HardenSecretMemory(); err != nil {
+		return fmt.Errorf("protect process before loading secrets: %w", err)
 	}
 	if err := loadRuntimeSecrets(&opts); err != nil {
 		return fmt.Errorf("load runtime secrets: %w", err)
@@ -118,6 +118,11 @@ func runMain() error {
 	                                                                       
 	                                                                   
 	cfg.Database.FrostArchiveNode = opts.FrostArchiveNode
+	cfg.ExplorerObserver = opts.ExplorerObserver
+	if cfg.ExplorerObserver {
+		opts.NoSimulator = true
+		opts.AutoRegisterWitness = false
+	}
 	if archiveDir := strings.TrimSpace(opts.ArchiveDBDir); archiveDir != "" {
 		cfg.Database.ArchiveDBDir = archiveDir
 	}
@@ -139,6 +144,7 @@ func runMain() error {
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("validate config after runtime overrides: %w", err)
 	}
+	logResolvedResourceProfile(cfg)
 	if err := validateArbitrageRuntimeSecret(cfg.Arbitrage.Enabled, opts.ArbitrageKeyManager, opts.ExpectedArbitrageAddress); err != nil {
 		return err
 	}
@@ -194,7 +200,7 @@ func runMain() error {
 	pb.SetDefaultChainID(genesisCfg.EffectiveChainID())
 	logs.Info("🔗 ChainID = %d", genesisCfg.EffectiveChainID())
 	if opts.FrostPlaintextGenesisShares && genesisCfg.EffectiveChainID() != ceremony.PlaintextGenesisChainID {
-		return fmt.Errorf("--frost-plaintext-genesis-shares is permitted only for DEX chain 51025")
+		return fmt.Errorf("--frost-plaintext-genesis-shares is permitted only for dev chain %d", ceremony.PlaintextGenesisChainID)
 	}
 
 	peersPath := resolvePeersPath(configDir, opts.PeersPath)
@@ -204,6 +210,13 @@ func runMain() error {
 	}
 	if err := validatePeerManifestChainID(peerManifest, genesisCfg.EffectiveChainID()); err != nil {
 		return err
+	}
+	var localMixAddresses []string
+	if opts.SimulatorLocalMix {
+		localMixAddresses, err = localSimulatorValidators(opts, peers, genesisCfg)
+		if err != nil {
+			return err
+		}
 	}
 	if len(peers) == 0 {
 		return fmt.Errorf("public peer manifest %s is empty", peersPath)
@@ -247,7 +260,13 @@ func runMain() error {
 			configureSimulatorRate(sim, opts)
 			configureSingleModeSimulator(sim, opts)
 			sim.disableWitnessReg.Store(!autoRegisterWitness)
-			sim.Start()
+			if opts.SimulatorLocalMix {
+				if err := sim.startLocalMix(ctx, nodes[0], localMixAddresses, cfg); err != nil {
+					return err
+				}
+			} else {
+				sim.Start()
+			}
 		} else {
 			                                                                                    
 			go sim.runWitnessRegistration(ctx)
@@ -343,6 +362,33 @@ func validatePeerManifestChainID(manifest *config.PeerManifest, expected uint64)
 
 func shouldStartSimulator(opts runtimeOptions) bool {
 	return !opts.NoSimulator && opts.SimulatorInSingle
+}
+
+func isLocalDevnetChain(chainID uint64) bool {
+	return chainID == 51520 || chainID == protocol.Local20ChainID
+}
+
+func localSimulatorValidators(opts runtimeOptions, peers []PeerInfo, genesis *config.GenesisConfig) ([]string, error) {
+	if !shouldStartSimulator(opts) || !isLocalDevnetChain(genesis.EffectiveChainID()) || opts.BootstrapMode != "genesis" {
+		return nil, fmt.Errorf("--simulator-local-mix requires the single-node simulator and a local genesis on chain 50120 or 51520")
+	}
+	if !isLoopbackRemote(opts.ListenAddr) || !isLoopbackRemote(opts.AdvertiseAddr) {
+		return nil, fmt.Errorf("--simulator-local-mix requires loopback listen and advertise endpoints")
+	}
+	if len(peers) < 4 || opts.SimulatorPartitions != len(peers) {
+		return nil, fmt.Errorf("--simulator-local-mix requires at least four validators and one simulator partition per validator")
+	}
+	addresses := make([]string, len(peers))
+	for i, peer := range peers {
+		if !peer.IsMiner || peer.Index != i || !isLoopbackRemote(peer.AdvertiseAddr) {
+			return nil, fmt.Errorf("--simulator-local-mix requires local genesis validators with loopback endpoints")
+		}
+		if !simPositiveBalance(genesis.Alloc[peer.Address].Balances[assetid.FB].Balance) {
+			return nil, fmt.Errorf("--simulator-local-mix validator %s has no genesis FB balance", peer.Address)
+		}
+		addresses[i] = peer.Address
+	}
+	return addresses, nil
 }
 
 func shouldAutoRegisterWitness(opts runtimeOptions, address string, peers []PeerInfo) bool {
@@ -476,6 +522,11 @@ func startSingleNode(ctx context.Context, cfg *config.Config, genesisCfg *config
 	if mode == LateJoin && len(bootstrapEndpoints) == 0 {
 		return nil, fmt.Errorf("latejoin requires at least one manifest bootstrap endpoint other than the local address")
 	}
+	if opts.ObserverReplayFromGenesis {
+		if err := validateLocalObserverReplay(opts, genesisCfg.EffectiveChainID(), mode, localPeer, bootstrapEndpoints); err != nil {
+			return nil, err
+		}
+	}
 	launcher, err := NewNodeLauncher(NodeConfig{
 		ID:                          localPeer.Index,
 		KeyManager:                  opts.KeyManager,
@@ -485,6 +536,7 @@ func startSingleNode(ctx context.Context, cfg *config.Config, genesisCfg *config
 		ListenAddr:                  opts.ListenAddr,
 		AdvertiseAddr:               localPeer.AdvertiseAddr,
 		DataPath:                    nodeDataPath(opts.DataDir, localIdentity.Address),
+		KeystorePath:                opts.KeystorePath,
 		BootstrapEndpoints:          bootstrapEndpoints,
 		Mode:                        mode,
 		GenesisPeers:                peers,
@@ -504,11 +556,27 @@ func startSingleNode(ctx context.Context, cfg *config.Config, genesisCfg *config
 	if err != nil {
 		return nil, err
 	}
+	launcher.Instance().observerReplayFromGenesis = opts.ObserverReplayFromGenesis
 	if err := launcher.Start(ctx, peers); err != nil {
 		return nil, err
 	}
 	logs.Info("Node started: address=%s listen_addr=%s advertise_addr=%s mode=%v", launcher.Instance().Address, launcher.Instance().ListenAddr, nodeAdvertiseAddr(launcher.Instance()), mode)
 	return launcher, nil
+}
+
+func validateLocalObserverReplay(opts runtimeOptions, chainID uint64, mode BootstrapMode, local PeerInfo, endpoints []BootstrapEndpoint) error {
+	if !opts.ExplorerObserver || !isLocalDevnetChain(chainID) || mode != LateJoin || local.IsMiner {
+		return fmt.Errorf("--observer-replay-from-genesis requires a non-mining latejoin Explorer observer on chain 50120 or 51520")
+	}
+	if !isLoopbackRemote(opts.ListenAddr) || !isLoopbackRemote(local.AdvertiseAddr) {
+		return fmt.Errorf("--observer-replay-from-genesis requires loopback listen and advertise endpoints")
+	}
+	for _, peer := range endpoints {
+		if !isLoopbackRemote(peer.Endpoint) {
+			return fmt.Errorf("--observer-replay-from-genesis requires loopback bootstrap peers")
+		}
+	}
+	return nil
 }
 
 func validateArbitrageRuntimeSecret(enabled bool, identity *utils.KeyManager, expectedAddress string) error {
@@ -614,4 +682,22 @@ func registerNodeLogMappings(nodes []*NodeInstance) {
 		logs.RegisterNodeMapping(nodeAdvertiseAddr(node), node.Address)
 		logs.RegisterNodeMapping(node.Address, node.Address)
 	}
+}
+
+func logResolvedResourceProfile(cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	p := config.DetectResourceProfile()
+	if p.MemorySource == "fallback" {
+		logs.Warn("[ResourceProfile] memory detection unavailable; using %dMiB baseline", p.MemoryBytes>>20)
+	}
+	logs.Info("[ResourceProfile] cpu=%d mem=%dMiB(%s) nofile=%d db_cache=%dMiB(x4) memtable=%dMiB compactors=%d max_open_files=%d vm_commit=%d write_q=%d sender_workers=%d(ctrl=%d) sender_q=%d archive_serve=%d/%d/%d/%d peergate=%d/%d/txbatch=%d txpool=%d/%d max_conn=%d",
+		p.CPU, p.MemoryBytes>>20, p.MemorySource, p.NoFileLimit,
+		cfg.Database.BlockCacheSizeDB>>20, cfg.Database.MemTableSize>>20, cfg.Database.NumCompactors, cfg.Database.MaxOpenFiles,
+		cfg.Database.FinalizedVMCommitConcurrency, cfg.Database.WriteQueueSize,
+		cfg.Sender.WorkerCount, cfg.Sender.ControlWorkerCount, cfg.Sender.QueueCapacity,
+		cfg.Sender.ArchiveServeConcurrency, cfg.Sender.ArchiveOrdinaryConcurrency, cfg.Sender.ArchiveProofConcurrency, cfg.Sender.LiveBlockServeConcurrency,
+		cfg.PeerGate.MaxInflight, cfg.PeerGate.ConsensusReserve, cfg.PeerGate.TxBatchMaxInflight,
+		cfg.TxPool.MessageQueueSize, cfg.TxPool.MaxPendingTxs, cfg.Server.MaxConnections)
 }

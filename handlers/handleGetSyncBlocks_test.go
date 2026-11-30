@@ -344,7 +344,7 @@ func TestLegacySyncLoopbackBypassRequiresLoopbackOnlyNodeConfig(t *testing.T) {
 	request.RemoteAddr = "127.0.0.1:23456"
 
 	production := config.DefaultConfig()
-	production.Network.AdvertiseHost = "52.128.238.74"
+	production.Network.AdvertiseHost = "203.0.113.74"
 	if (&HandlerManager{cfg: production}).allowLegacyMinerSync(request) {
 		t.Fatal("production node accepted anonymous loopback traffic from a possible reverse proxy")
 	}

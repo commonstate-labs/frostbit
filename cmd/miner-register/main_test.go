@@ -2,11 +2,7 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,7 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func TestRegistrationBaseUsesExplorerNonceVerbatim(t *testing.T) {
+func TestRegistrationBaseUsesPendingNonceVerbatim(t *testing.T) {
 	publicKey := []byte{2, 3, 4}
 	base := registrationBase("hot", 42, 99, publicKey, "1000")
 	if base.Nonce != 42 {
@@ -41,25 +37,25 @@ func TestRegistrationBaseUsesExplorerNonceVerbatim(t *testing.T) {
 
 func TestExistingRegistrationIsNoOpOnlyForExactPublicIntent(t *testing.T) {
 	status := &minerAccountStatus{
-		Address:               "fbc1miner",
+		Address:               "0xf1b0000000000000000000000000000000000007",
 		Exists:                true,
 		IsMiner:               true,
 		MinerIdentityComplete: true,
 		IP:                    "203.0.113.10:6000",
-		RewardAddress:         "fbc1reward",
+		RewardAddress:         "0xf1b0000000000000000000000000000000000092",
 	}
-	ok, err := validateExistingMinerRegistration(status, "fbc1miner", "fbc1reward", "203.0.113.10:6000")
+	ok, err := validateExistingMinerRegistration(status, "0xf1b0000000000000000000000000000000000007", "0xf1b0000000000000000000000000000000000092", "203.0.113.10:6000")
 	if err != nil || !ok {
 		t.Fatalf("exact registration was not a no-op: ok=%v err=%v", ok, err)
 	}
-	if ok, err := validateExistingMinerRegistration(status, "fbc1miner", "fbc1other", "203.0.113.10:6000"); err == nil || ok {
+	if ok, err := validateExistingMinerRegistration(status, "0xf1b0000000000000000000000000000000000007", "0xf1b0000000000000000000000000000000000009", "203.0.113.10:6000"); err == nil || ok {
 		t.Fatalf("reward mismatch accepted: ok=%v err=%v", ok, err)
 	}
-	if ok, err := validateExistingMinerRegistration(status, "fbc1miner", "fbc1reward", "203.0.113.11:6000"); err == nil || ok {
+	if ok, err := validateExistingMinerRegistration(status, "0xf1b0000000000000000000000000000000000007", "0xf1b0000000000000000000000000000000000092", "203.0.113.11:6000"); err == nil || ok {
 		t.Fatalf("endpoint mismatch accepted: ok=%v err=%v", ok, err)
 	}
 	status.MinerIdentityComplete = false
-	if ok, err := validateExistingMinerRegistration(status, "fbc1miner", "fbc1reward", "203.0.113.10:6000"); err == nil || ok {
+	if ok, err := validateExistingMinerRegistration(status, "0xf1b0000000000000000000000000000000000007", "0xf1b0000000000000000000000000000000000092", "203.0.113.10:6000"); err == nil || ok {
 		t.Fatalf("incomplete identity accepted: ok=%v err=%v", ok, err)
 	}
 }
@@ -192,51 +188,5 @@ func TestRegistrationAttemptLockIsExclusive(t *testing.T) {
 	if second, err := lockRegistrationAttempt(path); err == nil {
 		second.Unlock()
 		t.Fatal("second registration process acquired the same intent lock")
-	}
-}
-
-func TestFetchMinerStatusUsesExplorerAddressEndpoint(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/address" || r.Method != http.MethodPost {
-			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
-		}
-		var request addressRequest
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Fatal(err)
-		}
-		if request.Address != "fbc1miner" || request.Node != "node.example:6000" || !request.RequireRemote {
-			t.Fatalf("unexpected request body: %+v", request)
-		}
-		_ = json.NewEncoder(w).Encode(addressResponse{Account: &minerAccountStatus{
-			Address: "fbc1miner", Exists: true, IsMiner: true, MinerIdentityComplete: true,
-		}})
-	}))
-	defer server.Close()
-
-	status, err := fetchMinerStatus(context.Background(), server.Client(), server.URL, "node.example:6000", "fbc1miner")
-	if err != nil || status == nil || !status.IsMiner {
-		t.Fatalf("status=%+v err=%v", status, err)
-	}
-}
-
-func TestFetchNonceRequiresAuthoritativeExplorerNode(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/wallet/nonce" || r.Method != http.MethodPost {
-			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
-		}
-		var request nonceRequest
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Fatal(err)
-		}
-		if request.Address != "fbc1miner" || !request.RequireRemote {
-			t.Fatalf("unexpected request body: %+v", request)
-		}
-		_ = json.NewEncoder(w).Encode(nonceResponse{Nonce: 4, ChainID: 7})
-	}))
-	defer server.Close()
-
-	nonce, chainID, err := fetchNonce(context.Background(), server.Client(), server.URL, "", "fbc1miner")
-	if err != nil || nonce != 4 || chainID != 7 {
-		t.Fatalf("nonce=%d chainID=%d err=%v", nonce, chainID, err)
 	}
 }

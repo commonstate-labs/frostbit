@@ -1,3 +1,4 @@
+import { FB_ASSET_ID } from '../../shared/assetMetadata.mjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import genesis from '../../config/genesis.json'
 import {
@@ -15,13 +16,13 @@ import {
   transactionValueAsset,
 } from './assetMetadata'
 
-const BASE_USDC = 'br_718d932d6adfb5e61bfbbbb7b266e13884b6604908067bbe8d5bad1a7159159c'
+const BASE_USDC = '0x000000000000000000002105833589fcd6edb6e08f4c7c32d4f71b54bda02913'
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('local asset metadata', () => {
   it('keeps all fifteen genesis external assets in one address-indexed table', () => {
-    const external = GENESIS_ASSET_METADATA.filter(asset => asset.address !== 'FB')
+    const external = GENESIS_ASSET_METADATA.filter(asset => asset.address !== FB_ASSET_ID)
     expect(external).toHaveLength(15)
     expect(new Set(GENESIS_ASSET_METADATA.map(asset => asset.address)).size).toBe(GENESIS_ASSET_METADATA.length)
     expect(GENESIS_ASSET_METADATA.map(asset => asset.address).sort()).toEqual(genesis.tokens.map(asset => asset.address).sort())
@@ -32,11 +33,11 @@ describe('local asset metadata', () => {
   })
 
   it('formats raw amounts directly from canonical genesis AssetIDs', () => {
-    expect(formatAssetAmount('100000000', 'br_ccaab438b63c9a2913367629acc716c34ca8150e8716ee09b0e7b99b62d10eef')).toBe('1')
-    expect(formatAssetAmount('1000000000000000000', 'br_a153833490eecf5ae32863cbe5530924df7090f38cc5dc0b78a0902cd4e1d523')).toBe('1')
-    expect(formatAssetAmount('1000000', 'br_d31024e716e6ee951fa0ae81582c15f4fc94277a862c82933bce05b440106a80')).toBe('1')
+    expect(formatAssetAmount('100000000', '0x0000000000000000000000000000000000000000000000000000000000000003')).toBe('1')
+    expect(formatAssetAmount('1000000000000000000', '0x0000000000000000000000000000000000000000000000000000000000000002')).toBe('1')
+    expect(formatAssetAmount('1000000', '0x0000000000000000000000000000000000000000000000000000000000000005')).toBe('1')
     expect(formatAssetAmount('100000', BASE_USDC)).toBe('0.1')
-    expect(formatAssetAmount('1000000000000000000', 'br_ae5cb03ede5e3fcea7fe0b5ba32ee7562813d1d2ab923143bbd48da6d5d8714a')).toBe('1')
+    expect(formatAssetAmount('1000000000000000000', '0x00000000000000000000003855d398326f99059ff775485246999027b3197955')).toBe('1')
     expect(formatAssetAmount('100000', 'br_unknown')).toBe('100000 raw')
   })
 
@@ -56,9 +57,9 @@ describe('local asset metadata', () => {
     const withdrawAsset = transactionValueAsset({ tx_type: 'FrostWithdrawRequest', details: { asset: BASE_USDC } })
     expect(withdrawAsset).toBe(BASE_USDC)
     expect(`${formatAssetAmount('100000', withdrawAsset)} ${assetDisplayLabel(withdrawAsset)}`).toBe('0.1 BASE.USDC')
-    expect(transactionValueAsset({ tx_type: 'Transaction', details: { token_address: 'FB' } })).toBe('FB')
+    expect(transactionValueAsset({ tx_type: 'Transaction', details: { token_address: FB_ASSET_ID } })).toBe(FB_ASSET_ID)
     expect(transactionValueAsset({ tx_type: 'MintToken', details: { token_addr: 'custom-token' } })).toBe('custom-token')
-    expect(transactionValueAsset({ tx_type: 'WitnessStake', details: {} })).toBe('FB')
+    expect(transactionValueAsset({ tx_type: 'WitnessStake', details: {} })).toBe(FB_ASSET_ID)
     expect(transactionValueAsset({
       tx_type: 'WitnessRequest',
       details: { native_chain: 'BASE', native_contract: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' },
@@ -115,7 +116,7 @@ describe('local asset metadata', () => {
 
   it('covers every native asset pre-registered by genesis', () => {
     const assets = [
-      ['FB', '', 'FB'],
+      [FB_ASSET_ID, '', 'FB'],
       ['br_btc', 'btc', 'BTC'],
       ['br_eth', 'eth', 'ETH'],
       ['br_bnb', 'bnb', 'BNB'],

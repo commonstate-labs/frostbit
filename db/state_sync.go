@@ -94,6 +94,11 @@ func (manager *Manager) syncStateUpdates(height uint64, blockID string, updates 
 	}
 
 	applyAt := time.Now()
+	                                                                          
+	                                                                               
+	if err = manager.prepareWitnessHistoryPending(height, blockID, updates); err != nil {
+		return 0, err
+	}
 	err = stateStore.ApplyAccountUpdateWithOptions(height, statedb.ApplyOptions{ForceCheckpoint: forceCheckpoint, BlockID: blockID}, kvs...)
 	applyDur = time.Since(applyAt)
 	if err != nil {
@@ -126,6 +131,18 @@ func (manager *Manager) FinalizedStateBlockID(height uint64) (string, bool, erro
 	return stateStore.AppliedBlockID(height)
 }
 
+                                                                         
+                                                           
+func (manager *Manager) FinalizedStateBlockIDs(fromHeight, toHeight uint64) (map[uint64]string, error) {
+	manager.mu.RLock()
+	stateStore := manager.stateDB
+	manager.mu.RUnlock()
+	if stateStore == nil {
+		return map[uint64]string{}, nil
+	}
+	return stateStore.AppliedBlockIDs(fromHeight, toHeight)
+}
+
                                                                             
                                                                         
                                                                 
@@ -155,6 +172,12 @@ func (manager *Manager) RecoverFinalizedStateCommit(height uint64, blockID strin
 	stateStore := manager.stateDB
 	runtimeDB := manager.runtimeDB
 	manager.mu.RUnlock()
+	if stateStore == nil {
+		return fmt.Errorf("cannot recover finalized commit: stateDB is not initialized")
+	}
+	if err := stateStore.Sync(); err != nil {
+		return fmt.Errorf("sync finalized StateDB commit at height %d: %w", height, err)
+	}
 	if forceCheckpoint {
 		if stateStore == nil {
 			return fmt.Errorf("cannot recover checkpoint: stateDB is not initialized")

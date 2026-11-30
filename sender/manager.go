@@ -21,15 +21,16 @@ import (
 
                                                      
 type SenderManager struct {
-	dbManager  *db.Manager
-	txPool     *txpool.TxPool
-	address    string                       
-	SendQueue  *SendQueue                         
-	httpClient *http.Client
-	cfg        *config.Config
-	nodeID     int                                      
-	Logger     logs.Logger
-	txGossip   *txGossipBatcher
+	dbManager         *db.Manager
+	txPool            *txpool.TxPool
+	address           string                       
+	SendQueue         *SendQueue                         
+	httpClient        *http.Client
+	observerSyncPeers map[string]*http.Client                           
+	cfg               *config.Config
+	nodeID            int                                      
+	Logger            logs.Logger
+	txGossip          *txGossipBatcher
 	                                                                        
 	                                                                  
 	servicePeer *servicePeerRuntime
@@ -221,7 +222,7 @@ func shouldBroadcastTxOnControlPlane(tx *pb.AnyTx) bool {
 		return false
 	}
 	switch tx.GetContent().(type) {
-	case *pb.AnyTx_CertSignTx:
+	case *pb.AnyTx_CertSignTx, *pb.AnyTx_FrostGuardianSignatureTx:
 		return true
 	default:
 		return false
@@ -535,6 +536,25 @@ func (sm *SenderManager) PullQuery(peerAddr string, pq *pb.PullQuery) {
 }
 
 func (sm *SenderManager) PullQueryWithFailure(peerAddr string, pq *pb.PullQuery, onFailure func(error)) error {
+	return sm.pullQueryWithCallbacks(peerAddr, pq, onFailure, nil)
+}
+
+                                                                            
+                                                                              
+                                                                               
+func (sm *SenderManager) PullQueryWithCompletion(peerAddr string, pq *pb.PullQuery, onComplete func(error)) error {
+	var once sync.Once
+	complete := func(err error) {
+		once.Do(func() {
+			if onComplete != nil {
+				onComplete(err)
+			}
+		})
+	}
+	return sm.pullQueryWithCallbacks(peerAddr, pq, complete, func() { complete(nil) })
+}
+
+func (sm *SenderManager) pullQueryWithCallbacks(peerAddr string, pq *pb.PullQuery, onFailure func(error), onDone func()) error {
 	data, err := proto.Marshal(pq)
 	if err != nil {
 		logs.Debug("[PullQuery] marshal fail: %v", err)
@@ -569,6 +589,7 @@ func (sm *SenderManager) PullQueryWithFailure(peerAddr string, pq *pb.PullQuery,
 		NodeAddress:    sm.address,
 		Timeout:        sm.controlTaskTimeout(),
 		OnFailure:      onFailure,
+		OnDone:         onDone,
 	}
 	if !sm.SendQueue.Enqueue(task) {
 		return fmt.Errorf("PullQuery to %s was not admitted to send queue", peerAddr)
@@ -819,7 +840,7 @@ func (sm *SenderManager) SendSyncBlocksRequest(
 		Message:     msg,
 		RetryCount:  0,
 		MaxRetries:  0,
-		SendFunc:    doSendSyncRequest,
+		SendFunc:    sm.sendSyncBlocks,
 		Priority:    PriorityControl,
 		NodeAddress: sm.address,
 	}
@@ -848,5 +869,8 @@ func (sm *SenderManager) Stop() {
 	}
 	if sm.SendQueue != nil {
 		sm.SendQueue.Stop()
+	}
+	for _, peer := range sm.observerSyncPeers {
+		peer.CloseIdleConnections()
 	}
 }

@@ -117,7 +117,7 @@ func TestNominalFBAssetSumsBalanceBucketsAndClaims(t *testing.T) {
 
 func TestSetClaimRetainsMarkersWhenClaimRemoved(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qclaimmarkers"
+	owner := "0xf1b0000000000000000000000000000000000020"
 	if err := SetClaim(store, owner, FeeToken, "future_margin", "pos1", big.NewInt(7)); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestSetClaimRetainsMarkersWhenClaimRemoved(t *testing.T) {
 
 func TestSetClaimRetainsMarkersAcrossClaimDeletes(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qclaimmarkersmulti"
+	owner := "0xf1b0000000000000000000000000000000000021"
 	for _, item := range []struct {
 		token string
 		id    string
@@ -212,7 +212,7 @@ func TestSetClaimRetainsMarkersAcrossClaimDeletes(t *testing.T) {
 
 func TestRuntimeSchedulesAndSweepsExpiredAccount(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qalice"
+	owner := "0xf1b0000000000000000000000000000000000016"
 	writeTestBalance(t, store, owner, FeeToken, "1000")
 	writeTestBalance(t, store, owner, "USDT", "50")
 	if err := SetClaim(store, owner, "BTC", "future_margin", "pos1", big.NewInt(9)); err != nil {
@@ -262,7 +262,7 @@ func TestRuntimeSchedulesAndSweepsExpiredAccount(t *testing.T) {
 
 func TestRuntimeAggregatesRecycleBalanceWrites(t *testing.T) {
 	store := &countingStore{memStore: memStore{}, setCount: map[string]int{}}
-	owners := []string{"fbc1qrecyclea", "fbc1qrecycleb", "fbc1qrecyclec"}
+	owners := []string{"0xf1b000000000000000000000000000000000005c", "0xf1b000000000000000000000000000000000005d", "0xf1b000000000000000000000000000000000005e"}
 	for _, owner := range owners {
 		writeTestBalance(t, store.memStore, owner, FeeToken, "100")
 		stateData, err := json.Marshal(&RentState{Owner: owner, LastSettledHeight: 1, ExpireHeight: 10, NominalFB: "100"})
@@ -295,7 +295,7 @@ func TestRuntimeAggregatesRecycleBalanceWrites(t *testing.T) {
 
 func TestRuntimeFastSweepsInitializedSimpleAccount(t *testing.T) {
 	store := &countingStore{memStore: memStore{}, setCount: map[string]int{}, scanCount: map[string]int{}}
-	owner := "fbc1qfastsimple"
+	owner := "0xf1b0000000000000000000000000000000000031"
 	writeTestBalance(t, store.memStore, owner, FeeToken, "100")
 	stateData, err := json.Marshal(&RentState{Owner: owner, LastSettledHeight: 1, ExpireHeight: 10, NominalFB: "100"})
 	if err != nil {
@@ -335,7 +335,7 @@ func TestRuntimeFastSweepsInitializedSimpleAccount(t *testing.T) {
 
 func TestRuntimeMarkerFallsBackForComplexAccount(t *testing.T) {
 	store := &countingStore{memStore: memStore{}, setCount: map[string]int{}, scanCount: map[string]int{}}
-	owner := "fbc1qfastcomplex"
+	owner := "0xf1b0000000000000000000000000000000000030"
 	writeTestBalance(t, store.memStore, owner, FeeToken, "100")
 	writeTestBalance(t, store.memStore, owner, "USDT", "50")
 	stateData, err := json.Marshal(&RentState{Owner: owner, LastSettledHeight: 1, ExpireHeight: 10, NominalFB: "100"})
@@ -365,7 +365,7 @@ func TestRuntimeMarkerFallsBackForComplexAccount(t *testing.T) {
 
 func TestRuntimeReusesSweptOwnerClaimScan(t *testing.T) {
 	store := &countingStore{memStore: memStore{}, setCount: map[string]int{}, scanCount: map[string]int{}}
-	owner := "fbc1qclaimreuse"
+	owner := "0xf1b0000000000000000000000000000000000022"
 	writeTestBalance(t, store.memStore, owner, FeeToken, "100")
 	stateData, err := json.Marshal(&RentState{Owner: owner, LastSettledHeight: 1, ExpireHeight: 10, NominalFB: "100"})
 	if err != nil {
@@ -398,7 +398,7 @@ func TestRuntimeReusesSweptOwnerClaimScan(t *testing.T) {
 
 func TestRuntimeClearsRentStateWhenAccountBecomesExempt(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qalice"
+	owner := "0xf1b0000000000000000000000000000000000016"
 	writeTestBalance(t, store, owner, FeeToken, "1000")
 	rt := NewRuntime(store, WithPolicy(Policy{
 		Token: FeeToken, ExemptMin: big.NewInt(10000),
@@ -420,7 +420,7 @@ func TestRuntimeClearsRentStateWhenAccountBecomesExempt(t *testing.T) {
 
 func TestRentStatusReportsAccountLifecycle(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qrentstatus"
+	owner := "0xf1b0000000000000000000000000000000000071"
 	writeTestBalance(t, store, owner, FeeToken, "1000")
 	stateData, err := json.Marshal(&RentState{
 		Owner: owner, LastSettledHeight: 10, ExpireHeight: 20, NominalFB: "1000",
@@ -463,7 +463,7 @@ func TestRentStatusReportsAccountLifecycle(t *testing.T) {
 
 func TestRentStatusProjectionKeepsPersistedCursors(t *testing.T) {
 	store := memStore{}
-	owner := "fbc1qrentstatuscursor"
+	owner := "0xf1b0000000000000000000000000000000000072"
 	writeTestBalance(t, store, owner, FeeToken, "1000")
 	putAccrualState(t, store, RentState{
 		Version: RentStateVersion, Owner: owner,
@@ -497,8 +497,8 @@ func TestRentStatusProjectionKeepsPersistedCursors(t *testing.T) {
 
 func TestRuntimePrefetchesNominalAssetReads(t *testing.T) {
 	store := memStore{}
-	ownerA := "fbc1qa"
-	ownerB := "fbc1qb"
+	ownerA := "0xf1b0000000000000000000000000000000000014"
+	ownerB := "0xf1b0000000000000000000000000000000000018"
 	writeTestBalance(t, store, ownerA, FeeToken, "100")
 	writeTestBalance(t, store, ownerB, FeeToken, "200")
 	if err := SetClaim(store, ownerA, FeeToken, "future_margin", "pos1", big.NewInt(7)); err != nil {
@@ -535,7 +535,7 @@ func TestRuntimeParallelSettlePlansWriteDeterministicStates(t *testing.T) {
 	store := memStore{}
 	owners := make([]string, 0, parallelSettleMinOwners+16)
 	for i := parallelSettleMinOwners + 15; i >= 0; i-- {
-		owner := fmt.Sprintf("fbc1qparallel%05d", i)
+		owner := fmt.Sprintf("0x%040x", i)
 		owners = append(owners, owner)
 		writeTestBalance(t, store, owner, FeeToken, "1000")
 	}

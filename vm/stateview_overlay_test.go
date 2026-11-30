@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	keypkg "dex/keys"
 	"fmt"
 	"math/bits"
@@ -416,7 +417,7 @@ func TestOverlayStateViewParallelDiffMatchesSerial(t *testing.T) {
 
 func TestOverlayStateViewPrefetchesOldValuesForBlindStateWrites(t *testing.T) {
 	existingKey := keypkg.KeyAccount("blind-existing")
-	missingKey := keypkg.KeyBalance("blind-missing", "FB")
+	missingKey := keypkg.KeyBalance("blind-missing", assetid.FB)
 	base := map[string][]byte{existingKey: []byte("base-existing")}
 	var requested []string
 	batchRead := func(keys []string) (map[string][]byte, error) {
@@ -549,7 +550,7 @@ func TestPrepareApplyResultKVTasksParallelMatchesSerial(t *testing.T) {
 	for i := 0; i < applyResultParallelMinOps+64; i++ {
 		op := WriteOp{Value: []byte(fmt.Sprintf("value-%05d", i))}
 		if i%4 == 0 {
-			op.Key = keypkg.KeyBalance(fmt.Sprintf("owner_%05d", i), "FB")
+			op.Key = keypkg.KeyBalance(fmt.Sprintf("owner_%05d", i), assetid.FB)
 		} else {
 			op.Key = keypkg.KeyVMAppliedTx(fmt.Sprintf("tx_%05d", i))
 		}

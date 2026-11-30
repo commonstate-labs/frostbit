@@ -31,7 +31,7 @@ import (
 
 func TestExtractIP(t *testing.T) {
 	cases := map[string]string{
-		"1.2.3.4:5678": "1.2.3.4",
+		"198.51.100.1:5678": "198.51.100.1",
 		"[::1]:443":    "::1",
 		"badformat":    "badformat",                                         
 	}
@@ -187,7 +187,7 @@ func TestPeerGate_PendingTransitionParticipantsRespectFailureBoundary(t *testing
 
 func TestPeerGate_TrustedFastPathOnlyAppliesToLegacyBlockRoutes(t *testing.T) {
 	pg := newTestPeerGate(t)
-	pg.promote("1.2.3.4", "alice")
+	pg.promote("198.51.100.1", "alice")
 
 	putCalled := false
 	putHandler := pg.Middleware("/put", func(w http.ResponseWriter, r *http.Request) {
@@ -195,7 +195,7 @@ func TestPeerGate_TrustedFastPathOnlyAppliesToLegacyBlockRoutes(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 	putReq := httptest.NewRequest(http.MethodPost, "/put", nil)
-	putReq.RemoteAddr = "1.2.3.4:1234"
+	putReq.RemoteAddr = "198.51.100.1:1234"
 	putRR := httptest.NewRecorder()
 	putHandler(putRR, putReq)
 	if !putCalled || putRR.Code != http.StatusOK {
@@ -203,7 +203,7 @@ func TestPeerGate_TrustedFastPathOnlyAppliesToLegacyBlockRoutes(t *testing.T) {
 	}
 	                                                                            
 	                                                                           
-	if !pg.allowUnknown("1.2.3.4") || pg.allowUnknown("1.2.3.4") {
+	if !pg.allowUnknown("198.51.100.1") || pg.allowUnknown("198.51.100.1") {
 		t.Fatal("test setup failed to exhaust unknown limiter")
 	}
 
@@ -213,7 +213,7 @@ func TestPeerGate_TrustedFastPathOnlyAppliesToLegacyBlockRoutes(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 	pushReq := httptest.NewRequest(http.MethodPost, "/pushquery", nil)
-	pushReq.RemoteAddr = "1.2.3.4:1234"
+	pushReq.RemoteAddr = "198.51.100.1:1234"
 	pushRR := httptest.NewRecorder()
 	pushHandler(pushRR, pushReq)
 	if pushCalled {
@@ -238,8 +238,8 @@ func TestPeerGate_TrustedPushUsesTrustedLimiterAndStillVerifiesSignature(t *test
 	consensus.RegisterNodePublicKey("alice", key.PublicKeyBytes())
 
 	pg := newTestPeerGate(t)
-	pg.promote("1.2.3.4", "alice")
-	if !pg.allowUnknown("1.2.3.4") || pg.allowUnknown("1.2.3.4") {
+	pg.promote("198.51.100.1", "alice")
+	if !pg.allowUnknown("198.51.100.1") || pg.allowUnknown("198.51.100.1") {
 		t.Fatal("test setup failed to exhaust unknown limiter")
 	}
 	msg := &pb.PushQuery{
@@ -271,7 +271,7 @@ func TestPeerGate_TrustedPushUsesTrustedLimiterAndStillVerifiesSignature(t *test
 		w.WriteHeader(http.StatusOK)
 	})
 	req := httptest.NewRequest(http.MethodPost, "/pushquery", bytes.NewReader(body))
-	req.RemoteAddr = "1.2.3.4:1234"
+	req.RemoteAddr = "198.51.100.1:1234"
 	rr := httptest.NewRecorder()
 	handler(rr, req)
 	if !called || rr.Code != http.StatusOK {
@@ -288,14 +288,14 @@ func TestPeerGate_PendingBlocksIsReadOnlyDiagnostics(t *testing.T) {
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/pendingblocks", nil)
-	req.RemoteAddr = "5.6.7.8:1234"
+	req.RemoteAddr = "198.51.100.2:1234"
 	rr := httptest.NewRecorder()
 	handler(rr, req)
 
 	if !called || rr.Code != http.StatusOK {
 		t.Fatalf("/pendingblocks must be readable without consensus signature, called=%v code=%d", called, rr.Code)
 	}
-	if pg.isTrusted("5.6.7.8") {
+	if pg.isTrusted("198.51.100.2") {
 		t.Fatal("/pendingblocks must not promote diagnostic callers into trusted peers")
 	}
 }
@@ -499,17 +499,17 @@ func TestPeerGate_PullQueryPromotionRequiresV2Signature(t *testing.T) {
 
 func TestPeerGate_PromoteAndTrustedHitCount(t *testing.T) {
 	pg := newTestPeerGate(t)
-	pg.promote("1.2.3.4", "alice")
+	pg.promote("198.51.100.1", "alice")
 
-	if !pg.isTrusted("1.2.3.4") {
+	if !pg.isTrusted("198.51.100.1") {
 		t.Fatal("promoted IP must be trusted")
 	}
 	                  
 	for i := 0; i < 5; i++ {
-		_ = pg.isTrusted("1.2.3.4")
+		_ = pg.isTrusted("198.51.100.1")
 	}
 	pg.mu.RLock()
-	entry := pg.trustedIPs["1.2.3.4"]
+	entry := pg.trustedIPs["198.51.100.1"]
 	pg.mu.RUnlock()
 	if entry == nil || entry.HitCount < 6 {
 		t.Fatalf("HitCount must reflect lookups, got %+v", entry)
@@ -534,7 +534,7 @@ func TestPeerGate_RecordFailureBansAtThreshold(t *testing.T) {
 	                                                                                                      
 	pg.banDuration = 2 * time.Second
 
-	ip := "5.5.5.5"
+	ip := "198.51.100.5"
 	for i := 0; i < pg.banThreshold-1; i++ {
 		pg.recordFailure(ip)
 		if pg.isBanned(ip) {
@@ -557,7 +557,7 @@ func TestPeerGate_RecordFailureClearsCountAfterBan(t *testing.T) {
 	pg := newTestPeerGate(t)
 	pg.banThreshold = 2
 
-	ip := "6.6.6.6"
+	ip := "198.51.100.6"
 	pg.recordFailure(ip)
 	pg.recordFailure(ip)
 
@@ -571,8 +571,18 @@ func TestPeerGate_RecordFailureClearsCountAfterBan(t *testing.T) {
 
 func TestPeerGate_GetBlockUsesSyncRateLimit(t *testing.T) {
 	pg := newTestPeerGate(t)
-	if !pg.syncPaths["/getblock"] {
-		t.Fatal("/getblock must use the sync limiter so deep-sync anchor fetches are not throttled as unknown traffic")
+	for _, path := range []string{"/getblock", "/cert/chain", "/cert/get"} {
+		if !pg.syncPaths[path] {
+			t.Fatalf("%s must use the sync limiter so deep-sync fetches are not throttled as unknown traffic", path)
+		}
+	}
+	pg.unknownRPS, pg.unknownBurst = 0.1, 1
+	pg.syncRPS, pg.syncBurst = 5, 3
+	handler := pg.Middleware("/cert/chain", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	for i := 0; i < 3; i++ {
+		if code := serveTrafficRequest(handler, "/cert/chain?from=0&to=7700&limit=100", "198.51.100.7:19000").Code; code != http.StatusOK {
+			t.Fatalf("call %d to /cert/chain status=%d, want 200 (must not fall through to unknown 0.1 RPS)", i+1, code)
+		}
 	}
 }
 
@@ -865,5 +875,24 @@ func TestExtractTxId(t *testing.T) {
 	empty := &pb.AnyTx{}
 	if _, err := ExtractTxId(empty); err == nil {
 		t.Fatal("ExtractTxId on empty AnyTx must fail")
+	}
+}
+
+func TestPeerGateTxBatchScalesTrustedBulkWithoutRaisingUntrustedCap(t *testing.T) {
+	for _, batch := range []int{32, 64} {
+		cfg := config.DefaultPeerGateConfig()
+		cfg.MaxInflight = 1024
+		cfg.ConsensusReserve = 256
+		cfg.TxBatchMaxInflight = batch
+		pg := NewPeerGate(cfg, logs.NewNodeLogger("pg-bulk-cap-test", 0))
+		if cap(pg.txBatchInflight) != batch || cap(pg.bulkInflight[1]) != batch {
+			pg.Stop()
+			t.Fatalf("txbatch=%d trusted bulk cap = %d/%d", batch, cap(pg.txBatchInflight), cap(pg.bulkInflight[1]))
+		}
+		if cap(pg.bulkInflight[0]) != 8 {
+			pg.Stop()
+			t.Fatalf("txbatch=%d untrusted bulk cap = %d, want hard cap 8", batch, cap(pg.bulkInflight[0]))
+		}
+		pg.Stop()
 	}
 }

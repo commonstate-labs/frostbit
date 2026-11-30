@@ -1,6 +1,7 @@
 package arbitrage
 
 import (
+	"dex/assetid"
 	"dex/keys"
 	"dex/pb"
 	statedb "dex/stateDB"
@@ -9,7 +10,7 @@ import (
 	"math/big"
 )
 
-const feeToken = "FB"
+const feeToken = assetid.FB
 
 type finder struct {
 	config             normalizedConfig

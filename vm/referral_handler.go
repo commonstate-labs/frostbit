@@ -46,27 +46,72 @@ func (s *svInsuranceFundDepositor) DepositInsuranceFund(pair string, amount *big
 	return ins.SetBalance(pair, newBal)
 }
 
-                                                                    
-                                                                                       
-                                                                                                 
-                                                                                                                 
-func newReferralEngine(sv StateView, height uint64) *referral.Engine {
+                                                                                                            
+type svReferralBalanceAccessor struct {
+	sv     StateView
+	height uint64
+	txID   string
+}
+
+func (s *svReferralBalanceAccessor) DeductBalance(owner, token string, amount *big.Int) error {
+	return s.DeductBalanceWithReason(owner, token, amount, referral.ReasonTakerFee)
+}
+
+func (s *svReferralBalanceAccessor) AddBalance(owner, token string, amount *big.Int) error {
+	return s.AddBalanceWithReason(owner, token, amount, referral.ReasonReferrerRebate)
+}
+
+func (s *svReferralBalanceAccessor) DeductBalanceWithReason(owner, token string, amount *big.Int, reason string) error {
+	return NewLedger(s.sv).Move(MoveRequest{
+		Account: owner, Token: token, Amount: amount,
+		From: BucketAvailable, To: BucketFeePool,
+		Reason: reason, Height: s.height, TxID: s.txID,
+	})
+}
+
+func (s *svReferralBalanceAccessor) AddBalanceWithReason(owner, token string, amount *big.Int, reason string) error {
+	return NewLedger(s.sv).Move(MoveRequest{
+		Account: owner, Token: token, Amount: amount,
+		From: BucketFeePool, To: BucketAvailable,
+		Reason: reason, Height: s.height, TxID: s.txID,
+	})
+}
+
+                                                                                          
+func newReferralEngine(sv StateView, height uint64, txID string) *referral.Engine {
+	gp := EffectiveGovParamsAt(sv, height)
+	cfg := referral.Config{
+		TradingFeeRate:      gp.FutureTakerFeeBPS,
+		TakerFeeRate:        gp.FutureTakerFeeBPS,
+		MakerFeeRate:        gp.FutureMakerFeeBPS,
+		MakerRebateRate:     gp.FutureMakerRebateBPS,
+		ReferrerRebateRate:  gp.FutureReferrerRebateBPS,
+		RefereeDiscountRate: gp.FutureRefereeDiscountBPS,
+	}
 	return referral.NewEngine(
 		&svReferrerStore{sv: sv},
-		&svBalanceAccessor{sv: sv, height: height},
+		&svReferralBalanceAccessor{sv: sv, height: height, txID: txID},
 		&svInsuranceFundDepositor{sv: sv},
-		referral.DefaultConfig,
+		cfg,
 	)
+}
+
+func bigIntOrZeroString(v *big.Int) string {
+	if v == nil {
+		return "0"
+	}
+	return v.String()
 }
 
                                                                                    
 func writeTradingFeeRecord(sv StateView, fr *referral.FeeResult, pair string, notional *big.Int, height uint64, txID string, seq int) {
 	rec := &pb.TradingFeeRecord{
 		Trader: fr.Trader, Pair: pair, Notional: notional.String(),
-		FullFee: fr.FullFee.String(), ActualFee: fr.ActualFee.String(),
-		Referrer: fr.Referrer, ReferrerRebate: fr.ReferrerRebate.String(),
-		InsuranceAmount: fr.InsuranceAmount.String(),
+		FullFee: bigIntOrZeroString(fr.FullFee), ActualFee: bigIntOrZeroString(fr.ActualFee),
+		Referrer: fr.Referrer, ReferrerRebate: bigIntOrZeroString(fr.ReferrerRebate),
+		InsuranceAmount: bigIntOrZeroString(fr.InsuranceAmount),
 		Height:          height, TxId: txID,
+		Maker: fr.Maker, MakerRebate: bigIntOrZeroString(fr.MakerRebate),
 	}
 	if data, err := proto.Marshal(rec); err == nil {
 		sv.Set(keys.KeyTradingFeeRecord(fr.Trader, height, txID, seq), data)
@@ -97,7 +142,7 @@ func (h *SetReferrerTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *R
 		return nil, &Receipt{TxID: base.TxId, Status: "FAILED", Error: err.Error()}, err
 	}
 
-	eng := newReferralEngine(sv, base.ExecutedHeight)
+	eng := newReferralEngine(sv, base.ExecutedHeight, base.TxId)
 	if err := eng.BindReferrer(from, referrerAddr); err != nil {
 		return nil, &Receipt{TxID: base.TxId, Status: "FAILED", Error: err.Error()}, err
 	}

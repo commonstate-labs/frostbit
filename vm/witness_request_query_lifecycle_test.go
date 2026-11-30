@@ -84,11 +84,11 @@ func TestWitnessRequestQueryIndexesAcrossRealTerminalPaths(t *testing.T) {
 			for _, a := range req.SelectedWitnesses {
 				vote := &pb.AnyTx{Content: &pb.AnyTx_WitnessVoteTx{WitnessVoteTx: &pb.WitnessVoteTx{
 					Base: &pb.BaseMessage{TxId: "query-original-" + a, FromAddress: a, ExecutedHeight: height},
-					Vote: &pb.WitnessVote{RequestId: id, WitnessAddress: a, VoteType: direction, Round: req.Round},
+					Vote: WithPassEvidenceForTest(&pb.WitnessVote{RequestId: id, WitnessAddress: a, VoteType: direction, Round: req.Round}, req.NativeChain),
 				}}}
 				ops, receipt, err := (&WitnessVoteTxHandler{witnessSvc: svc}).DryRun(vote, sv)
 				require.NoError(t, err)
-				require.Equal(t, "SUCCEED", receipt.Status)
+				require.Equal(t, "SUCCEED", receipt.Status, receipt.Error)
 				for _, op := range ops {
 					require.NoError(t, applyWriteOpWithRechargeIndexes(sv, op, cfg.BeaconMixBlocks, cfg.ChallengePeriodBlocks, height))
 				}

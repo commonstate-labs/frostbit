@@ -128,6 +128,7 @@ func (h *FrostVaultTransitionSignedTxHandler) dryRunBTCIsolationMigrationSigned(
 	}
 	sv.Set(keys.KeyFrostBtcMigrationChildState(child.MigrationId), compactData)
 	sv.Del(keys.KeyFrostBtcMigrationActiveChild(parent.MigrationId, child.BtcChildSeq))
+	sv.Del(keys.KeyFrostGuardianSignature(chain.ChainBTC, child.VaultId, child.OldEpoch, child.MigrationId, child.TemplateHash))
 	parent.BtcSignedChildCount++
 	parentArchive := &pb.FrostVaultMigrationArchive{State: parent}
 	if parent.BtcSignedChildCount == parent.BtcChildCount {

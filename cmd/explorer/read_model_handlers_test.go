@@ -127,7 +127,7 @@ func TestHandleFuturePositionsUsesLocalReadModel(t *testing.T) {
 	t.Cleanup(func() { _ = idb.Close() })
 	for key, value := range map[string]string{
 		indexdb.KeyReadModelSchemaVersion: strconv.FormatUint(uint64(pb.BlockReadModelSchemaVersion), 10),
-		indexdb.KeyReadModelBaseHeight:    "1",
+		indexdb.KeyReadModelBaseHeight:    "5",
 		indexdb.KeyReadModelTipHeight:     "12",
 	} {
 		if err := idb.Set(key, value); err != nil {
@@ -165,10 +165,11 @@ func TestHandleFuturePositionsUsesLocalReadModel(t *testing.T) {
 		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
 	}
 	var response struct {
-		Positions  []explorerFuturePositionEntry `json:"positions"`
-		Limit      int                           `json:"limit"`
-		HasMore    bool                          `json:"has_more"`
-		NextCursor string                        `json:"next_cursor"`
+		Positions    []explorerFuturePositionEntry `json:"positions"`
+		CompleteFrom uint64                        `json:"complete_from_height"`
+		Limit        int                           `json:"limit"`
+		HasMore      bool                          `json:"has_more"`
+		NextCursor   string                        `json:"next_cursor"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
@@ -176,7 +177,7 @@ func TestHandleFuturePositionsUsesLocalReadModel(t *testing.T) {
 	if len(response.Positions) != 1 || response.Positions[0].PositionID != state.PositionId ||
 		response.Positions[0].Side != "LONG" || response.Positions[0].Status != "CLOSED" ||
 		response.Positions[0].RealizedPnl != "9" || response.Positions[0].ADLWithheldPnl != "2" ||
-		response.Limit != 10 || response.HasMore || response.NextCursor != "" {
+		response.Limit != 10 || response.HasMore || response.NextCursor != "" || response.CompleteFrom != 5 {
 		t.Fatalf("unexpected local futures position page: %+v", response)
 	}
 

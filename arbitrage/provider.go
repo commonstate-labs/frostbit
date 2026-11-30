@@ -161,6 +161,8 @@ func (m *Machine) ValidateCandidate(ctx interfaces.ProposalContext, batch *inter
 				MakerOrderID: event.Payload["maker_order_id"],
 				Quantity:     event.Payload["quantity"],
 				Price:        event.Payload["price"],
+				SpotFee:      event.Payload["spot_taker_fee"],
+				SpotFeeToken: event.Payload["spot_taker_fee_token"],
 			})
 		}
 		execution.Receipts = append(execution.Receipts, converted)

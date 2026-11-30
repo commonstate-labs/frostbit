@@ -2,11 +2,15 @@ package handlers
 
 import (
 	"compress/gzip"
+	"dex/db"
 	"dex/keys"
 	"dex/logs"
 	"dex/pb"
+	"errors"
 	"fmt"
+	"github.com/cockroachdb/pebble"
 	"net/http"
+	"strconv"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -39,7 +43,37 @@ func (hm *HandlerManager) HandleGetBlock(w http.ResponseWriter, r *http.Request)
 	var block *pb.Block
 	source := "unknown"
 	finalizedAttempted := false
-	if hm.consensusManager != nil {
+	if req.IncludeReadModel {
+		                                                                     
+		                                                                        
+		finalizedAttempted = true
+		if hm.consensusManager != nil {
+			_, tip := hm.consensusManager.GetLastAccepted()
+			if req.Height > tip {
+				http.Error(w, "Finalized block unavailable at this height", http.StatusNotFound)
+				return
+			}
+		}
+		id, readErr := hm.dbManager.GetKV(keys.KeyVMCommitHeight(req.Height))
+		if readErr != nil && !errors.Is(readErr, pebble.ErrNotFound) {
+			http.Error(w, "Failed to read finalized block identity", http.StatusInternalServerError)
+			return
+		}
+		if len(id) > 0 {
+			raw, err := hm.dbManager.GetKV(keys.KeyBlockData(string(id)))
+			if errors.Is(err, pebble.ErrNotFound) {
+				http.Error(w, "Committed block data unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			block = &pb.Block{}
+			if err != nil || db.ProtoUnmarshal(raw, block) != nil || block.Header == nil ||
+				block.Header.Height != req.Height || block.BlockHash != string(id) {
+				http.Error(w, "Invalid finalized block data", http.StatusInternalServerError)
+				return
+			}
+			source = "finalized_db"
+		}
+	} else if hm.consensusManager != nil {
 		if blockID, ok := hm.consensusManager.GetFinalizedBlockID(req.Height); ok {
 			finalizedAttempted = true
 			b, err := hm.dbManager.GetBlockByID(blockID)
@@ -84,7 +118,10 @@ func (hm *HandlerManager) HandleGetBlock(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	respBlock := hm.cloneBlockWithReward(block)
+	respBlock := block
+	if !req.IncludeReadModel {
+		respBlock = hm.cloneBlockWithReward(block)
+	}
 	if respBlock == nil {
 		http.Error(w, "Failed to clone block for marshal", http.StatusInternalServerError)
 		return
@@ -92,6 +129,10 @@ func (hm *HandlerManager) HandleGetBlock(w http.ResponseWriter, r *http.Request)
 	resp := &pb.GetBlockResponse{Block: respBlock}
 	if req.IncludeReadModel {
 		data, readErr := hm.dbManager.Get(keys.KeyBlockReadModel(block.BlockHash))
+		if errors.Is(readErr, pebble.ErrNotFound) || (readErr == nil && len(data) == 0) {
+			http.Error(w, "Finalized Explorer read model unavailable on this node", http.StatusNotFound)
+			return
+		}
 		if readErr != nil {
 			logs.Error("[HandleGetBlock] Failed to load read model: height=%d block=%s err=%v", req.Height, block.BlockHash, readErr)
 			http.Error(w, "Failed to load finalized read model", http.StatusInternalServerError)
@@ -104,7 +145,7 @@ func (hm *HandlerManager) HandleGetBlock(w http.ResponseWriter, r *http.Request)
 				http.Error(w, "Corrupt finalized read model", http.StatusInternalServerError)
 				return
 			}
-			if verifyErr := pb.VerifyBlockReadModel(&model, block.Header.Height, block.BlockHash); verifyErr != nil {
+			if verifyErr := pb.VerifyBlockReadModel(&model, block.Header.Height, block.BlockHash); verifyErr != nil || model.ParentId != block.Header.PrevBlockHash {
 				logs.Error("[HandleGetBlock] Invalid read model: height=%d block=%s err=%v", req.Height, block.BlockHash, verifyErr)
 				http.Error(w, "Invalid finalized read model", http.StatusInternalServerError)
 				return
@@ -125,6 +166,11 @@ func (hm *HandlerManager) HandleGetBlock(w http.ResponseWriter, r *http.Request)
 	}
 
 	defer beginArchiveResponse(w)()
+	if req.IncludeReadModel {
+		if observedAt := hm.finalizedObservedAt(req.Height); observedAt > 0 {
+			w.Header().Set(HeaderBlockObservedAt, strconv.FormatInt(observedAt, 10))
+		}
+	}
 	w.Header().Set("Content-Encoding", "gzip")
 	w.Header().Set("Content-Type", "application/x-protobuf")
 	w.WriteHeader(http.StatusOK)

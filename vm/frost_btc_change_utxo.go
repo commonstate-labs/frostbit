@@ -50,6 +50,36 @@ func btcSignedTemplateTxID(template *btc.BTCTemplate, inputSigs [][]byte) (strin
 	return template.TxID()
 }
 
+func btcPendingChangeTxID(template *btc.BTCTemplate) (string, bool, error) {
+	if _, _, ok := btcTemplateChangeOutput(template); !ok {
+		return "", false, nil
+	}
+	txid, err := template.TxID()
+	return txid, err == nil, err
+}
+
+func btcPendingChangeMarkerOps(sv StateView, template *btc.BTCTemplate, jobID string) ([]WriteOp, error) {
+	txid, ok, err := btcPendingChangeTxID(template)
+	if err != nil || !ok {
+		return nil, err
+	}
+	key := keys.KeyFrostBtcPendingInternalTx(txid)
+	if owner, exists, err := sv.Get(key); err != nil && !isStateViewNotFound(err) {
+		return nil, err
+	} else if exists && string(owner) != jobID {
+		return nil, fmt.Errorf("BTC transaction %s is already claimed by job %s", txid, owner)
+	}
+	return []WriteOp{{Key: key, Value: []byte(jobID), Category: "frost_btc_pending_tx"}}, nil
+}
+
+func deleteBTCPendingChangeMarker(sv StateView, template *btc.BTCTemplate) error {
+	txid, ok, err := btcPendingChangeTxID(template)
+	if ok {
+		sv.Del(keys.KeyFrostBtcPendingInternalTx(txid))
+	}
+	return err
+}
+
 func loadBTCChangeSourceUTXO(sv StateView, vaultID uint32, template *btc.BTCTemplate) (*pb.FrostUtxo, error) {
 	if template == nil || len(template.Inputs) == 0 {
 		return nil, fmt.Errorf("BTC template inputs empty")
@@ -129,11 +159,16 @@ func ensureBTCChangeUTXO(sv StateView, vaultID uint32, template *btc.BTCTemplate
 		return false, 0, err
 	}
 	changeKey := keys.KeyFrostBtcUtxo(vaultID, txid, changeVout)
+	changeID := "change:" + txid + ":" + strconv.FormatUint(uint64(changeVout), 10)
 	if data, exists, err := sv.Get(changeKey); err != nil {
 		if !isStateViewNotFound(err) {
 			return false, 0, err
 		}
 	} else if exists && len(data) > 0 {
+		var existing pb.FrostUtxo
+		if err := proto.Unmarshal(data, &existing); err != nil || existing.RequestId != changeID {
+			return false, 0, fmt.Errorf("BTC change output %s:%d is already registered by %q", txid, changeVout, existing.RequestId)
+		}
 		return false, 0, nil
 	}
 	source, err := loadBTCChangeSourceUTXO(sv, vaultID, template)
@@ -146,7 +181,7 @@ func ensureBTCChangeUTXO(sv StateView, vaultID uint32, template *btc.BTCTemplate
 		Amount:         strconv.FormatUint(changeAmount, 10),
 		VaultId:        vaultID,
 		FinalizeHeight: height,
-		RequestId:      "change:" + txid + ":" + strconv.FormatUint(uint64(changeVout), 10),
+		RequestId:      changeID,
 		ScriptPubkey:   append([]byte(nil), source.ScriptPubkey...),
 		Tweak:          append([]byte(nil), source.Tweak...),
 	}

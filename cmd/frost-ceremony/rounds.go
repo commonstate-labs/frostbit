@@ -74,7 +74,7 @@ func runFinalize(args []string) error {
 	fs.IntVar(&identityFD, "identity-key-fd", -1, "inherited FD >= 3 containing one 32-byte hex identity key")
 	fs.IntVar(&encryptionFD, "encryption-key-fd", -1, "different inherited FD >= 3 containing the one-time ceremony decryption key")
 	fs.IntVar(&wrapFD, "wrap-key-fd", -1, "different inherited FD >= 3 containing one 32-byte hex wrap key")
-	fs.BoolVar(&plaintextGenesisShares, "plaintext-genesis-shares", false, "explicit development mode: write unencrypted genesis shares for DEX chain 51025")
+	fs.BoolVar(&plaintextGenesisShares, "plaintext-genesis-shares", false, "explicit development mode: write unencrypted genesis shares for dev chain 51520")
 	fs.StringVar(&packagesDir, "packages-dir", "", "directory containing exactly one signed package per participant")
 	fs.StringVar(&sharesOutDir, "shares-out-dir", "", "new private directory for this validator's share files")
 	fs.StringVar(&attestationOut, "attestation-out", "", "new public attestation file")
@@ -103,7 +103,7 @@ func runFinalize(args []string) error {
 		return err
 	}
 	if plaintextGenesisShares && plan.NetworkChainID != ceremony.PlaintextGenesisChainID {
-		return errors.New("plaintext genesis shares are permitted only for DEX chain 51025")
+		return fmt.Errorf("plaintext genesis shares are permitted only for dev chain %d", ceremony.PlaintextGenesisChainID)
 	}
 	packages, err := loadAndVerifyRound1Packages(plan, packagesDir)
 	if err != nil {

@@ -10,7 +10,6 @@ import (
 	"math/big"
 	"runtime"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -44,6 +43,7 @@ type futurePairHookState struct {
 	spotChanged   bool
 	futureChanged bool
 	due           bool
+	liqDue        bool
 }
 
 type futureBlockHookStats struct {
@@ -124,9 +124,19 @@ func processFutureBlockHooksWithStats(sv StateView, height uint64, spotChanged, 
 		st.due = true
 		pairStates[pair] = st
 	}
+	liqDuePairs, err := getFutureLiqDuePairs(sv, height)
+	if err != nil {
+		return rollbackHooks(fmt.Errorf("scan future liquidation due pairs at height %d: %w", height, err))
+	}
+	for _, pair := range liqDuePairs {
+		st := pairStates[pair]
+		st.liqDue = true
+		pairStates[pair] = st
+	}
 
 	                                                                                                
-	if len(duePairs) == 0 && future.DefaultFundingInterval > 0 && height%future.DefaultFundingInterval == 0 {
+	fundingInterval := EffectiveGovParamsAt(sv, height).FutureFundingIntervalBlocks
+	if len(duePairs) == 0 && fundingInterval > 0 && height%fundingInterval == 0 {
 		fallbackScanAt := time.Now()
 		fallbackPairs, err := getFuturePairs(sv)
 		stats.FallbackScanDuration = time.Since(fallbackScanAt)
@@ -157,6 +167,9 @@ func processFutureBlockHooksWithStats(sv StateView, height uint64, spotChanged, 
 		if st.due {
 			sv.Del(keys.KeyFutureFundingDue(height, pair))
 		}
+		if st.liqDue {
+			sv.Del(keys.KeyFutureLiqDue(height, pair))
+		}
 		marketExists, err := futureMarketExists(sv, pair)
 		if err != nil {
 			stats.PairLoopDuration = time.Since(pairLoopAt)
@@ -167,20 +180,24 @@ func processFutureBlockHooksWithStats(sv StateView, height uint64, spotChanged, 
 		}
 
 		priceChanged := st.spotChanged || st.futureChanged
-		if priceChanged {
+		markChanged := false
+		if priceChanged || st.due {
 			emaAt := time.Now()
-			if err := updateMarkPriceEMA(sv, pair, st.spotChanged, st.futureChanged); err != nil {
-				stats.EMADuration += time.Since(emaAt)
-				stats.PairLoopDuration = time.Since(pairLoopAt)
-				return rollbackHooks(fmt.Errorf("update future mark price for %s: %w", pair, err))
-			}
+			var emaErr error
+			markChanged, emaErr = updateMarkPriceEMAAtHeight(sv, pair, height, st.spotChanged, st.futureChanged)
 			stats.EMADuration += time.Since(emaAt)
-			stats.PriceChangedPairs++
+			if emaErr != nil {
+				stats.PairLoopDuration = time.Since(pairLoopAt)
+				return rollbackHooks(fmt.Errorf("update future mark price for %s: %w", pair, emaErr))
+			}
+			if priceChanged {
+				stats.PriceChangedPairs++
+			}
 		}
 
 		wasDue := isFutureFundingDue(sv, pair, height)
 		fundingAt := time.Now()
-		fundingSettled, fundingErr := settleFundingRateIfDueWithStats(sv, pair, height, &stats)
+		fundingSettled, zeroMarginIDs, fundingErr := settleFundingRateIfDueWithStats(sv, pair, height, &stats)
 		stats.FundingDuration += time.Since(fundingAt)
 		if fundingErr != nil {
 			stats.PairLoopDuration = time.Since(pairLoopAt)
@@ -193,12 +210,16 @@ func processFutureBlockHooksWithStats(sv StateView, height uint64, spotChanged, 
 			scheduleFutureFundingDue(sv, pair, nextFutureFundingDueHeight(sv, pair, height, wasDue))
 		}
 
-		                                                            
-		if priceChanged || fundingSettled {
+		                                                                                                                           
+		if priceChanged || markChanged || fundingSettled || st.liqDue || len(zeroMarginIDs) > 0 {
 			stats.LiquidationCheckedPairs++
-			if err := checkFutureLiquidationsWithStats(sv, pair, height, &stats); err != nil {
+			needsContinue, liqErr := checkFutureLiquidationsWithOptions(sv, pair, height, &stats, zeroMarginIDs, FutureLiqScanLimit, FutureLiqScanBuffer)
+			if liqErr != nil {
 				stats.PairLoopDuration = time.Since(pairLoopAt)
-				return rollbackHooks(fmt.Errorf("check future liquidations for %s: %w", pair, err))
+				return rollbackHooks(fmt.Errorf("check future liquidations for %s: %w", pair, liqErr))
+			}
+			if needsContinue {
+				scheduleFutureLiqDue(sv, pair, height+1)
 			}
 		}
 	}
@@ -207,7 +228,7 @@ func processFutureBlockHooksWithStats(sv StateView, height uint64, spotChanged, 
 }
 
 func expireFutureOrders(sv StateView, height uint64) error {
-	if height == 0 || future.DefaultNoFillOrderTTLBlocks == 0 {
+	if height == 0 {
 		return nil
 	}
 	kvs, err := sv.Scan(keys.KeyFutureOrderExpiryPrefix(height))
@@ -260,7 +281,15 @@ func expireFutureOrders(sv StateView, height uint64) error {
 }
 
 func getFutureFundingDuePairs(sv StateView, height uint64) ([]string, error) {
-	kvs, err := sv.Scan(keys.KeyFutureFundingDuePrefix(height))
+	return scanFutureDuePairs(sv, keys.KeyFutureFundingDuePrefix(height))
+}
+
+func getFutureLiqDuePairs(sv StateView, height uint64) ([]string, error) {
+	return scanFutureDuePairs(sv, keys.KeyFutureLiqDuePrefix(height))
+}
+
+func scanFutureDuePairs(sv StateView, prefix string) ([]string, error) {
+	kvs, err := sv.Scan(prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -298,17 +327,19 @@ func futureFundingLastHeightChecked(sv StateView, pair string) (uint64, error) {
 
 func isFutureFundingDue(sv StateView, pair string, height uint64) bool {
 	lastHeight := futureFundingLastHeight(sv, pair)
-	return height >= lastHeight && height-lastHeight >= future.DefaultFundingInterval
+	interval := EffectiveGovParamsAt(sv, height).FutureFundingIntervalBlocks
+	return height >= lastHeight && height-lastHeight >= interval
 }
 
 func nextFutureFundingDueHeight(sv StateView, pair string, height uint64, wasDue bool) uint64 {
+	interval := EffectiveGovParamsAt(sv, height).FutureFundingIntervalBlocks
 	if wasDue {
-		return height + future.DefaultFundingInterval
+		return height + interval
 	}
 	lastHeight := futureFundingLastHeight(sv, pair)
-	next := lastHeight + future.DefaultFundingInterval
+	next := lastHeight + interval
 	if next <= height {
-		return height + future.DefaultFundingInterval
+		return height + interval
 	}
 	return next
 }
@@ -318,6 +349,13 @@ func scheduleFutureFundingDue(sv StateView, pair string, dueHeight uint64) {
 		return
 	}
 	sv.Set(keys.KeyFutureFundingDue(dueHeight, pair), []byte(pair))
+}
+
+func scheduleFutureLiqDue(sv StateView, pair string, dueHeight uint64) {
+	if pair == "" || dueHeight == 0 {
+		return
+	}
+	sv.Set(keys.KeyFutureLiqDue(dueHeight, pair), []byte(pair))
 }
 
 func futureMarketExists(sv StateView, pair string) (bool, error) {
@@ -344,41 +382,87 @@ func futureMarketExists(sv StateView, pair string) (bool, error) {
                                                
                                                                  
 func updateMarkPriceEMA(sv StateView, pair string, spotChanged, futureChanged bool) error {
+	_, err := updateMarkPriceEMAAtHeight(sv, pair, 0, spotChanged, futureChanged)
+	return err
+}
+
+func readFutureEMAHeightsChecked(sv StateView, pair string) (spotH, futH uint64, exists bool, err error) {
+	data, ok, err := sv.Get(keys.KeyFutureEMAHeights(pair))
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("read EMA heights: %w", err)
+	}
+	if !ok || len(data) == 0 {
+		return 0, 0, false, nil
+	}
+	if len(data) != 16 {
+		return 0, 0, false, fmt.Errorf("invalid EMA heights encoding: %d bytes", len(data))
+	}
+	return binary.BigEndian.Uint64(data[:8]), binary.BigEndian.Uint64(data[8:16]), true, nil
+}
+
+func writeFutureEMAHeights(sv StateView, pair string, spotH, futH uint64) {
+	buf := make([]byte, 16)
+	binary.BigEndian.PutUint64(buf[:8], spotH)
+	binary.BigEndian.PutUint64(buf[8:16], futH)
+	sv.Set(keys.KeyFutureEMAHeights(pair), buf)
+}
+
+func updateMarkPriceEMAAtHeight(sv StateView, pair string, height uint64, spotChanged, futureChanged bool) (bool, error) {
 	spotKey := keys.KeyFutureSpotEMA(pair)
 	futKey := keys.KeyFutureEMA(pair)
 	markKey := keys.KeyFutureMarkPrice(pair)
 
 	spotEMA, err := readPosBigChecked(sv, spotKey)
 	if err != nil {
-		return fmt.Errorf("read spot EMA: %w", err)
+		return false, fmt.Errorf("read spot EMA: %w", err)
 	}
 	futEMA, err := readPosBigChecked(sv, futKey)
 	if err != nil {
-		return fmt.Errorf("read future EMA: %w", err)
+		return false, fmt.Errorf("read future EMA: %w", err)
 	}
-	lastMark, err := readPosBigChecked(sv, markKey)
+	prevMark, err := readPosBigChecked(sv, markKey)
 	if err != nil {
-		return fmt.Errorf("read previous mark price: %w", err)
+		return false, fmt.Errorf("read previous mark price: %w", err)
+	}
+	spotH, futH, heightsExists, err := readFutureEMAHeightsChecked(sv, pair)
+	if err != nil {
+		return false, err
+	}
+	origSpotH, origFutH := spotH, futH
+	                                                                                                                  
+	if !heightsExists && height > 0 {
+		if spotEMA != nil {
+			spotH = height
+		}
+		if futEMA != nil {
+			futH = height
+		}
 	}
 
 	if spotChanged {
 		spot, err := readPosBigChecked(sv, keys.KeySpotLastPrice(pair))
 		if err != nil {
-			return fmt.Errorf("read spot last price: %w", err)
+			return false, fmt.Errorf("read spot last price: %w", err)
 		}
 		if spot != nil {
 			spotEMA = future.CalcEMA(spotEMA, spot, future.DefaultEMAWindow)
 			sv.Set(spotKey, spotEMA.Bytes())
+			if height > 0 {
+				spotH = height
+			}
 		}
 	}
 	if futureChanged {
 		fut, err := readPosBigChecked(sv, keys.KeyFutureLastPrice(pair))
 		if err != nil {
-			return fmt.Errorf("read future last price: %w", err)
+			return false, fmt.Errorf("read future last price: %w", err)
 		}
 		if fut != nil {
 			futEMA = future.CalcEMA(futEMA, fut, future.DefaultEMAWindow)
 			sv.Set(futKey, futEMA.Bytes())
+			if height > 0 {
+				futH = height
+			}
 		}
 	}
 
@@ -386,12 +470,19 @@ func updateMarkPriceEMA(sv StateView, pair string, spotChanged, futureChanged bo
 	if spotEMA == nil {
 		spotEMA, err = readPosBigChecked(sv, keys.KeySpotLastPrice(pair))
 		if err != nil {
-			return fmt.Errorf("read cold-start spot price: %w", err)
+			return false, fmt.Errorf("read cold-start spot price: %w", err)
+		}
+		if spotEMA != nil && height > 0 && spotH == 0 {
+			spotH = height
 		}
 	}
 	if futEMA == nil && spotEMA != nil {
 		futEMA = new(big.Int).Set(spotEMA)
+		if height > 0 && futH == 0 {
+			futH = height
+		}
 	}
+	lastMark := prevMark
 	if lastMark == nil {
 		if spotEMA != nil {
 			lastMark = new(big.Int).Set(spotEMA)
@@ -400,11 +491,40 @@ func updateMarkPriceEMA(sv StateView, pair string, spotChanged, futureChanged bo
 		}
 	}
 
-	mark := medianOfThreePos(spotEMA, futEMA, lastMark)
-	if mark == nil || mark.Sign() <= 0 {
-		return nil
+	var mark *big.Int
+	if height > 0 && future.DefaultMarkStaleBlocks > 0 {
+		spotStale := spotEMA != nil && spotH > 0 && height >= spotH && height-spotH >= future.DefaultMarkStaleBlocks
+		futStale := futEMA != nil && futH > 0 && height >= futH && height-futH >= future.DefaultMarkStaleBlocks
+		switch {
+		case spotStale && !futStale && futEMA != nil:
+			mark = future.CalcEMA(lastMark, futEMA, future.DefaultEMAWindow)
+		case !spotStale && futStale && spotEMA != nil:
+			mark = future.CalcEMA(lastMark, spotEMA, future.DefaultEMAWindow)
+		case spotStale && futStale:
+			if spotH > futH && spotEMA != nil {
+				mark = future.CalcEMA(lastMark, spotEMA, future.DefaultEMAWindow)
+			} else if futH > spotH && futEMA != nil {
+				mark = future.CalcEMA(lastMark, futEMA, future.DefaultEMAWindow)
+			} else {
+				mark = medianOfThreePos(spotEMA, futEMA, lastMark)
+			}
+		default:
+			mark = medianOfThreePos(spotEMA, futEMA, lastMark)
+		}
+	} else {
+		mark = medianOfThreePos(spotEMA, futEMA, lastMark)
 	}
-	sv.Set(markKey, mark.Bytes())
+
+	if height > 0 && (spotH > 0 || futH > 0) && (!heightsExists || spotH != origSpotH || futH != origFutH) {
+		writeFutureEMAHeights(sv, pair, spotH, futH)
+	}
+	if mark == nil || mark.Sign() <= 0 {
+		return false, nil
+	}
+	markChanged := prevMark == nil || prevMark.Cmp(mark) != 0
+	if markChanged {
+		sv.Set(markKey, mark.Bytes())
+	}
 
 	                                                                                                   
 	                                                                                     
@@ -414,12 +534,12 @@ func updateMarkPriceEMA(sv StateView, pair string, spotChanged, futureChanged bo
 	settleKey := keys.KeyFutureSettleMarkPrice(pair)
 	_, exists, err := sv.Get(settleKey)
 	if err != nil {
-		return fmt.Errorf("read settle mark seed: %w", err)
+		return false, fmt.Errorf("read settle mark seed: %w", err)
 	}
 	if !exists {
 		sv.Set(settleKey, mark.Bytes())
 	}
-	return nil
+	return markChanged, nil
 }
 
                                                                  
@@ -482,16 +602,18 @@ func medianOfThreePos(a, b, c *big.Int) *big.Int {
 
                                                                                                            
 func settleFundingRateIfDue(sv StateView, pair string, height uint64) (bool, error) {
-	return settleFundingRateIfDueWithStats(sv, pair, height, nil)
+	settled, _, err := settleFundingRateIfDueWithStats(sv, pair, height, nil)
+	return settled, err
 }
 
-func settleFundingRateIfDueWithStats(sv StateView, pair string, height uint64, stats *futureBlockHookStats) (bool, error) {
+func settleFundingRateIfDueWithStats(sv StateView, pair string, height uint64, stats *futureBlockHookStats) (bool, []string, error) {
 	lastHeight, err := futureFundingLastHeightChecked(sv, pair)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	if height < lastHeight || height-lastHeight < future.DefaultFundingInterval {
-		return false, nil
+	gp := EffectiveGovParamsAt(sv, height)
+	if height < lastHeight || height-lastHeight < gp.FutureFundingIntervalBlocks {
+		return false, nil, nil
 	}
 	rateAt := time.Now()
 
@@ -506,52 +628,52 @@ func settleFundingRateIfDueWithStats(sv StateView, pair string, height uint64, s
 	                                                                                 
 	spotPrice, err := readPosBigChecked(sv, keys.KeyFutureSpotEMA(pair))
 	if err != nil {
-		return false, fmt.Errorf("read spot EMA: %w", err)
+		return false, nil, fmt.Errorf("read spot EMA: %w", err)
 	}
 	if spotPrice == nil {
 		                                                          
 		spotPrice, err = readPosBigChecked(sv, keys.KeySpotLastPrice(pair))
 		if err != nil {
-			return false, fmt.Errorf("read spot last price: %w", err)
+			return false, nil, fmt.Errorf("read spot last price: %w", err)
 		}
 	}
 	if spotPrice == nil {
 		if stats != nil {
 			stats.FundingRateDuration += time.Since(rateAt)
 		}
-		return false, nil
+		return false, nil, nil
 	}
 
 	                                                                                                  
 	futurePrice, err := readPosBigChecked(sv, keys.KeyFutureEMA(pair))
 	if err != nil {
-		return false, fmt.Errorf("read future EMA: %w", err)
+		return false, nil, fmt.Errorf("read future EMA: %w", err)
 	}
 	if futurePrice == nil {
 		futurePrice, err = readPosBigChecked(sv, keys.KeyFutureLastPrice(pair))
 		if err != nil {
-			return false, fmt.Errorf("read future last price: %w", err)
+			return false, nil, fmt.Errorf("read future last price: %w", err)
 		}
 	}
 	if futurePrice == nil {
 		if stats != nil {
 			stats.FundingRateDuration += time.Since(rateAt)
 		}
-		return false, nil
+		return false, nil, nil
 	}
 	                                                                           
 	                                                                           
 	                                                                   
 	snap := sv.Snapshot()
-	rollbackFundingRound := func(stage string, err error) (bool, error) {
+	rollbackFundingRound := func(stage string, err error) (bool, []string, error) {
 		if revertErr := sv.Revert(snap); revertErr != nil {
-			return false, fmt.Errorf("funding round %s failed: %v (rollback: %w)", stage, err, revertErr)
+			return false, nil, fmt.Errorf("funding round %s failed: %v (rollback: %w)", stage, err, revertErr)
 		}
-		return false, fmt.Errorf("funding round %s failed: %w", stage, err)
+		return false, nil, fmt.Errorf("funding round %s failed: %w", stage, err)
 	}
 
 	                     
-	rate := future.CalcFundingRate(futurePrice, spotPrice, future.DefaultMaxFundingRateBps)
+	rate := future.CalcFundingRate(futurePrice, spotPrice, int64(gp.FutureMaxFundingRateBPS))
 
 	                                                                                   
 	                                                                                               
@@ -583,7 +705,8 @@ func settleFundingRateIfDueWithStats(sv StateView, pair string, height uint64, s
 		stats.FundingRateDuration += time.Since(rateAt)
 	}
 	applyAt := time.Now()
-	if err := eng.ApplyPendingFundingForPair(pair); err != nil {
+	zeroMarginIDs, err := eng.SettlePendingFundingForPair(pair)
+	if err != nil {
 		return rollbackFundingRound("apply_positions", err)
 	}
 	if stats != nil {
@@ -600,12 +723,12 @@ func settleFundingRateIfDueWithStats(sv StateView, pair string, height uint64, s
 	rateBytes := make([]byte, 8)
 	binary.BigEndian.PutUint64(rateBytes, uint64(rate))
 	sv.Set(keys.KeyFutureFundingRate(pair), rateBytes)
-	scheduleFutureFundingDue(sv, pair, height+future.DefaultFundingInterval)
+	scheduleFutureFundingDue(sv, pair, height+gp.FutureFundingIntervalBlocks)
 	if stats != nil {
 		stats.FundingRateDuration += time.Since(rateAt)
 	}
 
-	return true, nil
+	return true, zeroMarginIDs, nil
 }
 
                                                          
@@ -624,7 +747,12 @@ func checkFutureLiquidations(sv StateView, pair string, height uint64) error {
 	return checkFutureLiquidationsWithStats(sv, pair, height, nil)
 }
 
-func checkFutureLiquidationsWithStats(sv StateView, pair string, height uint64, stats *futureBlockHookStats) (retErr error) {
+func checkFutureLiquidationsWithStats(sv StateView, pair string, height uint64, stats *futureBlockHookStats) error {
+	_, err := checkFutureLiquidationsWithOptions(sv, pair, height, stats, nil, FutureLiqScanLimit, FutureLiqScanBuffer)
+	return err
+}
+
+func checkFutureLiquidationsWithOptions(sv StateView, pair string, height uint64, stats *futureBlockHookStats, forcedIDs []string, scanLimit, scanBuffer int) (needsContinue bool, retErr error) {
 	totalAt := time.Now()
 	checkSnap := sv.Snapshot()
 	defer func() {
@@ -632,6 +760,7 @@ func checkFutureLiquidationsWithStats(sv StateView, pair string, height uint64, 
 			stats.LiquidationDuration += time.Since(totalAt)
 		}
 		if retErr != nil {
+			needsContinue = false
 			if revertErr := sv.Revert(checkSnap); revertErr != nil {
 				retErr = fmt.Errorf("%v (revert liquidation check: %w)", retErr, revertErr)
 			}
@@ -640,35 +769,35 @@ func checkFutureLiquidationsWithStats(sv StateView, pair string, height uint64, 
 	eng := newFutureEngineWithActivity(sv, height)
 	cfg, err := eng.GetMarketConfig(pair)
 	if err != nil {
-		return fmt.Errorf("load future market config for liquidation %s: %w", pair, err)
+		return false, fmt.Errorf("load future market config for liquidation %s: %w", pair, err)
 	}
 	if cfg == nil {
-		return fmt.Errorf("missing future market config for liquidation %s", pair)
+		return false, fmt.Errorf("missing future market config for liquidation %s", pair)
 	}
 	markData, markExists, err := sv.Get(keys.KeyFutureMarkPrice(pair))
 	if err != nil {
-		return fmt.Errorf("read future mark price for liquidation %s: %w", pair, err)
+		return false, fmt.Errorf("read future mark price for liquidation %s: %w", pair, err)
 	}
 	if !markExists || len(markData) == 0 {
-		return nil
+		return false, nil
 	}
 	markPrice := new(big.Int).SetBytes(markData)
 	if markPrice.Sign() <= 0 {
-		return nil
+		return false, nil
 	}
 
 	posStore := &svPositionStore{sv: sv}
 	collectAt := time.Now()
 	collectSnap := sv.Snapshot()
-	candidates, err := collectFutureLiquidationCandidates(posStore, eng, cfg, pair, markPrice)
+	candidates, truncated, err := collectFutureLiquidationCandidatesWithOptions(posStore, eng, cfg, pair, markPrice, forcedIDs, scanLimit, scanBuffer)
 	if stats != nil {
 		stats.LiquidationCollectDuration += time.Since(collectAt)
 	}
 	if err != nil {
 		if revertErr := sv.Revert(collectSnap); revertErr != nil {
-			return fmt.Errorf("collect candidates: %v (revert: %w)", err, revertErr)
+			return false, fmt.Errorf("collect candidates: %v (revert: %w)", err, revertErr)
 		}
-		return fmt.Errorf("collect candidates: %w", err)
+		return false, fmt.Errorf("collect candidates: %w", err)
 	}
 	if stats != nil {
 		stats.LiquidationCandidates += len(candidates)
@@ -679,10 +808,11 @@ func checkFutureLiquidationsWithStats(sv StateView, pair string, height uint64, 
 		}
 	}
 	if len(candidates) == 0 {
-		return nil
+		return false, nil
 	}
 
-	var obLiqResults []*future.LiquidationResult
+	mmRate := cfg.MaintenanceMarginRateOrDefault()
+	liquidatedCount := 0
 	orderbookAt := time.Now()
 	for _, cand := range candidates {
 		if !cand.shouldLiquidate {
@@ -690,56 +820,56 @@ func checkFutureLiquidationsWithStats(sv StateView, pair string, height uint64, 
 		}
 		pos, err := posStore.GetPosition(cand.id)
 		if err != nil {
-			return fmt.Errorf("read orderbook liquidation candidate %s: %w", cand.id, err)
+			return false, fmt.Errorf("read orderbook liquidation candidate %s: %w", cand.id, err)
 		}
 		if pos == nil || pos.Status != future.StatusOpen {
 			continue
 		}
+		                                                                                                    
+		                                                                    
+		pending, err := eng.PreviewPendingFundingStrict(pos)
+		if err != nil {
+			return false, fmt.Errorf("re-preview candidate funding %s: %w", cand.id, err)
+		}
+		projectedMargin := future.ProjectedPositionMargin(pos.Margin, pending)
+		if projectedMargin.Sign() > 0 && !future.ShouldLiquidatePosition(pos, projectedMargin, markPrice, mmRate) {
+			eng.RefreshLiquidationIndex(pos, cfg)
+			continue
+		}
+
 		snap := sv.Snapshot()
-		if err := eng.ApplyPendingFunding(pos, cfg); err != nil {
+		if err := eng.ApplyPendingFundingNoAutoLiquidate(pos, cfg); err != nil {
 			if revertErr := sv.Revert(snap); revertErr != nil {
-				return fmt.Errorf("apply candidate funding %s: %v (revert: %w)", cand.id, err, revertErr)
+				return false, fmt.Errorf("apply candidate funding %s: %v (revert: %w)", cand.id, err, revertErr)
 			}
-			return fmt.Errorf("apply candidate funding %s: %w", cand.id, err)
+			return false, fmt.Errorf("apply candidate funding %s: %w", cand.id, err)
 		}
 		pos, err = posStore.GetPosition(cand.id)
 		if err != nil {
-			return fmt.Errorf("re-read funded liquidation candidate %s: %w", cand.id, err)
+			return false, fmt.Errorf("re-read funded liquidation candidate %s: %w", cand.id, err)
 		}
 		if pos == nil || pos.Status != future.StatusOpen {
+			continue
+		}
+		                                                                         
+		if pos.Margin.Sign() > 0 && !future.ShouldLiquidatePosition(pos, pos.Margin, markPrice, mmRate) {
+			eng.RefreshLiquidationIndex(pos, cfg)
 			continue
 		}
 		res, err := tryOrderbookLiquidatePositionChecked(sv, pair, height, eng, cfg, markPrice, pos)
 		if err != nil {
-			return fmt.Errorf("orderbook liquidation candidate %s: %w", cand.id, err)
+			return false, fmt.Errorf("orderbook liquidation candidate %s: %w", cand.id, err)
 		}
 		if res != nil {
-			obLiqResults = append(obLiqResults, res)
+			liquidatedCount++
 		}
 	}
 	if stats != nil {
 		stats.LiquidationOrderbookDuration += time.Since(orderbookAt)
 	}
 
-	var adlResults []future.ADLResult
-	adlAt := time.Now()
-	for _, liq := range obLiqResults {
-		if liq == nil || !liq.NeedsADL || liq.ADLShortfall == nil || liq.ADLShortfall.Sign() <= 0 {
-			continue
-		}
-		adlResult, err := eng.ExecuteADL(pair, liq.Side.Opposite(), liq.ADLShortfall)
-		if err != nil {
-			return fmt.Errorf("execute orderbook liquidation ADL for %s: %w", liq.PositionID, err)
-		}
-		if adlResult != nil {
-			adlResults = append(adlResults, *adlResult)
-		}
-	}
-	if stats != nil {
-		stats.LiquidationADLDuration += time.Since(adlAt)
-	}
-
 	var liqResults []future.LiquidationResult
+	var deleverageBatch future.LiquidationDeleverageBatch
 	markAt := time.Now()
 	for _, cand := range candidates {
 		if !cand.shouldLiquidate {
@@ -747,32 +877,33 @@ func checkFutureLiquidationsWithStats(sv StateView, pair string, height uint64, 
 		}
 		pos, err := posStore.GetPosition(cand.id)
 		if err != nil {
-			return fmt.Errorf("read mark-price liquidation candidate %s: %w", cand.id, err)
+			return false, fmt.Errorf("read mark-price liquidation candidate %s: %w", cand.id, err)
 		}
 		if pos == nil || pos.Status != future.StatusOpen {
 			continue
 		}
-		if !future.ShouldLiquidatePosition(pos, pos.Margin, markPrice, cfg.MaintenanceMarginRateOrDefault()) {
+		if pos.Margin.Sign() > 0 && !future.ShouldLiquidatePosition(pos, pos.Margin, markPrice, mmRate) {
 			eng.RefreshLiquidationIndex(pos, cfg)
 			continue
 		}
 		liqResult, err := eng.LiquidateAtPrice(pos, markPrice, cfg)
 		if err != nil {
-			return fmt.Errorf("liquidate candidate %s at mark price: %w", cand.id, err)
+			return false, fmt.Errorf("liquidate candidate %s at mark price: %w", cand.id, err)
 		}
+		liquidatedCount++
 		liqResults = append(liqResults, *liqResult)
-		if liqResult.NeedsADL && liqResult.ADLShortfall != nil && liqResult.ADLShortfall.Sign() > 0 {
-			adlAt := time.Now()
-			adlResult, err := eng.ExecuteADL(pair, pos.Side.Opposite(), liqResult.ADLShortfall)
-			if stats != nil {
-				stats.LiquidationADLDuration += time.Since(adlAt)
-			}
-			if err != nil {
-				return fmt.Errorf("execute mark-price liquidation ADL for %s: %w", liqResult.PositionID, err)
-			}
-			if adlResult != nil {
-				adlResults = append(adlResults, *adlResult)
-			}
+		deleverageBatch.Add(liqResult)
+	}
+
+	var adlResults []future.ADLResult
+	if !deleverageBatch.IsEmpty() {
+		adlAt := time.Now()
+		adlResults, err = eng.DeleverageLiquidatedBatch(pair, markPrice, deleverageBatch)
+		if stats != nil {
+			stats.LiquidationADLDuration += time.Since(adlAt)
+		}
+		if err != nil {
+			return false, fmt.Errorf("execute mark-price liquidation deleverage batch for %s: %w", pair, err)
 		}
 	}
 
@@ -782,7 +913,7 @@ func checkFutureLiquidationsWithStats(sv StateView, pair string, height uint64, 
 	if stats != nil {
 		stats.LiquidationMarkDuration += time.Since(markAt)
 	}
-	return nil
+	return truncated && liquidatedCount > 0, nil
 }
 
 func deleverageActivityKind(withheldProfit *big.Int) string {
@@ -827,29 +958,35 @@ func writeFutureADLActivities(sv StateView, pair string, height uint64, adlResul
 }
 
 func collectFutureLiquidationCandidates(posStore *svPositionStore, eng *future.Engine, cfg *future.MarketConfig, pair string, markPrice *big.Int) ([]futureLiquidationCandidate, error) {
+	candidates, _, err := collectFutureLiquidationCandidatesWithOptions(posStore, eng, cfg, pair, markPrice, nil, FutureLiqScanLimit, FutureLiqScanBuffer)
+	return candidates, err
+}
+
+func collectFutureLiquidationCandidatesWithOptions(posStore *svPositionStore, eng *future.Engine, cfg *future.MarketConfig, pair string, markPrice *big.Int, forcedIDs []string, scanLimit, scanBuffer int) ([]futureLiquidationCandidate, bool, error) {
 	                                                                           
 	                                                                           
 	                                                                          
 	                                   
 	if _, backfilled, err := posStore.sv.Get(keys.KeyFutureLiqIndexBackfillDone(pair)); err != nil {
-		return nil, fmt.Errorf("read liquidation-index backfill marker: %w", err)
+		return nil, false, fmt.Errorf("read liquidation-index backfill marker: %w", err)
 	} else if !backfilled {
 		candidates, err := collectAllFutureLiquidationCandidates(posStore, eng, cfg, pair, markPrice)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		posStore.sv.Set(keys.KeyFutureLiqIndexBackfillDone(pair), []byte{1})
-		return candidates, nil
+		return candidates, false, nil
 	}
-	atRisk, err := eng.FindAtRiskPositions(pair, markPrice)
+	atRisk, truncated, err := (&svLiquidationIndex{sv: posStore.sv}).findAtRiskPositionsWithTruncation(pair, markPrice, scanLimit, scanBuffer)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(atRisk) == 0 {
-		return collectAllFutureLiquidationCandidates(posStore, eng, cfg, pair, markPrice)
+		candidates, err := collectAllFutureLiquidationCandidates(posStore, eng, cfg, pair, markPrice)
+		return candidates, false, err
 	}
 	positions := make([]*future.Position, 0, len(atRisk))
-	seen := make(map[string]struct{}, len(atRisk))
+	seen := make(map[string]struct{}, len(atRisk)+len(forcedIDs))
 	indexInconsistent := false
 	for _, posID := range atRisk {
 		if posID == "" {
@@ -862,7 +999,7 @@ func collectFutureLiquidationCandidates(posStore *svPositionStore, eng *future.E
 		seen[posID] = struct{}{}
 		pos, err := posStore.GetPosition(posID)
 		if err != nil {
-			return nil, fmt.Errorf("read indexed position %s: %w", posID, err)
+			return nil, false, fmt.Errorf("read indexed position %s: %w", posID, err)
 		}
 		if pos == nil {
 			                                                                     
@@ -894,25 +1031,50 @@ func collectFutureLiquidationCandidates(posStore *svPositionStore, eng *future.E
 	}
 	candidates, err := previewFutureLiquidationCandidates(eng, cfg, positions, markPrice)
 	if err != nil {
-		return nil, fmt.Errorf("preview indexed liquidation candidates for %s: %w", pair, err)
+		return nil, false, fmt.Errorf("preview indexed liquidation candidates for %s: %w", pair, err)
 	}
 	for i, cand := range candidates {
 		if i >= len(positions) || cand.shouldLiquidate {
 			continue
 		}
 		pos := positions[i]
-		if futureLiquidationIndexClaimsAtRisk(posStore.sv, pos, markPrice) {
-			                                                                      
-			                                                                   
-			                                                                   
-			indexInconsistent = true
+		stale, err := futureLiquidationIndexEntryStale(posStore.sv, pos, cfg)
+		if err != nil {
+			return nil, false, fmt.Errorf("check liquidation index entry %s: %w", pos.ID, err)
 		}
-		eng.RefreshLiquidationIndex(pos, cfg)
+		if stale {
+			                                                                                                   
+			                                                                                          
+			indexInconsistent = true
+			eng.RefreshLiquidationIndex(pos, cfg)
+		}
 	}
 	if indexInconsistent {
-		return collectAllFutureLiquidationCandidates(posStore, eng, cfg, pair, markPrice)
+		candidates, err := collectAllFutureLiquidationCandidates(posStore, eng, cfg, pair, markPrice)
+		return candidates, false, err
 	}
-	return candidates, nil
+	for _, posID := range forcedIDs {
+		if posID == "" {
+			continue
+		}
+		if _, ok := seen[posID]; ok {
+			continue
+		}
+		seen[posID] = struct{}{}
+		pos, err := posStore.GetPosition(posID)
+		if err != nil {
+			return nil, false, fmt.Errorf("read forced liquidation candidate %s: %w", posID, err)
+		}
+		if pos == nil || pos.Pair != pair || pos.Status != future.StatusOpen {
+			continue
+		}
+		cand, err := previewFutureLiquidationCandidate(eng, pos, markPrice, cfg.MaintenanceMarginRateOrDefault())
+		if err != nil {
+			return nil, false, err
+		}
+		candidates = append(candidates, cand)
+	}
+	return candidates, truncated, nil
 }
 
                                                                            
@@ -948,36 +1110,29 @@ func collectAllFutureLiquidationCandidates(posStore *svPositionStore, eng *futur
 	return candidates, nil
 }
 
-                                                                              
-                                                                              
-                                                                               
-                                                            
-func futureLiquidationIndexClaimsAtRisk(sv StateView, pos *future.Position, markPrice *big.Int) bool {
-	if pos == nil || markPrice == nil || markPrice.Sign() <= 0 {
-		return true
+                                                                                                            
+                                                                                                                          
+func futureLiquidationIndexEntryStale(sv StateView, pos *future.Position, cfg *future.MarketConfig) (bool, error) {
+	if pos == nil || cfg == nil {
+		return true, nil
 	}
 	ref, exists, err := sv.Get(keys.KeyFutureLiqPosRef(pos.ID))
-	if err != nil || !exists || len(ref) == 0 {
-		return true
-	}
-	prefix := keys.KeyFutureLiqIndexPrefix(sideTag(pos.Side), pos.Pair)
-	indexKey := string(ref)
-	if !strings.HasPrefix(indexKey, prefix) {
-		return true
-	}
-	afterPrefix := indexKey[len(prefix):]
-	if len(afterPrefix) < 67 {
-		return true
-	}
-	markKey, err := db.PriceToKey128(markPrice.String())
 	if err != nil {
-		return true
+		return false, err
 	}
-	liqPriceKey := afterPrefix[:67]
-	if pos.Side == future.Long {
-		return liqPriceKey >= markKey
+	liqPrice := future.CalcConservativeLiquidationPrice(pos, pos.Margin, cfg.MaintenanceMarginRateOrDefault())
+	if liqPrice.Sign() <= 0 {
+		return exists && len(ref) > 0, nil
 	}
-	return liqPriceKey <= markKey
+	if !exists || len(ref) == 0 {
+		return true, nil
+	}
+	priceKey, err := db.PriceToKey128(liqPrice.String())
+	if err != nil {
+		return false, err
+	}
+	expectedKey := keys.KeyFutureLiqIndex(sideTag(pos.Side), pos.Pair, priceKey, pos.ID)
+	return string(ref) != expectedKey, nil
 }
 
 func previewFutureLiquidationCandidates(eng *future.Engine, cfg *future.MarketConfig, positions []*future.Position, markPrice *big.Int) ([]futureLiquidationCandidate, error) {
@@ -1034,11 +1189,8 @@ func previewFutureLiquidationCandidate(eng *future.Engine, pos *future.Position,
 	if err != nil {
 		return futureLiquidationCandidate{}, fmt.Errorf("preview pending funding for liquidation candidate %s: %w", pos.ID, err)
 	}
-	projectedMargin := new(big.Int).Add(pos.Margin, pending) // safe-math-ok: 资金费 pending 可为负，只读清算预览随后将负值归零
-	if projectedMargin.Sign() < 0 {
-		projectedMargin = new(big.Int)
-	}
-	shouldLiquidate := future.ShouldLiquidatePosition(pos, projectedMargin, markPrice, mmRate)
+	projectedMargin := future.ProjectedPositionMargin(pos.Margin, pending)
+	shouldLiquidate := projectedMargin.Sign() <= 0 || future.ShouldLiquidatePosition(pos, projectedMargin, markPrice, mmRate)
 	return futureLiquidationCandidate{id: pos.ID, shouldLiquidate: shouldLiquidate}, nil
 }
 

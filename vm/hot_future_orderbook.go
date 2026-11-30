@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -37,6 +38,7 @@ type hotFutureOrderSnapshot struct {
 	closePositionID string
 	status          pb.FutureOrderStatus
 	createHeight    uint64
+	expiryHeight    uint64
 	side            int32
 	raw             []byte
 }
@@ -135,6 +137,89 @@ func (idx *hotFutureOrderbookIndex) scanKeysOrderedAfter(startAfter string, limi
 	})
 	return out
 }
+
+type hotFutureBookCursor struct {
+	idx     *hotFutureOrderbookIndex
+	li, oi  int
+	reverse bool
+	mu      *sync.RWMutex
+	closed  bool
+}
+
+func newHotFutureBookCursor(idx *hotFutureOrderbookIndex, startAfter string, reverse bool, mu *sync.RWMutex) *hotFutureBookCursor {
+	c := &hotFutureBookCursor{idx: idx, li: -1, oi: -1, reverse: reverse, mu: mu}
+	if idx == nil || idx.count == 0 || len(idx.levels) == 0 {
+		return c
+	}
+	if reverse {
+		c.li, c.oi = idx.reverseStart(startAfter)
+	} else {
+		c.li, c.oi = idx.forwardStart(startAfter)
+	}
+	return c
+}
+
+func (c *hotFutureBookCursor) valid() bool {
+	return c != nil && c.idx != nil && c.li >= 0 && c.li < len(c.idx.levels) &&
+		c.oi >= 0 && c.oi < len(c.idx.levels[c.li].orders)
+}
+
+func (c *hotFutureBookCursor) Current() (futureOrderbookEntry, bool) {
+	if !c.valid() {
+		return futureOrderbookEntry{}, false
+	}
+	level := &c.idx.levels[c.li]
+	order := &level.orders[c.oi]
+	return futureOrderbookEntry{priceKey: level.priceKey, orderID: order.indexOrderID, snapshot: *order}, true
+}
+
+func (c *hotFutureBookCursor) Next() (bool, error) {
+	if !c.valid() {
+		return false, nil
+	}
+	if c.reverse {
+		c.oi--
+		if c.oi < 0 {
+			c.li--
+			if c.li >= 0 {
+				c.oi = len(c.idx.levels[c.li].orders) - 1
+			}
+		}
+		return c.valid(), nil
+	}
+	c.oi++
+	if c.oi >= len(c.idx.levels[c.li].orders) {
+		c.li++
+		c.oi = 0
+	}
+	return c.valid(), nil
+}
+
+func (c *hotFutureBookCursor) Close() {
+	if c == nil || c.closed {
+		return
+	}
+	c.closed = true
+	if c.mu != nil {
+		c.mu.RUnlock()
+	}
+}
+
+type hotFutureBookKeyCursor struct {
+	prefix string
+	inner  *hotFutureBookCursor
+}
+
+func (c *hotFutureBookKeyCursor) Current() (string, bool) {
+	e, ok := c.inner.Current()
+	if !ok {
+		return "", false
+	}
+	return e.indexKey(c.prefix), true
+}
+
+func (c *hotFutureBookKeyCursor) Next() (bool, error) { return c.inner.Next() }
+func (c *hotFutureBookKeyCursor) Close()              { c.inner.Close() }
 
 func (idx *hotFutureOrderbookIndex) apply(op WriteOp) {
 	prefix, priceKey, orderID, ok := parseFutureOrderbookKey(op.Key)
@@ -303,6 +388,7 @@ func compactFutureOrderSnapshot(indexOrderID string, fallbackSide int32, data []
 	out.closePositionID = st.ClosePositionId
 	out.status = st.Status
 	out.createHeight = st.CreateHeight
+	out.expiryHeight = st.ExpiryHeight
 	if st.Side != 0 {
 		out.side = st.Side
 	}
@@ -335,6 +421,7 @@ func (o *hotFutureOrderSnapshot) stateData(pair, priceKey string) []byte {
 		Status:          o.status,
 		OwnerAddress:    o.ownerAddress,
 		CreateHeight:    o.createHeight,
+		ExpiryHeight:    o.expiryHeight,
 	}
 	data, err := proto.Marshal(st)
 	if err != nil {
@@ -370,6 +457,7 @@ func (o *hotFutureOrderSnapshot) futureState(pair, priceKey string) *pb.FutureOr
 		Status:          o.status,
 		OwnerAddress:    o.ownerAddress,
 		CreateHeight:    o.createHeight,
+		ExpiryHeight:    o.expiryHeight,
 	}
 }
 
@@ -425,6 +513,7 @@ func (o *hotFutureOrderSnapshot) makerSnapshot(pair, priceKey string) (*makerOrd
 			Status:          o.status,
 			OwnerAddress:    o.ownerAddress,
 			CreateHeight:    o.createHeight,
+			ExpiryHeight:    o.expiryHeight,
 		},
 	}, nil
 }

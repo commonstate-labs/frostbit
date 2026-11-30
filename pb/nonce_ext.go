@@ -11,6 +11,7 @@ func TxRequiresAccountNonce(tx *AnyTx) bool {
 	case *AnyTx_WitnessVoteTx,
 		*AnyTx_ArbitrationVoteTx,
 		*AnyTx_FrostWithdrawSignedTx,
+		*AnyTx_FrostGuardianSignatureTx,
 		*AnyTx_FrostWithdrawClaimTx,
 		*AnyTx_FrostVaultDkgCommitTx,
 		*AnyTx_FrostVaultDkgShareTx,

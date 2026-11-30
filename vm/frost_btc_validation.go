@@ -157,7 +157,7 @@ func validateBTCWithdrawTemplate(
 		if withdraw == nil || withdraw.WithdrawID == "" || withdraw.Status != WithdrawStatusQueued {
 			return nil, fmt.Errorf("invalid BTC withdraw at index %d", i)
 		}
-		if chain.NormalizeChain(withdraw.Chain) != chain.ChainBTC || !strings.EqualFold(withdraw.Asset, asset) {
+		if chain.NormalizeChain(withdraw.Chain) != chain.ChainBTC || withdraw.Asset != asset {
 			return nil, fmt.Errorf("BTC withdraw chain/asset mismatch")
 		}
 		if template.WithdrawIDs[i] != withdraw.WithdrawID || i >= len(template.Outputs) {

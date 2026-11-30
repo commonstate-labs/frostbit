@@ -1,15 +1,49 @@
-export type DetailKind = 'tx' | 'block' | 'address' | 'recharge' | 'withdraw' | 'migration' | 'withdraw-part'
+import { isAssetID } from '../../shared/assetMetadata.mjs'
+
+export type DetailKind = 'tx' | 'block' | 'address' | 'recharge' | 'withdraw' | 'migration' | 'withdraw-part' | 'holders' | 'asset'
 export interface DetailRoute { kind: DetailKind; id: string; node: string; valid: boolean }
 
-const kinds = new Set<DetailKind>(['tx', 'block', 'address', 'recharge', 'withdraw', 'migration', 'withdraw-part'])
+const kinds = new Set<DetailKind>(['tx', 'block', 'address', 'recharge', 'withdraw', 'migration', 'withdraw-part', 'holders', 'asset'])
 let contextNode = ''
 export function setDetailNodeContext(node: string) { contextNode = node }
 
 function validID(kind: DetailKind, id: string): boolean {
-  if (kind === 'tx') return /^0x[0-9a-f]{64}$/i.test(id)
+  if (kind === 'asset' || kind === 'holders') return isAssetID(id)
+  if (kind === 'tx') return isValidTxId(id)
   if (!/^[a-z0-9_.:-]{1,256}$/i.test(id)) return false
   if (kind === 'block' && /^\d+$/.test(id)) return Number.isSafeInteger(Number(id))
   return true
+}
+
+export function isValidTxId(id: string): boolean {
+  return /^0x[0-9a-f]{64}$/i.test(id)
+}
+
+export function normalizeTxId(txId: string): string {
+  const trimmed = txId.trim()
+  if (!trimmed) return ''
+  return /^(?:0x)?[0-9a-f]{64}$/i.test(trimmed) ? '0x' + trimmed.replace(/^0x/i, '').toLowerCase() : trimmed
+}
+
+function routeIdentity(hash: string): string {
+  const detail = parseDetailRoute(hash)
+  return detail ? `detail:${detail.kind}:${detail.id.toLowerCase()}` : `hash:${hash}`
+}
+
+export function recordRouteTrail(trail: readonly string[], rawHash: string, max = 32): string[] {
+  const trimmed = rawHash.trim()
+  if (!trimmed) return [...trail]
+  const next = trimmed.startsWith('#') ? trimmed : '#' + trimmed
+  if (!trail.length) return [next]
+  const id = routeIdentity(next)
+  for (let i = trail.length - 1; i >= 0; i--) {
+    if (routeIdentity(trail[i]!) === id) return [...trail.slice(0, i), next]
+  }
+  return trail.length >= max ? [...trail.slice(trail.length - max + 1), next] : [...trail, next]
+}
+
+export function resolveDetailBackHash(trail: readonly string[], fallbackParentHash: string): string {
+  return trail.length >= 2 ? trail[trail.length - 2]! : fallbackParentHash
 }
 
 export function parseDetailRoute(hash: string): DetailRoute | null {
@@ -24,7 +58,7 @@ export function parseDetailRoute(hash: string): DetailRoute | null {
 }
 
 export function detailRouteHref(kind: DetailKind, id: string, node = contextNode): string {
-  const query = node ? `?${new URLSearchParams({ node })}` : ''
+  const query = node && node !== 'auto' ? `?${new URLSearchParams({ node })}` : ''
   return `#${kind}/${encodeURIComponent(id)}${query}`
 }
 

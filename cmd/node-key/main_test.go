@@ -41,7 +41,7 @@ func TestCLIImportInspectAndAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	address, err := dexAddress(key)
-	if err != nil || !strings.HasPrefix(address, "fbc1q") {
+	if err != nil || address != "0xd41c057fd1c78805aac12b0a94a405c0461a6fbb" {
 		t.Fatalf("DEX address derivation failed: %v", err)
 	}
 	if !strings.Contains(stdout.String(), address) || strings.Contains(stdout.String(), password) || bytes.Contains(stdout.Bytes(), bytes.TrimSpace(before)) {

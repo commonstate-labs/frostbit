@@ -1,4 +1,269 @@
 {
   "chain_id": 51025,
-  "alloc": {}
+  "tokens": [
+    {
+      "address": "0x0000000000000000000000000000000000000000000000000000000000000001",
+      "total_supply": "15000000000000000",
+      "owner": "0x0",
+      "can_mint": false,
+      "type": "SYSTEM"
+    },
+    {
+      "address": "0x0000000000000000000000000000000000000000000000000000000000000003",
+      "total_supply": "0",
+      "owner": "system",
+      "can_mint": false,
+      "type": "BRIDGED",
+      "native_chain": "btc"
+    },
+    {
+      "address": "0x0000000000000000000000000000000000000000000000000000000000000002",
+      "total_supply": "0",
+      "owner": "system",
+      "can_mint": false,
+      "type": "BRIDGED",
+      "native_chain": "eth"
+    },
+    {
+      "address": "0x0000000000000000000000000000000000000000000000000000000000000004",
+      "total_supply": "0",
+      "owner": "system",
+      "can_mint": false,
+      "type": "BRIDGED",
+      "native_chain": "bnb"
+    },
+    {
+      "address": "0x0000000000000000000000000000000000000000000000000000000000000006",
+      "total_supply": "0",
+      "owner": "system",
+      "can_mint": false,
+      "type": "BRIDGED",
+      "native_chain": "base"
+    },
+    {
+      "address": "0x0000000000000000000000000000000000000000000000000000000000000007",
+      "total_supply": "0",
+      "owner": "system",
+      "can_mint": false,
+      "type": "BRIDGED",
+      "native_chain": "arb"
+    },
+    {
+      "address": "0x0000000000000000000000000000000000000000000000000000000000000005",
+      "total_supply": "0",
+      "owner": "system",
+      "can_mint": false,
+      "type": "BRIDGED",
+      "native_chain": "trx"
+    },
+    {
+      "address": "0x000000000000000000000001dac17f958d2ee523a2206206994597c13d831ec7",
+      "total_supply": "0",
+      "owner": "system",
+      "can_mint": true,
+      "type": "BRIDGED",
+      "native_chain": "eth",
+      "native_contract": "0xdAC17F958D2ee523a2206206994597C13D831ec7"
+    },
+    {
+      "address": "0x000000000000000000000001a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+      "total_supply": "0",
+      "owner": "system",
+      "can_mint": true,
+      "type": "BRIDGED",
+      "native_chain": "eth",
+      "native_contract": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+    },
+    {
+      "address": "0x00000000000000002b6653dca614f803b6fd780986a42c78ec9c7f77e6ded13c",
+      "total_supply": "0",
+      "owner": "system",
+      "can_mint": true,
+      "type": "BRIDGED",
+      "native_chain": "trx",
+      "native_contract": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+    },
+    {
+      "address": "0x000000000000000000002105833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+      "total_supply": "0",
+      "owner": "system",
+      "can_mint": true,
+      "type": "BRIDGED",
+      "native_chain": "base",
+      "native_contract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+    },
+    {
+      "address": "0x00000000000000000000a4b1fd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9",
+      "total_supply": "0",
+      "owner": "system",
+      "can_mint": true,
+      "type": "BRIDGED",
+      "native_chain": "arb",
+      "native_contract": "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9"
+    },
+    {
+      "address": "0x00000000000000000000a4b1af88d065e77c8cc2239327c5edb3a432268e5831",
+      "total_supply": "0",
+      "owner": "system",
+      "can_mint": true,
+      "type": "BRIDGED",
+      "native_chain": "arb",
+      "native_contract": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
+    },
+    {
+      "address": "0x0000000000000000000000016b175474e89094c44da98b954eedeac495271d0f",
+      "total_supply": "0",
+      "owner": "system",
+      "can_mint": true,
+      "type": "BRIDGED",
+      "native_chain": "eth",
+      "native_contract": "0x6B175474E89094C44Da98b954EedeAC495271d0F"
+    },
+    {
+      "address": "0x0000000000000000000000388ac76a51cc950d9822d68b83fe1ad97b32cd580d",
+      "total_supply": "0",
+      "owner": "system",
+      "can_mint": true,
+      "type": "BRIDGED",
+      "native_chain": "bnb",
+      "native_contract": "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d"
+    },
+    {
+      "address": "0x00000000000000000000003855d398326f99059ff775485246999027b3197955",
+      "total_supply": "0",
+      "owner": "system",
+      "can_mint": true,
+      "type": "BRIDGED",
+      "native_chain": "bnb",
+      "native_contract": "0x55d398326f99059fF775485246999027B3197955"
+    }
+  ],
+  "alloc": {
+    "0x2432fbbc486c7f01f3960bbe3155f595d147ad07": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "12900000000000000"
+        }
+      }
+    },
+    "0x661420f2dda9d1da7377e25f943b56507d00a754": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "500000000000000"
+        }
+      }
+    },
+    "0x745d0b30ed62dd3fe4ed4106a75ab94b99d2557e": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    },
+    "0x032d138592fe190248bffe72e14b6ced124cd289": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    },
+    "0x957e29ecab784e599b846a66d29fbf352e122a78": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    },
+    "0x4da80af0a7d4e934a38c2855cff2363296e4ccde": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    },
+    "0x567fd24e69665f9597ded136c858db12e8645951": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    },
+    "0xb2c9bfd616002555c88a756e5866654aa6f4da5c": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    },
+    "0xd3730f690d2113405f6913cbcae91df4cb38df10": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    },
+    "0x642ad338fa74bc0e0abd41e1012c4feb55578618": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    },
+    "0x756e240fa6c563f75cc4e305927abad35254effe": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    },
+    "0x15115deafc0e47b0f0dbba561487359194be8d83": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    },
+    "0x31242e46307da96389e45a6ce483f2803b7d0d79": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    },
+    "0x116eb63908f992614433eb0673b723460bafac83": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    },
+    "0x3fe02931372c41a3db87147bf269b0660a764ecb": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    },
+    "0xd1093e9e7d07792282c29b147d16d47107d8c87b": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    },
+    "0x7a4ae0ae8012490e7e4a04e73f63d396b5e46211": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    },
+    "0xec53e2a9ab7bfaaa200ad6fcde6c979ef562a41b": {
+      "balances": {
+        "0x0000000000000000000000000000000000000000000000000000000000000001": {
+          "balance": "100000000000000"
+        }
+      }
+    }
+  }
 }

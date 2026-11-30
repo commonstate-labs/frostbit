@@ -8,10 +8,12 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"dex/arbitrage"
+	"dex/assetid"
 	"dex/certchain"
 	bridgeasset "dex/frost/asset"
 	"dex/liveness"
@@ -19,7 +21,10 @@ import (
 	"dex/protocol"
 )
 
-const DefaultConsensusPollInterval = 25 * time.Millisecond
+const (
+	DefaultConsensusPollInterval         = 25 * time.Millisecond
+	DefaultConsensusMaxConcurrentQueries = 15
+)
 
 func DefaultFinalizedVMCommitConcurrency() int {
 	n := runtime.GOMAXPROCS(0) / 2
@@ -82,21 +87,10 @@ func DefaultPeerGateInflight() (maxInflight, consensusReserve int) {
                                                                                        
                                                                                                  
 func ResolvePeerGateInflight(cfg PeerGateConfig) PeerGateConfig {
-	if cfg.MaxInflight == 0 {
-		cfg.MaxInflight, _ = DefaultPeerGateInflight()
-	}
-	if cfg.ConsensusReserve == 0 && cfg.MaxInflight > 0 {
-		cfg.ConsensusReserve = cfg.MaxInflight / 4
-		if cfg.ConsensusReserve == 0 && cfg.MaxInflight > 1 {
-			cfg.ConsensusReserve = 1
-		}
-	}
-	return cfg
+	return resolvePeerGateInflightForCPU(cfg, runtime.GOMAXPROCS(0))
 }
 
-                                                     
-func DefaultPeerGateConfig() PeerGateConfig {
-	maxInflight, consensusReserve := DefaultPeerGateInflight()
+func defaultPeerGateConfigBase() PeerGateConfig {
 	return PeerGateConfig{
 		                                                                       
 		                                                                           
@@ -109,7 +103,6 @@ func DefaultPeerGateConfig() PeerGateConfig {
 		BanThreshold:  5, BanDuration: 5 * time.Minute,
 		TrustedTTL:     time.Hour,
 		DefaultPathRPS: 500, DefaultPathBurst: 1000,
-		MaxInflight: maxInflight, ConsensusReserve: consensusReserve, TxBatchMaxInflight: 8,
 		PathRateLimits: map[string]float64{
 			                                   
 			"/pushquery": 5000, "/pullquery": 5000, "/gossipAnyMsg": 5000, "/chits": 5000,
@@ -138,23 +131,29 @@ func DefaultPeerGateConfig() PeerGateConfig {
 	}
 }
 
+                                                                                                    
+func DefaultPeerGateConfig() PeerGateConfig {
+	return ResolvePeerGateInflight(defaultPeerGateConfigBase())
+}
+
                          
 type Config struct {
-	Server      ServerConfig
-	Database    DatabaseConfig
-	Network     NetworkConfig
-	Consensus   ConsensusConfig
-	TxPool      TxPoolConfig
-	Sender      SenderConfig
-	Discovery   DiscoveryConfig
-	Auth        AuthConfig
-	Window      WindowConfig                          
-	Frost       FrostConfig                                      
-	Witness     WitnessConfig                                  
-	Liveness    liveness.Config                                      
-	PeerGate    PeerGateConfig                                           
-	Diagnostics DiagnosticsConfig                     
-	Arbitrage   arbitrage.EngineConfig                                                                
+	ExplorerObserver bool `json:"-"`                                                      
+	Server           ServerConfig
+	Database         DatabaseConfig
+	Network          NetworkConfig
+	Consensus        ConsensusConfig
+	TxPool           TxPoolConfig
+	Sender           SenderConfig
+	Discovery        DiscoveryConfig
+	Auth             AuthConfig
+	Window           WindowConfig                          
+	Frost            FrostConfig                                      
+	Witness          WitnessConfig                                  
+	Liveness         liveness.Config                                      
+	PeerGate         PeerGateConfig                                           
+	Diagnostics      DiagnosticsConfig                     
+	Arbitrage        arbitrage.EngineConfig                                                                
 }
 
                                                                       
@@ -261,10 +260,11 @@ type DatabaseConfig struct {
 
 	               
 	BlockCacheSize   int                              
-	BlockCacheSizeDB int64                                         
+	BlockCacheSizeDB int64                                                                      
 	TableCacheShards int                                                                          
 	NumMemtables     int                     
-	NumCompactors    int                           
+	NumCompactors    int                                                    
+	MaxOpenFiles     int                                                                                   
 	StateDB          StateDBConfig
 }
 
@@ -339,8 +339,9 @@ type TxPoolConfig struct {
                                
 type SenderConfig struct {
 	               
-	WorkerCount   int       
-	QueueCapacity int         
+	WorkerCount        int                                                 
+	ControlWorkerCount int                                                                     
+	QueueCapacity      int                                                  
 
 	                                                 
 	ControlMaxInflightPerTarget   int                                                  
@@ -367,6 +368,12 @@ type SenderConfig struct {
 	TxGossipFlushInterval     time.Duration
 	TxGossipInputCapacity     int
 	TxGossipMaxPendingPerPeer int
+
+	                                                                                                
+	ArchiveServeConcurrency    int                                                        
+	ArchiveOrdinaryConcurrency int                                                                 
+	ArchiveProofConcurrency    int                                     
+	LiveBlockServeConcurrency  int                                           
 }
 
 type DiscoveryConfig struct {
@@ -435,8 +442,15 @@ func WindowConfigsEqual(left, right WindowConfig) bool {
 	return true
 }
 
-                                   
+                                                                                                            
 func DefaultConfig() *Config {
+	cfg := defaultConfigBase()
+	cfg.ResolveResourceLimits()
+	return cfg
+}
+
+                                                                                                                    
+func defaultConfigBase() *Config {
 	return &Config{
 		Server: ServerConfig{
 			TLSMinVersion:             "1.3",
@@ -450,7 +464,7 @@ func DefaultConfig() *Config {
 			MaxHeaderBytes:            64 << 10,
 			MaxRequestBodySize:        10 << 20,
 			MaxTxBatchTransactions:    DefaultMaxTxBatchTransactions,
-			MaxConnections:            1024,
+			MaxConnections:            0,             
 			MaxConnectionsPerIP:       128,
 			QUICHandshakeIdleTimeout:  5 * time.Second,
 			QUICMaxIncomingStreams:    128,
@@ -462,7 +476,7 @@ func DefaultConfig() *Config {
 			PprofBind:                 "127.0.0.1",
 		},
 		Database: DatabaseConfig{
-			MemTableSize:                        8 << 20,
+			MemTableSize:                        0,             
 			MaxBatchSize:                        1000,
 			FlushInterval:                       500 * time.Millisecond,
 			RuntimeDBDir:                        "runtime",
@@ -470,18 +484,19 @@ func DefaultConfig() *Config {
 			ArchiveDBDir:                        "archive",
 			FinalizationForceFlushEveryN:        3,
 			FinalizationForceFlushInterval:      10 * time.Second,
-			FinalizedVMCommitConcurrency:        DefaultFinalizedVMCommitConcurrency(),
+			FinalizedVMCommitConcurrency:        0,             
 			BlockPruneStartFreePercent:          50,
 			BlockPruneAggressiveFreePercent:     40,
 			BlockPruneStartHeightsPerBlock:      1,
 			BlockPruneAggressiveHeightsPerBlock: 100,
 			BlockPruneKeepRecentHeights:         100,
-			WriteQueueSize:                      5000,
+			WriteQueueSize:                      0,             
 			BlockCacheSize:                      10,
-			BlockCacheSizeDB:                    128 << 20,
+			BlockCacheSizeDB:                    0,             
 			TableCacheShards:                    4,
 			NumMemtables:                        3,
-			NumCompactors:                       2,
+			NumCompactors:                       0,             
+			MaxOpenFiles:                        0,             
 			StateDB: StateDBConfig{
 				Backend:          "pebble",
 				DataDir:          "state",
@@ -520,19 +535,19 @@ func DefaultConfig() *Config {
 			Beta:                 15,
 			PollInterval:         DefaultConsensusPollInterval,
 			QueryTimeout:         4 * time.Second,
-			MaxConcurrentQueries: 8,
-			ProposalInterval:     5 * time.Second,
+			MaxConcurrentQueries: DefaultConsensusMaxConcurrentQueries,
+			ProposalInterval:     10 * time.Second,
 		},
 		TxPool: TxPoolConfig{
-			PendingTxCacheSize:            10000,
-			ShortPendingTxCacheSize:       10000,
-			CacheTxSize:                   10000,
-			ShortTxCacheSize:              10000,
+			PendingTxCacheSize:            0,             
+			ShortPendingTxCacheSize:       0,             
+			CacheTxSize:                   0,             
+			ShortTxCacheSize:              0,             
 			AppliedBloomEstimatedItems:    50000000,
 			AppliedBloomFalsePositiveRate: 0.01,
 			AppliedBloomRebuildBatchSize:  100000,
-			MessageQueueSize:              10000,
-			MaxPendingTxs:                 5000,
+			MessageQueueSize:              0,             
+			MaxPendingTxs:                 0,             
 			MaxPendingBytes:               64 << 20,
 			MaxPendingPerAccount:          2048,
 			MaxPendingAccountBytes:        4 << 20,
@@ -546,8 +561,9 @@ func DefaultConfig() *Config {
 			TxExpirationTime:              10 * time.Minute,
 		},
 		Sender: SenderConfig{
-			WorkerCount:                   16,
-			QueueCapacity:                 200,
+			WorkerCount:                   0,             
+			ControlWorkerCount:            0,             
+			QueueCapacity:                 0,             
 			ControlMaxInflightPerTarget:   3,
 			DataMaxInflightPerTarget:      6,
 			ImmediateMaxInflightPerTarget: 2,
@@ -564,8 +580,8 @@ func DefaultConfig() *Config {
 			TxGossipFanout:                3,
 			TxGossipBatchSize:             256,
 			TxGossipFlushInterval:         50 * time.Millisecond,
-			TxGossipInputCapacity:         8192,
-			TxGossipMaxPendingPerPeer:     4096,
+			TxGossipInputCapacity:         0,             
+			TxGossipMaxPendingPerPeer:     0,             
 		},
 		Discovery: DiscoveryConfig{
 			Enabled:        true,
@@ -589,7 +605,7 @@ func DefaultConfig() *Config {
 		Frost:       DefaultFrostConfig(),
 		Witness:     DefaultWitnessConfig(),
 		Liveness:    liveness.DefaultConfig(),
-		PeerGate:    DefaultPeerGateConfig(),
+		PeerGate:    defaultPeerGateConfigBase(),
 		Diagnostics: DiagnosticsConfig{DumpCertEvidence: false},
 		Arbitrage:   arbitrage.DefaultConfig(),
 	}
@@ -610,7 +626,7 @@ func LoadFromFile(path string) (*Config, error) {
 }
 
 func loadConfig(configPath, frostPath, witnessPath string, allowMissingConfig bool) (*Config, error) {
-	cfg := DefaultConfig()
+	cfg := defaultConfigBase()
 
 	                                                                         
 	                                                                         
@@ -677,6 +693,27 @@ func (c *Config) Validate() error {
 	if c.Server.MaxTxBatchTransactions <= 0 || c.Server.MaxTxBatchTransactions > DefaultMaxTxBatchTransactions {
 		return fmt.Errorf("MaxTxBatchTransactions must be within 1..%d", DefaultMaxTxBatchTransactions)
 	}
+	if c.Server.MaxConnections < 0 {
+		return fmt.Errorf("Server.MaxConnections must be non-negative; use 0 for automatic sizing")
+	}
+	if c.Database.BlockCacheSizeDB < 0 || c.Database.MemTableSize < 0 || c.Database.NumCompactors < 0 ||
+		c.Database.MaxOpenFiles < 0 || c.Database.FinalizedVMCommitConcurrency < 0 || c.Database.WriteQueueSize < 0 {
+		return fmt.Errorf("Database adaptive resource limits must be non-negative; use 0 for automatic sizing")
+	}
+	if c.Sender.WorkerCount < 0 || c.Sender.ControlWorkerCount < 0 || c.Sender.QueueCapacity < 0 ||
+		c.Sender.TxGossipInputCapacity < 0 || c.Sender.TxGossipMaxPendingPerPeer < 0 ||
+		c.Sender.ArchiveServeConcurrency < 0 || c.Sender.ArchiveOrdinaryConcurrency < 0 ||
+		c.Sender.ArchiveProofConcurrency < 0 || c.Sender.LiveBlockServeConcurrency < 0 {
+		return fmt.Errorf("Sender adaptive resource limits must be non-negative; use 0 for automatic sizing")
+	}
+	if c.TxPool.MessageQueueSize < 0 || c.TxPool.MaxPendingTxs < 0 || c.TxPool.PendingTxCacheSize < 0 ||
+		c.TxPool.ShortPendingTxCacheSize < 0 || c.TxPool.CacheTxSize < 0 || c.TxPool.ShortTxCacheSize < 0 {
+		return fmt.Errorf("TxPool adaptive resource limits must be non-negative; use 0 for automatic sizing")
+	}
+	if c.PeerGate.MaxInflight < 0 || c.PeerGate.ConsensusReserve < 0 || c.PeerGate.TxBatchMaxInflight < 0 {
+		return fmt.Errorf("PeerGate inflight limits must be non-negative; use 0 for automatic sizing")
+	}
+	c.ResolveResourceLimits()
 	if c.Server.MaxConnections <= 0 || c.Server.MaxConnectionsPerIP <= 0 || c.Server.MaxConnectionsPerIP > c.Server.MaxConnections {
 		return fmt.Errorf("connection limits must satisfy 0 < per-IP <= total")
 	}
@@ -689,15 +726,20 @@ func (c *Config) Validate() error {
 	if c.PeerGate.DefaultPathRPS <= 0 || c.PeerGate.DefaultPathBurst <= 0 {
 		return fmt.Errorf("PeerGate default path rate and burst must be positive")
 	}
-	if c.PeerGate.MaxInflight < 0 || c.PeerGate.ConsensusReserve < 0 {
-		return fmt.Errorf("PeerGate inflight limits must be non-negative; use 0 for automatic sizing")
-	}
-	c.PeerGate = ResolvePeerGateInflight(c.PeerGate)
 	if c.PeerGate.MaxInflight <= 0 || c.PeerGate.ConsensusReserve < 0 || c.PeerGate.ConsensusReserve >= c.PeerGate.MaxInflight {
 		return fmt.Errorf("PeerGate inflight limits must satisfy 0 <= reserve < total")
 	}
 	if c.PeerGate.TxBatchMaxInflight <= 0 || c.PeerGate.TxBatchMaxInflight > c.PeerGate.MaxInflight-c.PeerGate.ConsensusReserve {
 		return fmt.Errorf("PeerGate tx batch inflight limit must fit the non-consensus capacity")
+	}
+	if c.Sender.WorkerCount <= 0 || c.Sender.ControlWorkerCount <= 0 || (c.Sender.WorkerCount > 1 && c.Sender.ControlWorkerCount >= c.Sender.WorkerCount) {
+		return fmt.Errorf("Sender worker limits must satisfy 0 < ControlWorkerCount < WorkerCount")
+	}
+	if c.Sender.ArchiveServeConcurrency < 2 || c.Sender.ArchiveOrdinaryConcurrency < 1 || c.Sender.ArchiveOrdinaryConcurrency >= c.Sender.ArchiveServeConcurrency {
+		return fmt.Errorf("Sender archive serve limits must satisfy ArchiveServeConcurrency >= 2 and 1 <= ArchiveOrdinaryConcurrency < ArchiveServeConcurrency")
+	}
+	if c.Sender.ArchiveProofConcurrency <= 0 || c.Sender.LiveBlockServeConcurrency <= 0 {
+		return fmt.Errorf("Sender proof and live block serve limits must be positive")
 	}
 	if c.Network.MaxNodes <= 0 {
 		return fmt.Errorf("MaxNodes must be positive")
@@ -839,6 +881,20 @@ type GenesisBalance struct {
 	MinerLockedBalance string `json:"miner_locked_balance,omitempty"`                      
 }
 
+                                                                         
+                                                                                                                             
+func ProductionGenesisTokens() []GenesisToken {
+	tokens := defaultGenesisTokens()
+	for i := range tokens {
+		if tokens[i].Address == assetid.FB {
+			tokens[i].TotalSupply = strconv.FormatUint(protocol.ProductionGenesisFBSupplyRaw, 10)
+		} else {
+			tokens[i].TotalSupply = "0"
+		}
+	}
+	return tokens
+}
+
                                                 
 func DefaultGenesisConfig() *GenesisConfig {
 	return &GenesisConfig{
@@ -864,7 +920,7 @@ func defaultGenesisTokens() []GenesisToken {
 		}
 	}
 	return []GenesisToken{
-		{Address: "FB", TotalSupply: "1000000000000000000000000", Owner: "0x0", CanMint: false, Type: "SYSTEM"},
+		{Address: assetid.FB, TotalSupply: "1000000000000000000000000", Owner: "0x0", CanMint: false, Type: "SYSTEM"},
 		bridged("btc", "", "2100000000000000", false),
 		bridged("eth", "", "120000000000000000000000000", false),
 		bridged("bnb", "", "200000000000000000000000000", false),
@@ -893,22 +949,27 @@ func ValidateGenesisConfig(genesis *GenesisConfig) error {
 	seenAddresses := make(map[string]struct{}, len(genesis.Tokens))
 	seenNative := make(map[string]string, len(genesis.Tokens))
 	for _, token := range genesis.Tokens {
-		address := strings.TrimSpace(token.Address)
-		if address == "" {
-			return fmt.Errorf("genesis token address is empty")
-		}
-		if token.Address != address {
-			return fmt.Errorf("genesis token address %q is not canonical", token.Address)
+		address := token.Address
+		if !assetid.Valid(address) {
+			return fmt.Errorf("invalid genesis AssetID %q", address)
 		}
 		if _, exists := seenAddresses[address]; exists {
 			return fmt.Errorf("duplicate genesis token address %q", address)
 		}
 		seenAddresses[address] = struct{}{}
-		if !strings.EqualFold(strings.TrimSpace(token.Type), "BRIDGED") {
+		kind := strings.ToUpper(strings.TrimSpace(token.Type))
+		switch kind {
+		case "SYSTEM":
+			if address != assetid.FB {
+				return fmt.Errorf("system token must use the FB AssetID")
+			}
 			if token.NativeChain != "" || token.NativeContract != "" {
-				return fmt.Errorf("non-bridged genesis token %q cannot declare a native identity", address)
+				return fmt.Errorf("system genesis token cannot declare a native identity")
 			}
 			continue
+		case "BRIDGED":
+		default:
+			return fmt.Errorf("genesis token %q must be SYSTEM or BRIDGED, got %q", address, token.Type)
 		}
 		identity, err := bridgeasset.Resolve(token.NativeChain, token.NativeContract)
 		if err != nil {
@@ -925,6 +986,13 @@ func ValidateGenesisConfig(genesis *GenesisConfig) error {
 			return fmt.Errorf("bridged genesis tokens %q and %q have the same native identity", previous, address)
 		}
 		seenNative[nativeKey] = address
+	}
+	for owner, alloc := range genesis.Alloc {
+		for id := range alloc.Balances {
+			if _, registered := seenAddresses[id]; !registered {
+				return fmt.Errorf("genesis allocation for %q refers to unregistered AssetID %q", owner, id)
+			}
+		}
 	}
 	return nil
 }

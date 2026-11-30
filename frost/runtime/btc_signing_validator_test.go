@@ -9,6 +9,7 @@ import (
 	"dex/frost/chain/evm"
 	"dex/frost/runtime/planning"
 	"dex/frost/runtime/roast"
+	"dex/frost/runtime/types"
 	"dex/keys"
 	"dex/pb"
 	"dex/utils"
@@ -24,6 +25,8 @@ type signingValidatorCountingReader struct {
 	batchCount int
 	scanCount  int
 }
+
+func (r *signingValidatorCountingReader) NetworkChainID() uint64 { return 51025 }
 
 func (r *signingValidatorCountingReader) GetMany(keys []string) (map[string][]byte, error) {
 	r.batchCount++
@@ -50,6 +53,7 @@ func (r *signingValidatorCountingReader) Scan(string, func(string, []byte) bool)
 type btcSigningValidatorFixture struct {
 	reader   *signingValidatorCountingReader
 	env      *roast.Envelope
+	jobID    string
 	messages [][]byte
 	lockKey  string
 }
@@ -57,6 +61,7 @@ type btcSigningValidatorFixture struct {
 type evmSigningValidatorFixture struct {
 	reader       *signingValidatorCountingReader
 	env          *roast.Envelope
+	jobID        string
 	messages     [][]byte
 	templateData []byte
 }
@@ -117,15 +122,25 @@ func newEVMSigningValidatorFixture(t *testing.T) *evmSigningValidatorFixture {
 		JobId: jobID, Chain: chainName, Asset: "", VaultId: vaultID, KeyEpoch: keyEpoch,
 		WithdrawIds: []string{withdrawID}, FirstSeq: firstSeq, LastSeq: firstSeq,
 		TemplateHash: canonical.TemplateHash, TemplateData: canonical.TemplateData, Status: "CLAIMED",
-		BatchSeq: "1",
+		ClaimHeight: 1, BatchSeq: "1",
 	})
+	reader.data[keys.KeyLatestHeight()] = []byte("1")
 	reader.data[keys.KeyFrostWithdrawActiveVaultJob(chainName, vaultID)] = []byte(jobID)
 	reader.data[keys.KeyFrostVaultReservedBalance(chainName, asset, vaultID)] = []byte("25")
 	reader.getCount, reader.batchCount, reader.scanCount = 0, 0, 0
+	coord, err := chain.WithdrawCoordinatorAtRound(jobID, keyEpoch, []string{"coordinator", "participant"}, 0)
+	if err != nil {
+		t.Fatalf("coordinator: %v", err)
+	}
+	sessionID, err := chain.WithdrawSigningSessionID(jobID, 0)
+	if err != nil {
+		t.Fatalf("sessionID: %v", err)
+	}
 	return &evmSigningValidatorFixture{
 		reader: reader,
+		jobID:  jobID,
 		env: &roast.Envelope{
-			SessionID: jobID, Chain: chainName, VaultID: vaultID, Epoch: keyEpoch,
+			SessionID: sessionID, From: types.NodeID(coord), Chain: chainName, VaultID: vaultID, Epoch: keyEpoch,
 			SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128,
 		},
 		messages: canonical.SigHashes, templateData: canonical.TemplateData,
@@ -136,7 +151,7 @@ func newBTCSigningValidatorFixture(t *testing.T) *btcSigningValidatorFixture {
 	t.Helper()
 
 	const (
-		jobID    = "btc-signing-job"
+		jobID    = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 		vaultID  = uint32(7)
 		keyEpoch = uint64(3)
 	)
@@ -177,7 +192,7 @@ func newBTCSigningValidatorFixture(t *testing.T) *btcSigningValidatorFixture {
 	jobData, err := proto.Marshal(&pb.FrostWithdrawJobState{
 		JobId: jobID, Chain: "btc", Asset: "BTC", VaultId: vaultID, KeyEpoch: keyEpoch,
 		WithdrawIds: []string{"withdraw-1"}, TemplateHash: template.TemplateHash(),
-		TemplateData: templateData, Status: "CLAIMED",
+		TemplateData: templateData, Status: "CLAIMED", ClaimHeight: 1,
 	})
 	if err != nil {
 		t.Fatalf("marshal signing job: %v", err)
@@ -191,18 +206,28 @@ func newBTCSigningValidatorFixture(t *testing.T) *btcSigningValidatorFixture {
 	}
 	lockKey := keys.KeyFrostBtcLockedUtxo(vaultID, txid, 1)
 	reader := &signingValidatorCountingReader{data: map[string][]byte{
+		keys.KeyLatestHeight():                 []byte("1"),
 		keys.KeyFrostWithdrawJob(jobID):        jobData,
 		keys.KeyFrostBtcUtxo(vaultID, txid, 1): utxoData,
 		lockKey:                                []byte(jobID),
 	}}
 	cfg, _ := proto.Marshal(&pb.FrostVaultConfig{Chain: "btc", GuardianPubkey: guardian})
-	vault, _ := proto.Marshal(&pb.FrostVaultState{Chain: "btc", VaultId: vaultID, KeyEpoch: keyEpoch, GroupPubkey: operator})
+	vault, _ := proto.Marshal(&pb.FrostVaultState{Chain: "btc", VaultId: vaultID, KeyEpoch: keyEpoch, GroupPubkey: operator, CommitteeMembers: []string{"coordinator", "participant"}})
 	reader.data[keys.KeyFrostVaultConfig("btc", 0)] = cfg
 	reader.data[keys.KeyFrostVaultState("btc", vaultID)] = vault
+	coord, err := chain.WithdrawCoordinatorAtRound(jobID, keyEpoch, []string{"coordinator", "participant"}, 0)
+	if err != nil {
+		t.Fatalf("coordinator: %v", err)
+	}
+	sessionID, err := chain.WithdrawSigningSessionID(jobID, 0)
+	if err != nil {
+		t.Fatalf("sessionID: %v", err)
+	}
 	return &btcSigningValidatorFixture{
 		reader: reader,
+		jobID:  jobID,
 		env: &roast.Envelope{
-			SessionID: jobID, Chain: "btc", VaultID: vaultID, Epoch: keyEpoch,
+			SessionID: sessionID, From: types.NodeID(coord), Chain: "btc", VaultID: vaultID, Epoch: keyEpoch,
 			SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340,
 			Tweaks:   [][]byte{append([]byte(nil), tweak...)},
 		},
@@ -219,7 +244,7 @@ func TestSigningRequestValidatorAcceptsFinalizedBTCIntentWithoutScan(t *testing.
 	if fixture.reader.scanCount != 0 {
 		t.Fatalf("validator must not scan state: got=%d", fixture.reader.scanCount)
 	}
-	if fixture.reader.getCount != 1 || fixture.reader.batchCount != 1 {
+	if fixture.reader.getCount != 0 || fixture.reader.batchCount != 2 {
 		t.Fatalf("unexpected state reads: gets=%d batches=%d", fixture.reader.getCount, fixture.reader.batchCount)
 	}
 }
@@ -269,7 +294,7 @@ func TestSigningRequestValidatorAcceptsFinalizedCanonicalEVMIntentWithoutScan(t 
 	if err := newSigningRequestValidator(fixture.reader)(fixture.env, fixture.messages); err != nil {
 		t.Fatalf("valid EVM signing intent rejected: %v", err)
 	}
-	if fixture.reader.scanCount != 0 || fixture.reader.batchCount > 4 || fixture.reader.getCount > 8 {
+	if fixture.reader.scanCount != 0 || fixture.reader.batchCount != 5 || fixture.reader.getCount != 2 {
 		t.Fatalf("unexpected EVM state reads: gets=%d batches=%d scans=%d", fixture.reader.getCount, fixture.reader.batchCount, fixture.reader.scanCount)
 	}
 }
@@ -321,7 +346,7 @@ func TestSigningRequestValidatorRejectsEVMWithoutFinalizedReservation(t *testing
 
 func mutateEVMFixtureJob(t *testing.T, fixture *evmSigningValidatorFixture, mutate func(*pb.FrostWithdrawJobState)) {
 	t.Helper()
-	key := keys.KeyFrostWithdrawJob(fixture.env.SessionID)
+	key := keys.KeyFrostWithdrawJob(fixture.jobID)
 	var job pb.FrostWithdrawJobState
 	if err := proto.Unmarshal(fixture.reader.data[key], &job); err != nil {
 		t.Fatalf("unmarshal EVM fixture job: %v", err)
@@ -378,7 +403,7 @@ func TestSigningRequestValidatorRejectsEVMWithoutFinalizedIntent(t *testing.T) {
 	if err := newSigningRequestValidator(reader)(env, [][]byte{{0x01}}); err == nil {
 		t.Fatal("EVM request without finalized intent was accepted")
 	}
-	if reader.getCount != 1 || reader.batchCount != 0 || reader.scanCount != 0 {
+	if reader.getCount != 0 || reader.batchCount != 1 || reader.scanCount != 0 {
 		t.Fatalf("unexpected state reads: gets=%d batches=%d scans=%d", reader.getCount, reader.batchCount, reader.scanCount)
 	}
 }
@@ -426,7 +451,7 @@ func TestSigningRequestValidatorRejectsBTCWithoutFinalizedIntent(t *testing.T) {
 	if err := newSigningRequestValidator(reader)(env, [][]byte{{0x01}}); err == nil {
 		t.Fatal("BTC request without finalized intent was accepted")
 	}
-	if reader.getCount != 1 || reader.batchCount != 0 || reader.scanCount != 0 {
+	if reader.getCount != 0 || reader.batchCount != 0 || reader.scanCount != 0 {
 		t.Fatalf("unexpected state reads: gets=%d batches=%d scans=%d", reader.getCount, reader.batchCount, reader.scanCount)
 	}
 }

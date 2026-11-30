@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"dex/assetid"
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
@@ -47,7 +48,7 @@ func TestWitnessRequestCreationIsDiscoverableBeforeFinalization(t *testing.T) {
 			}
 			put(keys.KeyFrostVaultConfig("btc", 0), &pb.FrostVaultConfig{Chain: "btc", VaultCount: 1, GuardianPubkey: guardian})
 			put(keys.KeyFrostVaultState("btc", 0), &pb.FrostVaultState{Chain: "btc", Status: "ACTIVE", GroupPubkey: pubkey})
-			vm.SetBalance(sv, payer, "FB", &pb.TokenBalance{Balance: tc.balance})
+			vm.SetBalance(sv, payer, assetid.FB, &pb.TokenBalance{Balance: tc.balance})
 			tx := &pb.AnyTx{Content: &pb.AnyTx_WitnessRequestTx{WitnessRequestTx: &pb.WitnessRequestTx{
 				Base:        &pb.BaseMessage{TxId: id, FromAddress: payer, ExecutedHeight: 10},
 				NativeChain: "BTC", NativeTxHash: strings.Repeat("b", 64), NativeScript: script,
@@ -68,10 +69,10 @@ func TestWitnessRequestCreationIsDiscoverableBeforeFinalization(t *testing.T) {
 					t.Fatalf("duplicate request accepted: receipt=%+v err=%v", duplicate, err)
 				}
 			}
-			if got := vm.GetBalance(sv, payer, "FB").Balance; got != payerWant {
+			if got := vm.GetBalance(sv, payer, assetid.FB).Balance; got != payerWant {
 				t.Fatalf("payer balance=%s want=%s", got, payerWant)
 			}
-			pool := vm.GetBalance(sv, vm.WitnessFeePoolAccount, "FB")
+			pool := vm.GetBalance(sv, vm.WitnessFeePoolAccount, assetid.FB)
 			poolGot := "0"
 			if pool != nil && pool.Balance != "" {
 				poolGot = pool.Balance

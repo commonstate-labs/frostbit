@@ -16,6 +16,7 @@ type runtimeProfile string
 
 const (
 	runtimeProfileGeneric               runtimeProfile = "generic"
+	runtimeProfileLocalDevnet20         runtimeProfile = "local-devnet20"
 	runtimeProfilePhysical20Stress      runtimeProfile = "physical20-stress"
 	runtimeProfilePhysical20FrostStress runtimeProfile = "physical20-frost-stress"
 )
@@ -62,16 +63,16 @@ type runtimeProfileOverrides struct {
 func parseRuntimeProfile(raw string) (runtimeProfile, error) {
 	profile := runtimeProfile(strings.TrimSpace(raw))
 	switch profile {
-	case runtimeProfileGeneric, runtimeProfilePhysical20Stress, runtimeProfilePhysical20FrostStress:
+	case runtimeProfileGeneric, runtimeProfilePhysical20Stress, runtimeProfilePhysical20FrostStress, runtimeProfileLocalDevnet20:
 		return profile, nil
 	default:
-		return "", fmt.Errorf("--runtime-profile must be %q, %q, or %q", runtimeProfileGeneric, runtimeProfilePhysical20Stress, runtimeProfilePhysical20FrostStress)
+		return "", fmt.Errorf("unknown --runtime-profile %q", raw)
 	}
 }
 
 func overridesForRuntimeProfile(profile runtimeProfile) (runtimeProfileOverrides, error) {
 	switch profile {
-	case runtimeProfileGeneric:
+	case runtimeProfileGeneric, runtimeProfileLocalDevnet20:
 		return runtimeProfileOverrides{}, nil
 	case runtimeProfilePhysical20Stress, runtimeProfilePhysical20FrostStress:
 		return runtimeProfileOverrides{
@@ -119,15 +120,15 @@ func applyRuntimeProfileToDocument(document *runtimeConfigDocument, profile runt
 	return nil
 }
 
-                                                                               
-                                                                                
+                                                                        
 func witnessConfigForRuntimeProfile(profile runtimeProfile) (config.WitnessConfig, error) {
 	cfg := config.DefaultWitnessConfig()
 	cfg.Enabled = false
 	switch profile {
 	case runtimeProfileGeneric, runtimeProfilePhysical20Stress:
 		return cfg, nil
-	case runtimeProfilePhysical20FrostStress:
+	case runtimeProfilePhysical20FrostStress, runtimeProfileLocalDevnet20:
+		cfg.Enabled = profile == runtimeProfileLocalDevnet20
 		cfg.ArbitrationTimingProfile = "local20"
 		cfg.ArbitrationPeriodBlocks = 20
 		return cfg, nil
@@ -158,7 +159,7 @@ func validateRuntimeProfileConfig(cfg *config.Config, profile runtimeProfile) er
 	}
 	                                                                       
 	                                                                           
-	if profile == runtimeProfileGeneric {
+	if profile == runtimeProfileGeneric || profile == runtimeProfileLocalDevnet20 {
 		return nil
 	}
 	if overrides.TxPool == nil || overrides.Sender == nil || overrides.PeerGate == nil {
@@ -206,7 +207,7 @@ func applyRuntimeProfileToExistingDirectory(rawDir string, profile runtimeProfil
 	if profile == runtimeProfileGeneric {
 		return fmt.Errorf("--apply-runtime-profile-dir requires an explicit non-generic --runtime-profile")
 	}
-	if profile == runtimeProfilePhysical20FrostStress {
+	if profile == runtimeProfilePhysical20FrostStress || profile == runtimeProfileLocalDevnet20 {
 		return fmt.Errorf("runtime profile %q requires a fresh network directory because FROST bootstrap state is created at genesis", profile)
 	}
 	if _, err := overridesForRuntimeProfile(profile); err != nil {

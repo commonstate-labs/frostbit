@@ -5,6 +5,7 @@ import (
 	"dex/config"
 	"encoding/json"
 	"log"
+	"math/rand"
 	"net/http"
 	"sync"
 	"time"
@@ -44,8 +45,9 @@ type nodeEventsClient struct {
 }
 
 const (
-	nodeEventMaxMessageBytes = 8 << 10
-	nodeEventMaxSeen         = 4096
+	nodeEventMaxMessageBytes   = 8 << 10
+	nodeEventMaxSeen           = 4096
+	nodeEventStableResetWindow = 30 * time.Second
 )
 
 func newNodeEventsClient(nodes []string) *nodeEventsClient {
@@ -110,21 +112,29 @@ func (c *nodeEventsClient) runNode(node string) {
 		if c.ctx.Err() != nil {
 			return
 		}
-		if err := c.runOnce(url); err != nil && c.ctx.Err() == nil {
-			log.Printf("[events] %s disconnected: %v, reconnect in %v", node, err, backoff)
+		dur, gotMsg, err := c.runOnce(url)
+		if gotMsg || dur >= nodeEventStableResetWindow {
+			backoff = time.Second
+		}
+		sleep := time.Duration(float64(backoff) * (0.75 + rand.Float64()*0.5))
+		if err != nil && c.ctx.Err() == nil {
+			log.Printf("[events] %s disconnected: %v, reconnect in %v", node, err, sleep.Truncate(time.Millisecond))
 		}
 		select {
 		case <-c.ctx.Done():
 			return
-		case <-time.After(backoff):
+		case <-time.After(sleep):
 		}
 		if backoff < 30*time.Second {
 			backoff *= 2
+			if backoff > 30*time.Second {
+				backoff = 30 * time.Second
+			}
 		}
 	}
 }
 
-func (c *nodeEventsClient) runOnce(url string) error {
+func (c *nodeEventsClient) runOnce(url string) (time.Duration, bool, error) {
 	header := make(http.Header)
 	header.Set(config.ExplorerServiceHeader, "explorer")
 	if token := config.ExplorerServiceToken(); token != "" {
@@ -132,19 +142,23 @@ func (c *nodeEventsClient) runOnce(url string) error {
 	}
 	conn, _, err := c.dialer.DialContext(c.ctx, url, header)
 	if err != nil {
-		return err
+		return 0, false, err
 	}
-	c.trackConn(conn)
+	connectedAt := time.Now()
+	wasZero := c.trackConn(conn)
 	defer func() {
 		c.untrackConn(conn)
 		_ = conn.Close()
 	}()
 	if err := c.ctx.Err(); err != nil {
-		return err
+		return time.Since(connectedAt), false, err
 	}
 
-	                                                                                
-	c.notify()
+	                                                                                                   
+	                                                                
+	if wasZero {
+		c.notify()
+	}
 
 	conn.SetReadLimit(nodeEventMaxMessageBytes)
 	conn.SetReadDeadline(time.Now().Add(90 * time.Second))
@@ -157,15 +171,17 @@ func (c *nodeEventsClient) runOnce(url string) error {
 		return nil
 	})
 
+	gotMsg := false
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
-			return err
+			return time.Since(connectedAt), gotMsg, err
 		}
 		var msg nodeEventMsg
 		if json.Unmarshal(data, &msg) != nil {
 			continue
 		}
+		gotMsg = true
 		if c.shouldIgnore(msg) {
 			continue
 		}
@@ -209,10 +225,12 @@ func (c *nodeEventsClient) shouldIgnore(msg nodeEventMsg) bool {
 	return false
 }
 
-func (c *nodeEventsClient) trackConn(conn *websocket.Conn) {
+func (c *nodeEventsClient) trackConn(conn *websocket.Conn) bool {
 	c.connsMu.Lock()
+	wasZero := len(c.conns) == 0
 	c.conns[conn] = struct{}{}
 	c.connsMu.Unlock()
+	return wasZero
 }
 
 func (c *nodeEventsClient) untrackConn(conn *websocket.Conn) {

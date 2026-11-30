@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"dex/keys"
 	"dex/pb"
@@ -34,9 +35,8 @@ func TestDeriveWithdrawDebugStatusLatestSelectVaultFailureOverridesSigning(t *te
 		{Step: "SelectVault", Status: "FAILED", Message: "Failed to select vault: select vault failed: insufficient balance across ACTIVE vaults for btc/BTC need=2470 max_available=0 max_vault=0 active_count=1", Timestamp: 2000},
 	}
 
-	status, reason := deriveWithdrawDebugStatus("SIGNING", logs)
-	if status != "WAIT_VAULT_BALANCE" {
-		t.Fatalf("status = %s want WAIT_VAULT_BALANCE, reason=%q", status, reason)
+	if status := deriveWithdrawDebugStatus("SIGNING", logs); status != "WAIT_VAULT_BALANCE" {
+		t.Fatalf("status = %s want WAIT_VAULT_BALANCE", status)
 	}
 }
 
@@ -57,9 +57,8 @@ func TestDeriveWithdrawDebugStatusSigningLogStillWins(t *testing.T) {
 		{Step: "StartSigning", Status: "OK", Message: "Signing session new started", Timestamp: 2000},
 	}
 
-	status, reason := deriveWithdrawDebugStatus("SIGNING", logs)
-	if status != "SIGNING" {
-		t.Fatalf("status = %s want SIGNING, reason=%q", status, reason)
+	if status := deriveWithdrawDebugStatus("SIGNING", logs); status != "SIGNING" {
+		t.Fatalf("status = %s want SIGNING", status)
 	}
 }
 
@@ -78,7 +77,7 @@ func TestWithdrawVaultIDForExplorerOmitsQueuedAuto(t *testing.T) {
 
 func TestCancelledWithdrawIsCompletedWithoutSyntheticJob(t *testing.T) {
 	snapshot := buildFrostWithdrawMonitorSnapshot("revision", []*pb.FrostWithdrawState{{
-		WithdrawId: "withdraw-cancelled", Requester: "fbc-alice", Chain: "btc", Asset: "BTC", Amount: "10000", Status: "CANCELLED", RequestHeight: 42,
+		WithdrawId: "withdraw-cancelled", Requester: "0x1111111111111111111111111111111111111111", Chain: "btc", Asset: "BTC", Amount: "10000", Status: "CANCELLED", RequestHeight: 42,
 	}})
 	if len(snapshot.Pending) != 0 || len(snapshot.Jobs) != 0 || len(snapshot.UnassignedTasks) != 0 {
 		t.Fatalf("cancelled withdrawal leaked into active monitor: pending=%d jobs=%d tasks=%d", len(snapshot.Pending), len(snapshot.Jobs), len(snapshot.UnassignedTasks))
@@ -86,8 +85,8 @@ func TestCancelledWithdrawIsCompletedWithoutSyntheticJob(t *testing.T) {
 	if len(snapshot.Completed) != 1 || snapshot.Completed[0].Status != "CANCELLED" || snapshot.Completed[0].DerivedStatus != "CANCELLED" {
 		t.Fatalf("completed=%+v", snapshot.Completed)
 	}
-	if snapshot.Completed[0].Requester != "fbc-alice" {
-		t.Fatalf("requester=%q want fbc-alice", snapshot.Completed[0].Requester)
+	if snapshot.Completed[0].Requester != "0x1111111111111111111111111111111111111111" {
+		t.Fatalf("requester=%q want 0x1111111111111111111111111111111111111111", snapshot.Completed[0].Requester)
 	}
 }
 
@@ -420,5 +419,316 @@ func TestExplorerVaultRefUsesNativeTRONAddress(t *testing.T) {
 	}
 	if got := explorerVaultRef("base", abiRef); got != abiRef {
 		t.Fatalf("non-TRON vault ref changed to %q", got)
+	}
+}
+
+func assertSanitizedWithdrawJSON(t *testing.T, body string) {
+	t.Helper()
+	forbidden := []string{
+		`"planning_logs"`, `"derived_reason"`, `"failure_reason"`, `"failure_at"`,
+		`"last_planning_step"`, `"last_planning_status"`, `"last_planning_message"`, `"last_planning_at"`,
+		`"log_source_count"`, `"queried_nodes"`, `"partial"`, `"reason"`,
+		"HTTP 503", "test signing barrier", "Signing session", "WAITING_GUARDIAN:", "select vault failed",
+	}
+	for _, needle := range forbidden {
+		if strings.Contains(body, needle) {
+			t.Fatalf("public withdraw response leaked %q: %s", needle, body)
+		}
+	}
+}
+
+func TestDeriveDualSigningProgressStateMachine(t *testing.T) {
+	const jobA = "54829659025a314aba291b45a1d41d0dbf3a0a0f1200b3631ad515bb822ed53b"
+	const jobB = "1111111111111111111111111111111111111111111111111111111111111111"
+	guardErr := "Signing session failed: WAITING_GUARDIAN: guardian HTTP 503: test signing barrier (state=WAITING_GUARDIAN, progress=0.90)"
+	opErr := "Signing session failed: context deadline exceeded (state=COLLECTING_NONCES, progress=0.20)"
+
+	cases := []struct {
+		name        string
+		chainStatus string
+		jobID       string
+		logs        []*pb.FrostPlanningLog
+		partial     bool
+		wantOp      string
+		wantGuard   string
+		wantBasis   string
+		wantDerived string
+		wantRetry   bool
+	}{
+		{
+			name: "queued_no_logs", chainStatus: "QUEUED",
+			wantOp: "QUEUED", wantGuard: "QUEUED", wantBasis: "onchain", wantDerived: "QUEUED",
+		},
+		{
+			name: "queued_wait_utxo", chainStatus: "QUEUED",
+			logs:   []*pb.FrostPlanningLog{{Step: "PlanBTCJob", Status: "FAILED", Message: "insufficient UTXO", Timestamp: 10}},
+			wantOp: "QUEUED", wantGuard: "QUEUED", wantBasis: "onchain", wantDerived: "WAIT_UTXO",
+		},
+		{
+			name: "signing_no_logs_complete", chainStatus: "SIGNING",
+			wantOp: "SIGNING", wantGuard: "WAITING_OPERATOR", wantBasis: "unobserved", wantDerived: "SIGNING",
+		},
+		{
+			name: "signing_no_logs_partial", chainStatus: "SIGNING", partial: true,
+			wantOp: "UNKNOWN", wantGuard: "UNKNOWN", wantBasis: "runtime_partial", wantDerived: "SIGNING",
+		},
+		{
+			name: "start_signing_only", chainStatus: "SIGNING",
+			logs:   []*pb.FrostPlanningLog{{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_" + jobA + "_r0 started", Timestamp: 100}},
+			wantOp: "SIGNING", wantGuard: "WAITING_OPERATOR", wantBasis: "runtime_observed", wantDerived: "SIGNING",
+		},
+		{
+			name: "operator_roast_failed", chainStatus: "SIGNING",
+			logs: []*pb.FrostPlanningLog{
+				{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_" + jobA + "_r0 started", Timestamp: 100},
+				{Step: "Signing", Status: "FAILED", Message: opErr, Timestamp: 200},
+			},
+			wantOp: "BLOCKED", wantGuard: "WAITING_OPERATOR", wantBasis: "runtime_observed", wantDerived: "SIGN_FAILED",
+		},
+		{
+			name: "guardian_http_503", chainStatus: "SIGNING",
+			logs: []*pb.FrostPlanningLog{
+				{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_" + jobA + "_r74 started", Timestamp: 100},
+				{Step: "Signing", Status: "FAILED", Message: guardErr, Timestamp: 200},
+			},
+			wantOp: "OBSERVED_DONE", wantGuard: "BLOCKED", wantBasis: "runtime_observed", wantDerived: "WAIT_GUARDIAN",
+		},
+		{
+			name: "guardian_verify_failed_with_session_id", chainStatus: "SIGNING",
+			logs: []*pb.FrostPlanningLog{
+				{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_" + jobA + "_r75 started", Timestamp: 100},
+				{Step: "Signing", Status: "FAILED", Message: "Signing session withdraw_" + jobA + "_r75 failed: guardian signature 0 failed verification (state=WAITING_GUARDIAN, progress=0.90)", Timestamp: 200},
+			},
+			wantOp: "OBSERVED_DONE", wantGuard: "BLOCKED", wantBasis: "runtime_observed", wantDerived: "WAIT_GUARDIAN",
+		},
+		{
+			name: "anti_flicker_retry_after_guardian_blocked", chainStatus: "SIGNING",
+			logs: []*pb.FrostPlanningLog{
+				{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_" + jobA + "_r74 started", Timestamp: 100},
+				{Step: "Signing", Status: "FAILED", Message: guardErr, Timestamp: 200},
+				{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_" + jobA + "_r75 started", Timestamp: 300},
+			},
+			wantOp: "SIGNING", wantGuard: "BLOCKED", wantBasis: "runtime_observed", wantDerived: "WAIT_GUARDIAN", wantRetry: true,
+		},
+		{
+			name: "anti_flicker_retry_after_operator_failed", chainStatus: "SIGNING",
+			logs: []*pb.FrostPlanningLog{
+				{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_" + jobA + "_r1 started", Timestamp: 100},
+				{Step: "Signing", Status: "FAILED", Message: opErr, Timestamp: 200},
+				{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_" + jobA + "_r2 started", Timestamp: 300},
+			},
+			wantOp: "SIGNING", wantGuard: "WAITING_OPERATOR", wantBasis: "runtime_observed", wantDerived: "SIGNING", wantRetry: true,
+		},
+		{
+			name: "signing_ok_pending_onchain", chainStatus: "SIGNING",
+			logs: []*pb.FrostPlanningLog{
+				{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_" + jobA + "_r75 started", Timestamp: 100},
+				{Step: "Signing", Status: "OK", Message: "Signing session withdraw_" + jobA + "_r75 completed: Aggregation signature completed", Timestamp: 200},
+			},
+			wantOp: "OBSERVED_DONE", wantGuard: "OBSERVED_DONE", wantBasis: "runtime_observed", wantDerived: "SIGN_DONE",
+		},
+		{
+			name: "signed_overrides_historical_errors", chainStatus: "SIGNED",
+			logs:   []*pb.FrostPlanningLog{{Step: "Signing", Status: "FAILED", Message: guardErr, Timestamp: 200}},
+			wantOp: "CONFIRMED", wantGuard: "CONFIRMED", wantBasis: "onchain", wantDerived: "SIGNED",
+		},
+		{
+			name: "cancelled_overrides_logs", chainStatus: "CANCELLED",
+			logs:   []*pb.FrostPlanningLog{{Step: "Signing", Status: "FAILED", Message: opErr, Timestamp: 200}},
+			wantOp: "CANCELLED", wantGuard: "CANCELLED", wantBasis: "onchain", wantDerived: "CANCELLED",
+		},
+		{
+			name: "btc_v3_single_child_untagged_attributed", chainStatus: "CLAIMED", jobID: jobA,
+			logs: []*pb.FrostPlanningLog{
+				{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_" + jobA + "_r0 started", Timestamp: 100},
+				{Step: "Signing", Status: "FAILED", Message: guardErr, Timestamp: 200},
+			},
+			wantOp: "OBSERVED_DONE", wantGuard: "BLOCKED", wantBasis: "runtime_observed", wantDerived: "WAIT_GUARDIAN",
+		},
+		{
+			name: "btc_v3_concurrent_untagged_fail_closed", chainStatus: "CLAIMED", jobID: jobA,
+			logs: []*pb.FrostPlanningLog{
+				{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_" + jobA + "_r0 started", Timestamp: 100},
+				{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_" + jobB + "_r0 started", Timestamp: 110},
+				{Step: "Signing", Status: "FAILED", Message: guardErr, Timestamp: 200},
+			},
+			wantOp: "UNKNOWN", wantGuard: "UNKNOWN", wantBasis: "unobserved", wantDerived: "SIGNING",
+		},
+		{
+			name: "btc_v3_concurrent_tagged_exact_match", chainStatus: "CLAIMED", jobID: jobA,
+			logs: []*pb.FrostPlanningLog{
+				{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_" + jobA + "_r0 started", Timestamp: 100},
+				{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_" + jobB + "_r0 started", Timestamp: 110},
+				{Step: "Signing", Status: "FAILED", Message: "Signing session withdraw_" + jobB + "_r0 failed: " + opErr, Timestamp: 190},
+				{Step: "Signing", Status: "FAILED", Message: "Signing session withdraw_" + jobA + "_r0 failed: WAITING_GUARDIAN: guardian HTTP 503: test signing barrier (state=WAITING_GUARDIAN, progress=0.90)", Timestamp: 200},
+			},
+			wantOp: "OBSERVED_DONE", wantGuard: "BLOCKED", wantBasis: "runtime_observed", wantDerived: "WAIT_GUARDIAN",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, derived := deriveDualSigningProgress(tc.chainStatus, tc.jobID, tc.logs, tc.partial)
+			if got.Operator.State != tc.wantOp || got.Guardian.State != tc.wantGuard || got.AuthorityBasis != tc.wantBasis || derived != tc.wantDerived {
+				t.Fatalf("got=(op=%s guard=%s basis=%s derived=%s) want=(op=%s guard=%s basis=%s derived=%s)",
+					got.Operator.State, got.Guardian.State, got.AuthorityBasis, derived,
+					tc.wantOp, tc.wantGuard, tc.wantBasis, tc.wantDerived)
+			}
+			if tc.wantRetry && !got.Operator.Retrying {
+				t.Fatalf("expected operator retrying=true, got %+v", got)
+			}
+		})
+	}
+}
+
+func TestHandleFrostWithdrawDetailSurvivesBlackholesAndCovers20Nodes(t *testing.T) {
+	nodes := make([]string, 20)
+	for i := range nodes {
+		nodes[i] = fmt.Sprintf("node-%02d.example:6000", i)
+	}
+	const withdrawID = "ff8ba756ec514332c330e03b158400d3159ef4ae39d751959a4b409d14239eb3"
+	const jobID = "54829659025a314aba291b45a1d41d0dbf3a0a0f1200b3631ad515bb822ed53b"
+	var coordHits atomic.Int32
+
+	srv := newFrostWithdrawV2TestServer(nodes, func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Host {
+		case nodes[1], nodes[2]:
+			                                                           
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		case nodes[3]:
+			return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader("boom")), Header: make(http.Header), Request: req}, nil
+		case nodes[18]:
+			coordHits.Add(1)
+			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.GetWithdrawStatusResponse{
+				LotId: withdrawID, Chain: "btc", Status: "SIGNING", Amount: "100000", Receiver: "tb1pdest", Height: 100, TxHash: jobID,
+				PlanningLogs: []*pb.FrostPlanningLog{
+					{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_" + jobID + "_r74 started", Timestamp: 1000},
+					{Step: "Signing", Status: "FAILED", Message: "Signing session failed: WAITING_GUARDIAN: guardian HTTP 503: test signing barrier (state=WAITING_GUARDIAN, progress=0.90)", Timestamp: 2000},
+				},
+			})
+		default:
+			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.GetWithdrawStatusResponse{
+				LotId: withdrawID, Chain: "btc", Status: "SIGNING", Amount: "100000", Receiver: "tb1pdest", Height: 100, TxHash: jobID,
+			})
+		}
+	})
+	srv.timeout = 900 * time.Millisecond
+
+	start := time.Now()
+	rec := httptest.NewRecorder()
+	srv.handleFrostWithdrawDetail(rec, httptest.NewRequest(http.MethodGet, "/api/frost/withdraw/detail?node=auto&withdraw_id="+withdrawID, nil))
+	elapsed := time.Since(start)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s elapsed=%s, want 200 OK", rec.Code, rec.Body.String(), elapsed)
+	}
+	if elapsed >= srv.timeout {
+		t.Fatalf("elapsed=%s reached outer budget %s", elapsed, srv.timeout)
+	}
+	assertSanitizedWithdrawJSON(t, rec.Body.String())
+	var detail FrostWithdrawDetailResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.DerivedStatus != "WAIT_GUARDIAN" {
+		t.Fatalf("unexpected derived status=%q", detail.DerivedStatus)
+	}
+	if detail.SigningProgress == nil || detail.SigningProgress.AuthorityBasis != "runtime_partial" ||
+		detail.SigningProgress.Operator.State != "OBSERVED_DONE" || detail.SigningProgress.Guardian.State != "BLOCKED" {
+		t.Fatalf("unexpected signing_progress=%+v", detail.SigningProgress)
+	}
+
+	                                                                               
+	rec2 := httptest.NewRecorder()
+	srv.handleFrostWithdrawDetail(rec2, httptest.NewRequest(http.MethodGet, "/api/frost/withdraw/detail?node=auto&withdraw_id="+withdrawID, nil))
+	if rec2.Code != http.StatusOK || coordHits.Load() != 1 {
+		t.Fatalf("auto cache miss: code=%d coordHits=%d", rec2.Code, coordHits.Load())
+	}
+}
+
+func TestHandleFrostWithdrawDetailSkipsProbedUnhealthyNodesAndValidatesJobID(t *testing.T) {
+	nodes := []string{"healthy-a.example:6000", "dead.example:6000", "healthy-b.example:6000"}
+	var deadHits atomic.Int32
+	srv := newFrostWithdrawV2TestServer(nodes, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == nodes[1] {
+			deadHits.Add(1)
+			return nil, fmt.Errorf("should not dial probed-unhealthy node")
+		}
+		return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.GetWithdrawStatusResponse{
+			LotId: "w-1", Chain: "eth", Status: "SIGNING", Amount: "10", Receiver: "0xabc", Height: 50,
+		})
+	})
+	srv.gateway.healthMu.Lock()
+	srv.gateway.health[nodes[0]] = &nodeHealthState{probed: true, healthy: true, finalizedHeight: 100}
+	srv.gateway.health[nodes[1]] = &nodeHealthState{probed: true, healthy: false, consecutiveFails: 5}
+	srv.gateway.health[nodes[2]] = &nodeHealthState{probed: true, healthy: true, finalizedHeight: 100}
+	srv.gateway.healthMu.Unlock()
+
+	rec := httptest.NewRecorder()
+	srv.handleFrostWithdrawDetail(rec, httptest.NewRequest(http.MethodGet, "/api/frost/withdraw/detail?node=auto&withdraw_id=w-1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if deadHits.Load() != 0 {
+		t.Fatalf("dialed probed-unhealthy node %d times", deadHits.Load())
+	}
+	assertSanitizedWithdrawJSON(t, rec.Body.String())
+	var detail FrostWithdrawDetailResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.SigningProgress == nil || detail.SigningProgress.AuthorityBasis != "runtime_partial" ||
+		detail.SigningProgress.Operator.State != "UNKNOWN" || detail.SigningProgress.Guardian.State != "UNKNOWN" {
+		t.Fatalf("expected runtime_partial UNKNOWN when healthy subset has no logs, got %+v", detail.SigningProgress)
+	}
+
+	badRec := httptest.NewRecorder()
+	srv.handleFrostWithdrawDetail(badRec, httptest.NewRequest(http.MethodGet, "/api/frost/withdraw/detail?node=auto&withdraw_id=w-1&job_id=bad/id", nil))
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid job_id status=%d want 400", badRec.Code)
+	}
+}
+
+func TestPublicWithdrawEndpointsSanitizeInternalLogsAndReasons(t *testing.T) {
+	states := []*pb.FrostWithdrawState{
+		{
+			WithdrawId: "w-guardian", Chain: "btc", Asset: "BTC", Status: "SIGNING", JobId: "job-g", Amount: "10000", RequestHeight: 100,
+			PlanningLogs: []*pb.FrostPlanningLog{
+				{Step: "StartSigning", Status: "OK", Message: "Signing session withdraw_job-g_r1 started", Timestamp: 1000},
+				{Step: "Signing", Status: "FAILED", Message: "Signing session failed: WAITING_GUARDIAN: guardian HTTP 503: test signing barrier (state=WAITING_GUARDIAN, progress=0.90)", Timestamp: 2000},
+			},
+		},
+		{
+			WithdrawId: "w-balance", Chain: "btc", Asset: "BTC", Status: "QUEUED", Amount: "20000", RequestHeight: 101,
+			PlanningLogs: []*pb.FrostPlanningLog{
+				{Step: "SelectVault", Status: "FAILED", Message: "select vault failed: insufficient balance across ACTIVE vaults", Timestamp: 3000},
+			},
+		},
+	}
+	srv := newFrostWithdrawV2TestServer([]string{"node-0.example:6000"}, func(req *http.Request) (*http.Response, error) {
+		return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.FrostWithdrawStateList{States: states})
+	})
+
+	for _, tc := range []struct {
+		name    string
+		path    string
+		handler http.HandlerFunc
+	}{
+		{"page", "/api/frost/withdraw/page?section=all&limit=20", srv.handleFrostWithdrawMonitorPage},
+		{"queue", "/api/frost/withdraw/queue?limit=20", srv.handleFrostWithdrawQueue},
+		{"jobs", "/api/frost/withdraw/jobs?limit=20", srv.handleFrostWithdrawJobs},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			tc.handler(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			body := rec.Body.String()
+			assertSanitizedWithdrawJSON(t, body)
+			if !strings.Contains(body, `"WAIT_GUARDIAN"`) {
+				t.Fatalf("expected WAIT_GUARDIAN derived_status in %s response: %s", tc.name, body)
+			}
+		})
 	}
 }

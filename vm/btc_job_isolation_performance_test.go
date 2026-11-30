@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"fmt"
 	"os"
 	"strconv"
@@ -132,7 +133,7 @@ func TestBTCIsolationRealStateViewIndexPageBounds(t *testing.T) {
 						deleted := 0
 						if highWrite {
 							for i := 0; i < 20000; i++ {
-								key := keys.KeyBalance(fmt.Sprintf("scale-%d", i), "FB")
+								key := keys.KeyBalance(fmt.Sprintf("scale-%d", i), assetid.FB)
 								if i%2 == 0 {
 									sv.Del(key)
 								} else {
@@ -215,7 +216,7 @@ func TestBTCIsolationRealStateViewIndexPageBounds(t *testing.T) {
 						deleted := 0
 						if highWrite {
 							for i := 0; i < 20000; i++ {
-								key := keys.KeyBalance(fmt.Sprintf("migration-scale-%d", i), "FB")
+								key := keys.KeyBalance(fmt.Sprintf("migration-scale-%d", i), assetid.FB)
 								if i%2 == 0 {
 									sv.Del(key)
 								} else {

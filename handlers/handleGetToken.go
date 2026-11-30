@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"dex/assetid"
 	"dex/interfaces"
 	"dex/keys"
 	"dex/pb"
@@ -77,10 +78,11 @@ func (hm *HandlerManager) HandleGetTokenRegistry(w http.ResponseWriter, r *http.
 
                                                                        
 type tokenSummary struct {
-	Address        string `json:"address"`
-	Type           string `json:"type"`                                   
-	NativeChain    string `json:"native_chain,omitempty"`
-	NativeContract string `json:"native_contract,omitempty"`
+	Address        string            `json:"address"`
+	Type           string            `json:"type"`                                   
+	NativeChain    string            `json:"native_chain,omitempty"`
+	NativeContract string            `json:"native_contract,omitempty"`
+	Metadata       *pb.TokenMetadata `json:"metadata,omitempty"`
 }
 
 const (
@@ -101,6 +103,10 @@ type tokenPageResponse struct {
 func (hm *HandlerManager) HandleListTokens(w http.ResponseWriter, r *http.Request) {
 	hm.Stats.RecordAPICall("HandleListTokens")
 	query := r.URL.Query()
+	if query.Has("addresses") {
+		handleExactSpotTokens(w, r, hm.dbManager.GetKVs)
+		return
+	}
 	_, hasLimit := query["limit"]
 	_, hasCursor := query["cursor"]
 	if hasLimit || hasCursor {
@@ -108,6 +114,72 @@ func (hm *HandlerManager) HandleListTokens(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	handleListTokensWithScan(w, hm.dbManager.ScanKVWithLimitOrdered)
+}
+
+func handleExactSpotTokens(w http.ResponseWriter, r *http.Request, read func([]string) (map[string][]byte, error)) {
+	const maxIDs = 256
+	raw := r.URL.Query().Get("addresses")
+	if len(raw) > maxIDs*67 {
+		writeJSONStatusError(w, http.StatusBadRequest, "too many asset IDs")
+		return
+	}
+	ids := strings.Split(raw, ",")
+	if len(ids) > maxIDs {
+		writeJSONStatusError(w, http.StatusBadRequest, "too many asset IDs")
+		return
+	}
+	for _, id := range ids {
+		if !assetid.Valid(id) {
+			writeJSONStatusError(w, http.StatusBadRequest, "invalid asset ID")
+			return
+		}
+	}
+	tokens, err := readSpotTokenSummaries(ids, read)
+	if err != nil {
+		writeJSONStatusError(w, http.StatusInternalServerError, "unable to read registered assets")
+		return
+	}
+	writeJSONData(w, struct {
+		Exact  bool           `json:"exact"`
+		Tokens []tokenSummary `json:"tokens"`
+	}{true, tokens})
+}
+
+                                                                                   
+func readSpotTokenSummaries(ids []string, read func([]string) (map[string][]byte, error)) ([]tokenSummary, error) {
+	unique := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		unique[id] = struct{}{}
+	}
+	addresses := make([]string, 0, len(unique))
+	for id := range unique {
+		addresses = append(addresses, id)
+	}
+	sort.Strings(addresses)
+	result := make([]tokenSummary, 0, len(addresses))
+	if len(addresses) == 0 {
+		return result, nil
+	}
+	request := make([]string, len(addresses))
+	for i, id := range addresses {
+		request[i] = keys.KeyToken(id)
+	}
+	rows, err := read(request)
+	if err != nil {
+		return nil, err
+	}
+	for i, key := range request {
+		data, ok := rows[key]
+		if !ok || data == nil {
+			continue
+		}
+		var token pb.Token
+		if err := proto.Unmarshal(data, &token); err != nil || token.Address != addresses[i] {
+			return nil, fmt.Errorf("invalid registered asset %s", addresses[i])
+		}
+		result = append(result, summarizeToken(&token))
+	}
+	return result, nil
 }
 
 func handleListTokensPageWithScan(w http.ResponseWriter, r *http.Request, scan tokenOrderedScanAfterFunc) {
@@ -235,6 +307,7 @@ func summarizeToken(token *pb.Token) tokenSummary {
 		Type:           typeName,
 		NativeChain:    token.NativeChain,
 		NativeContract: token.NativeContract,
+		Metadata:       token.Metadata,
 	}
 }
 

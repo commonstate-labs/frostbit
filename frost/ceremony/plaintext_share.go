@@ -8,13 +8,14 @@ import (
 	"fmt"
 )
 
-                                                                           
-                                               
-const PlaintextGenesisChainID uint64 = 51025
+                                                                              
+                                                                          
+                                                                 
+const PlaintextGenesisChainID uint64 = 51520
 
 const (
 	plaintextShareVersion = 1
-	plaintextShareFormat  = "DEX_FROST_PLAINTEXT_GENESIS_DEV_51025"
+	plaintextShareFormat  = "DEX_FROST_PLAINTEXT_GENESIS_DEV_51520"
 )
 
 type plaintextShareEnvelope struct {

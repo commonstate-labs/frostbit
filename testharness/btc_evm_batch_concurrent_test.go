@@ -3,6 +3,7 @@ package testharness
 import (
 	"bytes"
 	"context"
+	"dex/assetid"
 	"encoding/hex"
 	"fmt"
 	"math/big"
@@ -211,7 +212,7 @@ func TestConcurrentBTC256EVM64WithdrawalFlow(t *testing.T) {
 			defer cancel()
 			user := h.Committee[0]
 			for _, member := range h.Committee {
-				h.SeedAccount(member, "FB", "10000000000")
+				h.SeedAccount(member, assetid.FB, "10000000000")
 			}
 			provider := &batchVaultProvider{pubkeys: map[string][]byte{}}
 			for i, member := range h.Committee {
@@ -337,7 +338,7 @@ func TestConcurrentBTC256EVM64WithdrawalFlow(t *testing.T) {
 				t.Fatalf("request nonce=%d err=%v", userAccount.Nonce, err)
 			}
 
-			reader := &batchCountedReader{StateDBReader: adapters.NewStateDBReader(h.DB)}
+			reader := &batchCountedReader{StateDBReader: adapters.NewNetworkStateDBReader(h.DB, config.DefaultChainID)}
 			factory := chainpkg.NewDefaultAdapterFactory()
 			factory.RegisterAdapter(btc.NewBTCAdapter("testnet"))
 			factory.RegisterAdapter(evm.NewETHAdapter())

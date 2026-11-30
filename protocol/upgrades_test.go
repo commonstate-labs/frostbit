@@ -10,6 +10,21 @@ func TestCompiledUpgradeSchedulesAreValid(t *testing.T) {
 	}
 }
 
+func TestLocal20EVMFeeUpgradeBoundary(t *testing.T) {
+	if Local20EVMFeeActivationHeight != 1 || Local20TokenMetadataActivationHeight != 1 {
+		t.Fatal("fresh Local20 must activate fees and token metadata at its first block")
+	}
+	schedule := UpgradeSchedule(Local20ChainID)
+	if len(schedule) != 1 || schedule[0].Version != 2 || schedule[0].ID != UpgradeLocal20EVMFee ||
+		schedule[0].ActivationHeight != Local20EVMFeeActivationHeight {
+		t.Fatalf("unexpected Local20 fee upgrade: %+v", schedule)
+	}
+	if !UpgradePending(Local20ChainID, Local20EVMFeeActivationHeight-1, LegacyVersion, UpgradeLocal20EVMFee) ||
+		UpgradePending(Local20ChainID, Local20EVMFeeActivationHeight, LegacyVersion, UpgradeLocal20EVMFee) {
+		t.Fatal("Local20 fee activation boundary is inconsistent")
+	}
+}
+
 func TestFresh51025HasNoUpgradeSchedule(t *testing.T) {
 	if schedule := UpgradeSchedule(51025); len(schedule) != 0 {
 		t.Fatalf("fresh chain has unexpected upgrade schedule: %+v", schedule)

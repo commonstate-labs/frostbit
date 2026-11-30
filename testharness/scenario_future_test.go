@@ -26,7 +26,7 @@ func TestScenarioFutureOpenCloseCycle(t *testing.T) {
 
 	scn.User("alice", th.Balances{"USDT": "5000000000000"}).
 		User("bob", th.Balances{"USDT": "5000000000000"}).
-		SpotPrice("BTC_USDT", big.NewInt(priceRaw))
+		SpotPrice("BTC", "USDT", big.NewInt(priceRaw))
 
 	                                                                                         
 	bobSell := buildFutureOrder("bob", "BTC_USDT", futSideSell, oneBTC, priceRaw, 10)
@@ -83,7 +83,7 @@ func TestScenarioFutureMakerPositionCreated(t *testing.T) {
 
 	scn.User("alice", th.Balances{"USDT": "5000000000000"}).
 		User("bob", th.Balances{"USDT": "5000000000000"}).
-		SpotPrice("BTC_USDT", new(big.Int).SetInt64(priceRaw))
+		SpotPrice("BTC", "USDT", new(big.Int).SetInt64(priceRaw))
 
 	                                         
 	scn.Step(buildFutureOrder("bob", "BTC_USDT", futSideSell, oneBTC, priceRaw, 10)).

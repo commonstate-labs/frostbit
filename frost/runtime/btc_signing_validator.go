@@ -13,8 +13,10 @@ import (
 	"dex/frost/chain/evm"
 	"dex/frost/runtime/planning"
 	"dex/frost/runtime/roast"
+	"dex/frost/runtime/types"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 
 	"google.golang.org/protobuf/proto"
@@ -78,20 +80,57 @@ func newSigningRequestValidator(reader ChainStateReader) roast.SigningRequestVal
 		if reader == nil {
 			return fmt.Errorf("signing state reader unavailable")
 		}
-		jobData, exists, err := reader.Get(keys.KeyFrostWithdrawJob(env.SessionID))
+		if strings.HasPrefix(env.SessionID, "migration_") {
+			return validateFinalizedMigrationSigningRequest(reader, env, messages)
+		}
+		networkID := types.NetworkChainID(reader)
+		if networkID == 0 {
+			return fmt.Errorf("withdraw network identity unavailable")
+		}
+		if !protocol.WithdrawFailoverEnabledChain(networkID) {
+			if strings.HasPrefix(env.SessionID, chain.WithdrawSigningSessionPrefix) {
+				return fmt.Errorf("withdraw coordinator failover is not active")
+			}
+			data, exists, err := reader.Get(keys.KeyFrostWithdrawJob(env.SessionID))
+			if err != nil || !exists {
+				return fmt.Errorf("%w: signing job unavailable", roast.ErrSigningIntentNotReady)
+			}
+			var job pb.FrostWithdrawJobState
+			if err := proto.Unmarshal(data, &job); err != nil {
+				return err
+			}
+			if isEVMSigningChain(chainName) {
+				return validateEVMWithdrawSigningRequest(reader, env, messages, &job)
+			}
+			return validateBTCWithdrawSigningRequest(reader, env, messages, &job)
+		}
+		jobID, err := canonicalWithdrawSessionJob(env.SessionID)
+		if err != nil {
+			return err
+		}
+		contextKeys := withdrawSigningContextKeys(chainName, jobID, env.VaultID)
+		state, err := readSigningState(reader, contextKeys)
 		if err != nil {
 			return fmt.Errorf("%w: read signing intent: %v", roast.ErrSigningIntentNotReady, err)
 		}
-		if !exists || len(jobData) == 0 {
-			if strings.HasPrefix(env.SessionID, "migration_") {
-				return validateFinalizedMigrationSigningRequest(reader, env, messages)
-			}
-			return fmt.Errorf("%w: signing job %s", roast.ErrSigningIntentNotReady, env.SessionID)
-		}
 		var job pb.FrostWithdrawJobState
-		if err := proto.Unmarshal(jobData, &job); err != nil {
-			return fmt.Errorf("invalid signing intent: %w", err)
+		var cfg pb.FrostVaultConfig
+		var vault pb.FrostVaultState
+		for i, value := range []proto.Message{&job, &cfg, &vault} {
+			if len(state[contextKeys[i]]) == 0 || proto.Unmarshal(state[contextKeys[i]], value) != nil {
+				return fmt.Errorf("%w: withdrawal signing context unavailable", roast.ErrSigningIntentNotReady)
+			}
 		}
+		if err := validateWithdrawSigningRound(types.NetworkChainID(reader), env, &job, &cfg, &vault, state[contextKeys[3]]); err != nil {
+			return err
+		}
+		                                                                      
+		                                                                  
+		canonicalEnv := *env
+		canonicalEnv.SessionID = jobID
+		env = &canonicalEnv
+		reader := signingPrefetchReader{ChainStateReader: reader, values: state}
+
 		if isEVMSigningChain(chainName) {
 			return validateEVMWithdrawSigningRequest(reader, env, messages, &job)
 		}

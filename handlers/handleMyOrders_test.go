@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"dex/assetid"
 	"dex/db"
 	"dex/keys"
 	"dex/logs"
@@ -34,19 +35,19 @@ func TestHandleFutureMyOrdersUsesPairStatusHeightIndex(t *testing.T) {
 	}
 	putFutureOrderHistory(t, dbMgr, &pb.FutureOrderState{
 		OrderId: "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff01", Owner: owner, OwnerAddress: owner,
-		Pair: "FB_ETH.USDT", Side: 1, Price: "100", Amount: "1", FilledBase: "1",
+		Pair: assetid.FB + "_" + assetid.ETHUSDT, Side: 1, Price: "100", Amount: "1", FilledBase: "1",
 		Status: pb.FutureOrderStatus_FUTURE_ORDER_FILLED, CreateHeight: 300,
 	})
 	putFutureOrderHistory(t, dbMgr, &pb.FutureOrderState{
 		OrderId: "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff02", Owner: owner, OwnerAddress: owner,
-		Pair: "FB_ETH.USDT", Side: 1, Price: "100", Amount: "1", FilledBase: "1",
+		Pair: assetid.FB + "_" + assetid.ETHUSDT, Side: 1, Price: "100", Amount: "1", FilledBase: "1",
 		Status: pb.FutureOrderStatus_FUTURE_ORDER_FILLED, CreateHeight: 301,
 	})
 	if err := dbMgr.ForceFlush(); err != nil {
 		t.Fatalf("force flush: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/future/myorders?address=alice&pair=FB_ETH.USDT&status=filled&limit=1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/future/myorders?address=alice&pair="+assetid.FB+"_"+assetid.ETHUSDT+"&status=filled&limit=1", nil)
 	rec := httptest.NewRecorder()
 	hm.HandleFutureMyOrders(rec, req)
 	if rec.Code != http.StatusOK {
@@ -92,13 +93,13 @@ func TestHandleMyOrdersUsesPairStatusHeightIndex(t *testing.T) {
 	}
 	putSpotOrderHistory(t, dbMgr, &pb.OrderState{
 		OrderId: "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff01", Owner: owner,
-		BaseToken: "FB", QuoteToken: "ETH.USDT", Side: pb.OrderSide_BUY,
+		BaseToken: assetid.FB, QuoteToken: assetid.ETHUSDT, Side: pb.OrderSide_BUY,
 		Price: "100", Amount: "1", FilledBase: "1", FilledQuote: "100",
 		Status: pb.OrderStateStatus_ORDER_FILLED, CreateHeight: 300,
 	})
 	putSpotOrderHistory(t, dbMgr, &pb.OrderState{
 		OrderId: "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff02", Owner: owner,
-		BaseToken: "FB", QuoteToken: "ETH.USDT", Side: pb.OrderSide_BUY,
+		BaseToken: assetid.FB, QuoteToken: assetid.ETHUSDT, Side: pb.OrderSide_BUY,
 		Price: "100", Amount: "1", FilledBase: "1", FilledQuote: "100",
 		Status: pb.OrderStateStatus_ORDER_FILLED, CreateHeight: 301,
 	})
@@ -106,7 +107,7 @@ func TestHandleMyOrdersUsesPairStatusHeightIndex(t *testing.T) {
 		t.Fatalf("force flush: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/myorders?address=alice&pair=FB_ETH.USDT&status=filled&limit=1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/myorders?address=alice&pair="+assetid.FB+"_"+assetid.ETHUSDT+"&status=filled&limit=1", nil)
 	rec := httptest.NewRecorder()
 	hm.HandleMyOrders(rec, req)
 	if rec.Code != http.StatusOK {

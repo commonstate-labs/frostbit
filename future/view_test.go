@@ -190,3 +190,24 @@ func TestBuildView_PureFunctionEquivalence(t *testing.T) {
 		t.Fatalf("liq price: eng=%s pure=%s", engView.CurrentLiqPrice, pureView.CurrentLiqPrice)
 	}
 }
+
+func TestBuildView_PositivePendingFundingDoesNotInflateEffectiveMargin(t *testing.T) {
+	pos := &Position{
+		ID: "pos_pos_funding", Owner: "alice", Pair: "BTC_USDT", Side: Long,
+		EntryPrice: sc(100), Quantity: sc(1), Margin: sc(1), Status: StatusOpen,
+		LastCumulativeFunding: new(big.Int), FirstCumulativeFunding: new(big.Int),
+	}
+	                                                                                           
+	                                                                                                
+	mark := new(big.Int).Quo(new(big.Int).Mul(big.NewInt(994), PriceScale), big.NewInt(10))
+	view := BuildViewWithSettleMark(pos, mark, sc(100), big.NewInt(-500), big.NewInt(-500), new(big.Int), new(big.Int), &MarketConfig{MaintenanceMarginRateBps: 50})
+	if view.PendingFunding.Cmp(sc(5)) != 0 {
+		t.Fatalf("pending funding=%s, want %s", view.PendingFunding, sc(5))
+	}
+	if view.EffectiveMargin.Cmp(pos.Margin) != 0 {
+		t.Fatalf("positive pending funding inflated EffectiveMargin: got %s want %s", view.EffectiveMargin, pos.Margin)
+	}
+	if view.Health.Cmp(new(big.Rat).SetInt64(1)) > 0 {
+		t.Fatalf("health should reflect at-risk position without positive funding cushion, got %s", view.Health.FloatString(6))
+	}
+}

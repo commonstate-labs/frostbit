@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"dex/assetid"
 	"dex/keys"
 	"dex/pb"
 	"dex/txpool"
@@ -26,7 +27,7 @@ func signedExecutionGuardTransfer(t *testing.T, height uint64, proposer string) 
 		},
 		To:           receiver.Address,
 		Amount:       "1",
-		TokenAddress: "FB",
+		TokenAddress: assetid.FB,
 	}}}
 	if _, err := txverify.SignWithPrivateKey(tx, sender.PrivateKeyHex); err != nil {
 		t.Fatalf("sign guarded transfer: %v", err)
@@ -54,7 +55,7 @@ func TestLightweightValidateBlockEnforcesExecutionGuard(t *testing.T) {
 	}{
 		{name: "matching target height", height: height, miner: keys.KeyNode() + proposer},
 		{name: "wrong height", height: height + 1, miner: keys.KeyNode() + proposer, wantErrSub: "target_height"},
-		{name: "wrong proposer", height: height, miner: keys.KeyNode() + "fbc1qotherminer", guardProposer: proposer, wantErrSub: "only_proposer"},
+		{name: "wrong proposer", height: height, miner: keys.KeyNode() + "0xf1b000000000000000000000000000000000004d", guardProposer: proposer, wantErrSub: "only_proposer"},
 		{name: "matching proposer requires block signature", height: height, miner: keys.KeyNode() + proposer, guardProposer: proposer, missingSig: true, wantErrSub: "missing proposer signature"},
 	}
 

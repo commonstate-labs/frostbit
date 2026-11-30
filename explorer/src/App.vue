@@ -1,15 +1,12 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { ref, computed, defineAsyncComponent, onMounted, onUnmounted, watch } from 'vue'
-const ControlPanel = defineAsyncComponent(() => import('./components/ControlPanel.vue'))
-const NodeList = defineAsyncComponent(() => import('./components/NodeList.vue'))
-const NodeCards = defineAsyncComponent(() => import('./components/NodeCards.vue'))
-const NodeModal = defineAsyncComponent(() => import('./components/NodeModal.vue'))
+const NetworkStatusPanel = defineAsyncComponent(() => import('./components/NetworkStatusPanel.vue'))
+const MinerStatusPanel = defineAsyncComponent(() => import('./components/MinerStatusPanel.vue'))
 const SearchPanel = defineAsyncComponent(() => import('./components/SearchPanel.vue'))
-import type { NodesResponse, OperatorNodeDiagnostics, PublicNodeSummary } from './types'
-import { APIRequestError, fetchNodes, fetchOperatorNodeDiagnostics, joinMiner, setNodesPaused, stopMiner, fetchTradingPairs } from './api'
-import { subscribe, unsubscribe } from './useWebSocket'
-import { clearDecimals, initDecimals } from './utils'
+import type { NodesResponse } from './types'
+import { fetchNodes } from './api'
+import { setLocal20ObservationNodes } from './local20Network'
 const WithdrawQueue = defineAsyncComponent(() => import('./components/frost/WithdrawQueue.vue'))
 const WitnessFlow = defineAsyncComponent(() => import('./components/frost/WitnessFlow.vue'))
 const DkgTimeline = defineAsyncComponent(() => import('./components/frost/DkgTimeline.vue'))
@@ -17,8 +14,9 @@ const WitnessList = defineAsyncComponent(() => import('./components/frost/Witnes
 const TradingPanel = defineAsyncComponent(() => import('./components/TradingPanel.vue'))
 const FuturesPanel = defineAsyncComponent(() => import('./components/FuturesPanel.vue'))
 const DetailPage = defineAsyncComponent(() => import('./components/DetailPage.vue'))
-const PendingBlocksModal = defineAsyncComponent(() => import('./components/PendingBlocksModal.vue'))
-const WalletConnector = defineAsyncComponent(() => import('./components/WalletConnector.vue'))
+const GlobalTxModal = defineAsyncComponent(() => import('./components/GlobalTxModal.vue'))
+const Local20WalletConnector = defineAsyncComponent(() => import('./components/Local20WalletConnector.vue'))
+const MyAssetsPanel = defineAsyncComponent(() => import('./components/MyAssetsPanel.vue'))
 const WitnessMinerPanel = defineAsyncComponent(() => import('./components/WitnessMinerPanel.vue'))
 const BridgePanel = defineAsyncComponent(() => import('./components/BridgePanel.vue'))
 const TokenPanel = defineAsyncComponent(() => import('./components/TokenPanel.vue'))
@@ -27,9 +25,13 @@ const DocsCenterPanel = defineAsyncComponent(() => import('./components/DocsCent
 const RecentTxsPanel = defineAsyncComponent(() => import('./components/RecentTxsPanel.vue'))
 const ReferralPanel = defineAsyncComponent(() => import('./components/ReferralPanel.vue'))
 const UserActivityPanel = defineAsyncComponent(() => import('./components/UserActivityPanel.vue'))
+const CampaignsPanel = defineAsyncComponent(() => import('./components/CampaignsPanel.vue'))
 import { explorerStore, addExplorer, removeExplorer } from './explorerStore'
-import { createOperatorDiagnosticsPoller } from './operatorDiagnosticsPolling'
-import { parseDetailRoute, navigateToDetail, setDetailNodeContext } from './detailRoutes'
+import { parseDetailRoute, setDetailNodeContext, recordRouteTrail, resolveDetailBackHash } from './detailRoutes'
+import { txModal, openTxModal, closeTxModal, handleTxLinkClick } from './txModal'
+import { readBridgeAssetRoute } from './bridgeRechargeRoute'
+import { parseCampaignRoute } from './campaigns'
+import { useMessageHistory } from './userMessageHistory'
 
 const newExplorerInput = ref('')
 const newExplorerField = ref<HTMLInputElement | null>(null)
@@ -49,27 +51,32 @@ function handleAddExplorer() {
   newExplorerInput.value = ''
 }
 
-type TabType = 'overview' | 'search' | 'trading' | 'withdrawals' | 'recharges' | 'dkg' | 'witness_miner' | 'bridge' | 'recent_txs' | 'tokens' | 'referral' | 'activity' | 'docs_center'
+type TabType = 'overview' | 'miner_status' | 'search' | 'trading' | 'campaigns' | 'withdrawals' | 'recharges' | 'dkg' | 'witness_miner' | 'bridge' | 'recent_txs' | 'tokens' | 'referral' | 'activity' | 'docs_center' | 'assets'
 
 const VALID_TABS: ReadonlySet<TabType> = new Set<TabType>([
-  'overview', 'search', 'trading', 'withdrawals', 'recharges', 'dkg',
-  'witness_miner', 'bridge', 'recent_txs', 'tokens', 'referral', 'activity', 'docs_center'
+  'overview', 'miner_status', 'search', 'trading', 'campaigns', 'withdrawals', 'recharges', 'dkg',
+  'witness_miner', 'bridge', 'recent_txs', 'tokens', 'referral', 'activity', 'docs_center',
+  'assets',
 ])
 
 function readInitialTab(): TabType {
-  const h = (typeof window !== 'undefined' ? window.location.hash.slice(1).split('/')[0] : '') as TabType
+  const h = (typeof window !== 'undefined' ? window.location.hash.slice(1).split('?')[0].split('/')[0] : '') as TabType
   if (VALID_TABS.has(h)) return h
   const saved = (typeof localStorage !== 'undefined' ? localStorage.getItem('dex_explorer_active_tab') : null) as TabType | null
   if (saved && VALID_TABS.has(saved)) return saved
-  return 'trading'
+  return 'assets'
 }
 
              
 const activeTab = ref<TabType>(readInitialTab())
+const bridgeRoute = ref(readBridgeAssetRoute(window.location.hash))
+const campaignRouteId = ref(parseCampaignRoute(window.location.hash).campaignId)
 const detailRoute = ref(parseDetailRoute(window.location.hash))
+const routeTrail = ref<string[]>([])
+const detailBackHash = computed(() => resolveDetailBackHash(routeTrail.value, ''))
 const detailResourceFailed = ref(false)
 function onDetailResourceFailure() {
-  if (parseDetailRoute(window.location.hash)) detailResourceFailed.value = true
+  if (parseDetailRoute(window.location.hash) || txModal.open) detailResourceFailed.value = true
 }
 function reloadDetail() { window.location.reload() }
 const tradingSubTab = ref<'spot' | 'futures'>('spot')
@@ -84,12 +91,15 @@ function toggleLanguage() {
 
                                                 
 const ICONS: Record<TabType, string> = {
+  assets:        '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18m-5 5h2"/>',
   trading:       '<path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8 a3 3 0 1 1 -3.2 -4.8"/>',
+  campaigns:     '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>',
   bridge:        '<path d="M6 3v7a6 6 0 0 0 6 6 6 6 0 0 0 6-6V3"/><line x1="4" y1="21" x2="20" y2="21"/>',
   tokens:        '<circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 18V6"/>',
   referral:      '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
   activity:      '<path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/>',
   overview:      '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
+  miner_status: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>',
   search:        '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   recent_txs:    '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/>',
   withdrawals:   '<path d="M3 21h18"/><path d="M3 10h18"/><path d="m5 6 7-3 7 3"/><path d="M4 10v11"/><path d="M20 10v11"/>',
@@ -100,582 +110,170 @@ const ICONS: Record<TabType, string> = {
 }
 
 const navigationGroups: { id: string; tabs: TabType[] }[] = [
-  { id: 'explorer', tabs: ['overview', 'search', 'recent_txs'] },
-  { id: 'trade',    tabs: ['trading', 'bridge', 'tokens', 'referral', 'activity'] },
+  { id: 'explorer', tabs: ['overview', 'search', 'recent_txs', 'miner_status'] },
+  { id: 'trade',    tabs: ['trading', 'campaigns', 'bridge', 'tokens', 'assets', 'referral', 'activity'] },
   { id: 'protocol', tabs: ['docs_center', 'withdrawals', 'recharges', 'witness_miner', 'dkg'] },
 ]
 
-         
+const moreLinkSections = [
+  {
+    labelKey: 'navMore.resources',
+    items: [
+      { key: 'blog', labelKey: 'navMore.blog', href: 'https://blog.frostbit.io/', icon: '<path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6Z"/>' },
+      { key: 'whitepaper', labelKey: 'navMore.whitepaper', href: 'https://github.com/commonstate-labs/frostbit/tree/main/whitepaper', icon: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/>' },
+      { key: 'github', labelKey: 'navMore.github', href: 'https://github.com/commonstate-labs/frostbit', icon: '<path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/>' },
+    ],
+  },
+  {
+    labelKey: 'navMore.community',
+    items: [
+      { key: 'tg-en', labelKey: 'navMore.telegramEn', href: 'https://t.me/frostbit_io', icon: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>' },
+      { key: 'tg-cn', labelKey: 'navMore.telegramCn', href: 'https://t.me/frostbit_cn', icon: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>' },
+      { key: 'tg-ann', labelKey: 'navMore.telegramAnn', href: 'https://t.me/frostbit_ann', icon: '<path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/>' },
+    ],
+  },
+] as const
+
+const AUTO_NODE = 'auto'
 const nodes = ref<string[]>([])
-const customNodes = ref<string[]>([])
-const selected = ref<Set<string>>(new Set())
-const summaryNodes = ref<PublicNodeSummary[]>([])
-const selectedNodeAddresses = computed(() => Array.from(selected.value))
-const pauseOverrides = ref<Record<string, boolean>>({})
-const bulkPauseLoading = ref(false)
-const pauseLoadingNodes = ref<Set<string>>(new Set())
-const pauseMutationLoading = computed(() => pauseLoadingNodes.value.size > 0)
-const operatorControlsEnabled = ref(false)
-const operatorAuthorized = ref(false)
-const operatorCSRFToken = ref('')
-const operatorDiagnostics = ref<Record<string, OperatorNodeDiagnostics>>({})
-const operatorDiagnosticsAuthorized = computed(() => operatorControlsEnabled.value && operatorAuthorized.value)
 const explorerContextLoading = ref(true)
+const statusText = ref('Loading data sources…')
 let explorerContextEpoch = 0
 let appDisposed = false
-const controlPanelRef = ref<InstanceType<typeof ControlPanel> | null>(null)
-function nodePaused(address: string): boolean {
-  if (!operatorDiagnosticsAuthorized.value) return false
-  if (address in pauseOverrides.value) return pauseOverrides.value[address]
-  return !!operatorDiagnostics.value[address]?.is_paused
-}
-const allSelectedNodesPaused = computed(() => selectedNodeAddresses.value.length > 0 && selectedNodeAddresses.value.every(nodePaused))
-const lastUpdate = ref<string>('Sync pending')
-const elapsedMs = ref<number>(0)
-const statusText = ref<string>('System Idle')
-const defaultInfo = ref<string>('Detecting seed nodes...')
-
-               
-const auto = ref(true)
-const includeBlock = ref(true)
-const intervalMs = ref(5000)
-
-               
-const modalVisible = ref(false)
-const modalAddress = ref('')
-
 const selectedProtocolNode = ref('')
+useMessageHistory(selectedProtocolNode)
 const pendingSearchTx = ref('')
 const pendingSearchAddress = ref('')
 
 const detailNode = computed(() => {
   const requested = detailRoute.value?.node
-  return requested ? (nodes.value.includes(requested) ? requested : '') : selectedProtocolNode.value || nodes.value[0] || ''
+  if (requested) {
+    if (requested === AUTO_NODE && nodes.value.length > 0) return AUTO_NODE
+    return nodes.value.includes(requested) ? requested : ''
+  }
+  return selectedProtocolNode.value || (nodes.value.length > 0 ? AUTO_NODE : '')
 })
 watch(detailNode, setDetailNodeContext, { immediate: true })
 
 function handleSelectTx(txId: string) {
-  navigateToDetail('tx', txId, detailRoute.value ? detailNode.value : selectedProtocolNode.value)
+  openTxModal(txId, detailNode.value)
 }
-
 function selectTab(tab: TabType) {
+  morePopoverOpen.value = false
+  closeTxModal()
   detailRoute.value = null
+  bridgeRoute.value = undefined
+  if (tab !== 'campaigns') campaignRouteId.value = ''
   activeTab.value = tab
+  routeTrail.value = ['#' + tab]
   window.location.hash = tab
 }
-
-                           
-const pendingBlocksModalVisible = ref(false)
-const pendingBlocksNodeAddress = ref('')
-
-function handleViewPending(address: string) {
-  pendingBlocksNodeAddress.value = address
-  pendingBlocksModalVisible.value = true
+function handleNavigateTab(tab: string) {
+  if (VALID_TABS.has(tab as TabType)) selectTab(tab as TabType)
 }
-
-let decimalsLoadEpoch = 0
-let decimalsNode = ''
-watch([nodes, detailRoute], async ([newNodes, route], _previous, onCleanup) => {
-  const node = selectedProtocolNode.value || newNodes[0]
-  const epoch = ++decimalsLoadEpoch
-  if (!node || route || decimalsNode === node) return
-  const controller = new AbortController()
-  onCleanup(() => controller.abort())
-  clearDecimals()
-  try {
-    const { tokens } = await fetchTradingPairs(node, 'spot', controller.signal)
-    if (!tokens?.length) throw new Error('token registry is empty')
-    if (epoch === decimalsLoadEpoch && !controller.signal.aborted) {
-      initDecimals(tokens)
-      decimalsNode = node
-    }
-  } catch (err) {
-    if (!controller.signal.aborted) console.error('Failed to load token decimals', err)
-  }
-}, { immediate: true })
-
-const storageNamespace = ref('default')
-const storageKeys = {
-  custom: () => `dex_explorer_${storageNamespace.value}_custom_nodes`,
-  selected: () => `dex_explorer_${storageNamespace.value}_selected_nodes`,
-}
-
-function storageNamespaceFor(defaultNodes: string[]): string {
-  const key = `${explorerStore.current || 'same-origin'}|${defaultNodes.join(',')}`
-  let hash = 2166136261
-  for (let i = 0; i < key.length; i++) {
-    hash ^= key.charCodeAt(i)
-    hash = Math.imul(hash, 16777619)
-  }
-  return (hash >>> 0).toString(36)
-}
-
-function loadStoredState() {
-  customNodes.value = []
-  selected.value = new Set()
-  try {
-    const storedCustom = localStorage.getItem(storageKeys.custom())
-    if (storedCustom) customNodes.value = JSON.parse(storedCustom)
-    const storedSelected = localStorage.getItem(storageKeys.selected())
-    if (storedSelected) selected.value = new Set(JSON.parse(storedSelected))
-  } catch {}
-}
-
-function normalizeNode(value: string): string {
-  return String(value || '').trim().replace(/^https?:\/\//, '').replace(/\/$/, '')
-}
-
-async function loadDefaults(epoch: number) {
-  statusText.value = 'Contacting seed cluster...'
+async function loadDefaults() {
+  const epoch = ++explorerContextEpoch
+  explorerContextLoading.value = true
+  nodes.value = []
+  setLocal20ObservationNodes([], false)
+  selectedProtocolNode.value = ''
+  statusText.value = locale.value === 'en' ? 'Loading data sources…' : '正在加载数据源…'
   try {
     const data: NodesResponse = await fetchNodes()
     if (appDisposed || epoch !== explorerContextEpoch) return
-    const defaults = (Array.isArray(data.nodes) ? data.nodes : []).map(normalizeNode).filter(Boolean)
-    storageNamespace.value = storageNamespaceFor(defaults)
-    loadStoredState()
-    customNodes.value = customNodes.value.map(normalizeNode).filter(Boolean)
-    const set = new Set<string>()
-    defaults.forEach(n => set.add(n))
-    customNodes.value.forEach(n => set.add(n))
-    nodes.value = Array.from(set).filter(Boolean)
-    selectedProtocolNode.value = nodes.value.includes(detailRoute.value?.node || '') ? detailRoute.value!.node : nodes.value[0] || ''
-
-    const validNodes = new Set(nodes.value)
-    selected.value = new Set(Array.from(selected.value).map(normalizeNode).filter(n => validNodes.has(n)))
-    if (selected.value.size === 0 && nodes.value.length > 0) {
-      defaults.slice(0, 3).forEach(n => selected.value.add(n))
-      if (selected.value.size === 0) nodes.value.slice(0, 3).forEach(n => selected.value.add(n))
-    }
-    saveSelection()
-    localStorage.setItem(storageKeys.custom(), JSON.stringify(customNodes.value))
-    defaultInfo.value = `Cluster ${data.base_port} + ${data.count}`
-    statusText.value = 'Pool synchronized'
-  } catch (err: any) {
+    nodes.value = [...new Set((Array.isArray(data.nodes) ? data.nodes : []).map(n => String(n).trim()).filter(Boolean))]
+    setLocal20ObservationNodes(nodes.value, !explorerStore.current || explorerStore.current === window.location.origin)
+    selectedProtocolNode.value = nodes.value.includes(detailRoute.value?.node || '')
+      ? detailRoute.value!.node
+      : (nodes.value.length > 0 ? AUTO_NODE : '')
+    statusText.value = locale.value === 'en' ? 'Data sources loaded' : '数据源已加载'
+  } catch (error) {
     if (appDisposed || epoch !== explorerContextEpoch) return
-    statusText.value = `Sync failed: ${err.message}`
+    statusText.value = `${locale.value === 'en' ? 'Data sources unavailable' : '数据源暂不可用'}: ${error instanceof Error ? error.message : String(error)}`
+  } finally {
+    if (!appDisposed && epoch === explorerContextEpoch) explorerContextLoading.value = false
   }
 }
-
-                         
-function onSummaryPush(data: any) {
-  if (!data) return
-  const nextNodes: PublicNodeSummary[] = data.nodes || []
-  summaryNodes.value = nextNodes
-  lastUpdate.value = data.generated_at ? `Live ${data.generated_at}` : 'Snapshot Live'
-  elapsedMs.value = data.elapsed_ms || 0
-  statusText.value = 'Health OK'
-}
-
-function subscribeSummary() {
-  if (detailRoute.value || activeTab.value !== 'overview' || selected.value.size === 0 || !auto.value) {
-    unsubscribe('summary', onSummaryPush)
-    if (selected.value.size === 0) summaryNodes.value = []
-    return
-  }
-  subscribe('summary', {
-    nodes: Array.from(selected.value),
-    include_block: includeBlock.value,
-    include_frost: false,
-  }, onSummaryPush)
-}
-
-watch(() => explorerStore.current, async () => {
-  const epoch = ++explorerContextEpoch
-  unsubscribe('summary', onSummaryPush)
-  explorerContextLoading.value = true
-  resetOperatorSessionForContextChange()
-  modalVisible.value = false
-  modalAddress.value = ''
-  summaryNodes.value = []
-  selectedProtocolNode.value = ''
-  await loadDefaults(epoch)
-  if (appDisposed || epoch !== explorerContextEpoch) return
-  explorerContextLoading.value = false
-  subscribeSummary()
+watch(() => explorerStore.current, () => {
+  closeTxModal()
+  routeTrail.value = window.location.hash ? [window.location.hash] : []
+  void loadDefaults()
 })
-
-watch(activeTab, (tab, prev) => {
-  if (prev === 'overview' && tab !== 'overview') {
-    unsubscribe('summary', onSummaryPush)
-    resetOperatorSessionForContextChange()
-  }
-  if (tab === 'overview') {
-    subscribeSummary()
-  }
-                           
+watch(activeTab, tab => {
   try { localStorage.setItem('dex_explorer_active_tab', tab) } catch {}
-  if (!detailRoute.value && typeof window !== 'undefined' && window.location.hash.slice(1).split('/')[0] !== tab) {
-    history.replaceState(null, '', '#' + tab)
-  }
+  if (!detailRoute.value && window.location.hash.slice(1).split('?')[0].split('/')[0] !== tab) history.replaceState(null, '', '#' + tab)
 })
-
-watch(detailRoute, route => {
-  if (route) {
-    unsubscribe('summary', onSummaryPush)
-    resetOperatorSessionForContextChange()
-    modalVisible.value = false
-    pendingBlocksModalVisible.value = false
-  } else {
-    detailResourceFailed.value = false
-    subscribeSummary()
-  }
+watch(() => [detailRoute.value, txModal.open] as const, ([route, open]) => {
+  if (!route && !open) detailResourceFailed.value = false
 })
-
+let lastHandledHash = ''
 function onHashChange() {
-  detailRoute.value = parseDetailRoute(window.location.hash)
+  const hash = window.location.hash
+  if (hash !== lastHandledHash) {
+    lastHandledHash = hash
+    closeTxModal()
+  }
+  if (hash) routeTrail.value = recordRouteTrail(routeTrail.value, hash)
+  const route = readBridgeAssetRoute(hash)
+  if (route && (route.mode !== bridgeRoute.value?.mode || route.assetId !== bridgeRoute.value.assetId)) window.scrollTo(0, 0)
+  bridgeRoute.value = route
+  campaignRouteId.value = parseCampaignRoute(hash).campaignId
+  detailRoute.value = parseDetailRoute(hash)
   if (detailRoute.value) return
-  const h = window.location.hash.slice(1).split('/')[0] as TabType
+  const h = hash.slice(1).split('?')[0].split('/')[0] as TabType
   if (VALID_TABS.has(h) && h !== activeTab.value) activeTab.value = h
 }
 
-                          
-type ToastKind = 'success' | 'error' | 'info'
-const toast = ref<{ msg: string; kind: ToastKind } | null>(null)
-let toastTimer: ReturnType<typeof setTimeout> | null = null
-function showToast(msg: string, kind: ToastKind = 'success', ms = 4000) {
-  toast.value = { msg, kind }
-  if (toastTimer) clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => { toast.value = null }, ms)
-}
-
-                             
 const explorerPopoverOpen = ref(false)
+const morePopoverOpen = ref(false)
 const explorerHostLabel = computed(() => {
   const v = explorerStore.current
   if (!v) return ''
   try { return new URL(v.startsWith('http') ? v : 'https://' + v).host } catch { return v }
 })
-function toggleExplorerPopover() { explorerPopoverOpen.value = !explorerPopoverOpen.value }
-function closeExplorerPopover(e: MouseEvent) {
-  const t = e.target as HTMLElement
-  if (!t.closest?.('.explorer-pop-wrap')) explorerPopoverOpen.value = false
+function toggleExplorerPopover() {
+  morePopoverOpen.value = false
+  explorerPopoverOpen.value = !explorerPopoverOpen.value
 }
-
-function handleAutoChange(val: boolean) {
-  auto.value = val
-  subscribeSummary()
+function toggleMorePopover() {
+  explorerPopoverOpen.value = false
+  morePopoverOpen.value = !morePopoverOpen.value
 }
-
-function handleRefresh() {
-  subscribeSummary()
-  void refreshOperatorDiagnostics()
+function closeHeaderPopovers(e: MouseEvent) {
+  const target = e.target as HTMLElement | null
+  if (!target?.closest?.('.explorer-pop-wrap')) explorerPopoverOpen.value = false
+  if (!target?.closest?.('.more-pop-wrap')) morePopoverOpen.value = false
 }
-
-function handleIntervalChange(val: number) {
-  intervalMs.value = val
-                                                                                       
-}
-
-function handleAddNode(node: string) {
-  const normalized = normalizeNode(node)
-  if (!normalized) return
-  if (!nodes.value.includes(normalized)) {
-    nodes.value.push(normalized)
-    customNodes.value.push(normalized)
-    localStorage.setItem(storageKeys.custom(), JSON.stringify(customNodes.value))
-  }
-  selected.value = new Set(selected.value).add(normalized)
-  persistSelection()
-}
-
-function handleSelectAll() {
-  selected.value = new Set(nodes.value)
-  persistSelection()
-}
-
-function handleClear() {
-  selected.value = new Set()
-  persistSelection()
-}
-
-function handleToggleNode(node: string, checked: boolean) {
-  const next = new Set(selected.value)
-  if (checked) next.add(node)
-  else next.delete(node)
-  selected.value = next
-  persistSelection()
-}
-
-function handleOperatorSessionChange(state: { enabled: boolean; authorized: boolean; csrfToken: string }) {
-  operatorControlsEnabled.value = state.enabled
-  operatorAuthorized.value = state.authorized
-  operatorCSRFToken.value = state.authorized ? state.csrfToken : ''
-  if (!state.enabled || !state.authorized) clearOperatorPrivateState()
-}
-
-let operatorDiagnosticsEpoch = 0
-let operatorDiagnosticsInFlight = false
-let operatorDiagnosticsQueued = false
-
-function clearOperatorDiagnostics() {
-  operatorDiagnosticsEpoch++
-  operatorDiagnostics.value = {}
-}
-
-function clearOperatorPrivateState() {
-  clearOperatorDiagnostics()
-  pauseOverrides.value = {}
-}
-
-function resetOperatorSessionForContextChange() {
-  operatorControlsEnabled.value = false
-  operatorAuthorized.value = false
-  operatorCSRFToken.value = ''
-  clearOperatorPrivateState()
-}
-
-function rejectOperatorSession() {
-  operatorAuthorized.value = false
-  operatorCSRFToken.value = ''
-  clearOperatorPrivateState()
-  void controlPanelRef.value?.refreshSimulatorAuth()
-}
-
-function reconcilePauseOverrides(diagnostics: Record<string, OperatorNodeDiagnostics>) {
-  const next = { ...pauseOverrides.value }
-  let changed = false
-  for (const address of Object.keys(diagnostics)) {
-    if (address in next && !pauseLoadingNodes.value.has(address)) {
-      delete next[address]
-      changed = true
-    }
-  }
-  if (changed) pauseOverrides.value = next
-}
-
-async function refreshOperatorDiagnosticsOnce() {
-  if (!operatorDiagnosticsAuthorized.value || !!detailRoute.value || activeTab.value !== 'overview' || explorerContextLoading.value) {
-    operatorDiagnostics.value = {}
-    return
-  }
-  const epoch = operatorDiagnosticsEpoch
-  const addresses = Array.from(selected.value)
-  if (addresses.length === 0) {
-    operatorDiagnostics.value = {}
-    return
-  }
-
-  const results = await Promise.all(addresses.map(async (address) => {
-    try {
-      return { address, value: await fetchOperatorNodeDiagnostics(address) } as const
-    } catch (error: unknown) {
-      return { address, error } as const
-    }
-  }))
-  if (epoch !== operatorDiagnosticsEpoch || !operatorDiagnosticsAuthorized.value) return
-
-  const sessionRejected = results.some(result => 'error' in result
-    && result.error instanceof APIRequestError
-    && (result.error.status === 401 || result.error.status === 403))
-  if (sessionRejected) {
-    rejectOperatorSession()
-    return
-  }
-
-  const next: Record<string, OperatorNodeDiagnostics> = {}
-  for (const result of results) {
-    if ('value' in result && result.value) next[result.address] = result.value
-    else if (operatorDiagnostics.value[result.address]) next[result.address] = operatorDiagnostics.value[result.address]
-  }
-  operatorDiagnostics.value = next
-  reconcilePauseOverrides(next)
-}
-
-async function refreshOperatorDiagnostics() {
-  if (appDisposed) return
-                                                                                       
-  operatorDiagnosticsEpoch++
-  if (operatorDiagnosticsInFlight) {
-    operatorDiagnosticsQueued = true
-    return
-  }
-  operatorDiagnosticsInFlight = true
-  try {
-    await refreshOperatorDiagnosticsOnce()
-  } finally {
-    operatorDiagnosticsInFlight = false
-    if (!appDisposed && operatorDiagnosticsQueued) {
-      operatorDiagnosticsQueued = false
-      void refreshOperatorDiagnostics()
-    } else if (appDisposed) {
-      operatorDiagnosticsQueued = false
-    }
+function onHeaderKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') {
+    explorerPopoverOpen.value = false
+    morePopoverOpen.value = false
   }
 }
-
-const operatorDiagnosticsPoller = createOperatorDiagnosticsPoller(refreshOperatorDiagnostics)
-watch(
-  [operatorDiagnosticsAuthorized, activeTab, explorerContextLoading, detailRoute],
-  () => {
-    const enabled = !detailRoute.value && operatorDiagnosticsAuthorized.value
-      && activeTab.value === 'overview'
-      && !explorerContextLoading.value
-    if (!enabled) clearOperatorDiagnostics()
-    operatorDiagnosticsPoller.sync(enabled)
-  },
-  { immediate: true },
-)
-
-function setPauseLoading(targets: string[], loading: boolean) {
-  const next = new Set(pauseLoadingNodes.value)
-  for (const address of targets) {
-    if (loading) next.add(address)
-    else next.delete(address)
-  }
-  pauseLoadingNodes.value = next
-}
-
-async function applyNodePause(targets: string[], nextPaused: boolean) {
-  if (targets.length === 0) return
-  if (!operatorAuthorized.value || !operatorCSRFToken.value) {
-    showToast(t('simulator.authorizationRequired'), 'error')
-    return
-  }
-
-  const previous: Record<string, boolean> = {}
-  for (const address of targets) {
-    previous[address] = nodePaused(address)
-    pauseOverrides.value[address] = nextPaused
-  }
-  setPauseLoading(targets, true)
-
-  try {
-    const response = await setNodesPaused(targets, nextPaused, operatorCSRFToken.value)
-    const byNode = new Map(response.results.map(result => [result.node, result]))
-    const failed: { address: string; error: string }[] = []
-    targets.forEach((address, index) => {
-      const result = byNode.get(address) || response.results[index]
-      if (!result?.ok) {
-        pauseOverrides.value[address] = previous[address]
-        failed.push({ address, error: result?.error || 'node pause failed' })
-      }
-    })
-    if (failed.length > 0) {
-      const first = failed[0]
-      showToast(`Pause update failed: ${failed.length}/${targets.length} (${first.address}: ${first.error})`, 'error', 6000)
-    } else {
-      const messageKey = targets.length > 1
-        ? (nextPaused ? 'nodeMonitor.pauseAllNodes' : 'nodeMonitor.resumeAllNodes')
-        : (nextPaused ? 'nodeMonitor.pauseNode' : 'nodeMonitor.resumeNode')
-      showToast(t(messageKey), 'success')
-    }
-  } catch (error: unknown) {
-    for (const address of targets) pauseOverrides.value[address] = previous[address]
-    const message = error instanceof Error ? error.message : String(error)
-    showToast(`Pause update failed: ${message}`, 'error', 6000)
-    if (error instanceof APIRequestError && (error.status === 401 || error.status === 403)) {
-      rejectOperatorSession()
-    }
-  } finally {
-    setPauseLoading(targets, false)
-    subscribeSummary()
-    void refreshOperatorDiagnostics()
-  }
-}
-
-async function handleTogglePause(address: string) {
-  if (pauseMutationLoading.value) return
-  await applyNodePause([address], !nodePaused(address))
-}
-
-async function handleToggleAllPause() {
-  if (bulkPauseLoading.value || pauseMutationLoading.value || selectedNodeAddresses.value.length === 0) return
-  const nextPaused = !allSelectedNodesPaused.value
-  const targets = selectedNodeAddresses.value.filter(address => nodePaused(address) !== nextPaused)
-  if (targets.length === 0) return
-  bulkPauseLoading.value = true
-  try {
-    await applyNodePause(targets, nextPaused)
-  } finally {
-    bulkPauseLoading.value = false
-  }
-}
-
-function persistSelection() {
-  saveSelection()
-  subscribeSummary()
-  void refreshOperatorDiagnostics()
-}
-
-function saveSelection() {
-  localStorage.setItem(storageKeys.selected(), JSON.stringify(Array.from(selected.value)))
-}
-
-function handleCardClick(address: string) {
-  modalAddress.value = address
-  modalVisible.value = true
-}
-
-async function handleJoinMiner(address: string) {
-  if (!operatorAuthorized.value || !operatorCSRFToken.value) {
-    showToast(t('simulator.authorizationRequired'), 'error')
-    return
-  }
-  try {
-    const res = await joinMiner(address, operatorCSRFToken.value)
-    if (res.ok) showToast(t('toast.joinMinerOk', { tx: (res.tx_id || '').slice(0, 12) }), 'success')
-    else showToast(t('toast.joinMinerFail', { err: res.error }), 'error')
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error)
-    showToast(t('toast.requestFail', { err: message }), 'error')
-    if (error instanceof APIRequestError && (error.status === 401 || error.status === 403)) {
-      rejectOperatorSession()
-    }
-  }
-}
-
-async function handleStopMiner(address: string) {
-  if (!operatorAuthorized.value || !operatorCSRFToken.value) {
-    showToast(t('simulator.authorizationRequired'), 'error')
-    return
-  }
-  try {
-    const res = await stopMiner(address, operatorCSRFToken.value)
-    if (res.ok) showToast(t('toast.stopMinerOk', { tx: (res.tx_id || '').slice(0, 12) }), 'success')
-    else showToast(t('toast.stopMinerFail', { err: res.error }), 'error')
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error)
-    showToast(t('toast.requestFail', { err: message }), 'error')
-    if (error instanceof APIRequestError && (error.status === 401 || error.status === 403)) {
-      rejectOperatorSession()
-    }
-  }
-}
-
-onMounted(async () => {
+onMounted(() => {
   window.addEventListener('hashchange', onHashChange)
   window.addEventListener('vite:preloadError', onDetailResourceFailure)
+  document.addEventListener('click', closeHeaderPopovers)
+  document.addEventListener('keydown', onHeaderKeydown)
+  document.addEventListener('click', handleTxLinkClick, true)
+  if (!window.location.hash) history.replaceState(null, '', '#' + activeTab.value)
   onHashChange()
-  const epoch = ++explorerContextEpoch
-  explorerContextLoading.value = true
-  await loadDefaults(epoch)
-  if (appDisposed || epoch !== explorerContextEpoch) return
-  explorerContextLoading.value = false
-  subscribeSummary()
-  if (typeof window !== 'undefined') {
-    document.addEventListener('click', closeExplorerPopover)
-    if (!window.location.hash) history.replaceState(null, '', '#' + activeTab.value)
-  }
+  void loadDefaults()
 })
-
 onUnmounted(() => {
   appDisposed = true
   explorerContextEpoch++
-  operatorDiagnosticsEpoch++
-  operatorDiagnosticsQueued = false
-  unsubscribe('summary', onSummaryPush)
-  operatorDiagnosticsPoller.stop()
-  clearOperatorPrivateState()
-  if (typeof window !== 'undefined') {
-    window.removeEventListener('hashchange', onHashChange)
-    window.removeEventListener('vite:preloadError', onDetailResourceFailure)
-    document.removeEventListener('click', closeExplorerPopover)
-  }
+  closeTxModal()
+  window.removeEventListener('hashchange', onHashChange)
+  window.removeEventListener('vite:preloadError', onDetailResourceFailure)
+  document.removeEventListener('click', closeHeaderPopovers)
+  document.removeEventListener('keydown', onHeaderKeydown)
+  document.removeEventListener('click', handleTxLinkClick, true)
 })
 </script>
 
 <template>
-  <div class="pro-container">
+  <div class="pro-container" :class="{ 'trading-shell': activeTab === 'trading' && !detailRoute }">
     <header class="main-hero">
       <div class="hero-bg-blur"></div>
       <div class="hero-content">
@@ -690,21 +288,55 @@ onUnmounted(() => {
           <div class="nav-inner">
             <template v-for="(group, gi) in navigationGroups" :key="group.id">
               <div v-if="gi > 0" class="nav-divider" aria-hidden="true"></div>
-              <div class="nav-group" :style="{ '--tab-count': group.tabs.length }">
+              <div class="nav-group">
                 <span class="nav-group-label">{{ t('navGroup.' + group.id) }}</span>
                 <div class="nav-group-items">
                   <button
                     v-for="id in group.tabs"
                     :key="id"
                     :class="['nav-btn', { active: !detailRoute && activeTab === id }]"
+                    :title="id === 'miner_status' ? (locale === 'en' ? 'Miners & validator status' : '矿工列表与状态查询') : undefined"
+                    :aria-label="id === 'miner_status' ? (locale === 'en' ? 'Miners & validator status' : '矿工列表与状态查询') : undefined"
                     @click="selectTab(id)"
                   >
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" v-html="ICONS[id]"></svg>
-                    <span>{{ id === 'docs_center' ? (locale === 'en' ? 'Docs' : '文档中心') : t('nav.' + id) }}</span>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" v-html="ICONS[id]"></svg>
+                    <span>{{ id === 'assets' ? (locale === 'en' ? 'My assets' : '我的资产') : id === 'docs_center' ? (locale === 'en' ? 'Docs' : '文档中心') : t('nav.' + id) }}</span>
                   </button>
                 </div>
               </div>
             </template>
+          </div>
+          <div class="nav-divider nav-more-divider" aria-hidden="true"></div>
+          <div class="more-pop-wrap">
+            <button
+              type="button"
+              :class="['nav-btn', 'nav-more-btn', { open: morePopoverOpen }]"
+              :aria-expanded="morePopoverOpen"
+              aria-haspopup="menu"
+              @click="toggleMorePopover"
+            >
+              <span>{{ t('nav.more') }}</span>
+              <svg class="more-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div v-if="morePopoverOpen" class="more-pop" role="menu">
+              <div v-for="(section, si) in moreLinkSections" :key="section.labelKey" :class="['more-section', { 'more-section-sep': si > 0 }]">
+                <div class="pop-label more-section-label">{{ t(section.labelKey) }}</div>
+                <a
+                  v-for="item in section.items"
+                  :key="item.key"
+                  class="more-item"
+                  :href="item.href"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  role="menuitem"
+                  @click="morePopoverOpen = false"
+                >
+                  <svg class="more-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" v-html="item.icon"></svg>
+                  <span class="more-item-text">{{ t(item.labelKey) }}</span>
+                  <svg class="more-item-ext" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
+                </a>
+              </div>
+            </div>
           </div>
         </nav>
         <div class="hero-actions">
@@ -743,52 +375,23 @@ onUnmounted(() => {
                </div>
              </div>
            </div>
-           <WalletConnector />
+           <Local20WalletConnector @assets="selectTab('assets')" />
         </div>
       </div>
     </header>
 
     <div class="view-transition">
-      <div v-if="detailRoute && detailResourceFailed" class="detail-resource-error" role="alert">
+      <div v-if="(detailRoute || txModal.open) && detailResourceFailed" class="detail-resource-error" role="alert">
         <span>{{ locale === 'en' ? 'Page resources could not be loaded after an update or network interruption. Reload this page to recover.' : '页面资源加载失败，可能是版本更新或网络问题。请重新加载当前页面。' }}</span>
         <button type="button" @click="reloadDetail">{{ locale === 'en' ? 'Reload page' : '重新加载' }}</button>
       </div>
-      <DetailPage v-if="detailRoute" :key="`${explorerContextEpoch}:${detailRoute.kind}:${detailRoute.id}:${detailNode}`" :route="detailRoute" :node="detailNode" :nodes="nodes" />
-      <main v-else-if="activeTab === 'overview'" class="p-layout animate-fade-in">
-        <aside class="sidebar">
-          <ControlPanel
-            ref="controlPanelRef"
-            :default-info="defaultInfo" :auto="auto" :interval-ms="intervalMs"
-            :include-block="includeBlock"
-            @refresh="handleRefresh" @update:auto="handleAutoChange"
-            @update:interval-ms="handleIntervalChange"
-            @update:include-block="v => { includeBlock = v; subscribeSummary() }"
-            @operator-session-change="handleOperatorSessionChange"
-          />
-          <NodeList :nodes="nodes" :selected="selected" :all-paused="allSelectedNodesPaused" :pause-loading="bulkPauseLoading || pauseMutationLoading"
-            :pause-controls-enabled="operatorControlsEnabled" :pause-authorized="operatorAuthorized" @toggle="handleToggleNode"
-            @add-node="handleAddNode" @select-all="handleSelectAll" @clear="handleClear"
-            @toggle-all-pause="handleToggleAllPause"
-          />
-        </aside>
-        <div class="p-content">
-          <section class="panel main-stage">
-            <header class="stage-header">
-              <div class="sh-title">
-                 <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
-                 <h2>Cluster Snapshot</h2>
-              </div>
-              <div class="sh-meta">
-                 <span class="pulse-badge">{{ lastUpdate }}</span>
-              </div>
-            </header>
-            <NodeCards :nodes="summaryNodes" :addresses="selectedNodeAddresses" :pause-overrides="pauseOverrides"
-              :pause-loading-nodes="pauseLoadingNodes" :pause-controls-enabled="operatorControlsEnabled" :pause-authorized="operatorAuthorized"
-              :operator-authorized="operatorDiagnosticsAuthorized" :operator-diagnostics="operatorDiagnostics"
-              @toggle-pause="handleTogglePause" @toggle-all-pause="handleToggleAllPause"
-              @card-click="handleCardClick" @view-pending="handleViewPending" @join-miner="handleJoinMiner" @stop-miner="handleStopMiner" />
-          </section>
-        </div>
+      <DetailPage v-if="detailRoute" :key="`${explorerContextEpoch}:${detailRoute.kind}:${detailRoute.id}:${detailNode}`" :route="detailRoute" :node="detailNode" :nodes="nodes" :back-hash="detailBackHash" />
+      <main v-else-if="activeTab === 'overview'" class="network-page animate-fade-in">
+        <NetworkStatusPanel :nodes="nodes" :loading="explorerContextLoading" />
+      </main>
+
+      <main v-else-if="activeTab === 'miner_status'" class="miner-status-page animate-fade-in">
+        <MinerStatusPanel :nodes="nodes" />
       </main>
 
       <main v-else-if="activeTab === 'search'" class="p-layout search-mode animate-fade-in">
@@ -801,17 +404,22 @@ onUnmounted(() => {
         <FuturesPanel v-else :nodes="nodes" :default-node="selectedProtocolNode" @switch-sub-tab="v => tradingSubTab = v" @select-tx="handleSelectTx" />
       </main>
 
-      <main v-else-if="activeTab === 'withdrawals'" class="p-layout protocol-mode animate-fade-in">
+      <main v-else-if="activeTab === 'campaigns'" class="p-layout protocol-mode animate-fade-in">
+        <div class="protocol-wrap">
+          <CampaignsPanel :node="selectedProtocolNode" :initial-campaign-id="campaignRouteId" @navigate-tab="handleNavigateTab" />
+        </div>
+      </main>
+
+      <main v-else-if="activeTab === 'withdrawals'" class="p-layout protocol-mode monitor-mode withdrawals-mode animate-fade-in">
         <div class="protocol-wrap">
           <WithdrawQueue v-if="selectedProtocolNode" :node="selectedProtocolNode" @select-tx="handleSelectTx" />
         </div>
       </main>
 
-      <main v-else-if="activeTab === 'recharges'" class="p-layout protocol-mode animate-fade-in">
-        <div class="protocol-wrap">
-          <WitnessList v-if="selectedProtocolNode" :node="selectedProtocolNode" />
-          <div style="margin-top: 12px"></div>
-          <WitnessFlow v-if="selectedProtocolNode" :node="selectedProtocolNode" />
+      <main v-else-if="activeTab === 'recharges'" class="p-layout protocol-mode monitor-mode animate-fade-in">
+        <div v-if="selectedProtocolNode" class="protocol-wrap">
+          <WitnessList :node="selectedProtocolNode" />
+          <WitnessFlow :node="selectedProtocolNode" />
         </div>
       </main>
 
@@ -835,7 +443,9 @@ onUnmounted(() => {
 
       <main v-else-if="activeTab === 'bridge'" class="p-layout protocol-mode animate-fade-in">
         <div class="protocol-wrap">
-          <BridgePanel v-if="selectedProtocolNode" :node="selectedProtocolNode" @select-tx="handleSelectTx" />
+          <BridgePanel v-if="selectedProtocolNode" :node="selectedProtocolNode"
+            :initial-recharge-asset="bridgeRoute?.mode === 'recharge' ? bridgeRoute.assetId : undefined"
+            :initial-withdraw-asset="bridgeRoute?.mode === 'withdraw' ? bridgeRoute.assetId : undefined" @select-tx="handleSelectTx" />
         </div>
       </main>
 
@@ -848,6 +458,12 @@ onUnmounted(() => {
       <main v-else-if="activeTab === 'tokens'" class="p-layout protocol-mode animate-fade-in">
         <div class="protocol-wrap">
           <TokenPanel v-if="selectedProtocolNode" :node="selectedProtocolNode" />
+        </div>
+      </main>
+
+      <main v-else-if="activeTab === 'assets'" class="p-layout protocol-mode animate-fade-in">
+        <div class="protocol-wrap">
+          <MyAssetsPanel :node="selectedProtocolNode" />
         </div>
       </main>
 
@@ -865,38 +481,31 @@ onUnmounted(() => {
     </div>
 
     <footer class="p-status-bar">
-      <div class="s-left" :title="elapsedMs ? t('app.rtt', { ms: elapsedMs }) : ''">
-        <div class="heartbeat" :class="{ 'pulse': auto }"></div>
-        <span>{{ statusText }}</span>
+      <div class="s-left">
+        <span>{{ activeTab === 'overview' ? (locale === 'en' ? 'Public network observations' : '公开网络观测') : activeTab === 'miner_status' ? (locale === 'en' ? 'Read-only miner status' : '只读矿工状态') : statusText }}</span>
       </div>
       <div class="s-right">
         <span class="mono text-gray-500">#{{ detailRoute?.kind || activeTab }}</span>
       </div>
     </footer>
 
-    <transition name="toast">
-      <div v-if="toast" :class="['toast-popup', 'toast-' + toast.kind]" @click="toast = null">
-        <svg v-if="toast.kind === 'success'" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-        <svg v-else-if="toast.kind === 'error'" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-        <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-        <span>{{ toast.msg }}</span>
-      </div>
-    </transition>
-
-    <NodeModal v-if="!detailRoute" :visible="modalVisible" :address="modalAddress" :operator-authorized="operatorDiagnosticsAuthorized"
-      @operator-session-rejected="rejectOperatorSession" @close="modalVisible = false" />
-    
-<PendingBlocksModal
-      v-if="pendingBlocksModalVisible && !detailRoute"
-      :visible="pendingBlocksModalVisible"
-      :node-address="pendingBlocksNodeAddress"
-      @close="pendingBlocksModalVisible = false"
+    <GlobalTxModal
+      v-if="txModal.open"
+      :key="`${explorerContextEpoch}:tx-modal`"
+      :tx-id="txModal.txId"
+      :requested-node="txModal.node"
+      :default-node="detailNode"
+      :nodes="nodes"
+      :loading-nodes="explorerContextLoading"
     />
+
   </div>
 </template>
 
-<style scoped>
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
+<style scoped>@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
+
+.network-page,.miner-status-page{width:100%;min-width:0}.miner-status-page{max-width:1440px;margin:0 auto;padding:30px 32px}@media(max-width:640px){.miner-status-page{padding:22px 14px}}
+
 
 .pro-container {
   min-height: 100vh; background: #020617; font-family: 'Outfit', sans-serif; color: #fff;
@@ -905,7 +514,8 @@ onUnmounted(() => {
 .detail-resource-error { margin: 16px 24px 0; padding: 16px; border: 1px solid #92400e; border-radius: 10px; background: #291d14; color: #fde68a; display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .detail-resource-error button { border: 1px solid #a16207; border-radius: 8px; background: #422006; color: #fef3c7; padding: 8px 16px; cursor: pointer; white-space: nowrap; }
 
-.main-hero { position: relative; padding: 8px 32px 4px; }
+                                                                             
+.main-hero { position: relative; z-index: 20; padding: 8px 32px 4px; }
 .hero-bg-blur {
   position: absolute; top: 0; right: 0; bottom: 0; left: 0; overflow: hidden;
   pointer-events: none; z-index: 1;
@@ -916,9 +526,9 @@ onUnmounted(() => {
   filter: blur(80px);
 }
 
-.hero-content { display: flex; justify-content: space-between; align-items: center; gap: 20px; position: relative; z-index: 2; flex-wrap: wrap; }
-.brand-block { display: flex; align-items: center; gap: 14px; min-width: 0; flex-shrink: 0; }
-.hero-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; flex-shrink: 0; }
+.hero-content { display: flex; justify-content: flex-start; align-items: center; gap: 10px 14px; position: relative; z-index: 2; flex-wrap: nowrap; }
+.brand-block { display: flex; align-items: center; gap: 12px; min-width: 0; flex-shrink: 0; }
+.hero-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; flex-shrink: 0; margin-left: auto; }
 .snowflake-glyph {
   font-size: 52px; line-height: 1; flex-shrink: 0;
   background: linear-gradient(135deg, #58a6ff, #a5d6ff);
@@ -933,8 +543,6 @@ onUnmounted(() => {
 .v-pill { background: rgba(255, 255, 255, 0.08); padding: 2px 8px; border-radius: 5px; font-size: 0.62rem; vertical-align: middle; border: 1px solid rgba(255,255,255,0.1); }
 .p-tagline { margin: 2px 0 0; font-size: 0.72rem; color: #475569; font-weight: 500; }
 
-.pulse-status { display: flex; align-items: center; gap: 12px; background: rgba(16, 185, 129, 0.05); padding: 8px 16px; border-radius: 99px; border: 1px solid rgba(16, 185, 129, 0.2); }
-.p-dot { width: 8px; height: 8px; background: #10b981; border-radius: 50%; box-shadow: 0 0 10px #10b981; }
 
 .lang-toggle {
   display: flex; align-items: center; gap: 8px;
@@ -978,84 +586,105 @@ onUnmounted(() => {
 }
 .pop-btn.danger:hover { background: rgba(239,68,68,0.18); color: #fff; }
 
-.p-nav-bar { flex: 1 1 0; min-width: 0; }
-.nav-inner { display: flex; gap: 14px; align-items: stretch; flex-wrap: nowrap; width: 100%; }
-.nav-group { display: flex; flex-direction: column; padding: 0; flex: var(--tab-count, 1) 1 0; min-width: 0; }
+.p-nav-bar { display: flex; align-items: flex-end; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.nav-inner { display: flex; gap: 6px; align-items: stretch; flex-wrap: nowrap; min-width: 0; overflow-x: auto; overflow-y: hidden; padding-bottom: 4px; scrollbar-width: thin; scrollbar-color: #334155 transparent; }
+.nav-inner::-webkit-scrollbar { height: 4px; }
+.nav-inner::-webkit-scrollbar-track { background: transparent; }
+.nav-inner::-webkit-scrollbar-thumb { background: #334155; border-radius: 999px; }
+.nav-group { display: flex; flex-direction: column; padding: 0; flex: 0 0 auto; min-width: max-content; }
 .nav-group-label {
   font-size: 0.56rem; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase;
-  color: #475569; padding: 0 2px 2px; user-select: none;
+  color: #475569; padding: 0 4px 2px; user-select: none;
 }
-.nav-group-items { display: flex; gap: 10px; width: 100%; }
+.nav-group-items { display: flex; gap: 2px; }
 .nav-divider {
-  width: 1px; background: rgba(255,255,255,0.06); margin: 10px 4px;
+  width: 1px; background: rgba(255,255,255,0.08); margin: 6px 2px 4px; flex-shrink: 0;
 }
+.nav-more-divider { align-self: stretch; margin: 18px 2px 6px; }
 .nav-btn {
-  background: none; border: none; padding: 6px 4px; color: #64748b; font-size: 0.78rem; font-weight: 700;
-  display: flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; transition: all 0.18s; position: relative;
-  flex: 1 1 0; min-width: 0; white-space: nowrap; border-radius: 8px;
+  background: none; border: none; padding: 5px 6px; color: #64748b; font-size: 0.78rem; font-weight: 700;
+  display: flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer; transition: all 0.18s; position: relative;
+  flex: 0 0 auto; min-width: max-content; white-space: nowrap; border-radius: 7px;
 }
-.nav-btn:hover { color: #818cf8; }
+.nav-btn svg { flex-shrink: 0; }
+.nav-btn:hover { color: #818cf8; background: rgba(129, 140, 248, 0.08); }
 .nav-btn.active { color: #fff; }
 .nav-btn.active::after { content: ''; position: absolute; bottom: -3px; left: 20%; right: 20%; height: 2px; background: #6366f1; box-shadow: 0 0 10px #6366f1; border-radius: 2px; }
 
-.toast-popup {
-  position: fixed; right: 20px; bottom: 40px; z-index: 9999;
-  display: flex; align-items: center; gap: 10px;
-  padding: 12px 18px; border-radius: 12px; cursor: pointer;
-  background: rgba(15, 23, 42, 0.95); backdrop-filter: blur(10px);
-  border: 1px solid rgba(255,255,255,0.08);
-  color: #fff; font-size: 0.82rem; font-weight: 600;
+.more-pop-wrap { position: relative; flex-shrink: 0; padding-bottom: 4px; }
+.nav-more-btn.open { color: #fff; background: rgba(99, 102, 241, 0.14); }
+.more-chevron { transition: transform 0.16s ease; }
+.nav-more-btn.open .more-chevron { transform: rotate(180deg); }
+.more-pop {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 200;
+  min-width: 210px; background: #0b1220;
+  border: 1px solid rgba(255,255,255,0.08); border-radius: 12px;
   box-shadow: 0 12px 32px rgba(0,0,0,0.5);
-  max-width: 420px;
+  padding: 8px; display: flex; flex-direction: column; gap: 6px;
 }
-.toast-success { border-color: rgba(16,185,129,0.4); }
-.toast-success svg { color: #10b981; }
-.toast-error { border-color: rgba(239,68,68,0.4); }
-.toast-error svg { color: #f87171; }
-.toast-info { border-color: rgba(99,102,241,0.4); }
-.toast-info svg { color: #818cf8; }
-.toast-enter-active, .toast-leave-active { transition: transform 0.25s, opacity 0.25s; }
-.toast-enter-from, .toast-leave-to { transform: translateY(20px); opacity: 0; }
+.more-section { display: flex; flex-direction: column; gap: 2px; }
+.more-section-sep { padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.06); }
+.more-section-label { padding: 2px 8px 4px; text-transform: uppercase; letter-spacing: 0.06em; }
+.more-item {
+  display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 8px;
+  color: #cbd5e1; font-size: 0.8rem; font-weight: 600; text-decoration: none;
+  transition: background 0.15s, color 0.15s;
+}
+.more-item:hover, .more-item:focus-visible { background: rgba(99, 102, 241, 0.14); color: #fff; outline: none; }
+.more-item-icon { color: #818cf8; flex-shrink: 0; }
+.more-item-text { flex: 1; white-space: nowrap; }
+.more-item-ext { color: #475569; flex-shrink: 0; transition: color 0.15s; }
+.more-item:hover .more-item-ext { color: #a5b4fc; }
 
 .p-layout { display: grid; grid-template-columns: 320px 1fr; gap: 24px; padding: 4px 32px 20px; flex: 1; }
-.sidebar { display: flex; flex-direction: column; gap: 20px; }
-.p-content { min-width: 0; }
 
-.stage-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
-.sh-title { display: flex; align-items: center; gap: 12px; }
-.sh-title h2 { margin: 0; font-size: 1.1rem; color: #fff; }
-.pulse-badge { font-size: 0.7rem; font-weight: 800; color: #6366f1; padding: 4px 10px; background: rgba(99, 102, 241, 0.05); border-radius: 6px; }
 
 .view-transition { flex: 1; }
-.search-mode, .trade-mode { grid-template-columns: 1fr; }
+.search-mode { grid-template-columns: 1fr; }
+.p-layout.trade-mode { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 2px 4px 6px; }
+.trading-shell .main-hero { padding: 4px 10px; }
+.trading-shell .hero-content { gap: 6px 14px; }
+.trading-shell .snowflake-glyph { font-size: 36px; }
 .protocol-mode { grid-template-columns: 1fr; max-width: 1200px; margin: 0 auto; width: 100%; }
 .p-layout.vaults-mode { max-width: 1600px; }
 .p-layout.docs-mode { max-width: none; margin: 0; padding-inline: 0; }
 
 .protocol-wrap { display: flex; flex-direction: column; gap: 24px; }
+.p-layout.monitor-mode { grid-template-columns: minmax(0, 1fr); }
+.p-layout.withdrawals-mode { max-width: 1440px; }
+.monitor-mode .protocol-wrap { min-width: 0; gap: 10px; }
 
 .p-status-bar { padding: 8px 32px; background: #0f172a; border-top: 1px solid rgba(255,255,255,0.05); display: flex; justify-content: space-between; font-size: 0.68rem; font-weight: 600; color: #334155; }
 .s-left { display: flex; align-items: center; gap: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
-.heartbeat { width: 6px; height: 6px; background: #334155; border-radius: 50%; }
-.heartbeat.pulse { background: #10b981; box-shadow: 0 0 10px #10b981; animation: blink 2s infinite; }
 
-@keyframes blink { 0% { opacity: 0.5; } 50% { opacity: 1; } 100% { opacity: 0.5; } }
 @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 .animate-fade-in { animation: fadeIn 0.6s cubic-bezier(0.4, 0, 0.2, 1); }
 
 @media (max-width: 1200px) {
   .p-layout { grid-template-columns: 1fr; }
   .main-hero { padding: 8px 16px 4px; }
+  .hero-content { flex-wrap: wrap; }
   .p-layout { padding: 4px 16px 16px; }
   .p-nav-bar { flex: 1 1 100%; order: 3; }
-  .nav-inner { gap: 10px; overflow-x: auto; flex-wrap: nowrap; }
-  .nav-group { flex: 0 0 auto; min-width: max-content; }
-  .nav-group-items { gap: 12px; }
-  .nav-btn { flex: 0 0 auto; }
-  .nav-divider { margin: 10px 2px; }
 }
 @media (max-width: 720px) {
   .nav-btn span { display: none; }
+  .nav-more-btn span { display: inline; }
   .nav-group-label { font-size: 0.5rem; }
+}
+@media (max-width: 980px) {
+  :global(body:has(.trading-shell)) { padding: 0; }
+  :global(body:has(.monitor-mode)) { padding: 0; }
+  .p-layout.monitor-mode { padding-inline: 10px; }
+}
+@media (max-width: 480px) {
+  .hero-actions { max-width: 100%; justify-content: flex-start; gap: 8px; margin-left: 0; }
+  .lang-toggle { padding-inline: 10px; }
+  .trading-shell .brand-block, .trading-shell .hero-actions { gap: 4px; }
+  .trading-shell .snowflake-glyph { font-size: 26px; }
+  .trading-shell .p-title { gap: 4px; font-size: .9rem; }
+  .trading-shell .p-tagline { display: none; }
+  .trading-shell .lang-toggle { padding-inline: 6px; }
+  .trading-shell .explorer-pop { position: fixed; top: auto; right: 4px; margin-top: 8px; min-width: 0; width: min(300px, calc(100% - 32px)); }
 }
 </style>

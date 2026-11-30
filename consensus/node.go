@@ -30,21 +30,22 @@ type Node struct {
 	SyncManager     *SyncManager
 	consensusParams *ConsensusParamsProvider
 
-	proposalManager   *ProposalManager
-	ctx               context.Context
-	cancel            context.CancelFunc
-	Logger            logs.Logger
-	config            *Config
-	Stats             *NodeStats
-	handleMsgSemInUse atomic.Int64
-	handleMsgSemPeak  atomic.Int64
-	handleMsgSemCap   atomic.Int64
-	handleMsgLatency  *stats.LatencyRecorder
-	handleMsgSlow100  atomic.Uint64
-	handleMsgSlow1s   atomic.Uint64
-	handleMsgByType   sync.Map                                        
-	lastPressureLogNs atomic.Int64
-	paused            atomic.Int32                                   
+	proposalManager     *ProposalManager
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	historyRecoveryDone chan struct{}
+	Logger              logs.Logger
+	config              *Config
+	Stats               *NodeStats
+	handleMsgSemInUse   atomic.Int64
+	handleMsgSemPeak    atomic.Int64
+	handleMsgSemCap     atomic.Int64
+	handleMsgLatency    *stats.LatencyRecorder
+	handleMsgSlow100    atomic.Uint64
+	handleMsgSlow1s     atomic.Uint64
+	handleMsgByType     sync.Map                                        
+	lastPressureLogNs   atomic.Int64
+	paused              atomic.Int32                                   
 }
 
 type HandleMsgRuntimeStats struct {
@@ -146,6 +147,10 @@ func NewNodeWithSigner(id types.NodeID, transport interfaces.Transport, store in
 }
 
 func (n *Node) Start() {
+	if store, ok := n.store.(*RealBlockStore); ok && store.vmExecutor != nil && store.vmExecutor.ExplorerObserverEnabled() {
+		n.historyRecoveryDone = make(chan struct{})
+		go func() { defer close(n.historyRecoveryDone); store.runObserverRecovery(n.ctx) }()
+	}
 	go func() {
 		cleanupLogger := logs.SetThreadLogger(n.Logger)
 		defer cleanupLogger()
@@ -239,6 +244,9 @@ func (n *Node) statsCleanupLoop() {
 
 func (n *Node) Stop() {
 	n.cancel()
+	if n.historyRecoveryDone != nil {
+		<-n.historyRecoveryDone
+	}
 }
 
 func (n *Node) GetLastAccepted() (string, uint64) {

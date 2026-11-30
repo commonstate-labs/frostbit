@@ -2,6 +2,7 @@ package arbitrage
 
 import (
 	"dex/pb"
+	"dex/protocol"
 	"math/big"
 )
 
@@ -35,6 +36,7 @@ func quoteSell(level *topLevel, input *big.Int) legQuote {
 	}
 	remaining := new(big.Int).Set(input)
 	output := new(big.Int)
+	var fee big.Int
 	for _, order := range level.orders {
 		if remaining.Sign() <= 0 {
 			break
@@ -47,6 +49,7 @@ func quoteSell(level *topLevel, input *big.Int) legQuote {
 		}
 		remaining.Sub(remaining, tradeBase)
 		output.Add(output, tradeQuote)
+		output.Sub(output, protocol.SpotTradingFee(&fee, tradeQuote, false))
 	}
 	if remaining.Sign() > 0 {
 		consumed := new(big.Int).Sub(input, remaining)
@@ -65,6 +68,7 @@ func quoteSell(level *topLevel, input *big.Int) legQuote {
 
 func quoteBuy(level *topLevel, inputBudget *big.Int) legQuote {
 	baseOut := new(big.Int)
+	var fee, totalFees big.Int
 	one := big.NewInt(1)
 
 	                                                                      
@@ -94,6 +98,7 @@ func quoteBuy(level *topLevel, inputBudget *big.Int) legQuote {
 			break
 		}
 		baseOut.Add(baseOut, tradeBase)
+		totalFees.Add(&totalFees, protocol.SpotTradingFee(&fee, tradeBase, false))
 		remainingTarget.Sub(remainingTarget, tradeBase)
 	}
 	freezeAmount := quoteFromBase(baseOut, level.price)
@@ -103,8 +108,22 @@ func quoteBuy(level *topLevel, inputBudget *big.Int) legQuote {
 	return legQuote{
 		baseAmount: baseOut,
 		inputSpent: freezeAmount,
-		output:     new(big.Int).Set(baseOut),
+		output:     new(big.Int).Sub(baseOut, &totalFees),
 	}
+}
+
+func (f *finder) spotTakerNet(gross, scratch *big.Int) *big.Int {
+	gross.Sub(gross, protocol.SpotTradingFee(scratch, gross, false))
+	return gross
+}
+
+                                                                            
+                                                                            
+func (f *finder) spotTakerGross(dst, net *big.Int) *big.Int {
+	dst.Sub(net, bigOne)
+	dst.Mul(dst, big.NewInt(protocol.SpotFeeBPSDenominator))
+	dst.Quo(dst, big.NewInt(protocol.SpotFeeBPSDenominator-protocol.SpotTakerFeeBPS))
+	return dst.Add(dst, bigOne)
 }
 
 func zeroLegQuote() legQuote {

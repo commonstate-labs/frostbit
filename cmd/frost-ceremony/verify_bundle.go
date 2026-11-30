@@ -21,7 +21,7 @@ func runVerifyBundle(args []string) error {
 	fs.StringVar(&peersPath, "peers", "", "the exact peers.json bound into the ceremony")
 	fs.StringVar(&nodeID, "node-id", "", "the node's full canonical DEX address")
 	fs.IntVar(&wrapKeyFD, "wrap-key-fd", -1, "optional inherited FD >= 3 containing the node's 32-byte hex wrap key")
-	fs.BoolVar(&plaintextGenesisShares, "plaintext-genesis-shares", false, "explicit development mode: fully verify unencrypted genesis shares for DEX chain 51025")
+	fs.BoolVar(&plaintextGenesisShares, "plaintext-genesis-shares", false, "explicit development mode: fully verify unencrypted genesis shares for dev chain 51520")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}

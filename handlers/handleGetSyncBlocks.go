@@ -64,8 +64,9 @@ func (hm *HandlerManager) HandleGetSyncBlocks(w http.ResponseWriter, r *http.Req
 
                                                                               
                                                                                
+                                                                             
                                                                             
-                                                                               
+                                                                                                                          
                                                                          
 func (hm *HandlerManager) allowArchiveDataRequest(r *http.Request) bool {
 	if r == nil || hm == nil {
@@ -150,11 +151,7 @@ func (hm *HandlerManager) isExactArchiveMinerRequest(r *http.Request, source net
 		return false
 	}
 	address := strings.TrimSpace(r.Header.Get("X-Node-Address"))
-	                                                                           
-	                                                                          
-	                                                                            
-	                                                     
-	if address == "" || !hm.peerGate.isMinerOrFrozen(address) {
+	if address == "" {
 		return false
 	}
 	account, err := hm.dbManager.GetAccount(address)
@@ -165,7 +162,16 @@ func (hm *HandlerManager) isExactArchiveMinerRequest(r *http.Request, source net
 	if err != nil {
 		return false
 	}
-	return expected == source.Unmap()
+	if expected != source.Unmap() {
+		return false
+	}
+	if hm.peerGate.isMinerOrFrozen(address) {
+		return true
+	}
+	                                                                       
+	                                                                            
+	                                                                           
+	return retiredMinerArchiveIdentity(account, address, hm.dbManager.Get)
 }
 
                                                                         

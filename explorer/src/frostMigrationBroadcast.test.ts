@@ -1,12 +1,13 @@
-import { describe, expect, it } from 'vitest'
-import { getBytes, hexlify } from 'ethers'
+import { createHash } from 'node:crypto'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { getBytes } from 'ethers'
 import type { FrostMigrationArtifactBundle, FrostMigrationDetail } from './api'
 import { verifyMigrationBundle } from './frostMigrationBroadcast'
 import { bitcoinTransactionID } from './withdrawClaim'
 
-async function digest(bytes: Uint8Array): Promise<string> {
-  return hexlify(new Uint8Array(await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer))).slice(2)
-}
+const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+
+afterEach(() => vi.unstubAllGlobals())
 
 function base64(bytes: Uint8Array): string {
   let value = ''
@@ -20,7 +21,7 @@ describe('migration broadcast package validation', () => {
     const rawHex = `020000000001${base}0101aa00000000`
     const raw = getBytes(`0x${rawHex}`)
     const txid = bitcoinTransactionID(rawHex)
-    const rawHash = await digest(raw)
+    const rawHash = digest(raw)
     const detail: FrostMigrationDetail = {
       migration_id: 'migration-btc-0-2', chain: 'BTC', vault_id: 0, old_epoch: 1, new_epoch: 2,
       status: 'SIGNED', intent_height: 1, signed_height: 2, no_funds: false, template_hash: 'aa',
@@ -34,6 +35,7 @@ describe('migration broadcast package validation', () => {
         height: 2, source_id: detail.migration_id, raw_hash: rawHash,
       }, raw_tx: base64(raw) }],
     }
+    vi.stubGlobal('crypto', {})
     const verified = await verifyMigrationBundle(detail, bundle)
     expect(verified[0]).toMatchObject({ id: txid, chain: 'BTC', epoch: 2 })
     await expect(verifyMigrationBundle(detail, { ...bundle, artifacts: [{ ...bundle.artifacts[0]!, raw_tx: base64(new Uint8Array([1])) }] })).rejects.toThrow('hash mismatch')

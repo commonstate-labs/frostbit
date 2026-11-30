@@ -1,511 +1,339 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { Maximize2, Minimize2, Ruler } from 'lucide-vue-next'
+import { ActionType, FormatDateType, TooltipShowRule, type Chart, type VisibleRange } from 'klinecharts'
+import type { KLineChartPro, Datafeed } from '@klinecharts/pro'
+import { BlockChartDrawings } from '../blockChartDrawings'
 import {
-  CandlestickSeries,
-  ColorType,
-  CrosshairMode,
-  HistogramSeries,
-  createChart,
-  type CandlestickData,
-  type HistogramData,
-  type IChartApi,
-  type ISeriesApi,
-  type Time,
-  type UTCTimestamp,
-  type WhitespaceData,
-} from 'lightweight-charts'
-import { PRICE_SCALE_DECIMALS, fmtAmt, getDecimals, pairPriceRawToDisplayRaw } from '../utils'
-
-interface TradeLike {
-  id?: string
-  time?: string
-  height?: number
-  price: string
-  amount: string
-  side?: string
-  type?: string
-}
-
-interface BackendKLineCandle {
-  start_height?: number
-  end_height?: number
-  last_trade_height?: number
-  startHeight?: number
-  endHeight?: number
-  lastTradeHeight?: number
-  open: string
-  high: string
-  low: string
-  close: string
-  volume: string
-  trades?: number
-  liquidations?: number
-}
-
-interface Candle {
-  startHeight: number
-  endHeight: number
-  open: bigint
-  high: bigint
-  low: bigint
-  close: bigint
-  volume: bigint
-  trades: number
-  liquidations: number
-  lastTradeHeight: number
-}
-
-interface CandleSlot {
-  startHeight: number
-  endHeight: number
-  candle?: Candle
-}
-
-type CandlePoint = CandlestickData<Time> | WhitespaceData<Time>
-type VolumePoint = HistogramData<Time> | WhitespaceData<Time>
+  blockMeasureName, blockTimeXAxisName, createBlockTimeFormatter,
+  localTimeZoneLabel, registerBlockChartTools, resolveLocalTimeZone,
+} from '../blockChartTools'
+import {
+  createBlockTradeMerger, normalizeBlockSnapshot, planBlockChartUpdate,
+  type BlockCandle, type BlockSnapshot, type BlockTrade,
+} from '../blockChartData'
+import { fmtAmt, getDecimals, getKnownDecimals, PRICE_SCALE_DECIMALS } from '../utils'
 
 const props = defineProps<{
-  trades: TradeLike[]
+  marketKey: string
+  trades: BlockTrade[]
   title: string
   subtitle?: string
   baseToken?: string | number
   quoteToken?: string | number
   emptyText: string
-  klineBuckets?: Record<string, BackendKLineCandle[]>
+  klineBuckets?: Record<string, BlockSnapshot[]>
 }>()
 
 const { locale } = useI18n()
-const bucketOptions = [1, 5, 20, 100]
-const bucketStorageKey = 'dex.kline.bucketBlocks'
-const defaultVisibleCandleCount = 100
-const upColor = '#10b981'
-const downColor = '#ef4444'
-
-const chartHost = ref<HTMLElement | null>(null)
-let chartApi: IChartApi | null = null
-let candleSeries: ISeriesApi<'Candlestick'> | null = null
-let volumeSeries: ISeriesApi<'Histogram'> | null = null
-
-function ui(zh: string, en: string) { return locale.value === 'zh' ? zh : en }
-
-function readStoredBucket(): number {
+const ui = (zh: string, en: string) => locale.value === 'zh' ? zh : en
+const chartLocale = computed(() => ui('zh-CN', 'en-US'))
+const buckets = [1, 5, 20, 100]
+const bucketKey = 'dex.kline.bucketBlocks'
+function storedBucket() {
   try {
-    const value = Number(localStorage.getItem(bucketStorageKey))
-    return bucketOptions.includes(value) ? value : 5
-  } catch {
-    return 5
-  }
+    const stored = Number(localStorage.getItem(bucketKey))
+    if (buckets.includes(stored)) return stored
+  } catch {                                }
+  return 5
 }
-
-const selectedBucket = ref(readStoredBucket())
-let initialRangeApplied = false
-let lastRangeBucket = selectedBucket.value
-let autoFollowLatest = true
-
-watch(selectedBucket, (value) => {
-  try { localStorage.setItem(bucketStorageKey, String(value)) } catch {}
-  initialRangeApplied = false
-  lastRangeBucket = value
-  autoFollowLatest = true
+const selectedBucket = ref(storedBucket())
+const root = ref<HTMLElement>()
+const chartHost = ref<HTMLElement>()
+const fullscreen = ref(false)
+const measuring = ref('')
+const ready = ref(false)
+const loadFailed = ref(false)
+const range = ref<Pick<VisibleRange, 'from' | 'to'>>()
+const snapshot = computed(() => {
+  const rows = props.klineBuckets?.[selectedBucket.value]
+  if (props.klineBuckets && !rows) return []
+  return rows?.length
+    ? normalizeBlockSnapshot(rows, selectedBucket.value, props.baseToken, props.quoteToken)
+    : undefined
 })
-
-function parseRawInt(value: string | undefined): bigint | null {
-  if (!value || !/^\d+$/.test(value.trim())) return null
-  const n = BigInt(value)
-  return n > 0n ? n : null
-}
-
-function positiveInt(value: unknown): number {
-  const n = Number(value)
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
-}
-
-function tradeHeight(trade: TradeLike, fallback: number): number {
-  const h = Number(trade.height)
-  return Number.isFinite(h) && h > 0 ? Math.floor(h) : fallback + 1
-}
-
-function bucketStart(height: number, size: number): number {
-  if (height <= 0) return 0
-  return Math.floor((height - 1) / size) * size + 1
-}
-
-function sortedTradeEntries() {
-  return props.trades
-    .map((trade, index) => ({ trade, index }))
-    .filter(({ trade }) => parseRawInt(trade.price) && parseRawInt(trade.amount))
-    .sort((a, b) => {
-      const ah = tradeHeight(a.trade, a.index)
-      const bh = tradeHeight(b.trade, b.index)
-      if (ah !== bh) return ah - bh
-      const at = a.trade.time || ''
-      const bt = b.trade.time || ''
-      if (at !== bt) return at < bt ? -1 : 1
-      return (a.trade.id || '').localeCompare(b.trade.id || '')
-    })
-}
-
-function mergeTradeIntoCandle(byBucket: Map<number, Candle>, trade: TradeLike, index: number, size: number) {
-  const price = parseRawInt(trade.price)
-  const amount = parseRawInt(trade.amount)
-  if (!price || !amount) return
-
-  const height = tradeHeight(trade, index)
-  const start = bucketStart(height, size)
-  const end = start + size - 1
-  const existing = byBucket.get(start)
-  if (!existing) {
-    byBucket.set(start, {
-      startHeight: start,
-      endHeight: end,
-      open: price,
-      high: price,
-      low: price,
-      close: price,
-      volume: amount,
-      trades: 1,
-      liquidations: trade.type === 'liquidation' ? 1 : 0,
-      lastTradeHeight: height,
-    })
-    return
-  }
-  existing.high = maxBig(existing.high, price)
-  existing.low = minBig(existing.low, price)
-  existing.close = price
-  existing.volume += amount
-  existing.trades += 1
-  existing.lastTradeHeight = Math.max(existing.lastTradeHeight, height)
-  if (trade.type === 'liquidation') existing.liquidations += 1
-}
-
-function minBig(a: bigint, b: bigint) { return a < b ? a : b }
-function maxBig(a: bigint, b: bigint) { return a > b ? a : b }
-
-function formatPrice(raw: bigint): string {
-  return fmtAmt(displayPriceRaw(raw).toString(), PRICE_SCALE_DECIMALS)
-}
-
-function formatVolume(raw: bigint): string {
-  return fmtAmt(raw.toString(), props.baseToken)
-}
-
-function displayPriceRaw(raw: bigint): bigint {
-  const converted = pairPriceRawToDisplayRaw(raw.toString(), props.baseToken, props.quoteToken)
-  return /^\d+$/.test(converted) ? BigInt(converted) : raw
-}
-
-function scaledNumber(raw: bigint, decimals: number): number {
-  const value = Number(raw) / 10 ** Math.max(0, decimals)
-  return Number.isFinite(value) ? value : 0
-}
-
-function heightTime(height: number): Time {
-  return Math.max(1, Math.floor(height)) as UTCTimestamp
-}
-
-function blockTimeLabel(time: Time): string {
-  if (typeof time === 'number') return `#${Math.floor(time)}`
-  if (typeof time === 'string') return time.startsWith('#') ? time : `#${time}`
-  return `#${time.year}-${String(time.month).padStart(2, '0')}-${String(time.day).padStart(2, '0')}`
-}
-
-const candles = computed<Candle[]>(() => {
-  const size = selectedBucket.value
-  if (props.klineBuckets) {
-    const backendCandles = props.klineBuckets[String(size)] || []
-    const parsed = backendCandles.map((item) => {
-      const start = positiveInt(item.start_height ?? item.startHeight)
-      const end = positiveInt(item.end_height ?? item.endHeight) || (start > 0 ? start + size - 1 : 0)
-      const lastTradeHeight = positiveInt(item.last_trade_height ?? item.lastTradeHeight) || end
-      const open = parseRawInt(item.open)
-      const high = parseRawInt(item.high)
-      const low = parseRawInt(item.low)
-      const close = parseRawInt(item.close)
-      const volume = parseRawInt(item.volume)
-      if (!start || !end || !open || !high || !low || !close || !volume) return null
-      return {
-        startHeight: start,
-        endHeight: end,
-        open,
-        high,
-        low,
-        close,
-        volume,
-        trades: Math.max(0, Math.floor(Number(item.trades || 0))),
-        liquidations: Math.max(0, Math.floor(Number(item.liquidations || 0))),
-        lastTradeHeight,
-      }
-    }).filter((c): c is Candle => !!c).sort((a, b) => a.startHeight - b.startHeight)
-
-    if (parsed.length === 0) return []
-    const latestKnownTradeHeight = parsed.reduce((acc, c) => Math.max(acc, c.lastTradeHeight), 0)
-    const byBucket = new Map<number, Candle>(parsed.map(c => [c.startHeight, { ...c }]))
-    for (const { trade, index } of sortedTradeEntries()) {
-      if (tradeHeight(trade, index) <= latestKnownTradeHeight) continue
-      mergeTradeIntoCandle(byBucket, trade, index, size)
-    }
-    return Array.from(byBucket.values()).sort((a, b) => a.startHeight - b.startHeight)
-  }
-
-  const sorted = sortedTradeEntries()
-  const byBucket = new Map<number, Candle>()
-  for (const { trade, index } of sorted) {
-    mergeTradeIntoCandle(byBucket, trade, index, size)
-  }
-
-  return Array.from(byBucket.values()).sort((a, b) => a.startHeight - b.startHeight)
-})
-
-const chartSlots = computed<CandleSlot[]>(() => candles.value.map(c => ({ startHeight: c.startHeight, endHeight: c.endHeight, candle: c })))
-const visibleLogicalRange = ref<{ from: number; to: number } | null>(null)
-const visibleSlots = computed<CandleSlot[]>(() => {
-  const slots = chartSlots.value
-  if (slots.length === 0) return []
-  const range = visibleLogicalRange.value
-  if (!range) return slots.slice(Math.max(0, slots.length - defaultVisibleCandleCount))
-  const from = Math.max(0, Math.ceil(range.from))
-  const to = Math.min(slots.length - 1, Math.floor(range.to))
-  if (from > to) return slots.slice(Math.max(0, slots.length - defaultVisibleCandleCount))
-  return slots.slice(from, to + 1)
-})
-const visibleCandles = computed(() => visibleSlots.value.map(slot => slot.candle).filter((c): c is Candle => !!c))
-const hasChartData = computed(() => candles.value.length > 0)
-const latest = computed(() => visibleCandles.value[visibleCandles.value.length - 1])
+const mergeTrades = computed(() => createBlockTradeMerger(
+  snapshot.value, selectedBucket.value, props.baseToken, props.quoteToken,
+))
+const candles = computed(() => mergeTrades.value(props.trades))
 
 const stats = computed(() => {
-  const list = visibleCandles.value
-  if (list.length === 0) return null
-  const high = list.reduce((acc, c) => maxBig(acc, c.high), list[0].high)
-  const low = list.reduce((acc, c) => minBig(acc, c.low), list[0].low)
-  const volume = list.reduce((acc, c) => acc + c.volume, 0n)
-  return { high, low, volume, count: list.reduce((acc, c) => acc + c.trades, 0) }
+  const bars = candles.value
+  const from = Math.max(0, range.value?.from ?? bars.length - 100)
+  const to = Math.min(bars.length, range.value?.to ?? bars.length)
+  if (from >= to) return undefined
+  let high = bars[from].high
+  let low = bars[from].low
+  let volume = 0n
+  let trades = 0
+  let hasTime = false
+  for (let i = from; i < to; i++) {
+    const candle = bars[i]
+    if (candle.high > high) high = candle.high
+    if (candle.low < low) low = candle.low
+    volume += candle.volume
+    trades += candle.trades
+    if (candle.startTimeMs) hasTime = true
+  }
+  return { first: bars[from], last: bars[to - 1], high, low, volume, trades, hasTime }
 })
 
-const candleData = computed<CandlePoint[]>(() => chartSlots.value.map((slot) => {
-  const time = heightTime(slot.startHeight)
-  const candle = slot.candle
-  if (!candle) return { time }
-  const up = candle.close >= candle.open
-  const color = up ? upColor : downColor
+const localTimeZone = resolveLocalTimeZone()
+const tzLabel = localTimeZoneLabel(localTimeZone)
+const formatBlockTime = createBlockTimeFormatter(localTimeZone)
+
+let widget: KLineChartPro | undefined
+let chart: Chart | undefined
+let drawn: readonly BlockCandle[] = []
+const heightTimeMap = new Map<number, number>()
+let lastBucket = selectedBucket.value
+let resize: ResizeObserver | undefined
+let unmounted = false
+let measureName = ''
+let drawings = new BlockChartDrawings(drawingScope())
+
+function drawingScope() {
+  return JSON.stringify([props.marketKey, selectedBucket.value])
+}
+
+const priceScale = computed(() => {
+  const known = (asset?: string | number) => typeof asset === 'string' ? getKnownDecimals(asset) : getDecimals(asset)
+  const base = known(props.baseToken)
+  const quote = known(props.quoteToken)
+  return base === undefined || quote === undefined ? PRICE_SCALE_DECIMALS : PRICE_SCALE_DECIMALS + quote - base
+})
+
+function symbol() {
   return {
-    time,
-    open: scaledNumber(displayPriceRaw(candle.open), PRICE_SCALE_DECIMALS),
-    high: scaledNumber(displayPriceRaw(candle.high), PRICE_SCALE_DECIMALS),
-    low: scaledNumber(displayPriceRaw(candle.low), PRICE_SCALE_DECIMALS),
-    close: scaledNumber(displayPriceRaw(candle.close), PRICE_SCALE_DECIMALS),
-    color,
-    borderColor: color,
-    wickColor: color,
+    ticker: [props.baseToken, props.quoteToken].filter(Boolean).join('/'),
+    pricePrecision: Math.max(0, Math.min(100, priceScale.value)),
+    volumePrecision: Math.min(100, getDecimals(props.baseToken)),
   }
-}))
+}
 
-const volumeData = computed<VolumePoint[]>(() => {
-  const decimals = getDecimals(props.baseToken)
-  return chartSlots.value.map((slot) => {
-    const time = heightTime(slot.startHeight)
-    const candle = slot.candle
-    if (!candle) return { time }
-    return {
-      time,
-      value: scaledNumber(candle.volume, decimals),
-      color: candle.close >= candle.open ? 'rgba(16,185,129,0.28)' : 'rgba(239,68,68,0.28)',
+function formatPrice(raw: bigint) {
+  return priceScale.value < 0
+    ? fmtAmt(raw * 10n ** BigInt(-priceScale.value), 0)
+    : fmtAmt(raw, priceScale.value)
+}
+
+function syncBars() {
+  if (!chart) return
+  const next = candles.value
+  const bucketChanged = lastBucket !== selectedBucket.value
+  const update = bucketChanged ? 'replace' : planBlockChartUpdate(drawn, next)
+  const firstLoad = !drawn.length && next.length > 0
+  if (bucketChanged) {
+    cancelMeasure()
+    drawings.detach(chart)
+    drawings = new BlockChartDrawings(drawingScope())
+  }
+  if (update === 'tail') {
+    const tail = next[next.length - 1]
+    if (tail.startTimeMs) heightTimeMap.set(tail.startHeight, tail.startTimeMs)
+    else heightTimeMap.delete(tail.startHeight)
+    chart.updateData(tail.bar)
+  } else if (update === 'replace') {
+    heightTimeMap.clear()
+    for (const c of next) if (c.startTimeMs) heightTimeMap.set(c.startHeight, c.startTimeMs)
+    const right = chart.getVisibleRange().to
+    const anchor = !bucketChanged && right < drawn.length ? drawn[right - 1]?.startHeight : undefined
+    chart.applyNewData(next.map(c => c.bar), false)
+    if (anchor !== undefined && next.length) chart.scrollToTimestamp(anchor)
+  }
+  if (firstLoad || bucketChanged) {
+    const width = chartHost.value?.clientWidth ?? 0
+    if (width) chart.setBarSpace(Math.max(2, (width - 130) / 100))
+    chart.scrollToRealTime()
+  }
+  if (update === 'replace' && next.length) drawings.restore(chart)
+  drawn = next
+  lastBucket = selectedBucket.value
+}
+
+                                                                                          
+const localFeed: Datafeed = {
+  searchSymbols: async () => [],
+  getHistoryKLineData: async () => [],
+  subscribe() {},
+  unsubscribe() {},
+}
+
+function applyLocale() {
+  widget?.setLocale(chartLocale.value)
+  if (measureName) chart?.overrideOverlay({ name: measureName, extendData: { locale: locale.value } })
+  chart?.setStyles({ candle: { tooltip: { custom: [
+    { title: ui('块高 / 时间', 'Block / Time'), value: '{time}' },
+    ...['open', 'high', 'low', 'close', 'volume'].map(key => ({ title: key, value: '{' + key + '}' })),
+  ] } } })
+}
+
+async function mountChart() {
+  loadFailed.value = false
+  try {
+    const [pro] = await Promise.all([
+      import('@klinecharts/pro'),
+      import('@klinecharts/pro/dist/klinecharts-pro.css'),
+    ])
+    if (unmounted || !chartHost.value) return
+    registerBlockChartTools()
+    measureName = blockMeasureName
+    const compact = chartHost.value.clientWidth < 440
+    widget = new pro.KLineChartPro({
+      container: chartHost.value,
+      managedData: true,
+      onCreateOverlay: (instance, overlay) => { drawings.create(instance, overlay) },
+      onRemoveDrawings: instance => { drawings.clear(instance) },
+      datafeed: localFeed,
+      theme: 'dark',
+      locale: chartLocale.value,
+      ...(localTimeZone ? { timezone: localTimeZone } : {}),
+      symbol: symbol(),
+      period: { multiplier: selectedBucket.value, timespan: 'block', text: '' },
+      periods: [],
+      drawingBarVisible: !compact,
+      mainIndicators: ['MA'],
+      subIndicators: ['VOL'],
+      watermark: '',
+      styles: {
+        grid: { horizontal: { color: '#212b3a' }, vertical: { color: '#1b2532' } },
+        candle: {
+          bar: {
+            upColor: '#10b981', downColor: '#ef4444',
+            upBorderColor: '#10b981', downBorderColor: '#ef4444',
+            upWickColor: '#10b981', downWickColor: '#ef4444',
+          },
+          tooltip: { showRule: compact ? TooltipShowRule.FollowCross : TooltipShowRule.Always },
+        },
+      },
+    })
+    chart = widget.getChart()
+    chart.setCustomApi({
+      formatDate: (_, height, __, type) =>
+        formatBlockTime(height, heightTimeMap.get(height), type === FormatDateType.XAxis ? 'axis' : 'detail'),
+    })
+    chart.setPaneOptions({ id: 'x_axis_pane', axisOptions: { name: blockTimeXAxisName } })
+    applyLocale()
+    chart.setOffsetRightDistance(6)
+    chart.subscribeAction(ActionType.OnVisibleRangeChange, (next: VisibleRange) => {
+      if (next.from !== range.value?.from || next.to !== range.value?.to) {
+        range.value = { from: next.from, to: next.to }
+      }
+    })
+    syncBars()
+    if (typeof ResizeObserver !== 'undefined') {
+      resize = new ResizeObserver(() => chart?.resize())
+      resize.observe(chartHost.value)
     }
-  })
-})
-
-const rangeLabel = computed(() => {
-  const first = visibleSlots.value[0]
-  const last = visibleSlots.value[visibleSlots.value.length - 1]
-  if (!first || !last) return ''
-  return `#${first.startHeight}-${last.endHeight}`
-})
-
-function applyLocaleOptions() {
-  chartApi?.applyOptions({
-    localization: {
-      locale: locale.value === 'zh' ? 'zh-CN' : 'en-US',
-      timeFormatter: blockTimeLabel,
-    },
-    timeScale: {
-      tickMarkFormatter: (time: Time) => blockTimeLabel(time),
-    },
-  })
-}
-
-function syncChartData() {
-  if (!chartApi || !candleSeries || !volumeSeries) return
-  candleSeries.setData(candleData.value)
-  volumeSeries.setData(volumeData.value)
-  if (candleData.value.length === 0) {
-    chartApi.timeScale().fitContent()
-    visibleLogicalRange.value = null
-    initialRangeApplied = false
-    return
+    ready.value = true
+  } catch {
+    chart = undefined
+    widget?.dispose()
+    widget = undefined
+    if (!unmounted) loadFailed.value = true
   }
-  if (!initialRangeApplied || lastRangeBucket !== selectedBucket.value) {
-    scrollToLatest(defaultVisibleCandleCount)
-    initialRangeApplied = true
-    lastRangeBucket = selectedBucket.value
-    return
+}
+
+function cancelMeasure() {
+  if (measuring.value) chart?.removeOverlay(measuring.value)
+  measuring.value = ''
+}
+function toggleMeasure() {
+  if (measuring.value) return cancelMeasure()
+  if (!chart || !candles.value.length) return
+  const id = drawings.create(chart, {
+    name: measureName, groupId: 'drawing_tools', extendData: { locale: locale.value },
+    onDrawEnd: () => { measuring.value = ''; return false },
+    onRemoved: ({ overlay }) => {
+      if (measuring.value === overlay.id) measuring.value = ''
+      return false
+    },
+  }, 'candle_pane')
+  if (typeof id === 'string') measuring.value = id
+}
+function onToolClick(event: Event) {
+  if (measuring.value && event.target instanceof Element && event.target.closest('.klinecharts-pro-drawing-bar')) {
+    cancelMeasure()
   }
-  if (autoFollowLatest) scrollToLatest()
+}
+function onFullscreen() {
+  fullscreen.value = document.fullscreenElement === root.value
+}
+function toggleFullscreen() {
+  const action = fullscreen.value ? document.exitFullscreen() : root.value?.requestFullscreen()
+  action?.catch(() => {})
 }
 
-function scrollToLatest(preferredCount?: number) {
-  if (!chartApi) return
-  const len = candleData.value.length
-  if (len === 0) return
-  const currentRange = visibleLogicalRange.value
-  const width = preferredCount ?? (
-    currentRange && currentRange.to > currentRange.from
-      ? currentRange.to - currentRange.from
-      : defaultVisibleCandleCount
-  )
-  const to = len - 0.5
-  const from = Math.max(-0.5, to - Math.max(1, width))
-  chartApi.timeScale().setVisibleLogicalRange({ from, to })
-}
-
-function createMarketChart() {
-  if (chartApi || !chartHost.value) return
-  chartApi = createChart(chartHost.value, {
-    autoSize: true,
-    layout: {
-      background: { type: ColorType.Solid, color: 'transparent' },
-      textColor: '#64748b',
-      fontFamily: 'JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace',
-      fontSize: 11,
-    },
-    grid: {
-      vertLines: { color: 'rgba(148,163,184,0.06)' },
-      horzLines: { color: 'rgba(148,163,184,0.1)' },
-    },
-    crosshair: {
-      mode: CrosshairMode.MagnetOHLC,
-      vertLine: { color: 'rgba(148,163,184,0.32)', labelBackgroundColor: '#111827' },
-      horzLine: { color: 'rgba(148,163,184,0.32)', labelBackgroundColor: '#111827' },
-    },
-    rightPriceScale: {
-      borderVisible: false,
-      scaleMargins: { top: 0.08, bottom: 0.28 },
-    },
-    timeScale: {
-      borderVisible: false,
-      timeVisible: true,
-      secondsVisible: false,
-      rightOffset: 0,
-      barSpacing: 6,
-      minBarSpacing: 2,
-      lockVisibleTimeRangeOnResize: false,
-      tickMarkFormatter: (time: Time) => blockTimeLabel(time),
-    },
-    localization: {
-      locale: locale.value === 'zh' ? 'zh-CN' : 'en-US',
-      timeFormatter: blockTimeLabel,
-    },
-    handleScroll: {
-      mouseWheel: true,
-      pressedMouseMove: true,
-      horzTouchDrag: true,
-      vertTouchDrag: false,
-    },
-    handleScale: {
-      axisPressedMouseMove: true,
-      mouseWheel: true,
-      pinch: true,
-    },
-  })
-  chartApi.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-    visibleLogicalRange.value = range ? { from: range.from, to: range.to } : null
-    const len = candleData.value.length
-    autoFollowLatest = !range || len === 0 || range.to >= len - 2
-  })
-
-  candleSeries = chartApi.addSeries(CandlestickSeries, {
-    upColor,
-    downColor,
-    borderVisible: false,
-    wickUpColor: upColor,
-    wickDownColor: downColor,
-    priceFormat: { type: 'price', precision: PRICE_SCALE_DECIMALS, minMove: 1 / 10 ** PRICE_SCALE_DECIMALS },
-  })
-  volumeSeries = chartApi.addSeries(HistogramSeries, {
-    priceScaleId: '',
-    priceFormat: { type: 'volume' },
-    priceLineVisible: false,
-    lastValueVisible: false,
-  })
-  volumeSeries.priceScale().applyOptions({
-    borderVisible: false,
-    scaleMargins: { top: 0.78, bottom: 0 },
-  })
-  syncChartData()
-}
-
-onMounted(async () => {
-  await nextTick()
-  createMarketChart()
+watch([selectedBucket, candles], syncBars)
+watch(selectedBucket, (value) => {
+  try { localStorage.setItem(bucketKey, String(value)) } catch {                           }
 })
+watch(chartLocale, applyLocale)
+watch(symbol, value => widget?.setSymbol(value))
 
+onMounted(() => {
+  document.addEventListener('fullscreenchange', onFullscreen)
+  void mountChart()
+})
 onBeforeUnmount(() => {
-  chartApi?.remove()
-  chartApi = null
-  candleSeries = null
-  volumeSeries = null
+  unmounted = true
+  resize?.disconnect()
+  document.removeEventListener('fullscreenchange', onFullscreen)
+  if (chart) drawings.detach(chart)
+  widget?.dispose()
+  chart = undefined
 })
-
-watch([candleData, volumeData], syncChartData)
-watch(locale, applyLocaleOptions)
 </script>
 
 <template>
-  <div class="kline-chart">
+  <section ref="root" class="kline-chart" @keydown.esc="cancelMeasure">
     <div class="kline-head">
       <div class="kline-title-group">
         <div class="kline-title">{{ title }}</div>
-        <div class="kline-subtitle">{{ subtitle || ui('全网 K 线', 'Market K-line') }}</div>
+        <div class="kline-subtitle">{{ subtitle }}</div>
       </div>
-      <div class="kline-buckets" :aria-label="ui('K 线区间', 'K-line bucket')">
-        <button
-          v-for="bucket in bucketOptions"
-          :key="bucket"
-          type="button"
-          :class="{ active: selectedBucket === bucket }"
-          @click="selectedBucket = bucket"
-        >{{ bucket }}{{ ui('块', 'B') }}</button>
-      </div>
-    </div>
-
-    <div v-if="stats && latest" class="kline-stats">
-      <div>
-        <span>{{ ui('收盘', 'Close') }}</span>
-        <b :class="latest.close >= latest.open ? 'up' : 'down'">{{ formatPrice(latest.close) }}</b>
-      </div>
-      <div>
-        <span>{{ ui('高', 'High') }}</span>
-        <b>{{ formatPrice(stats.high) }}</b>
-      </div>
-      <div>
-        <span>{{ ui('低', 'Low') }}</span>
-        <b>{{ formatPrice(stats.low) }}</b>
-      </div>
-      <div>
-        <span>{{ ui('量', 'Vol') }}</span>
-        <b>{{ formatVolume(stats.volume) }}</b>
+      <div class="kline-controls">
+        <div class="kline-buckets" role="group" :aria-label="ui('每根 K 线的区块数', 'Blocks per candle')">
+          <button v-for="bucket in buckets" :key="bucket" type="button"
+            :class="{ active: selectedBucket === bucket }" :aria-pressed="selectedBucket === bucket"
+            @click="selectedBucket = bucket">{{ bucket }}{{ ui('块', 'B') }}</button>
+        </div>
+        <button type="button" class="kline-tool measure" :class="{ active: measuring }"
+          :aria-pressed="!!measuring" :disabled="!ready || !candles.length"
+          :title="ui('选择两个点，测量块高差、价差与涨跌幅', 'Select two points to measure blocks, price and percent change')"
+          @click="toggleMeasure">
+          <Ruler :size="15" aria-hidden="true" />{{ ui('测量', 'Measure') }}
+        </button>
+        <button v-if="root?.requestFullscreen" type="button" class="kline-tool fullscreen"
+          :aria-label="fullscreen ? ui('退出全屏', 'Exit full screen') : ui('全屏', 'Full screen')"
+          :title="fullscreen ? ui('退出全屏', 'Exit full screen') : ui('全屏', 'Full screen')" @click="toggleFullscreen">
+          <component :is="fullscreen ? Minimize2 : Maximize2" :size="15" aria-hidden="true" />
+        </button>
       </div>
     </div>
 
-    <div class="kline-canvas">
-      <div ref="chartHost" class="lw-chart" :class="{ muted: !hasChartData }"></div>
-      <div v-if="!hasChartData" class="kline-empty">{{ emptyText }}</div>
+    <div v-if="stats" class="kline-stats">
+      <div><span>{{ ui('收盘', 'Close') }}</span><b :class="stats.last.close >= stats.last.open ? 'up' : 'down'">{{ formatPrice(stats.last.close) }}</b></div>
+      <div><span>{{ ui('高', 'High') }}</span><b>{{ formatPrice(stats.high) }}</b></div>
+      <div><span>{{ ui('低', 'Low') }}</span><b>{{ formatPrice(stats.low) }}</b></div>
+      <div><span>{{ ui('量', 'Vol') }}</span><b>{{ fmtAmt(stats.volume, baseToken) }}</b></div>
     </div>
 
+    <div class="kline-canvas" @pointerdown.capture="onToolClick">
+      <div ref="chartHost" class="pro-chart"></div>
+      <div v-if="loadFailed" class="kline-empty" role="status">
+        {{ ui('图表加载失败', 'Chart could not load') }}
+        <button type="button" class="kline-tool" @click="mountChart">{{ ui('重试', 'Retry') }}</button>
+      </div>
+      <div v-else-if="!candles.length" class="kline-empty">{{ emptyText }}</div>
+    </div>
     <div class="kline-foot">
-      <span>{{ rangeLabel || '--' }}</span>
-      <span>{{ stats ? ui('成交 ', 'Trades ') + stats.count : ui('成交 0', 'Trades 0') }}</span>
+      <span v-if="measuring" role="status">{{ ui('在主图上选择两个点', 'Select two points on the price chart') }}</span>
+      <span v-else>{{ stats ? '#' + stats.first.startHeight + '–#' + stats.last.endHeight + (stats.hasTime ? ' · ' + tzLabel : '') : '—' }}</span>
+      <span>{{ ui('成交 ', 'Trades ') + (stats?.trades ?? 0) }}</span>
     </div>
-  </div>
+  </section>
 </template>
 
 <style scoped>
@@ -514,24 +342,26 @@ watch(locale, applyLocaleOptions)
   flex-direction: column;
   height: 100%;
   min-height: 420px;
+  min-width: 0;
 }
+
+.kline-chart:fullscreen { box-sizing: border-box; height: 100%; padding: 6px; background: #0b1019; }
 
 .kline-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 3px;
 }
 
-.kline-title-group { min-width: 0; }
-.kline-title { color: #fff; font-size: 1rem; font-weight: 800; line-height: 1.15; }
+.kline-title-group { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; min-width: 0; }
+.kline-title { color: #fff; font-size: .9rem; font-weight: 800; line-height: 1.2; }
 .kline-subtitle {
-  color: #64748b;
+  color: #94a3b8;
   font-size: 0.68rem;
-  font-weight: 800;
-  text-transform: uppercase;
-  margin-top: 3px;
+  font-weight: 600;
 }
 
 .kline-buckets {
@@ -544,6 +374,26 @@ watch(locale, applyLocaleOptions)
   flex-shrink: 0;
 }
 
+.kline-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.kline-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  box-sizing: border-box;
+  min-height: 29px;
+  padding: 4px 8px;
+  border: 1px solid rgba(148,163,184,.22);
+  border-radius: 6px;
+  color: #cbd5e1;
+  background: #141c2a;
+  font-family: inherit;
+  font-size: .72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.kline-tool:hover, .kline-tool.active { color: #eef2ff; border-color: #818cf8; background: #272943; }
+.kline-tool:disabled { opacity: .45; cursor: default; }
 .kline-buckets button {
   border: 0;
   background: transparent;
@@ -562,34 +412,29 @@ watch(locale, applyLocaleOptions)
 }
 
 .kline-stats {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-  margin-bottom: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin-bottom: 4px;
+  line-height: 1.4;
 }
 
 .kline-stats div {
-  min-width: 0;
-  border: 1px solid rgba(255,255,255,0.05);
-  background: rgba(2,6,23,0.28);
-  border-radius: 8px;
-  padding: 7px 8px;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  max-width: 100%;
 }
 
 .kline-stats span {
-  display: block;
-  color: #64748b;
-  font-size: 0.62rem;
-  font-weight: 800;
-  text-transform: uppercase;
+  color: #94a3b8;
+  font-size: .68rem;
 }
 
 .kline-stats b {
-  display: block;
   color: #e2e8f0;
   font-family: 'JetBrains Mono', monospace;
   font-size: 0.73rem;
-  margin-top: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -601,21 +446,44 @@ watch(locale, applyLocaleOptions)
 .kline-canvas {
   position: relative;
   flex: 1 1 0;
-  min-height: 260px;
+  min-height: 360px;
   overflow: hidden;
   border: 1px solid rgba(255,255,255,0.05);
-  border-radius: 8px;
+  border-radius: 3px;
   background: rgba(2,6,23,0.38);
 }
 
-.lw-chart {
+.pro-chart.klinecharts-pro, .pro-chart {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
 }
 
-.lw-chart.muted {
-  opacity: 0.35;
+.pro-chart.klinecharts-pro[data-theme=dark] {
+  --klinecharts-pro-background-color: #0d141f;
+  --klinecharts-pro-popover-background-color: #1a2434;
+  --klinecharts-pro-primary-color: #a5b4fc;
+  --klinecharts-pro-hover-background-color: rgba(129,140,248,.16);
+  --klinecharts-pro-selected-color: rgba(129,140,248,.2);
+  --klinecharts-pro-text-color: #dbe4ef;
+  --klinecharts-pro-text-second-color: #91a0b5;
+  --klinecharts-pro-border-color: #283249;
 }
+
+                                                                          
+                                                                              
+                               
+.pro-chart :deep(.klinecharts-pro-period-bar .symbol),
+.pro-chart :deep(.klinecharts-pro-period-bar .symbol + .tools + .tools),
+.pro-chart :deep(.klinecharts-pro-period-bar .tools:last-child) { display: none; }
+.pro-chart :deep(.klinecharts-pro-period-bar .tools) { padding-inline: 9px; font-size: 12px; }
+.pro-chart :deep(.klinecharts-pro-modal .inner) {
+  max-width: calc(100% - 12px);
+  max-height: calc(100% - 12px);
+  overflow: auto;
+}
+.pro-chart :deep(.klinecharts-pro-drawing-bar .item .icon-arrow) { opacity: .7; }
 
 .kline-empty {
   position: absolute;
@@ -623,19 +491,21 @@ watch(locale, applyLocaleOptions)
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #334155;
+  gap: 10px;
+  color: #94a3b8;
   font-weight: 700;
   font-size: 0.82rem;
   text-align: center;
   padding: 24px;
   pointer-events: none;
 }
+.kline-empty button { pointer-events: auto; }
 
 .kline-foot {
   display: flex;
   justify-content: space-between;
   gap: 10px;
-  padding-top: 8px;
+  padding-top: 3px;
   color: #64748b;
   font-size: 0.68rem;
   font-weight: 800;
@@ -643,9 +513,16 @@ watch(locale, applyLocaleOptions)
 }
 
 @media (max-width: 720px) {
-  .kline-head { align-items: flex-start; flex-direction: column; }
-  .kline-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .kline-chart { min-height: 400px; }
-  .kline-canvas { min-height: 220px; }
+  .kline-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 6px; }
+  .kline-controls { display: contents; }
+  .kline-title-group { grid-area: 1 / 1; }
+  .kline-tool.fullscreen { grid-area: 1 / 2; justify-self: end; }
+  .kline-buckets { grid-area: 2 / 1; justify-self: start; gap: 2px; }
+  .kline-tool.measure { grid-area: 2 / 2; justify-self: end; }
+  .kline-stats { gap: 1px 10px; }
+  .kline-stats div { gap: 3px; }
+  .kline-stats b { font-size: .66rem; }
+  .kline-canvas { min-height: 470px; }
 }
+@media (max-height: 520px) { .kline-chart:fullscreen, .kline-chart:fullscreen .kline-canvas { min-height: 0; } }
 </style>

@@ -60,8 +60,8 @@ func VerifyCertChain(genesisMinerSet map[uint32]*MinerSnapshot, certs []*pb.Chec
 		if cert.ChainId != chainID {
 			return 0, nil, fmt.Errorf("cert %d (height %d): chain_id %d != %d", i, cert.Height, cert.ChainId, chainID)
 		}
-		if cert.CommitteeVersion != CommitteeVersionTopStakeV1 {
-			return 0, nil, fmt.Errorf("cert %d (height %d): unsupported committee version %d", i, cert.Height, cert.CommitteeVersion)
+		if cert.CommitteeVersion != CommitteeVersionWeightedTopStakeV3 {
+			return 0, nil, fmt.Errorf("cert %d (height %d): unsupported committee version %d (require V3=%d)", i, cert.Height, cert.CommitteeVersion, CommitteeVersionWeightedTopStakeV3)
 		}
 		if cert.MinerCount != uint32(len(currentMiners)) {
 			return 0, nil, fmt.Errorf("cert %d (height %d): miner_count %d != Active set size %d", i, cert.Height, cert.MinerCount, len(currentMiners))
@@ -76,11 +76,9 @@ func VerifyCertChain(genesisMinerSet map[uint32]*MinerSnapshot, certs []*pb.Chec
 		if cert.CommitteeSize != uint32(len(committee)) {
 			return 0, nil, fmt.Errorf("cert %d (height %d): committee_size %d != derived %d", i, cert.Height, cert.CommitteeSize, len(committee))
 		}
-		threshold := quorumThresholdForMinerCount(len(committee), quorum)
+		totalWeight := committeeTotalWeight(committee)
+		threshold := WeightedQuorumThreshold(totalWeight)
 		signerIndexes := bitmapToIndexes(cert.Bitmap)
-		if len(signerIndexes) < threshold {
-			return 0, nil, fmt.Errorf("cert %d (height %d): signers %d < threshold %d", i, cert.Height, len(signerIndexes), threshold)
-		}
 		if int(cert.SignerCount) != len(signerIndexes) {
 			return 0, nil, fmt.Errorf("cert %d (height %d): signer_count %d != bitmap count %d", i, cert.Height, cert.SignerCount, len(signerIndexes))
 		}
@@ -91,16 +89,21 @@ func VerifyCertChain(genesisMinerSet map[uint32]*MinerSnapshot, certs []*pb.Chec
 		}
 		digest := CertDigestFromCert(cert)
 		pubKeys := make([]kyber.Point, 0, len(signerIndexes))
+		var signedWeight uint64
 		for _, idx := range signerIndexes {
 			miner := committee[idx]
 			if miner == nil {
 				return 0, nil, fmt.Errorf("cert %d (height %d): signer %d is not in derived committee", i, cert.Height, idx)
 			}
+			signedWeight += miner.EffectiveWeight
 			pk, keyErr := utils.DeserializePublicKey(miner.PubKey)
 			if keyErr != nil {
 				return 0, nil, fmt.Errorf("cert %d (height %d): bad pubkey for signer %d: %w", i, cert.Height, idx, keyErr)
 			}
 			pubKeys = append(pubKeys, pk)
+		}
+		if signedWeight < threshold {
+			return 0, nil, fmt.Errorf("cert %d (height %d): signed weight %d < threshold %d (total=%d)", i, cert.Height, signedWeight, threshold, totalWeight)
 		}
 		if err := utils.BLSAggregateVerify(pubKeys, digest, cert.AggSig); err != nil {
 			return 0, nil, fmt.Errorf("cert %d (height %d): BLS verify failed: %w", i, cert.Height, err)

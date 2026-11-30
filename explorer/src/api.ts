@@ -1,10 +1,6 @@
 import type { HandoverPage } from './handoverClaim'
 import type {
   NodesResponse,
-  SummaryRequest,
-  SummaryResponse,
-  NodeDetails,
-  OperatorNodeDiagnostics,
   BlockRequest,
   BlockResponse,
   TxRequest,
@@ -20,6 +16,8 @@ import type {
   FrostWithdrawDetailResponse,
   WithdrawResult,
   WitnessRequest,
+  WitnessHistoryFilter,
+  WitnessHistoryPage,
   RechargeRewardResponse,
   WitnessInfo,
   DKGSession,
@@ -31,9 +29,17 @@ import type {
   BtcVaultUtxoPage,
   OrderBookData,
   TradeRecord,
+  FBExchangeAssetConfig,
+  FBExchangeChain,
+  FBExchangeChainConfig,
+  FBExchangeConfig,
 } from './types'
+export type { FBExchangeAssetConfig, FBExchangeChain, FBExchangeChainConfig, FBExchangeConfig }
 import { baseHttp } from './explorerStore'
-import { enrichAsset } from './assetMetadata'
+import { enrichAsset, enrichAssetPage } from './assetMetadata'
+import type { ChainTokenMetadata } from './tokenMetadata'
+import { TOKEN_HOLDER_CURSOR_MAX, TOKEN_HOLDER_PAGE_MAX, validateTokenHoldersPage, type TokenHoldersPage } from './tokenHolders'
+export { fetchMinerEarnings } from './minerEarnings'
 
                                                                  
 function apiFetch(path: string, init?: RequestInit) { return fetch(baseHttp() + path, init) }
@@ -73,54 +79,21 @@ export async function fetchNodes(): Promise<NodesResponse> {
   return resp.json()
 }
 
-                           
-export async function fetchSummary(request: SummaryRequest): Promise<SummaryResponse> {
-  const resp = await apiFetch('/api/summary', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
-  })
-  return resp.json()
-}
-
-                     
-export async function fetchNodeDetails(address: string): Promise<NodeDetails> {
-  const resp = await apiFetch(`/api/node/details?address=${encodeURIComponent(address)}`)
-  return resp.json()
-}
-
-                                                                           
-                                                 
-export async function fetchOperatorNodeDiagnostics(
-  address: string,
-  options: { includeLogs?: boolean } = {},
-): Promise<OperatorNodeDiagnostics> {
-  const includeLogs = options.includeLogs ? '&include_logs=true' : ''
-  const resp = await apiFetch(`/api/operator/node/diagnostics?address=${encodeURIComponent(address)}${includeLogs}`, {
-    credentials: 'include',
-  })
-  return readCheckedJSON<OperatorNodeDiagnostics>(resp)
-}
-
                                        
 export async function fetchBlock(request: BlockRequest, signal?: AbortSignal): Promise<BlockResponse> {
-  const resp = await apiFetch('/api/block', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
-    signal,
-  })
+  const params = new URLSearchParams()
+  if (request.node && request.node !== 'auto') params.set('node', request.node)
+  if (request.height !== undefined) params.set('height', String(request.height))
+  if (request.hash) params.set('hash', request.hash)
+  const resp = await apiFetch(`/api/block?${params.toString()}`, { signal })
   return resp.json()
 }
 
                
 export async function fetchTx(request: TxRequest, signal?: AbortSignal): Promise<TxResponse> {
-  const resp = await apiFetch('/api/tx', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
-    signal,
-  })
+  const params = new URLSearchParams({ tx_id: request.tx_id })
+  if (request.node && request.node !== 'auto') params.set('node', request.node)
+  const resp = await apiFetch(`/api/tx?${params.toString()}`, { signal })
   return resp.json()
 }
 
@@ -143,6 +116,8 @@ export interface ReferralHistoryRecord {
   full_fee: string
   actual_fee: string
   referrer_rebate: string
+  maker?: string
+  maker_rebate?: string
   height: number
   tx_id: string
   trader?: string
@@ -241,8 +216,10 @@ export async function fetchFrostWithdrawDetail(
   node: string,
   withdrawID: string,
   signal?: AbortSignal,
+  jobID?: string,
 ): Promise<FrostWithdrawDetailResponse> {
   const params = new URLSearchParams({ node, withdraw_id: withdrawID })
+  if (jobID) params.set('job_id', jobID)
   const resp = await apiFetch(`/api/frost/withdraw/detail?${params.toString()}`, { signal })
   return readCheckedJSON<FrostWithdrawDetailResponse>(resp)
 }
@@ -260,12 +237,51 @@ export async function fetchWithdrawResult(
   return readCheckedJSON<WithdrawResult>(await apiFetch(`/api/frost/withdraw/result?${params}`, { signal }))
 }
 
-                                          
-export async function fetchWitnessRequests(node: string, requestID?: string, signal?: AbortSignal): Promise<WitnessRequest[]> {
+export type WitnessRequestLookup =
+  | string
+  | {
+      requestID?: string
+      chain?: string
+      nativeTxHash?: string
+      depositEventIndex?: number
+      nativeVout?: number
+    }
+
+                                                                                      
+export async function fetchWitnessRequests(node: string, lookup?: WitnessRequestLookup, signal?: AbortSignal): Promise<WitnessRequest[]> {
   const query = new URLSearchParams({ node })
-  if (requestID) query.set('request_id', requestID)
+  if (typeof lookup === 'string') {
+    if (lookup) query.set('request_id', lookup)
+  } else if (lookup) {
+    if (lookup.requestID) {
+      query.set('request_id', lookup.requestID)
+    } else if (lookup.nativeTxHash !== undefined) {
+      const chain = (lookup.chain || '').trim().toLowerCase()
+      if (!chain) throw new Error('chain is required for event lookup')
+      query.set('chain', chain)
+      query.set('native_tx_hash', lookup.nativeTxHash)
+      if (chain === 'btc') {
+        if (!Number.isSafeInteger(lookup.nativeVout) || lookup.nativeVout! < 0 || lookup.nativeVout! > 0xffffffff) throw new Error('Invalid native_vout')
+        query.set('native_vout', String(lookup.nativeVout))
+      } else {
+        if (!Number.isSafeInteger(lookup.depositEventIndex) || lookup.depositEventIndex! < 0 || lookup.depositEventIndex! > 0xffffffff) throw new Error('Invalid deposit_event_index')
+        query.set('deposit_event_index', String(lookup.depositEventIndex))
+      }
+    }
+  }
   const resp = await apiFetch(`/api/witness/requests?${query}`, { signal })
   return readCheckedJSON<WitnessRequest[]>(resp)
+}
+
+export async function fetchWitnessHistory(node: string, owner: string, filters: WitnessHistoryFilter = {}, signal?: AbortSignal): Promise<WitnessHistoryPage> {
+  const query = new URLSearchParams({ node, owner })
+  for (const [key, value] of Object.entries(filters)) if (value !== '' && value != null) query.set(key, String(value))
+  return readCheckedJSON<WitnessHistoryPage>(await apiFetch(`/api/witness/history?${query}`, { signal }))
+}
+
+export async function fetchWitnessHistoryDetail(node: string, owner: string, requestID: string, signal?: AbortSignal): Promise<WitnessRequest> {
+  const query = new URLSearchParams({ node, owner, request_id: requestID })
+  return readCheckedJSON<WitnessRequest>(await apiFetch(`/api/witness/history/detail?${query}`, { signal }))
 }
 
                                                                                    
@@ -368,6 +384,15 @@ export async function fetchBtcVaultUtxos(
 
 export async function fetchBTCIsolationPolicy(node: string, signal?: AbortSignal): Promise<import('./btcIsolation').BTCIsolationPolicy> {
   return readCheckedJSON(await apiFetch(`/api/frost/btc/policy?${new URLSearchParams({ node })}`, { signal }))
+}
+
+export async function fetchFBExchangeConfig(signal?: AbortSignal): Promise<FBExchangeConfig> {
+  const response = await apiFetch('/api/fb-exchange/config', { signal })
+  const value = await readCheckedJSON<FBExchangeConfig>(response)
+  if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.enabled !== 'boolean') {
+    throw new Error('Invalid FB exchange config')
+  }
+  return value
 }
 export async function fetchBTCParts(node: string, parentID: string, migration = false, cursor = '', signal?: AbortSignal): Promise<import('./btcIsolation').BTCPartPage> {
   const params = new URLSearchParams({ node, [migration ? 'migration_id' : 'withdraw_id']: parentID, limit: '50' })
@@ -567,6 +592,7 @@ export interface KLineCandle {
   start_height: number
   end_height: number
   last_trade_height?: number
+  start_time_ms?: number
   open: string
   high: string
   low: string
@@ -676,14 +702,6 @@ export async function fetchMyOrders(node: string, address: string, pair: string 
   return resp.json()
 }
 
-                            
-export interface NodePauseResult {
-  node: string
-  ok: boolean
-  paused: boolean
-  error?: string
-}
-
 export interface WalletTransactionReceipt { tx_id: string; status?: string; block_height?: number; error?: string }
 export async function fetchWalletTransactionReceipt(node: string, txID: string, signal?: AbortSignal): Promise<WalletTransactionReceipt> {
   const response = await apiFetch('/api/wallet/receipt', {
@@ -692,95 +710,41 @@ export async function fetchWalletTransactionReceipt(node: string, txID: string, 
   return readCheckedJSON<WalletTransactionReceipt>(response)
 }
 
-export interface NodePauseResponse {
-  ok: boolean
-  paused: boolean
-  results: NodePauseResult[]
-}
-
-                                                                              
-                                              
-export async function setNodesPaused(nodes: string[], paused: boolean, csrfToken: string): Promise<NodePauseResponse> {
-  const resp = await apiFetch('/api/node/pause', {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Explorer-CSRF-Token': csrfToken,
-    },
-    body: JSON.stringify({ nodes, paused }),
-  })
-  const result = await readCheckedJSON<NodePauseResponse>(resp)
-  if (!result || typeof result.ok !== 'boolean' || result.paused !== paused || !Array.isArray(result.results)) {
-    throw new APIRequestError(resp.status, 'invalid node pause response')
-  }
-  for (const entry of result.results) {
-    if (!entry || typeof entry.node !== 'string' || typeof entry.ok !== 'boolean' || entry.paused !== paused) {
-      throw new APIRequestError(resp.status, 'invalid node pause result')
-    }
-  }
-  return result
-}
-
-export async function toggleNodePause(node: string, paused: boolean, csrfToken: string): Promise<{ ok: boolean; paused: boolean }> {
-  const response = await setNodesPaused([node], paused, csrfToken)
-  const result = response.results[0]
-  if (!response.ok || !result?.ok) {
-    throw new APIRequestError(502, result?.error || 'node pause failed')
-  }
-  return { ok: true, paused: result.paused }
-}
-
-export interface MinerToggleResponse {
-  ok: boolean
-  tx_id?: string
-  op?: string
-  error?: string
-}
-
-async function readMinerToggleResponse(resp: Response): Promise<MinerToggleResponse> {
-  const result = await readCheckedJSON<unknown>(resp)
-  if (!result || typeof result !== 'object' || Array.isArray(result)) {
-    throw new APIRequestError(resp.status, 'invalid miner toggle response')
-  }
-  const value = result as Record<string, unknown>
-  const optionalStringsValid = ['tx_id', 'op', 'error'].every(key => value[key] === undefined || typeof value[key] === 'string')
-  const successFieldsValid = value.ok !== true || (
-    typeof value.tx_id === 'string' && value.tx_id.trim().length > 0 &&
-    typeof value.op === 'string' && value.op.trim().length > 0
-  )
-  if (typeof value.ok !== 'boolean' || !optionalStringsValid || !successFieldsValid) {
-    throw new APIRequestError(resp.status, 'invalid miner toggle response')
-  }
-  return value as unknown as MinerToggleResponse
-}
-
-                                                                              
-                                                                                      
-export async function joinMiner(node: string, csrfToken: string): Promise<MinerToggleResponse> {
-  const url = `/api/debug/toggle_miner?node=${encodeURIComponent(node)}&op=join`
-  const resp = await apiFetch(url, {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'X-Explorer-CSRF-Token': csrfToken },
-  })
-  return readMinerToggleResponse(resp)
-}
-
-                                       
-export async function stopMiner(node: string, csrfToken: string): Promise<MinerToggleResponse> {
-  const url = `/api/debug/toggle_miner?node=${encodeURIComponent(node)}&op=stop`
-  const resp = await apiFetch(url, {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'X-Explorer-CSRF-Token': csrfToken },
-  })
-  return readMinerToggleResponse(resp)
-}
-
                
-export async function fetchToken(node: string, tokenAddr: string, options: { includeNetwork?: boolean; signal?: AbortSignal } = {}): Promise<any> {
-  const resp = await apiFetch(`/api/token?node=${encodeURIComponent(node)}&addr=${encodeURIComponent(tokenAddr)}${options.includeNetwork ? '&include_network=1' : ''}`, { signal: options.signal })
+export async function fetchAssetTransactions(assetID: string, options: { limit?: number; cursor?: string; signal?: AbortSignal } = {}): Promise<import('./assetTransactions').AssetTransactionsPage> {
+  const limit = options.limit ?? 50
+  const cursor = options.cursor ?? ''
+  if (!/^[a-z0-9_.:-]{1,256}$/i.test(assetID) || !Number.isInteger(limit) || limit < 1 || limit > 200 || cursor.length > 2048) throw new Error('Invalid asset transaction query')
+  const params = new URLSearchParams({ asset_id: assetID, limit: String(limit) })
+  if (cursor) params.set('cursor', cursor)
+  const resp = await apiFetch(`/api/token/transactions?${params}`, { signal: options.signal })
+  const { validateAssetTransactionsPage } = await import('./assetTransactions')
+  return validateAssetTransactionsPage(await readCheckedJSON<unknown>(resp), assetID, limit)
+}
+
+export async function fetchTokenHolders(assetID: string, options: { limit?: number; cursor?: string; signal?: AbortSignal } = {}): Promise<TokenHoldersPage> {
+  const limit = options.limit ?? 50
+  const cursor = options.cursor ?? ''
+  if (!/^[a-z0-9_.:-]{1,256}$/i.test(assetID) || !Number.isInteger(limit) || limit < 1 || limit > TOKEN_HOLDER_PAGE_MAX || cursor.length > TOKEN_HOLDER_CURSOR_MAX) {
+    throw new Error('Invalid token holder query')
+  }
+  const params = new URLSearchParams({ asset_id: assetID, limit: String(limit) })
+  if (cursor) params.set('cursor', cursor)
+  const resp = await apiFetch(`/api/token/holders?${params}`, { signal: options.signal })
+  return validateTokenHoldersPage(await readCheckedJSON<unknown>(resp), assetID, limit)
+}
+
+export type NativeTokenQuery = { native_chain: string; native_contract: string }
+
+export async function fetchToken(node: string, tokenAddr: string | NativeTokenQuery, options: { includeNetwork?: boolean; signal?: AbortSignal } = {}): Promise<any> {
+  const params = new URLSearchParams({ node })
+  if (typeof tokenAddr === 'string') params.set('addr', tokenAddr)
+  else {
+    params.set('native_chain', tokenAddr.native_chain)
+    params.set('native_contract', tokenAddr.native_contract)
+  }
+  if (options.includeNetwork) params.set('include_network', '1')
+  const resp = await apiFetch(`/api/token?${params}`, { signal: options.signal })
   const result = await readCheckedJSON<any>(resp)
   if (result?.token) result.token = enrichAsset(result.token)
   return result
@@ -810,6 +774,9 @@ export interface TokenInfo {
   native_contract?: string
   icon_asset?: string
   icon_url?: string
+  metadata?: ChainTokenMetadata
+  source?: 'chain' | 'legacy'
+  native_token?: boolean
 }
 
 export interface TradingPairsResponse {
@@ -819,18 +786,107 @@ export interface TradingPairsResponse {
   error?: string
 }
 
+export interface MarketListedAsset {
+  asset_id: string
+  label: string
+  source: string
+  decimals?: number
+  verification_url?: string
+}
+
+export type MarketIdentity = Pick<TradingPairInfo, 'pair' | 'base_token' | 'quote_token'>
+
+export interface MarketDepthPair extends MarketIdentity {
+  depth_raw: string
+  sample_minutes: number
+}
+
+export interface MarketSearchPage {
+  pairs: MarketIdentity[]
+  tokens: TokenInfo[]
+  next_cursor?: string
+}
+
+export interface MarketDepthPage extends MarketSearchPage {
+  assets: MarketListedAsset[]
+  unit?: MarketListedAsset
+  group: string
+  pairs: MarketDepthPair[]
+  window_minutes: number
+  band_percent: number
+  as_of: number
+  sample_minutes: number
+  coverage: 'full' | 'partial' | 'unavailable'
+}
+
+function readMarketSearchPage<T extends MarketSearchPage>(page: T, limit: number): T {
+  if (!Array.isArray(page?.pairs) || page.pairs.length > limit || !Array.isArray(page.tokens)
+    || page.tokens.length > limit * 2 || !page.pairs.every(row => row.base_token && row.quote_token
+      && row.base_token !== row.quote_token && row.pair === row.base_token + '_' + row.quote_token)) {
+    throw new Error('Invalid market directory')
+  }
+  page.tokens = enrichAssetPage(page.tokens)
+  return page
+}
+
+export type MarketKind = 'spot' | 'future'
+
+export async function fetchMarketSearch(kind: MarketKind, node: string, query: string, cursor: string, signal?: AbortSignal): Promise<MarketSearchPage> {
+  const limit = 30
+  const params = new URLSearchParams({ node, limit: String(limit), q: query })
+  if (cursor) params.set('cursor', cursor)
+  return readMarketSearchPage(await readCheckedJSON<MarketSearchPage>(await apiFetch(`/api/${kind}/markets/search?${params}`, { signal })), limit)
+}
+
+export async function fetchMarketDepth(kind: MarketKind, node: string, group: string, signal?: AbortSignal, byAsset = false): Promise<MarketDepthPage> {
+  const limit = 20
+  const params = new URLSearchParams({ node, limit: String(limit) })
+  if (group) params.set(byAsset ? 'asset_id' : 'group', group)
+  const page = readMarketSearchPage(await readCheckedJSON<MarketDepthPage>(await apiFetch(`/api/${kind}/markets/hot?${params}`, { signal })), limit)
+  if (page.window_minutes !== 1440 || page.band_percent !== 5 || !Array.isArray(page.assets)
+    || !['full', 'partial', 'unavailable'].includes(page.coverage) || (group && page.group !== group)
+    || (byAsset ? page.unit?.asset_id !== page.group : (page.assets.length ? !page.assets.some(asset => asset.asset_id === page.group) : Boolean(page.group)))
+    || !Number.isInteger(page.sample_minutes) || page.sample_minutes < 0 || page.sample_minutes > 1440
+    || (page.coverage === 'full' && page.sample_minutes !== 1440)
+    || !page.pairs.every(row => (row.base_token === page.group || row.quote_token === page.group)
+      && /^\d+$/.test(row.depth_raw) && Number.isInteger(row.sample_minutes) && row.sample_minutes >= 0 && row.sample_minutes <= 1440)) {
+    throw new Error(`Invalid ${kind} depth ranking`)
+  }
+  return page
+}
+
 export interface TokensResponse {
   tokens: TokenInfo[]
   next_cursor?: string
   error?: string
 }
 
+export interface MarketOrientation {
+  pair: string
+  base_token: string
+  quote_token: string
+  tokens: [TokenInfo, TokenInfo]
+}
+
+export async function fetchMarketOrientation(node: string, assetA: string, assetB: string, signal?: AbortSignal): Promise<MarketOrientation> {
+  const params = new URLSearchParams({ node, asset_a: assetA, asset_b: assetB })
+  const result = await readCheckedJSON<MarketOrientation>(await apiFetch(`/api/market/orientation?${params}`, { signal }))
+  const base = result?.base_token
+  const quote = result?.quote_token
+  if (assetA === assetB || !((base === assetA && quote === assetB) || (base === assetB && quote === assetA))
+    || result.pair !== `${base}_${quote}` || !Array.isArray(result.tokens) || result.tokens.length !== 2
+    || result.tokens[0]?.address !== base || result.tokens[1]?.address !== quote) {
+    throw new Error('invalid market orientation response')
+  }
+  return result
+}
+
 export type TokenQuery =
   | { type: string; addresses?: never; cursor?: string; limit?: number }
   | { type?: never; addresses: string[] }
 
-                                                                              
                                                                            
+                                                                                     
 export async function fetchTokens(node: string, query: TokenQuery, signal?: AbortSignal): Promise<TokensResponse> {
   const params = new URLSearchParams({ node })
   if (query.type !== undefined) {
@@ -847,7 +903,11 @@ export async function fetchTokens(node: string, query: TokenQuery, signal?: Abor
 
   const resp = await apiFetch(`/api/tokens?${params.toString()}`, signal ? { signal } : undefined)
   const result = await readCheckedJSON<TokensResponse>(resp)
-  result.tokens = (result.tokens || []).map(token => enrichAsset(token))
+                                                                             
+                                                                             
+  result.tokens = query.type === 'all'
+    ? enrichAssetPage(result.tokens || [])
+    : (result.tokens || []).map(token => enrichAsset(token))
   return result
 }
 
@@ -885,123 +945,6 @@ export async function fetchCertSummary(node: string): Promise<CertSummaryRespons
   return resp.json()
 }
 
-                        
-export interface SimulatorConfig {
-  paused: boolean
-  transfers: boolean
-  witness_reg: boolean
-  recharge: boolean
-  witness_vote: boolean
-  withdraw: boolean
-  orders: boolean
-  future_orders: boolean
-  mass_orders: boolean
-  arbitration: boolean
-  target_txs_per_block: number
-  target_txs_per_second: number
-  withdraw_interval_seconds: number
-}
-
-export interface SimulatorAuthStatus {
-  enabled: boolean
-  node_control_enabled?: boolean
-  authorized: boolean
-  address?: string
-  csrf_token?: string
-  expires_at?: string | number
-}
-
-export interface SimulatorAuthChallenge {
-  challenge_id: string
-  message: string
-  expires_at?: string | number
-}
-
-export interface SimulatorAuthVerification {
-  challenge_id: string
-  address: string
-  public_key: string
-  signature: string
-}
-
-export const SIMULATOR_TARGET_TXS_PER_BLOCK_MIN = 1
-export const SIMULATOR_TARGET_TXS_PER_BLOCK_MAX = 5000
-export const SIMULATOR_TARGET_TXS_PER_BLOCK_DEFAULT = 250
-export const SIMULATOR_APPROX_BLOCK_SECONDS = 5
-export const SIMULATOR_WITHDRAW_INTERVAL_SECONDS_MIN = 1
-export const SIMULATOR_WITHDRAW_INTERVAL_SECONDS_MAX = 3600
-export const SIMULATOR_WITHDRAW_INTERVAL_SECONDS_DEFAULT = 15
-
-export function normalizeSimulatorTargetTxsPerBlock(value: unknown): number {
-  const n = Math.floor(Number(value))
-  if (!Number.isFinite(n) || n <= 0) return SIMULATOR_TARGET_TXS_PER_BLOCK_DEFAULT
-  return Math.min(SIMULATOR_TARGET_TXS_PER_BLOCK_MAX, Math.max(SIMULATOR_TARGET_TXS_PER_BLOCK_MIN, n))
-}
-
-export function simulatorTargetTxsPerSecond(cfg: SimulatorConfig): number {
-  const fromServer = Math.round(Number(cfg.target_txs_per_second))
-  if (Number.isFinite(fromServer) && fromServer > 0) return fromServer
-  return Math.round(normalizeSimulatorTargetTxsPerBlock(cfg.target_txs_per_block) / SIMULATOR_APPROX_BLOCK_SECONDS)
-}
-
-export function normalizeSimulatorWithdrawIntervalSeconds(value: unknown): number {
-  const n = Math.floor(Number(value))
-  if (!Number.isFinite(n) || n <= 0) return SIMULATOR_WITHDRAW_INTERVAL_SECONDS_DEFAULT
-  return Math.min(SIMULATOR_WITHDRAW_INTERVAL_SECONDS_MAX, Math.max(SIMULATOR_WITHDRAW_INTERVAL_SECONDS_MIN, n))
-}
-
-export async function fetchSimulatorAuthStatus(): Promise<SimulatorAuthStatus> {
-  const resp = await apiFetch('/api/simulator/auth/status', { credentials: 'include' })
-  return readCheckedJSON<SimulatorAuthStatus>(resp)
-}
-
-export async function createSimulatorAuthChallenge(address: string): Promise<SimulatorAuthChallenge> {
-  const resp = await apiFetch('/api/simulator/auth/challenge', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ address }),
-  })
-  return readCheckedJSON<SimulatorAuthChallenge>(resp)
-}
-
-export async function verifySimulatorAuth(request: SimulatorAuthVerification): Promise<void> {
-  const resp = await apiFetch('/api/simulator/auth/verify', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
-  })
-  await readCheckedJSON<unknown>(resp)
-}
-
-export async function logoutSimulatorAuth(csrfToken: string): Promise<void> {
-  const resp = await apiFetch('/api/simulator/auth/logout', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'X-Explorer-CSRF-Token': csrfToken },
-  })
-  await readCheckedJSON<unknown>(resp)
-}
-
-export async function fetchSimulatorConfig(): Promise<SimulatorConfig> {
-  const resp = await apiFetch('/api/simulator/config', { credentials: 'include' })
-  return readCheckedJSON<SimulatorConfig>(resp)
-}
-
-export async function updateSimulatorConfig(cfg: Partial<SimulatorConfig>, csrfToken = ''): Promise<SimulatorConfig> {
-  const resp = await apiFetch('/api/simulator/config', {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Explorer-CSRF-Token': csrfToken,
-    },
-    body: JSON.stringify(cfg),
-  })
-  return readCheckedJSON<SimulatorConfig>(resp)
-}
-
 export async function fetchFrostHandoverPage(node: string, chain: string, vaultID: number, fromEpoch: string, toEpoch: string, signal?: AbortSignal): Promise<HandoverPage> {
   const params = new URLSearchParams({ node, chain, vault_id: String(vaultID), from_epoch: fromEpoch, to_epoch: toEpoch })
   return readCheckedJSON<HandoverPage>(await apiFetch(`/api/frost/vault/handover/page?${params}`, { signal }))
@@ -1009,4 +952,29 @@ export async function fetchFrostHandoverPage(node: string, chain: string, vaultI
 export async function fetchFrostWithdrawBatch(node: string, chain: string, vaultID: number, batchSeq: string, signal?: AbortSignal): Promise<WithdrawResult> {
   const params = new URLSearchParams({ node, chain, vault_id: String(vaultID), batch_seq: batchSeq })
   return readCheckedJSON<WithdrawResult>(await apiFetch(`/api/frost/withdraw/batch?${params}`, { signal }))
+}
+
+export interface ClosedFuturePositionsPage {
+  positions: any[]
+  history_sync?: unknown
+  complete_from_height?: number
+  history_coverage?: string
+  limit?: number
+  has_more: boolean
+  next_cursor?: string
+  error?: string
+}
+
+                                                                                             
+export async function fetchClosedFuturePositionsPage(
+  owner: string,
+  cursor = '',
+  limit = 10,
+  signal?: AbortSignal,
+): Promise<ClosedFuturePositionsPage> {
+  const params = new URLSearchParams({ owner, status: 'closed', limit: String(limit) })
+  if (cursor) params.set('cursor', cursor)
+  return readCheckedJSON<ClosedFuturePositionsPage>(
+    await apiFetch(`/api/future/positions?${params.toString()}`, { signal }),
+  )
 }

@@ -11,7 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const rentBlockedMaker = "fbc1qrentblockedmaker000000000000000000000000"
+const rentBlockedMaker = "0xf1b0000000000000000000000000000000000068"
 
 func seedMakerRentDebt(t *testing.T, sv StateView, owner string) {
 	t.Helper()

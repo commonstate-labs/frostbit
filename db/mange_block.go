@@ -1,13 +1,192 @@
 package db
 
 import (
+	"bytes"
 	"dex/config"
 	"dex/keys"
 	"dex/pb"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
+
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 )
+
+                                                                        
+                                                                           
+type BlockHeaderSummary struct {
+	Height            uint64
+	BlockHash         string
+	TxsHash           string
+	Miner             string
+	TxCount           int32
+	AccumulatedReward string
+	Window            int32
+	StateRoot         []byte
+}
+
+func blockHeaderSummaryFromBlock(b *pb.Block) (BlockHeaderSummary, bool) {
+	if b == nil || b.Header == nil {
+		return BlockHeaderSummary{}, false
+	}
+	return BlockHeaderSummary{
+		Height:            b.Header.Height,
+		BlockHash:         b.BlockHash,
+		TxsHash:           b.Header.TxsHash,
+		Miner:             b.Header.Miner,
+		TxCount:           int32(len(b.Body)),
+		AccumulatedReward: b.AccumulatedReward,
+		Window:            b.Header.Window,
+		StateRoot:         bytes.Clone(b.Header.StateRoot),
+	}, true
+}
+
+                                                                            
+                                                                                
+func decodeBlockHeaderSummary(raw []byte) (BlockHeaderSummary, error) {
+	var (
+		summary   BlockHeaderSummary
+		header    pb.BlockHeader
+		hasHeader bool
+		txCount   int32
+		mergeOpts = proto.UnmarshalOptions{Merge: true}
+	)
+	for len(raw) > 0 {
+		num, typ, n := protowire.ConsumeTag(raw)
+		if n < 0 {
+			return BlockHeaderSummary{}, protowire.ParseError(n)
+		}
+		raw = raw[n:]
+		switch {
+		case num == 1 && typ == protowire.BytesType:
+			v, m := protowire.ConsumeBytes(raw)
+			if m < 0 {
+				return BlockHeaderSummary{}, protowire.ParseError(m)
+			}
+			summary.BlockHash = string(v)
+			raw = raw[m:]
+		case num == 2 && typ == protowire.BytesType:
+			v, m := protowire.ConsumeBytes(raw)
+			if m < 0 {
+				return BlockHeaderSummary{}, protowire.ParseError(m)
+			}
+			if err := mergeOpts.Unmarshal(v, &header); err != nil {
+				return BlockHeaderSummary{}, err
+			}
+			hasHeader = true
+			raw = raw[m:]
+		case num == 3 && typ == protowire.BytesType:
+			_, m := protowire.ConsumeBytes(raw)
+			if m < 0 {
+				return BlockHeaderSummary{}, protowire.ParseError(m)
+			}
+			txCount++
+			raw = raw[m:]
+		case num == 4 && typ == protowire.BytesType:
+			v, m := protowire.ConsumeBytes(raw)
+			if m < 0 {
+				return BlockHeaderSummary{}, protowire.ParseError(m)
+			}
+			summary.AccumulatedReward = string(v)
+			raw = raw[m:]
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, raw)
+			if m < 0 {
+				return BlockHeaderSummary{}, protowire.ParseError(m)
+			}
+			raw = raw[m:]
+		}
+	}
+	if !hasHeader {
+		return BlockHeaderSummary{}, fmt.Errorf("block missing header")
+	}
+	summary.Height = header.Height
+	summary.TxsHash = header.TxsHash
+	summary.Miner = header.Miner
+	summary.TxCount = txCount
+	summary.Window = header.Window
+	summary.StateRoot = bytes.Clone(header.StateRoot)
+	return summary, nil
+}
+
+                                                                                 
+                                                                              
+                                                                              
+                                
+func (mgr *Manager) ReadBlockSummariesByIDs(blockIDs []string) (map[string]BlockHeaderSummary, error) {
+	out := make(map[string]BlockHeaderSummary, len(blockIDs))
+	if mgr == nil || len(blockIDs) == 0 {
+		return out, nil
+	}
+	uniq := make(map[string]struct{}, len(blockIDs))
+	for _, id := range blockIDs {
+		if id != "" {
+			uniq[id] = struct{}{}
+		}
+	}
+	if len(uniq) == 0 {
+		return out, nil
+	}
+
+	mgr.cachedBlocksMu.RLock()
+	for _, b := range mgr.cachedBlocks {
+		if b == nil {
+			continue
+		}
+		if _, want := uniq[b.BlockHash]; want {
+			if summary, ok := blockHeaderSummaryFromBlock(b); ok {
+				out[b.BlockHash] = summary
+				delete(uniq, b.BlockHash)
+			}
+		}
+	}
+	mgr.cachedBlocksMu.RUnlock()
+	if len(uniq) == 0 {
+		return out, nil
+	}
+
+	type idKey struct {
+		id, key string
+	}
+	missing := make([]idKey, 0, len(uniq))
+	for id := range uniq {
+		missing = append(missing, idKey{id: id, key: keys.KeyBlockData(id)})
+	}
+	sort.Slice(missing, func(i, j int) bool { return missing[i].key < missing[j].key })
+
+	archiveDB, err := mgr.dbForStorageClass(keys.StorageArchive)
+	if err != nil {
+		return nil, err
+	}
+	snap := archiveDB.NewSnapshot()
+	defer snap.Close()
+	iter, err := snap.NewIter(nil)
+	if err != nil {
+		return nil, err
+	}
+	defer iter.Close()
+
+	for _, item := range missing {
+		target := []byte(item.key)
+		if !iter.SeekGE(target) {
+			break
+		}
+		if !bytes.Equal(iter.Key(), target) {
+			continue
+		}
+		summary, decErr := decodeBlockHeaderSummary(iter.Value())
+		if decErr != nil || summary.BlockHash != item.id {
+			continue
+		}
+		out[item.id] = summary
+	}
+	if err := iter.Error(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 
                                                     
   

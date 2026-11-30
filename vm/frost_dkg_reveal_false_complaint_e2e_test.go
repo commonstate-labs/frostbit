@@ -2,6 +2,7 @@ package vm
 
 import (
 	"bytes"
+	"dex/assetid"
 	"math/big"
 	"testing"
 
@@ -153,14 +154,14 @@ func TestFrostVaultDkgReveal_E2E_HonestDealer_FalseComplaint(t *testing.T) {
 	dacctData, _ := proto.Marshal(dealerAcct)
 	sv.Set(keys.KeyAccount(dealerID), dacctData)
 	dealerBal := &pb.TokenBalanceRecord{
-		Address: dealerID, Token: "FB",
+		Address: dealerID, Token: assetid.FB,
 		Balance: &pb.TokenBalance{
 			Balance:            "0",
 			MinerLockedBalance: dealerLocked,
 		},
 	}
 	dbalData, _ := proto.Marshal(dealerBal)
-	sv.Set(keys.KeyBalance(dealerID, "FB"), dbalData)
+	sv.Set(keys.KeyBalance(dealerID, assetid.FB), dbalData)
 
 	                                         
 	tx := &pb.AnyTx{
@@ -258,7 +259,7 @@ func TestFrostVaultDkgReveal_E2E_HonestDealer_FalseComplaint(t *testing.T) {
 	}
 
 	                                                                            
-	postDealerBalData, _, _ := sv.Get(keys.KeyBalance(dealerID, "FB"))
+	postDealerBalData, _, _ := sv.Get(keys.KeyBalance(dealerID, assetid.FB))
 	var postDealerBal pb.TokenBalanceRecord
 	if err := proto.Unmarshal(postDealerBalData, &postDealerBal); err != nil {
 		t.Fatalf("unmarshal dealer balance: %v", err)

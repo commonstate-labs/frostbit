@@ -44,7 +44,7 @@ func TestDeriveTaskSecretShareBIP340AppliesTweakAfterOddYNormalization(t *testin
 	}
 
 	rawShare := masterSecret.FillBytes(make([]byte, 32))
-	tweak := utils.ComputeUserTweak(groupPubSerialized[1:33], "fbc1q8ra2f338djg0pzgms35tpkdxjx9lr39mkyw84y")
+	tweak := utils.ComputeUserTweak(groupPubSerialized[1:33], "0xf1b0000000000000000000000000000000000013")
 	got, shareNegated, tweakApplied, err := deriveTaskSecretShare(pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340, groupPubSerialized, rawShare, tweak)
 	if err != nil {
 		t.Fatalf("deriveTaskSecretShare failed: %v", err)
@@ -68,7 +68,7 @@ func TestDeriveTaskSecretShareBIP340AppliesTweakAfterOddYNormalization(t *testin
 
 func TestDeriveTaskSecretShareBIP340NormalizesOddTweakedPubkeyAfterTweak(t *testing.T) {
 	group := curve.NewSecp256k1Group()
-	receiver := "fbc1qqaw9tguaurp8t29cgu933ahlsn54xjjfqhwqyj"
+	receiver := "0xf1b0000000000000000000000000000000000057"
 	masterSecret, groupPubSerialized, tweak := findMasterSecretWithEvenGroupPubYAndOddTweakedPubY(group, receiver)
 	if groupPubSerialized[0] != 0x02 {
 		t.Fatalf("expected even-Y group pubkey, got prefix=0x%02x", groupPubSerialized[0])
@@ -115,7 +115,7 @@ func TestCoordinatorAggregateSignaturesUsesTweakedPubkey(t *testing.T) {
 	shares, _ := generateTestShares(masterSecret, threshold, numSigners, group)
 	signerIDs := []int{1, 2, 3}
 	msg := sha256.Sum256([]byte("coordinator taproot tweak test"))
-	tweak := utils.ComputeUserTweak(groupPubSerialized[1:33], "fbc1q8ra2f338djg0pzgms35tpkdxjx9lr39mkyw84y")
+	tweak := utils.ComputeUserTweak(groupPubSerialized[1:33], "0xf1b0000000000000000000000000000000000013")
 
 	coreNonces := make([]coreRoast.SignerNonce, len(signerIDs))
 	for i, sid := range signerIDs {
@@ -213,7 +213,7 @@ func TestCoordinatorAggregateSignaturesUsesTweakedPubkey(t *testing.T) {
 func TestCoordinatorAggregateSignaturesUsesOddTweakedPubkeyNormalization(t *testing.T) {
 	group := curve.NewSecp256k1Group()
 	signAlgo := int32(pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340)
-	receiver := "fbc1qqaw9tguaurp8t29cgu933ahlsn54xjjfqhwqyj"
+	receiver := "0xf1b0000000000000000000000000000000000057"
 	masterSecret, groupPubSerialized, tweak := findMasterSecretWithEvenGroupPubYAndOddTweakedPubY(group, receiver)
 
 	threshold, numSigners := 2, 4

@@ -5,6 +5,11 @@ import (
 	"sync"
 )
 
+                                                                           
+                                                                      
+                                                                                 
+const SmallNetworkExactMaxVoters = 19
+
                                                                        
                                                                               
                                     
@@ -13,6 +18,7 @@ type ConsensusPollParams struct {
 	AlphaPreference int
 	AlphaConfidence int
 	Beta            int
+	ExactWeighted   bool
 }
 
 func pollParamsFromConfig(cfg ConsensusConfig) ConsensusPollParams {
@@ -22,6 +28,40 @@ func pollParamsFromConfig(cfg ConsensusConfig) ConsensusPollParams {
 		AlphaConfidence: cfg.AlphaConfidence,
 		Beta:            cfg.Beta,
 	}
+}
+
+                                                                                
+                                                                               
+                                                                   
+func ResolveSmallNetworkExactParams(base ConsensusConfig, totalWeight int) ConsensusPollParams {
+	if totalWeight < 2 {
+		return pollParamsFromConfig(base)
+	}
+	return ConsensusPollParams{
+		K:               totalWeight,
+		AlphaPreference: totalWeight/2 + 1,
+		AlphaConfidence: (2*totalWeight)/3 + 1,
+		Beta:            base.Beta,
+		ExactWeighted:   true,
+	}
+}
+
+                                                                           
+                                                                                
+func ResolveSmallNetworkFrontierParams(remoteWeight int) (int, int) {
+	if remoteWeight < 1 {
+		return 0, 0
+	}
+	return remoteWeight, (2*remoteWeight + 2) / 3
+}
+
+                                                                            
+                                                                             
+func resolvePerHeightPollLimits(params ConsensusPollParams, candidateCount int) (pipeline, outstanding int) {
+	if params.ExactWeighted || candidateCount > 1 {
+		return 1, 1
+	}
+	return maxPerHeightPollPipeline, maxPerHeightPollOutstanding
 }
 
                                                                               
@@ -74,6 +114,10 @@ type consensusVoterSnapshotSource interface {
 	GetConsensusVoterSnapshot() (height uint64, count int)
 }
 
+type consensusWeightedVoterSnapshotSource interface {
+	GetConsensusVoterSnapshotWithWeights() *interfaces.ConsensusVoterSnapshot
+}
+
                                                                           
                                                                             
                                                                               
@@ -110,6 +154,16 @@ func (p *ConsensusParamsProvider) ParamsForAnchor(anchorHeight uint64) (params C
 	tracker := p.tracker
 	p.mu.RUnlock()
 
+	if weighted, hasWeighted := tracker.(consensusWeightedVoterSnapshotSource); hasWeighted && weighted != nil {
+		s := weighted.GetConsensusVoterSnapshotWithWeights()
+		if s == nil || s.Height != anchorHeight {
+			return ConsensusPollParams{}, 0, false
+		}
+		if s.ActiveCount >= 2 && s.ActiveCount <= SmallNetworkExactMaxVoters && s.TotalWeight >= 2 {
+			return ResolveSmallNetworkExactParams(base, int(s.TotalWeight)), s.ActiveCount, true
+		}
+		return pollParamsFromConfig(ResolveDynamicConsensusParams(base, s.ActiveCount)), s.ActiveCount, true
+	}
 	source, dynamic := tracker.(consensusVoterSnapshotSource)
 	if !dynamic || source == nil {
 		return pollParamsFromConfig(base), 0, true
@@ -118,6 +172,35 @@ func (p *ConsensusParamsProvider) ParamsForAnchor(anchorHeight uint64) (params C
 	if height != anchorHeight {
 		return ConsensusPollParams{}, count, false
 	}
+	if count >= 2 && count <= SmallNetworkExactMaxVoters {
+		return ResolveSmallNetworkExactParams(base, count), count, true
+	}
 	resolved := ResolveDynamicConsensusParams(base, count)
 	return pollParamsFromConfig(resolved), count, true
+}
+
+                                                                        
+                                                                               
+                                                          
+func (p *ConsensusParamsProvider) SnapshotForAnchor(anchorHeight uint64) (params ConsensusPollParams, snap *interfaces.ConsensusVoterSnapshot, ok bool) {
+	if p == nil {
+		return ConsensusPollParams{}, nil, false
+	}
+	p.mu.RLock()
+	base := p.base
+	tracker := p.tracker
+	p.mu.RUnlock()
+
+	if weighted, hasWeighted := tracker.(consensusWeightedVoterSnapshotSource); hasWeighted && weighted != nil {
+		s := weighted.GetConsensusVoterSnapshotWithWeights()
+		if s == nil || s.Height != anchorHeight {
+			return ConsensusPollParams{}, nil, false
+		}
+		if s.ActiveCount >= 2 && s.ActiveCount <= SmallNetworkExactMaxVoters && s.TotalWeight >= 2 {
+			return ResolveSmallNetworkExactParams(base, int(s.TotalWeight)), s, true
+		}
+		return pollParamsFromConfig(ResolveDynamicConsensusParams(base, s.ActiveCount)), s, true
+	}
+	params, _, ok = p.ParamsForAnchor(anchorHeight)
+	return params, nil, ok
 }

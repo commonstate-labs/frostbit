@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"dex/frost/chain"
 	"dex/frost/runtime/session"
 	"dex/logs"
 	"dex/pb"
@@ -81,7 +82,8 @@ type Participant struct {
 	config *ParticipantConfig
 	nodeID NodeID
 
-	sessions map[string]*ParticipantSession                    
+	sessions         map[string]*ParticipantSession                    
+	withdrawAttempts map[string]string                                                            
 
 	messenger        RoastMessenger
 	vaultProvider    VaultCommitteeProvider
@@ -230,6 +232,9 @@ func (p *Participant) CloseSession(jobID string) {
 		                                                                   
 		                                                             
 		delete(p.sessions, jobID)
+		if canonical, _, err := chain.ParseWithdrawSigningSessionID(jobID); err == nil && p.withdrawAttempts[canonical] == jobID {
+			delete(p.withdrawAttempts, canonical)
+		}
 	}
 	p.mu.Unlock()
 	if !exists {

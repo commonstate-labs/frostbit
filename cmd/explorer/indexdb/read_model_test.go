@@ -3,11 +3,13 @@ package indexdb
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"testing"
 
 	"dex/keys"
 	"dex/pb"
+	"dex/queryevents"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -342,7 +344,7 @@ func readModelTestBlock(height uint64, blockID, parentID string) *pb.Block {
 	return &pb.Block{BlockHash: blockID, Header: &pb.BlockHeader{Height: height, PrevBlockHash: parentID}}
 }
 
-func sealedReadModel(t *testing.T, block *pb.Block, mutations ...*pb.ReadModelMutation) *pb.BlockReadModel {
+func sealedReadModel(t testing.TB, block *pb.Block, mutations ...*pb.ReadModelMutation) *pb.BlockReadModel {
 	t.Helper()
 	model := &pb.BlockReadModel{
 		SchemaVersion: pb.BlockReadModelSchemaVersion,
@@ -385,4 +387,89 @@ func manifestHasKey(manifest *heightManifest, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestIndexBlockDirtyCandidateTokens(t *testing.T) {
+	idb := newReadModelTestDB(t)
+	newIssueTx := func(txID string) *pb.AnyTx {
+		return &pb.AnyTx{Content: &pb.AnyTx_IssueTokenTx{IssueTokenTx: &pb.IssueTokenTx{
+			Base: &pb.BaseMessage{TxId: txID, FromAddress: "alice"}, TotalSupply: "1000",
+		}}}
+	}
+	receiptMut := func(ordinal uint32, txID, status string) *pb.ReadModelMutation {
+		raw, err := json.Marshal(queryevents.Receipt{TxID: txID, Index: int(ordinal), Status: status})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return readModelPut(ordinal, fmt.Sprintf("%s%020d", queryevents.ReceiptPrefix, ordinal), raw, pb.ReadModelRetention_READ_MODEL_RETENTION_BLOCK_SCOPED)
+	}
+
+	                                                                         
+	b1 := readModelTestBlock(1, "block-1", "genesis")
+	b1.Body = []*pb.AnyTx{newIssueTx("0x" + string(bytes.Repeat([]byte("a"), 64)))}
+	tok1 := b1.Body[0].GetTxId()
+	m1 := sealedReadModel(t, b1, receiptMut(0, tok1, "SUCCEED"))
+	d1, err := idb.IndexBlockWithReadModelDirty(b1, m1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d1.CandidateTokens[tok1]; !ok || len(d1.CandidateTokens) != 1 {
+		t.Fatalf("block 1 CandidateTokens = %v, want {%s}", d1.CandidateTokens, tok1)
+	}
+
+	                                                                            
+	b2 := readModelTestBlock(2, "block-2", "block-1")
+	var failMuts []*pb.ReadModelMutation
+	for i := 0; i < 100; i++ {
+		txID := fmt.Sprintf("0x%064x", i+1)
+		b2.Body = append(b2.Body, newIssueTx(txID))
+		failMuts = append(failMuts, receiptMut(uint32(i), txID, "FAILED"))
+	}
+	m2 := sealedReadModel(t, b2, failMuts...)
+	d2, err := idb.IndexBlockWithReadModelDirty(b2, m2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d2.CandidateTokens) != 0 {
+		t.Fatalf("failed IssueTokenTx polluted CandidateTokens: %v", d2.CandidateTokens)
+	}
+
+	                                                                
+	b3 := readModelTestBlock(3, "block-3", "block-2")
+	b3.Body = []*pb.AnyTx{testTransferTx("tx-3", "alice")}
+	m3 := sealedReadModel(t, b3, readModelPut(0, keys.KeyUserActivity("alice", 3, 0),
+		[]byte(`{"kind":"BLOCK_REWARD_PROPOSER","height":3,"token":"FB"}`), pb.ReadModelRetention_READ_MODEL_RETENTION_BLOCK_SCOPED))
+	d3, err := idb.IndexBlockWithReadModelDirty(b3, m3, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d3.CandidateTokens) != 0 {
+		t.Fatalf("ordinary block polluted CandidateTokens: %v", d3.CandidateTokens)
+	}
+
+	                                                                                   
+	b4 := readModelTestBlock(4, "block-4", "block-3")
+	bridgedTok := "0x" + string(bytes.Repeat([]byte("b"), 64))
+	m4 := sealedReadModel(t, b4, readModelPut(0, keys.KeyUserActivity("bob", 4, 0),
+		[]byte(fmt.Sprintf(`{"kind":"RECHARGE_FINALIZED","height":4,"token":%q}`, bridgedTok)),
+		pb.ReadModelRetention_READ_MODEL_RETENTION_BLOCK_SCOPED))
+	d4, err := idb.IndexBlockWithReadModelDirty(b4, m4, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d4.CandidateTokens[bridgedTok]; !ok || len(d4.CandidateTokens) != 1 || !d4.HasWitnessChange {
+		t.Fatalf("block 4 dirty = %+v, want CandidateTokens={%s} and HasWitnessChange", d4, bridgedTok)
+	}
+
+	                                                             
+	merged := BlockDirtySet{Height: 1}
+	merged.Merge(d1)
+	merged.Merge(d4)
+	if len(merged.CandidateTokens) != 2 {
+		t.Fatalf("merged CandidateTokens = %v, want 2", merged.CandidateTokens)
+	}
+	merged.Merge(&BlockDirtySet{Height: 5, FullRefresh: true})
+	if !merged.FullRefresh || merged.CandidateTokens != nil {
+		t.Fatalf("FullRefresh merge did not clear CandidateTokens: %+v", merged)
+	}
 }

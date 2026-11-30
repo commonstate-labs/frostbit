@@ -119,6 +119,52 @@ describe('SchnorrVault batch withdrawal safety (local EVM)', function () {
     });
   }
 
+  it('consumes zero and self payment targets without blocking the signed batch', async function () {
+    const vaultAddress = await vault.getAddress();
+    const value = await batch(vault, recipient.address, {
+      items: [
+        item(ethers.ZeroAddress, { requestId: ethers.id('zero-target') }),
+        item(vaultAddress, { requestId: ethers.id('self-target') }),
+        item(recipient.address, { requestId: ethers.id('paid-target') }),
+      ],
+    });
+    const recipientBefore = await ethers.provider.getBalance(recipient.address);
+    const vaultBefore = await ethers.provider.getBalance(vaultAddress);
+    await expect(vault.withdrawBatch(value, await batchSignature(value), await guardianSignature(value)))
+      .to.emit(vault, 'WithdrawalAttempted')
+      .withArgs(ethers.id('zero-target'), ethers.ZeroAddress, ethers.ZeroAddress, 1001n, 1n, 1000n, false)
+      .and.to.emit(vault, 'WithdrawalAttempted')
+      .withArgs(ethers.id('self-target'), vaultAddress, ethers.ZeroAddress, 1001n, 1n, 1000n, false)
+      .and.to.emit(vault, 'WithdrawalAttempted')
+      .withArgs(ethers.id('paid-target'), recipient.address, ethers.ZeroAddress, 1001n, 1n, 1000n, true);
+    expect(await ethers.provider.getBalance(recipient.address) - recipientBefore).to.equal(1000n);
+    expect(vaultBefore - await ethers.provider.getBalance(vaultAddress)).to.equal(1000n);
+    for (const id of ['zero-target', 'self-target', 'paid-target']) expect(await vault.consumed(ethers.id(id))).to.equal(true);
+    expect(await vault.nextBatchSeq()).to.equal(2n);
+  });
+
+  for (const [shortfall, paid] of [[0n, true], [1n, false]]) {
+    it(`requires the pinned TRON false-return token to deliver exactly (shortfall ${shortfall})`, async function () {
+      const token = await deploy('FalseReturnToken', shortfall);
+      const tron = await deploy('SchnorrExampleTronV3', ...await point(SECRET_A), ...await guardianPoint(), 7n, 51025n, await token.getAddress());
+      await token.mint(await tron.getAddress(), 5000n);
+      const value = await batch(tron, recipient.address, { token: await token.getAddress() });
+      await expect(tron.connect(broadcaster).withdrawBatch(value, await batchSignature(value), await guardianSignature(value)))
+        .to.emit(tron, 'WithdrawalAttempted')
+        .withArgs(ethers.id('test-request-1'), recipient.address, await token.getAddress(), 1001n, 1n, 1000n, paid);
+      expect(await token.balanceOf(recipient.address)).to.equal(paid ? 1000n : 0n);
+      expect(await tron.consumed(ethers.id('test-request-1'))).to.equal(true);
+      const claim = tron.connect(broadcaster).claimReward(await token.getAddress(), broadcaster.address);
+      if (paid) {
+        await expect(claim).to.emit(tron, 'RewardClaimed').withArgs(broadcaster.address, await token.getAddress(), broadcaster.address, 1n);
+        expect(await token.balanceOf(broadcaster.address)).to.equal(1n);
+      } else {
+        await expect(claim).to.be.revertedWith('Vault: reward transfer failed');
+        expect(await tron.claimableReward(await token.getAddress(), broadcaster.address)).to.equal(1n);
+      }
+    });
+  }
+
   it('treats a token address without code as one failed consumed attempt', async function () {
     const value = await batch(vault, recipient.address, { token: recipient.address });
     await expect(vault.withdrawBatch(value, await batchSignature(value), await guardianSignature(value)))
@@ -191,8 +237,6 @@ describe('SchnorrVault batch withdrawal safety (local EVM)', function () {
       [{ items: [item(recipient.address, { requestId: ethers.ZeroHash })] }, 'empty request id'],
       [{ items: [item(recipient.address, { grossAmount: 0n })] }, 'invalid payment'],
       [{ items: [item(recipient.address, { grossAmount: 1n })] }, 'invalid payment'],
-      [{ items: [item(ethers.ZeroAddress)] }, 'invalid payment'],
-      [{ items: [item(await vault.getAddress())] }, 'invalid payment'],
     ];
     for (const [override, reason] of cases) {
       const value = { ...original, ...override };
@@ -422,6 +466,89 @@ describe('SchnorrVault batch withdrawal safety (local EVM)', function () {
     expect(nativeReceipt.gasUsed).to.be.lessThan(16777216n);
     expect(standardReceipt.gasUsed).to.be.lessThan(16777216n);
   });
+
+  it('isolates native return/revert returnbombs in withdrawBatch and claimReward without copying returndata', async function () {
+    const returnBomb = await deploy('NativeReturnBombReceiver', false);
+    const revertBomb = await deploy('NativeReturnBombReceiver', true);
+    const returnBurner = await deploy('NativeGasBurnerReceiver', false);
+    const revertBurner = await deploy('NativeGasBurnerReceiver', true);
+    const returnBombAddr = await returnBomb.getAddress();
+    const revertBombAddr = await revertBomb.getAddress();
+
+                                                                                                                       
+    const probeReturn = await ethers.provider.call({ to: returnBombAddr, value: 1n, gasLimit: 21000n + 52300n });
+    expect((probeReturn.length - 2) / 2).to.equal(142816);
+
+    const mixed = await batch(vault, recipient.address, {
+      items: [
+        item(returnBombAddr, { requestId: ethers.id('native-ret-bomb') }),
+        item(revertBombAddr, { requestId: ethers.id('native-rev-bomb') }),
+        item(recipient.address, { requestId: ethers.id('native-after-bombs') }),
+      ],
+    });
+    const recipientBefore = await ethers.provider.getBalance(recipient.address);
+    await expect(vault.connect(broadcaster).withdrawBatch(mixed, await batchSignature(mixed), await guardianSignature(mixed)))
+      .to.emit(vault, 'WithdrawalAttempted')
+      .withArgs(ethers.id('native-ret-bomb'), returnBombAddr, ethers.ZeroAddress, 1001n, 1n, 1000n, true)
+      .and.to.emit(vault, 'WithdrawalAttempted')
+      .withArgs(ethers.id('native-rev-bomb'), revertBombAddr, ethers.ZeroAddress, 1001n, 1n, 1000n, false)
+      .and.to.emit(vault, 'WithdrawalAttempted')
+      .withArgs(ethers.id('native-after-bombs'), recipient.address, ethers.ZeroAddress, 1001n, 1n, 1000n, true);
+    expect(await ethers.provider.getBalance(returnBombAddr)).to.equal(1000n);
+    expect(await ethers.provider.getBalance(revertBombAddr)).to.equal(0n);
+    expect(await ethers.provider.getBalance(recipient.address) - recipientBefore).to.equal(1000n);
+    expect(await vault.nextBatchSeq()).to.equal(2n);
+
+                                                                                              
+    await expect(vault.connect(broadcaster).claimReward(ethers.ZeroAddress, revertBombAddr, { gasLimit: 120000n }))
+      .to.be.revertedWith('Vault: reward transfer failed');
+    expect(await vault.claimableReward(ethers.ZeroAddress, broadcaster.address)).to.equal(3n);
+
+                                                                                          
+    const claimBombReceipt = await (await vault.connect(broadcaster).claimReward(ethers.ZeroAddress, returnBombAddr)).wait();
+    expect(await ethers.provider.getBalance(returnBombAddr)).to.equal(1003n);
+    expect(await vault.claimableReward(ethers.ZeroAddress, broadcaster.address)).to.equal(0n);
+
+                                                                                    
+    const nextBatch = await batch(vault, recipient.address, { items: [item(recipient.address, { requestId: ethers.id('seed-burner-claim') })] });
+    await vault.connect(broadcaster).withdrawBatch(nextBatch, await batchSignature(nextBatch), await guardianSignature(nextBatch));
+    const claimBurnerReceipt = await (await vault.connect(broadcaster).claimReward(ethers.ZeroAddress, await returnBurner.getAddress())).wait();
+    const claimDelta = claimBombReceipt.gasUsed > claimBurnerReceipt.gasUsed
+      ? claimBombReceipt.gasUsed - claimBurnerReceipt.gasUsed
+      : claimBurnerReceipt.gasUsed - claimBombReceipt.gasUsed;
+    console.log(`    gas: claimReward native returnBomb=${claimBombReceipt.gasUsed}, gasBurner=${claimBurnerReceipt.gasUsed}, delta=${claimDelta}`);
+    expect(claimDelta).to.be.lessThan(2000n);
+
+                                                                                                             
+    const b1 = await batch(vault, recipient.address, { items: [item(revertBombAddr, { requestId: ethers.id('cmp-rev-bomb') })] });
+    const r1 = await (await vault.connect(owner).withdrawBatch(b1, await batchSignature(b1), await guardianSignature(b1))).wait();
+    const b2 = await batch(vault, recipient.address, { items: [item(await revertBurner.getAddress(), { requestId: ethers.id('cmp-rev-burner') })] });
+    const r2 = await (await vault.connect(broadcaster).withdrawBatch(b2, await batchSignature(b2), await guardianSignature(b2))).wait();
+    const batchDelta = r1.gasUsed > r2.gasUsed ? r1.gasUsed - r2.gasUsed : r2.gasUsed - r1.gasUsed;
+    console.log(`    gas: single native revertBomb=${r1.gasUsed}, revertBurner=${r2.gasUsed}, delta=${batchDelta}`);
+    expect(batchDelta).to.be.lessThan(2000n);
+  });
+
+  for (const [label, shouldRevert] of [['return', false], ['revert', true]]) {
+    it(`keeps 64 distinct native ${label} returnbombs below the 80% EIP-7825 gas gate`, async function () {
+      this.timeout(120000);
+      const receivers = [];
+      for (let i = 0; i < 64; i++) receivers.push(await (await deploy('NativeReturnBombReceiver', shouldRevert)).getAddress());
+      const items = receivers.map((to, i) => item(to, { requestId: ethers.id(`native-bomb-64-${label}-${i}`) }));
+      const value = await batch(vault, recipient.address, { items });
+      const receipt = await (await vault.connect(broadcaster).withdrawBatch(
+        value, await batchSignature(value), await guardianSignature(value), { gasLimit: 16777216n }
+      )).wait();
+      console.log(`    gas: 64 distinct native ${label} returnbombs withdrawBatch=${receipt.gasUsed}`);
+      expect(receipt.gasUsed).to.be.at.most(13421772n);
+      expect(await vault.nextBatchSeq()).to.equal(2n);
+      for (let i = 0; i < 64; i++) {
+        expect(await vault.consumed(ethers.id(`native-bomb-64-${label}-${i}`))).to.equal(true);
+        expect(await ethers.provider.getBalance(receivers[i])).to.equal(shouldRevert ? 0n : 1000n);
+      }
+      expect(await vault.claimableReward(ethers.ZeroAddress, broadcaster.address)).to.equal(64n);
+    });
+  }
 });
 
 for (const name of ['SchnorrExampleV3', 'SchnorrExampleTronV3']) {

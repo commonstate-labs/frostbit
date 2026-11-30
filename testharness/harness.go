@@ -2,6 +2,7 @@ package testharness
 
 import (
 	"context"
+	"dex/assetid"
 	"dex/certchain"
 	"dex/config"
 	"dex/db"
@@ -65,6 +66,7 @@ type Harness struct {
 	nonces             map[string]uint64
 	nextOfflineReports []uint32                                                            
 	nextSampledReports []uint32                                                            
+	nextOnlineReports  []uint32                                                      
 
 	tmpDir    string
 	closeOnce sync.Once
@@ -298,9 +300,11 @@ func (h *Harness) mineBlock(miner string, txs ...*pb.AnyTx) (*vm.SpecResult, err
 		Miner:          miner,
 		OfflineReports: h.nextOfflineReports,
 		SampledReports: h.nextSampledReports,
+		OnlineReports:  h.nextOnlineReports,
 	}
 	h.nextOfflineReports = nil
 	h.nextSampledReports = nil
+	h.nextOnlineReports = nil
 	block := &pb.Block{
 		BlockHash: blockHash,
 		Header:    header,
@@ -353,12 +357,18 @@ func (h *Harness) SetOfflineReports(reports []uint32) {
                                                          
                                                      
   
-                                                                                                
-                                                                                                      
+                                                                                       
 func (h *Harness) SetSampledReports(reports []uint32) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.nextSampledReports = append([]uint32(nil), reports...)
+}
+
+                                                                              
+func (h *Harness) SetOnlineReports(reports []uint32) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.nextOnlineReports = append([]uint32(nil), reports...)
 }
 
 func (h *Harness) AutoAdvanceHeight(interval time.Duration) context.CancelFunc {
@@ -563,7 +573,7 @@ func (h *Harness) SeedMinerAccount(addr, balance, minerLocked string) {
 
 	bal := &pb.TokenBalanceRecord{
 		Address: addr,
-		Token:   "FB",
+		Token:   assetid.FB,
 		Balance: &pb.TokenBalance{
 			Balance:              balance,
 			MinerLockedBalance:   minerLocked,
@@ -572,7 +582,7 @@ func (h *Harness) SeedMinerAccount(addr, balance, minerLocked string) {
 		},
 	}
 	bData, _ := proto.Marshal(bal)
-	h.RawSet(keys.KeyBalance(addr, "FB"), bData)
+	h.RawSet(keys.KeyBalance(addr, assetid.FB), bData)
 }
 
 func (h *Harness) SeedVaultTransition(chain string, vaultID uint32, epochID uint64, committee []string,

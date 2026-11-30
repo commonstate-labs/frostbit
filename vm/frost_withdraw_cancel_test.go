@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"dex/keys"
 	"dex/pb"
 	"dex/txverify"
@@ -13,7 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const cancelTestAsset = "cancel-test-token"
+const cancelTestAsset = assetid.ETH
 
 func seedWithdrawCancelState(t *testing.T, base map[string][]byte, withdrawID, requester string, seq uint64, status WithdrawRequestStatus, jobID string) {
 	t.Helper()
@@ -335,7 +336,7 @@ func TestFrostWithdrawCancelLegacyProofRejectsTampering(t *testing.T) {
 }
 
 func TestFrostWithdrawCancelLegacyBTCBelowCurrentMinimum(t *testing.T) {
-	const asset = "legacy-btc-token"
+	const asset = assetid.BTC
 	identity := utils.GenerateTestIdentity(93)
 	receiver := btcAdmissionAddressForTest(t, &chaincfg.MainNetParams, 93)
 	original := &pb.AnyTx{Content: &pb.AnyTx_FrostWithdrawRequestTx{FrostWithdrawRequestTx: &pb.FrostWithdrawRequestTx{

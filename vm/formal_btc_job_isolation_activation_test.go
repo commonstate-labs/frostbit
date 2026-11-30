@@ -177,18 +177,44 @@ func TestFormalBTCJobIsolationNoActivationFromBinaryVersionAlone(t *testing.T) {
 	h := formalBTCIsolationHarnessNew(t)
 	h.sv.Del(keys.KeyProtocolVersion())
 	h.sv.Del(keys.KeyProtocolUpgradeReceipt(3))
+	                                                                              
+	                                                                          
+	for _, seed := range protocol.Local20TokenMetadataSeeds() {
+		key := keys.KeyToken(seed.Address)
+		if _, exists, err := h.sv.Get(key); err == nil && exists {
+			continue
+		}
+		h.sv.Set(key, mustMarshalProto(t, &pb.Token{
+			Address: seed.Address, Type: pb.TokenType(seed.Type),
+			NativeChain: seed.NativeChain, NativeContract: seed.NativeContract, TotalSupply: "0",
+		}))
+	}
 	active, e := chain.BTCIsolationActive(h.sv.Get)
 	if e != nil || active {
 		t.Fatalf("binary v%d silently activated: %t %v", protocol.CurrentVersion, active, e)
 	}
-	before := formalBTCRows(t, h.sv)
-	for _, height := range []uint64{1, 42600, 1000000000} {
+	if e := (&Executor{networkChainID: 51025}).applyProtocolMigrations(h.sv, 1); e != nil {
+		t.Fatal(e)
+	}
+	if raw, exists, err := h.sv.Get(keys.KeyTokenMetadataUpgradeReceipt()); err != nil || !exists || string(raw) != protocol.TokenMetadataReceiptValue(51025) {
+		t.Fatalf("expected 51025 H1 token metadata receipt: raw=%q exists=%v err=%v", raw, exists, err)
+	}
+	afterH1 := formalBTCRows(t, h.sv)
+	for _, height := range []uint64{42600, 1000000000} {
 		if e := (&Executor{networkChainID: 51025}).applyProtocolMigrations(h.sv, height); e != nil {
 			t.Fatal(e)
 		}
 	}
-	if !reflect.DeepEqual(before, formalBTCRows(t, h.sv)) {
-		t.Fatal("unscheduled real network received v3 activation")
+	if !reflect.DeepEqual(afterH1, formalBTCRows(t, h.sv)) {
+		t.Fatal("unscheduled real network received v3 activation after H1")
+	}
+	if active, e := chain.BTCIsolationActive(h.sv.Get); e != nil || active {
+		t.Fatalf("BTC v3 isolation silently activated on 51025: %t %v", active, e)
+	}
+	for _, key := range []string{keys.KeyProtocolVersion(), keys.KeyProtocolUpgradeReceipt(3)} {
+		if raw, exists, err := h.sv.Get(key); err != nil || exists {
+			t.Fatalf("unexpected protocol upgrade marker %s: raw=%q exists=%v err=%v", key, raw, exists, err)
+		}
 	}
 }
 

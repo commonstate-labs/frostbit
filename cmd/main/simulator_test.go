@@ -2,14 +2,19 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"dex/assetid"
 	"dex/config"
 	"dex/consensus"
 	"dex/db"
 	bridgeasset "dex/frost/asset"
+	frostbtc "dex/frost/chain/btc"
+	"dex/frost/chain/evm"
 	"dex/future"
 	"dex/keys"
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
 	"dex/txpool"
 	"dex/utils"
 	"dex/vm"
@@ -57,7 +62,7 @@ func mustDecodeHex(t *testing.T, raw string) []byte {
 
 func TestBuildTweakedTaprootScriptPubKey(t *testing.T) {
 	groupPubKey := mustDecodeHex(t, "03d194cd76d1ba9f139cca4af1277993c90e20ac5c817dcfe93a92810c5f9b03cb")
-	receiverAddr := "fbc1q8ra2f338djg0pzgms35tpkdxjx9lr39mkyw84y"
+	receiverAddr := "0xf1b0000000000000000000000000000000000013"
 
 	cfg := testDualCustodyFrostConfig()
 	guardian, _ := cfg.GuardianPublicKey("btc")
@@ -93,11 +98,19 @@ func TestBuildSimRechargeAssetsFromLocalMetadata(t *testing.T) {
 	assets := buildSimRechargeAssets(frostCfg, config.DefaultGenesisConfig())
 	got := make(map[string]simRechargeAsset, len(assets))
 	for _, asset := range assets {
+		if _, duplicate := got[asset.Token]; duplicate {
+			t.Fatalf("duplicate simulated recharge asset %s", asset.Token)
+		}
 		got[asset.Token] = asset
-		if asset.Token == "FB" {
+		if asset.Token == assetid.FB {
 			t.Fatal("system token FB should not be used as simulated recharge asset")
 		}
-		if asset.WithdrawAmount != simDefaultWithdrawRawAmount {
+		if asset.Chain == "btc" {
+			amount, ok := new(big.Int).SetString(asset.WithdrawAmount, 10)
+			if !ok || amount.Cmp(new(big.Int).SetUint64(frostbtc.MinimumWithdrawAmountSats)) < 0 {
+				t.Fatal("simulated BTC withdrawal is below the protocol admission floor")
+			}
+		} else if asset.WithdrawAmount != simDefaultWithdrawRawAmount {
 			t.Fatalf("asset %s withdraw amount = %q, want %q", asset.Token, asset.WithdrawAmount, simDefaultWithdrawRawAmount)
 		}
 	}
@@ -110,6 +123,35 @@ func TestBuildSimRechargeAssetsFromLocalMetadata(t *testing.T) {
 		}
 		return identity
 	}
+	genesisAssets := make(map[string]bool)
+	for _, token := range config.DefaultGenesisConfig().Tokens {
+		if token.Type != "BRIDGED" {
+			continue
+		}
+		genesisAssets[token.Address] = true
+		asset, found := got[token.Address]
+		if !found || asset.Chain != token.NativeChain || asset.NativeContract != token.NativeContract {
+			t.Fatalf("genesis bridged asset is absent or inconsistent in simulator: %s", token.Address)
+		}
+	}
+	uni := resolve("eth", "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984").ID
+	for token := range got {
+		if !genesisAssets[token] && token != uni {
+			t.Fatalf("unexpected asset outside genesis and UNI: %s", token)
+		}
+	}
+	if len(got) != len(genesisAssets)+1 {
+		t.Fatalf("simulator asset count=%d, want genesis bridges=%d plus UNI", len(got), len(genesisAssets))
+	}
+	withdraw := make(map[string]bool)
+	for _, asset := range buildSimWithdrawAssets(assets) {
+		withdraw[asset.Token] = true
+	}
+	for token := range got {
+		if !withdraw[token] {
+			t.Fatalf("recharge asset has no simulated withdrawal candidate: %s", token)
+		}
+	}
 	want := []bridgeasset.Identity{
 		resolve("btc", ""),
 		resolve("eth", ""),
@@ -117,8 +159,10 @@ func TestBuildSimRechargeAssetsFromLocalMetadata(t *testing.T) {
 		resolve("eth", "0xdac17f958d2ee523a2206206994597c13d831ec7"),
 		resolve("eth", "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984"),
 		resolve("bnb", "0x55d398326f99059ff775485246999027b3197955"),
+		resolve("bnb", "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d"),
 		resolve("base", "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"),
 		resolve("arb", "0xaf88d065e77c8cc2239327c5edb3a432268e5831"),
+		resolve("arb", "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9"),
 		resolve("trx", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"),
 	}
 	for _, identity := range want {
@@ -132,6 +176,8 @@ func TestBuildSimRechargeAssetsFromLocalMetadata(t *testing.T) {
 		resolve("eth", "").ID: "7000000000000000000000",
 		resolve("eth", "0xdac17f958d2ee523a2206206994597c13d831ec7").ID: "7000000000",
 		resolve("bnb", "0x55d398326f99059ff775485246999027b3197955").ID: "7000000000000000000000",
+		resolve("bnb", "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d").ID: "7000000000000000000000",
+		resolve("arb", "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9").ID: "7000000000",
 	}
 	for token, amount := range wantAmounts {
 		if got[token].Amount != amount {
@@ -140,19 +186,18 @@ func TestBuildSimRechargeAssetsFromLocalMetadata(t *testing.T) {
 	}
 }
 
-func TestBuildSimWithdrawAssetsSkipsUnsupportedTRX(t *testing.T) {
+func TestBuildSimWithdrawAssetsIncludesSixChains(t *testing.T) {
 	frostCfg := config.FrostConfig{Chains: map[string]config.ChainFrostConfig{
 		"btc": {}, "eth": {}, "bnb": {}, "base": {}, "arb": {}, "trx": {},
 	}}
 
 	assets := buildSimWithdrawAssets(buildSimRechargeAssets(frostCfg, config.DefaultGenesisConfig()))
+	chains := map[string]bool{}
 	for _, asset := range assets {
-		if asset.Chain == "trx" {
-			t.Fatal("trx withdraw is not signed yet and should not be auto-simulated")
-		}
+		chains[asset.Chain] = true
 	}
-	if len(assets) == 0 {
-		t.Fatal("expected simulated withdraw assets")
+	if len(chains) != 6 || !chains["trx"] {
+		t.Fatalf("expected all six simulated withdrawal chains: %v", chains)
 	}
 }
 
@@ -181,8 +226,8 @@ func TestSimulatorWithdrawBackpressureUsesGlobalOpenQueue(t *testing.T) {
 	s := &TxSimulator{
 		nodes: []*NodeInstance{{DBManager: dbMgr}},
 		withdrawAssets: []simRechargeAsset{
-			{Chain: "btc", Token: "BTC", Amount: "7000"},
-			{Chain: "eth", Token: "ETH.USDT", Amount: "7000"},
+			{Chain: "btc", Token: assetid.BTC, Amount: "7000"},
+			{Chain: "eth", Token: assetid.ETHUSDT, Amount: "7000"},
 		},
 	}
 	blocked, openCount, ok := s.shouldBackpressureSimWithdrawQueue()
@@ -191,10 +236,10 @@ func TestSimulatorWithdrawBackpressureUsesGlobalOpenQueue(t *testing.T) {
 	}
 
 	if _, err := dbMgr.SyncFinalizedStateUpdates(1, []interface{}{
-		testStateWriteOp{key: keys.KeyFrostWithdrawFIFOSeq("btc", "BTC"), value: []byte("600")},
-		testStateWriteOp{key: keys.KeyFrostWithdrawFIFOHead("btc", "BTC"), value: []byte("1")},
-		testStateWriteOp{key: keys.KeyFrostWithdrawFIFOSeq("eth", "ETH.USDT"), value: []byte("399")},
-		testStateWriteOp{key: keys.KeyFrostWithdrawFIFOHead("eth", "ETH.USDT"), value: []byte("1")},
+		testStateWriteOp{key: keys.KeyFrostWithdrawFIFOSeq("btc", assetid.BTC), value: []byte("600")},
+		testStateWriteOp{key: keys.KeyFrostWithdrawFIFOHead("btc", assetid.BTC), value: []byte("1")},
+		testStateWriteOp{key: keys.KeyFrostWithdrawFIFOSeq("eth", assetid.ETHUSDT), value: []byte("399")},
+		testStateWriteOp{key: keys.KeyFrostWithdrawFIFOHead("eth", assetid.ETHUSDT), value: []byte("1")},
 	}, true); err != nil {
 		t.Fatalf("sync below-limit FIFO counters: %v", err)
 	}
@@ -204,7 +249,7 @@ func TestSimulatorWithdrawBackpressureUsesGlobalOpenQueue(t *testing.T) {
 	}
 
 	if _, err := dbMgr.SyncFinalizedStateUpdates(2, []interface{}{
-		testStateWriteOp{key: keys.KeyFrostWithdrawFIFOSeq("eth", "ETH.USDT"), value: []byte("400")},
+		testStateWriteOp{key: keys.KeyFrostWithdrawFIFOSeq("eth", assetid.ETHUSDT), value: []byte("400")},
 	}, true); err != nil {
 		t.Fatalf("sync at-limit FIFO counters: %v", err)
 	}
@@ -214,7 +259,7 @@ func TestSimulatorWithdrawBackpressureUsesGlobalOpenQueue(t *testing.T) {
 	}
 
 	if _, err := dbMgr.SyncFinalizedStateUpdates(3, []interface{}{
-		testStateWriteOp{key: keys.KeyFrostWithdrawFIFOHead("btc", "BTC"), value: []byte("2")},
+		testStateWriteOp{key: keys.KeyFrostWithdrawFIFOHead("btc", assetid.BTC), value: []byte("2")},
 	}, true); err != nil {
 		t.Fatalf("sync advanced FIFO head: %v", err)
 	}
@@ -240,10 +285,15 @@ func TestBuildSimTradingPairsUsesLocalMetadataNotGenesisBalances(t *testing.T) {
 	btc, _ := bridgeasset.Resolve("btc", "")
 	ethUSDT, _ := bridgeasset.Resolve("eth", "0xdac17f958d2ee523a2206206994597c13d831ec7")
 	baseUSDC, _ := bridgeasset.Resolve("base", "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913")
-	for _, pair := range []string{"FB_" + ethUSDT.ID, "FB_" + baseUSDC.ID, btc.ID + "_" + ethUSDT.ID, btc.ID + "_" + baseUSDC.ID} {
+	eth, _ := bridgeasset.Resolve("eth", "")
+	dai, _ := bridgeasset.Resolve("eth", "0x6b175474e89094c44da98b954eedeac495271d0f")
+	for _, pair := range []string{assetid.FB + "_" + ethUSDT.ID, assetid.FB + "_" + baseUSDC.ID, btc.ID + "_" + ethUSDT.ID, btc.ID + "_" + baseUSDC.ID, btc.ID + "_" + dai.ID, ethUSDT.ID + "_" + eth.ID} {
 		if !got[pair] {
 			t.Fatalf("expected simulated pair %s", pair)
 		}
+	}
+	if got[eth.ID+"_"+ethUSDT.ID] || got[dai.ID+"_"+btc.ID] {
+		t.Fatal("simulator generated a second direction for a market")
 	}
 }
 
@@ -254,7 +304,7 @@ func TestBuildSimTradingPairsEncodesTokenDecimals(t *testing.T) {
 		byKey[pair.pairKey()] = pair
 	}
 	uni, _ := bridgeasset.Resolve("eth", "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984")
-	fbDai, ok := byKey["FB_"+uni.ID]
+	fbDai, ok := byKey[assetid.FB+"_"+uni.ID]
 	if !ok {
 		t.Fatal("expected FB/ETH.UNI simulated pair")
 	}
@@ -298,7 +348,7 @@ func TestBuildSimTradingPairsEncodesTokenDecimals(t *testing.T) {
 	}
 }
 
-func TestBuildSimTradingPairsIncludesDynamicallyRegisteredStyleAsset(t *testing.T) {
+func TestBuildSimTradingPairsSkipsProfilesWithUnencodableCanonicalPrice(t *testing.T) {
 	pairs := buildSimTradingPairs(config.DefaultGenesisConfig())
 	byKey := make(map[string]simTradingPair, len(pairs))
 	for _, pair := range pairs {
@@ -307,8 +357,13 @@ func TestBuildSimTradingPairsIncludesDynamicallyRegisteredStyleAsset(t *testing.
 
 	btc, _ := bridgeasset.Resolve("btc", "")
 	uni, _ := bridgeasset.Resolve("eth", "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984")
-	if _, ok := byKey[btc.ID+"_"+uni.ID]; !ok {
-		t.Fatal("expected canonical BTC/ETH.UNI simulator pair")
+	                                                                           
+	                                                                 
+	if _, ok := byKey[uni.ID+"_"+btc.ID]; ok {
+		t.Fatal("unencodable ETH.UNI/BTC simulator price was kept")
+	}
+	if pair, ok := byKey[btc.ID+"_"+uni.ID]; !ok || !pair.hasValidEncoding() {
+		t.Fatal("missing encodable BTC/ETH.UNI simulator market")
 	}
 }
 
@@ -412,10 +467,10 @@ func TestFinalizedSimSpotOrdersAtPricesFindsOnlyExpectedOpenLevels(t *testing.T)
 	}
 	t.Cleanup(dbMgr.Close)
 
-	const pair = "BTC_USD"
+	const pair = assetid.BTC + "_" + assetid.ETHUSDT
 	const price = "100"
 	stateData, err := db.ProtoMarshal(&pb.OrderState{
-		OrderId: "resting-buy", BaseToken: "BTC", QuoteToken: "USD", Price: price,
+		OrderId: "resting-buy", BaseToken: assetid.BTC, QuoteToken: assetid.ETHUSDT, Price: price,
 		Side: pb.OrderSide_BUY, Status: pb.OrderStateStatus_ORDER_OPEN,
 	})
 	if err != nil {
@@ -508,6 +563,37 @@ func TestBuildSimWithdrawAddressByChain(t *testing.T) {
 	}
 	if !strings.HasPrefix(evmAddr, "0x") || len(evmAddr) != 42 {
 		t.Fatalf("expected 20-byte EVM hex address, got %s", evmAddr)
+	}
+	trxAddr, err := s.buildSimWithdrawAddress("trx", "seed")
+	if err != nil || !strings.HasPrefix(trxAddr, "T") {
+		t.Fatalf("expected TRON Base58Check address, got %s, err=%v", trxAddr, err)
+	}
+	if _, err := evm.NormalizeAccountAddress("trx", trxAddr, false); err != nil {
+		t.Fatalf("simulated TRON address failed the production validator: %v", err)
+	}
+}
+
+func TestSimRechargeRequestUsesCanonicalChainProtocol(t *testing.T) {
+	address := "0x1111111111111111111111111111111111111111"
+	digest := sha256.Sum256([]byte("simulated external receipt"))
+	for _, chainName := range []string{"btc", "eth", "bnb", "base", "arb", "trx"} {
+		t.Run(chainName, func(t *testing.T) {
+			hash := simulatedExternalTxHash(chainName, digest)
+			if got, err := protocol.CanonicalExternalTxHash(chainName, hash); err != nil || got != hash {
+				t.Fatalf("noncanonical external hash %q: %v", hash, err)
+			}
+			tx := generateWitnessRequestTx(address, chainName, hash, 3, []byte{1, 2}, "", "7000000", address, "5", 9).GetWitnessRequestTx()
+			if tx.Base.Nonce != 9 || tx.ReceiverAddress != address || tx.NativeTxHash != hash || tx.VaultId != 0 || tx.DepositEventIndex != 0 {
+				t.Fatal("request identity was changed")
+			}
+			if chainName == "btc" {
+				if tx.DepositProtocol != 0 || tx.NativeVout != 3 || !bytes.Equal(tx.NativeScript, []byte{1, 2}) {
+					t.Fatal("BTC output identity was changed")
+				}
+			} else if tx.DepositProtocol != protocol.DepositProtocolVault || tx.NativeVout != 0 || len(tx.NativeScript) != 0 {
+				t.Fatal("account request must use the bound Vault protocol without BTC fields")
+			}
+		})
 	}
 }
 
@@ -725,8 +811,8 @@ func TestRandomTransferEndpointsUsesGeneratedDexTargetWithSingleNode(t *testing.
 	if from != local {
 		t.Fatalf("from node = %+v, want local node", from)
 	}
-	if !strings.HasPrefix(to, utils.DEXAddressPrefix) {
-		t.Fatalf("target address = %s, want %s...", to, utils.DEXAddressPrefix)
+	if !utils.IsDexAddress(to) {
+		t.Fatalf("target address = %s, want a canonical 0x address", to)
 	}
 	if to == local.Address {
 		t.Fatal("target address should be freshly generated, not the sender")
@@ -784,7 +870,7 @@ func TestSubmitGeneratedSpotCrossUsesConsecutiveAccountNonces(t *testing.T) {
 	}, true); err != nil {
 		t.Fatal(err)
 	}
-	syncSimulatorCapitalState(t, dbMgr, 2, 42, address, "FB", "1000000000")
+	syncSimulatorCapitalState(t, dbMgr, 2, 42, address, assetid.FB, "1000000000")
 	pool, err := txpool.NewTxPool(dbMgr, simulatorNoopValidator{}, address, logger)
 	if err != nil {
 		t.Fatal(err)
@@ -801,10 +887,10 @@ func TestSubmitGeneratedSpotCrossUsesConsecutiveAccountNonces(t *testing.T) {
 	sell, buy := s.submitGeneratedSpotCross(
 		node,
 		func(nonce uint64) *pb.AnyTx {
-			return generateOrderTx(address, "BTC", "USD", "1", "1", nonce, pb.OrderSide_SELL)
+			return generateOrderTx(address, assetid.BTC, assetid.ETHUSDT, "1", "1", nonce, pb.OrderSide_SELL)
 		},
 		func(nonce uint64) *pb.AnyTx {
-			return generateOrderTx(address, "BTC", "USD", "1", "2", nonce, pb.OrderSide_BUY)
+			return generateOrderTx(address, assetid.BTC, assetid.ETHUSDT, "1", "2", nonce, pb.OrderSide_BUY)
 		},
 	)
 	if !sell.ok || !buy.ok || sell.nonce != 42 || buy.nonce != 43 {
@@ -818,7 +904,7 @@ func TestSubmitGeneratedSpotCrossUsesConsecutiveAccountNonces(t *testing.T) {
 	}
 }
 
-func TestSubmitGeneratedFutureCrossCreatesControlledPair(t *testing.T) {
+func TestSubmitGeneratedFutureOrderCreatesOneIndependentOrder(t *testing.T) {
 	logger := logs.NewNodeLogger("sim-future-cross-test", 0)
 	dbMgr, err := db.NewManager(filepath.Join(t.TempDir(), "db"), logger)
 	if err != nil {
@@ -835,9 +921,9 @@ func TestSubmitGeneratedFutureCrossCreatesControlledPair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const quote = "ETH.USDT"
+	const quote = assetid.ETHUSDT
 	syncSimulatorCapitalState(t, dbMgr, 1, 42, address, quote, "1000000000000000000000000000000")
-	syncSimulatorCapitalState(t, dbMgr, 2, 42, address, "FB", "1000000000")
+	syncSimulatorCapitalState(t, dbMgr, 2, 42, address, assetid.FB, "1000000000")
 	pool, err := txpool.NewTxPool(dbMgr, simulatorNoopValidator{}, address, logger)
 	if err != nil {
 		t.Fatal(err)
@@ -852,47 +938,35 @@ func TestSubmitGeneratedFutureCrossCreatesControlledPair(t *testing.T) {
 	}
 	s.submitThrottle.Store(simThrottleFullPermille)
 	pair := simTradingPair{
-		BaseToken: "BTC", QuoteToken: quote, BaseDecimals: 8, QuoteDecimals: 6,
+		BaseToken: assetid.BTC, QuoteToken: quote, BaseDecimals: 8, QuoteDecimals: 6,
 		MinPrice: 60_000 * simUnit, MaxPrice: 70_000 * simUnit,
 	}
 	amount := big.NewInt(2_000_000)
-	sellPrice, buyPrice := pair.crossedPrices()
-	sell, buy, retry := s.submitGeneratedFutureCross(node, pair, amount, sellPrice, buyPrice, simFutureCrossLeverage)
-	if retry != nil {
-		t.Fatal("complete pair unexpectedly returned a retry")
+	sellPrice, _ := pair.crossedPrices()
+	submitted := s.submitGeneratedFutureOrder(node, pair, amount, sellPrice, simFutureCrossLeverage, future.Short)
+	if !submitted.ok || submitted.nonce != 42 {
+		t.Fatalf("single submission = (%v,%d), want true/42", submitted.ok, submitted.nonce)
 	}
-	if !sell.ok || !buy.ok || sell.nonce != 42 || buy.nonce != 43 {
-		t.Fatalf("future cross submissions = sell(%v,%d) buy(%v,%d), want true/42 true/43", sell.ok, sell.nonce, buy.ok, buy.nonce)
+	order := submitted.tx.GetFutureOrderTx()
+	if order == nil || order.Pair != pair.pairKey() || order.Quantity != amount.String() ||
+		order.Side != int32(future.Short) || order.Price != sellPrice.String() ||
+		order.Leverage != simFutureCrossLeverage || order.IsClose || order.IsMarket {
+		t.Fatalf("unexpected single future order: %+v", order)
 	}
-	shortTx, longTx := sell.tx.GetFutureOrderTx(), buy.tx.GetFutureOrderTx()
-	if shortTx == nil || longTx == nil {
-		t.Fatal("crossed submissions must both be futures orders")
+	if len(pool.PendingAccountTxs(address)) != 1 || s.getNextNonce(address) != 43 {
+		t.Fatal("one attempt must create exactly one signed transaction and consume one nonce")
 	}
-	if shortTx.Pair != pair.pairKey() || longTx.Pair != shortTx.Pair ||
-		shortTx.Quantity != amount.String() || longTx.Quantity != shortTx.Quantity ||
-		shortTx.Leverage != simFutureCrossLeverage || longTx.Leverage != shortTx.Leverage {
-		t.Fatalf("crossed futures fields differ: short=%+v long=%+v", shortTx, longTx)
-	}
-	if shortTx.Side != int32(future.Short) || longTx.Side != int32(future.Long) ||
-		shortTx.Price != sellPrice.String() || longTx.Price != buyPrice.String() ||
-		shortTx.IsClose || longTx.IsClose || shortTx.IsMarket || longTx.IsMarket {
-		t.Fatalf("unexpected crossed futures directions: short=%+v long=%+v", shortTx, longTx)
-	}
-	if sell.tx.GetTxId() == "" || buy.tx.GetTxId() == "" || sell.tx.GetTxId() == buy.tx.GetTxId() {
-		t.Fatal("crossed futures orders must have distinct signed transaction IDs")
-	}
-
 	wantReserved := future.CalcRequiredMargin(amount, sellPrice, simFutureCrossLeverage)
-	wantReserved.Add(wantReserved, future.CalcRequiredMargin(amount, buyPrice, simFutureCrossLeverage))
 	s.capitalMu.Lock()
 	gotReserved := simCapitalGet(s.capitalPendingTotal, address, quote)
+	held := simCapitalGet(s.capitalHeldTotals, address, quote)
 	s.capitalMu.Unlock()
-	if gotReserved.Cmp(wantReserved) != 0 {
-		t.Fatalf("future cross reserved margin = %s, want %s", gotReserved, wantReserved)
+	if gotReserved.Cmp(wantReserved) != 0 || held.Sign() != 0 {
+		t.Fatalf("single margin reservation=%s hold=%s, want %s/0", gotReserved, held, wantReserved)
 	}
 }
 
-func TestSubmitGeneratedFutureCrossRetriesRejectedSecondLeg(t *testing.T) {
+func TestSubmitGeneratedFutureOrderRejectionRetainsNonceAndCapital(t *testing.T) {
 	logger := logs.NewNodeLogger("sim-future-cross-retry-test", 0)
 	dbMgr, err := db.NewManager(filepath.Join(t.TempDir(), "db"), logger)
 	if err != nil {
@@ -909,10 +983,10 @@ func TestSubmitGeneratedFutureCrossRetriesRejectedSecondLeg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const quote = "ETH.USDT"
+	const quote = assetid.ETHUSDT
 	syncSimulatorCapitalState(t, dbMgr, 1, 42, address, quote, "1000000000000000000000000000000")
-	                                                                                                            
-	syncSimulatorCapitalState(t, dbMgr, 2, 42, address, "FB", "1000")
+	                                                                          
+	syncSimulatorCapitalState(t, dbMgr, 2, 42, address, assetid.FB, "0")
 	pool, err := txpool.NewTxPool(dbMgr, simulatorNoopValidator{}, address, logger)
 	if err != nil {
 		t.Fatal(err)
@@ -926,52 +1000,35 @@ func TestSubmitGeneratedFutureCrossRetriesRejectedSecondLeg(t *testing.T) {
 		nonceLocks: make(map[string]*sync.Mutex), submitLimiter: newSimTxLimiter(1000),
 	}
 	s.submitThrottle.Store(simThrottleFullPermille)
-	pair := simTradingPair{BaseToken: "BTC", QuoteToken: quote, BaseDecimals: 8, QuoteDecimals: 6, MinPrice: 60_000 * simUnit, MaxPrice: 70_000 * simUnit}
+	pair := simTradingPair{BaseToken: assetid.BTC, QuoteToken: quote, BaseDecimals: 8, QuoteDecimals: 6, MinPrice: 60_000 * simUnit, MaxPrice: 70_000 * simUnit}
 	amount := big.NewInt(2_000_000)
-	sellPrice, buyPrice := pair.crossedPrices()
-	sell, buy, retry := s.submitGeneratedFutureCross(node, pair, amount, sellPrice, buyPrice, simFutureCrossLeverage)
-	if !sell.ok || buy.ok || retry == nil || sell.nonce != 42 {
-		t.Fatalf("initial future pair = sell(%v,%d) buy(%v,%d) retry=%v", sell.ok, sell.nonce, buy.ok, buy.nonce, retry != nil)
+	_, price := pair.crossedPrices()
+	rejected := s.submitGeneratedFutureOrder(node, pair, amount, price, simFutureCrossLeverage, future.Long)
+	if rejected.ok || pool.PendingLen() != 0 || s.getNextNonce(address) != 42 {
+		t.Fatalf("rejection advanced nonce or admitted an order: %+v", rejected)
 	}
-
-	syncSimulatorCapitalState(t, dbMgr, 3, 42, address, "FB", "1000000000")
-	retriedBuy, done := s.retryPendingFutureCross(retry)
-	if !done || !retriedBuy.ok || retriedBuy.nonce != 43 {
-		t.Fatalf("retried future BUY = done=%v ok=%v nonce=%d, want true/true/43", done, retriedBuy.ok, retriedBuy.nonce)
-	}
-	order := retriedBuy.tx.GetFutureOrderTx()
-	if order == nil || order.Side != int32(future.Long) || order.Pair != pair.pairKey() ||
-		order.Quantity != amount.String() || order.Price != buyPrice.String() {
-		t.Fatalf("retried future BUY changed fields: %+v", order)
-	}
-
-	wantReserved := future.CalcRequiredMargin(amount, sellPrice, simFutureCrossLeverage)
-	wantReserved.Add(wantReserved, future.CalcRequiredMargin(amount, buyPrice, simFutureCrossLeverage))
 	s.capitalMu.Lock()
-	gotReserved := simCapitalGet(s.capitalPendingTotal, address, quote)
-	heldAfterRetry := simCapitalGet(s.capitalHeldTotals, address, quote)
+	reserved := simCapitalGet(s.capitalPendingTotal, address, quote)
+	held := simCapitalGet(s.capitalHeldTotals, address, quote)
 	s.capitalMu.Unlock()
-	if gotReserved.Cmp(wantReserved) != 0 || heldAfterRetry.Sign() != 0 {
-		t.Fatalf("retry reservations pending=%s held=%s, want %s/0", gotReserved, heldAfterRetry, wantReserved)
+	if reserved.Sign() != 0 || held.Sign() != 0 {
+		t.Fatalf("rejection leaked capital: pending=%s held=%s", reserved, held)
 	}
-}
-
-func TestPartitionSimTradingPairsAssignsEachPairOnce(t *testing.T) {
-	pairs := buildSimTradingPairs(config.DefaultGenesisConfig())
-	const partitions = int64(5)
-	seen := make(map[string]int, len(pairs))
-	for partitionID := int64(0); partitionID < partitions; partitionID++ {
-		for _, pair := range partitionSimTradingPairs(pairs, partitions, partitionID) {
-			seen[pair.pairKey()]++
-		}
+	syncSimulatorCapitalState(t, dbMgr, 3, 42, address, assetid.FB, "1000000000")
+	accepted := s.submitGeneratedFutureOrder(node, pair, amount, price, simFutureCrossLeverage, future.Long)
+	if !accepted.ok || accepted.nonce != 42 || pool.PendingLen() != 1 {
+		t.Fatalf("later independent attempt should reuse unadmitted nonce: %+v", accepted)
 	}
-	if len(seen) != len(pairs) {
-		t.Fatalf("partitioned pairs = %d, want %d", len(seen), len(pairs))
+	available, ok := s.availableSimCapital(node, quote)
+	if !ok {
+		t.Fatal("cannot read available margin")
 	}
-	for pair, count := range seen {
-		if count != 1 {
-			t.Fatalf("pair %s assigned %d times, want once", pair, count)
-		}
+	tooLarge := new(big.Int).Mul(available, big.NewInt(1_000_000_000))
+	if rejected := s.submitGeneratedFutureOrder(node, pair, tooLarge, price, simFutureCrossLeverage, future.Short); rejected.ok {
+		t.Fatal("insufficient capital must reject before admission")
+	}
+	if s.getNextNonce(address) != 43 || pool.PendingLen() != 1 {
+		t.Fatal("insufficient capital changed nonce or pending transactions")
 	}
 }
 
@@ -1076,7 +1133,7 @@ func TestAdvanceTrackedSpotOrderWaitsForCancellationFinalization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	syncSimulatorCapitalState(t, dbMgr, 1, 1, address, "FB", "1000000")
+	syncSimulatorCapitalState(t, dbMgr, 1, 1, address, assetid.FB, "1000000")
 	stateData, err := db.ProtoMarshal(&pb.OrderState{
 		OrderId: "open-order", Owner: address, Status: pb.OrderStateStatus_ORDER_OPEN,
 	})
@@ -1152,7 +1209,7 @@ func TestSimulatorProtocolTxDoesNotAdvanceAccountNonce(t *testing.T) {
 	}
 	if _, err := dbMgr.SyncFinalizedStateUpdates(1, []interface{}{
 		testStateWriteOp{key: keys.KeyAccount(addr), value: accountData},
-		testStateWriteOp{key: keys.KeyBalance(addr, "FB"), value: balanceData},
+		testStateWriteOp{key: keys.KeyBalance(addr, assetid.FB), value: balanceData},
 	}, true); err != nil {
 		t.Fatalf("sync account: %v", err)
 	}
@@ -1177,7 +1234,7 @@ func TestSimulatorProtocolTxDoesNotAdvanceAccountNonce(t *testing.T) {
 	s.submitThrottle.Store(simThrottleFullPermille)
 
 	protocolNonce, _, ok := s.submitGeneratedProtocolTx(node, func(nonce uint64) *pb.AnyTx {
-		return generateWitnessVoteTx(addr, "request-1", 0, pb.WitnessVoteType_VOTE_PASS, nonce)
+		return generateWitnessVoteTx(addr, "request-1", "btc", 0, pb.WitnessVoteType_VOTE_PASS, nonce)
 	})
 	if !ok {
 		t.Fatal("protocol tx should submit")
@@ -1205,13 +1262,13 @@ func TestSimulatorProtocolTxDoesNotAdvanceAccountNonce(t *testing.T) {
 }
 
 func TestSimulatorFutureAttemptsPerTick(t *testing.T) {
-	if got := simAttemptsPerTick(5000, simFutureTargetSharePermille, simFutureAttemptTick, simDefaultRateBlockSeconds); got != 8 {
+	if got := (&simOrderAttemptBudget{}).next(5000, simFutureTargetSharePermille, simFutureAttemptTick, simDefaultRateBlockSeconds, true); got != 8 {
 		t.Fatalf("future attempts per tick = %d, want 8", got)
 	}
 }
 
 func TestSimulatorSpotAttemptsPerTick(t *testing.T) {
-	if got := simAttemptsPerTick(5000, simSpotTargetSharePermille, simSpotAttemptTick, simDefaultRateBlockSeconds); got != 20 {
+	if got := (&simOrderAttemptBudget{}).next(5000, simSpotTargetSharePermille, simSpotAttemptTick, simDefaultRateBlockSeconds, true); got != 20 {
 		t.Fatalf("spot attempts per tick = %d, want 20", got)
 	}
 }
@@ -1237,10 +1294,10 @@ func TestSimulatorOneSecondRateWindowSplitsFivePartitions(t *testing.T) {
 	if limiterRate != 1000 {
 		t.Fatalf("local limiter rate = %v, want 1000", limiterRate)
 	}
-	if got := simAttemptsPerTick(s.effectiveTargetTxsPerBlock(), simFutureTargetSharePermille, simFutureAttemptTick, s.rateBlockSecondsValue()); got != 8 {
+	if got := (&simOrderAttemptBudget{}).next(s.effectiveTargetTxsPerBlock(), simFutureTargetSharePermille, simFutureAttemptTick, s.rateBlockSecondsValue(), true); got != 8 {
 		t.Fatalf("future attempts per tick = %d, want 8", got)
 	}
-	if got := simAttemptsPerTick(s.effectiveTargetTxsPerBlock(), simSpotTargetSharePermille, simSpotAttemptTick, s.rateBlockSecondsValue()); got != 20 {
+	if got := (&simOrderAttemptBudget{}).next(s.effectiveTargetTxsPerBlock(), simSpotTargetSharePermille, simSpotAttemptTick, s.rateBlockSecondsValue(), true); got != 20 {
 		t.Fatalf("spot attempts per tick = %d, want 20", got)
 	}
 }

@@ -31,10 +31,12 @@ var (
                                                                          
                                                                           
 type FuturePositionHistoryPage struct {
-	Positions  []*pb.FuturePositionState `json:"positions"`
-	HasMore    bool                      `json:"has_more"`
-	NextCursor string                    `json:"next_cursor,omitempty"`
-	Limit      int                       `json:"limit"`
+	Positions          []*pb.FuturePositionState `json:"positions"`
+	HasMore            bool                      `json:"has_more"`
+	NextCursor         string                    `json:"next_cursor,omitempty"`
+	Limit              int                       `json:"limit"`
+	CompleteFromHeight uint64                    `json:"complete_from_height"`
+	HistoryCoverage    *HistoryMetadata          `json:"history_coverage,omitempty"`
 }
 
 type futurePositionHistoryRef struct {
@@ -75,16 +77,15 @@ func (idb *IndexDB) GetFuturePositionHistoryPage(owner, pair, status, cursor str
 	}
 	limit = boundedFuturePositionHistoryLimit(limit)
 
-	coverage, err := idb.GetReadModelCoverage()
+	snapshot := idb.db.NewSnapshot()
+	defer snapshot.Close()
+	coverage, err := readModelCoverage(snapshot)
 	if err != nil {
 		return nil, err
 	}
 	if coverage == nil {
 		return nil, ErrFuturePositionHistoryUnavailable
 	}
-
-	snapshot := idb.db.NewSnapshot()
-	defer snapshot.Close()
 
 	scanLimit := limit + 1
 	refs := make([]futurePositionHistoryRef, 0, len(statuses)*scanLimit)
@@ -137,8 +138,17 @@ func (idb *IndexDB) GetFuturePositionHistoryPage(owner, pair, status, cursor str
 	}
 
 	page := &FuturePositionHistoryPage{
-		Positions: positions,
-		Limit:     limit,
+		Positions:          positions,
+		CompleteFromHeight: coverage.BaseHeight,
+		Limit:              limit,
+	}
+	history, err := historyMetadata(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	if history != nil && history.GapCount > 0 {
+		page.HistoryCoverage = history
+		page.CompleteFromHeight = max(page.CompleteFromHeight, history.LastGapEnd+1)
 	}
 	if len(positions) > limit {
 		page.Positions = positions[:limit]

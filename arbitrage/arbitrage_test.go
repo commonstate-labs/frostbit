@@ -1,6 +1,7 @@
 package arbitrage
 
 import (
+	"dex/assetid"
 	"dex/interfaces"
 	"dex/keys"
 	"dex/pb"
@@ -128,8 +129,8 @@ func spotExecution(
 
 func crossedMarket(ctx interfaces.ProposalContext) *interfaces.ProposalSpotMarket {
 	return proposalMarket(ctx,
-		spotLevel("A", "FB", pb.OrderSide_BUY, scaledPrice(1), "ask", "alice", "10"),
-		spotLevel("A", "FB", pb.OrderSide_SELL, scaledPrice(1000), "bid", "bob", "10"),
+		spotLevel("A", assetid.FB, pb.OrderSide_BUY, scaledPrice(1), "ask", "alice", "10"),
+		spotLevel("A", assetid.FB, pb.OrderSide_SELL, scaledPrice(1000), "bid", "bob", "10"),
 	)
 }
 
@@ -244,7 +245,7 @@ func TestQuoteSellKeepsExecutablePrefixBeforeRoundedPartialMaker(t *testing.T) {
 func TestMachineDynamicallyFindsTwoLegRouteAndCachesByPrefix(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 7)
-	seedBalance(t, state, testArbitrageAccount, "FB", "5000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "5000")
 	cfg := DefaultConfig()
 	signCount := 0
 	machine := enabledMachine(t, state, cfg, &signCount)
@@ -299,9 +300,9 @@ func TestMachineDynamicallyFindsTwoLegRouteAndCachesByPrefix(t *testing.T) {
 func TestMachineSizesOnlyFromIndependentArbitrageAccount(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 4)
-	seedBalance(t, state, testArbitrageAccount, "FB", "0")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "0")
 	seedAccount(t, state, "miner", 91)
-	seedBalance(t, state, "miner", "FB", "999999999")
+	seedBalance(t, state, "miner", assetid.FB, "999999999")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 
 	ctx := proposalContext("miner-only-capital", 2, 2)
@@ -310,7 +311,7 @@ func TestMachineSizesOnlyFromIndependentArbitrageAccount(t *testing.T) {
 		t.Fatalf("miner balance was used as arbitrage capital: batch=%+v err=%v", batch, err)
 	}
 
-	seedBalance(t, state, testArbitrageAccount, "FB", "5000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "5000")
 	ctx.PublicPrefixHash = "arbitrage-capital"
 	batch, err = machine.Prepare(ctx, nil, crossedMarket(ctx))
 	if err != nil || batch == nil || len(batch.Transactions) != 2 {
@@ -327,13 +328,13 @@ func TestMachineSizesOnlyFromIndependentArbitrageAccount(t *testing.T) {
 func TestMachineSelfMakerUsesArbitrageAccountNotMiner(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "5000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "5000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 
 	ctx := proposalContext("miner-maker", 2, 2)
 	minerMaker := proposalMarket(ctx,
-		spotLevel("A", "FB", pb.OrderSide_BUY, scaledPrice(1), "ask", "miner", "10"),
-		spotLevel("A", "FB", pb.OrderSide_SELL, scaledPrice(1000), "bid", "bob", "10"),
+		spotLevel("A", assetid.FB, pb.OrderSide_BUY, scaledPrice(1), "ask", "miner", "10"),
+		spotLevel("A", assetid.FB, pb.OrderSide_SELL, scaledPrice(1000), "bid", "bob", "10"),
 	)
 	batch, err := machine.Prepare(ctx, nil, minerMaker)
 	if err != nil || batch == nil {
@@ -342,8 +343,8 @@ func TestMachineSelfMakerUsesArbitrageAccountNotMiner(t *testing.T) {
 
 	ctx.PublicPrefixHash = "arbitrage-self-maker"
 	selfMaker := proposalMarket(ctx,
-		spotLevel("A", "FB", pb.OrderSide_BUY, scaledPrice(1), "ask", testArbitrageAccount, "10"),
-		spotLevel("A", "FB", pb.OrderSide_SELL, scaledPrice(1000), "bid", "bob", "10"),
+		spotLevel("A", assetid.FB, pb.OrderSide_BUY, scaledPrice(1), "ask", testArbitrageAccount, "10"),
+		spotLevel("A", assetid.FB, pb.OrderSide_SELL, scaledPrice(1000), "bid", "bob", "10"),
 	)
 	batch, err = machine.Prepare(ctx, nil, selfMaker)
 	if err != nil || batch != nil {
@@ -354,15 +355,15 @@ func TestMachineSelfMakerUsesArbitrageAccountNotMiner(t *testing.T) {
 func TestMachineFindsThreeLegRouteWithDynamicTokenNames(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 2)
-	seedBalance(t, state, testArbitrageAccount, "FB", "100000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "100000")
 	cfg := DefaultConfig()
 	signCount := 0
 	machine := enabledMachine(t, state, cfg, &signCount)
 	ctx := proposalContext("triangle-prefix", 3, 3)
 	market := proposalMarket(ctx,
-		spotLevel("A.B", "FB", pb.OrderSide_BUY, scaledPrice(2), "a-fb-ask", "alice", "10"),
+		spotLevel("A.B", assetid.FB, pb.OrderSide_BUY, scaledPrice(2), "a-fb-ask", "alice", "10"),
 		spotLevel("A.B", "B_C", pb.OrderSide_SELL, scaledPrice(3), "a-b-bid", "bob", "10"),
-		spotLevel("B_C", "FB", pb.OrderSide_SELL, scaledPrice(1000), "b-fb-bid", "carol", "30"),
+		spotLevel("B_C", assetid.FB, pb.OrderSide_SELL, scaledPrice(1000), "b-fb-bid", "carol", "30"),
 	)
 	batch, err := machine.Prepare(ctx, nil, market)
 	if err != nil {
@@ -376,9 +377,9 @@ func TestMachineFindsThreeLegRouteWithDynamicTokenNames(t *testing.T) {
 		side        pb.OrderSide
 		amount      string
 	}{
-		{"A.B", "FB", pb.OrderSide_BUY, "10"},
+		{"A.B", assetid.FB, pb.OrderSide_BUY, "10"},
 		{"A.B", "B_C", pb.OrderSide_SELL, "10"},
-		{"B_C", "FB", pb.OrderSide_SELL, "30"},
+		{"B_C", assetid.FB, pb.OrderSide_SELL, "30"},
 	}
 	for i, want := range wants {
 		order := batch.Transactions[i].GetOrderTx()
@@ -391,10 +392,10 @@ func TestMachineFindsThreeLegRouteWithDynamicTokenNames(t *testing.T) {
 func TestMachineRequiresClosedProjectedCycle(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "5000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "5000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 	ctx := proposalContext("open-path", 1, 3)
-	market := proposalMarket(ctx, spotLevel("A", "FB", pb.OrderSide_BUY, scaledPrice(1), "ask", "alice", "10"))
+	market := proposalMarket(ctx, spotLevel("A", assetid.FB, pb.OrderSide_BUY, scaledPrice(1), "ask", "alice", "10"))
 	batch, err := machine.Prepare(ctx, nil, market)
 	if err != nil || batch != nil {
 		t.Fatalf("open path produced arbitrage: batch=%+v err=%v", batch, err)
@@ -404,7 +405,7 @@ func TestMachineRequiresClosedProjectedCycle(t *testing.T) {
 func TestMachineUsesIndependentAccountsExistingNonFBCapital(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "5000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "5000")
 	seedBalance(t, state, testArbitrageAccount, "Q", "100")
 	seedBalance(t, state, "miner", "Q", "999999999")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
@@ -431,9 +432,7 @@ func TestMachineUsesIndependentAccountsExistingNonFBCapital(t *testing.T) {
 	for i, tx := range batch.Transactions {
 		result.Receipts = append(result.Receipts, interfaces.ProposalSimulationReceipt{
 			TxID: tx.GetTxId(), Status: "SUCCEED",
-			Events: []interfaces.ProposalSimulationEvent{{Kind: "ORDER_MATCHED", Payload: map[string]string{
-				"maker_order_id": makers[i], "quantity": tx.GetOrderTx().Amount, "price": prices[i],
-			}}},
+			Events: []interfaces.ProposalSimulationEvent{{Kind: "ORDER_MATCHED", Payload: spotMatchEventPayload(tx, makers[i], tx.GetOrderTx().Amount, prices[i])}},
 		})
 	}
 	if err := machine.ValidateCandidate(ctx, batch, result); err != nil {
@@ -444,7 +443,7 @@ func TestMachineUsesIndependentAccountsExistingNonFBCapital(t *testing.T) {
 func TestMachineNonFBCapitalStillRequiresFBFees(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "1999")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "1999")
 	seedBalance(t, state, testArbitrageAccount, "Q", "100")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 	ctx := proposalContext("non-fb-no-fees", 2, 2)
@@ -461,7 +460,7 @@ func TestMachineNonFBCapitalStillRequiresFBFees(t *testing.T) {
 func TestMachineRejectsNonceThatVMCannotAdvance(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, math.MaxUint64-1)
-	seedBalance(t, state, testArbitrageAccount, "FB", "5000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "5000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 	ctx := proposalContext("max-nonce", 2, 2)
 	_, err := machine.Prepare(ctx, nil, crossedMarket(ctx))
@@ -473,7 +472,7 @@ func TestMachineRejectsNonceThatVMCannotAdvance(t *testing.T) {
 func TestValidateCandidateUsesActualMatchesAndRequiresProjectedMakers(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "5000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "5000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 	ctx := proposalContext("validate", 2, 2)
 	batch, err := machine.Prepare(ctx, nil, crossedMarket(ctx))
@@ -486,9 +485,7 @@ func TestValidateCandidateUsesActualMatchesAndRequiresProjectedMakers(t *testing
 	for i, tx := range batch.Transactions {
 		result.Receipts = append(result.Receipts, interfaces.ProposalSimulationReceipt{
 			TxID: tx.GetTxId(), Status: "SUCCEED",
-			Events: []interfaces.ProposalSimulationEvent{{Kind: "ORDER_MATCHED", Payload: map[string]string{
-				"maker_order_id": makers[i], "quantity": tx.GetOrderTx().Amount, "price": prices[i],
-			}}},
+			Events: []interfaces.ProposalSimulationEvent{{Kind: "ORDER_MATCHED", Payload: spotMatchEventPayload(tx, makers[i], tx.GetOrderTx().Amount, prices[i])}},
 		})
 	}
 	if err := machine.ValidateCandidate(ctx, batch, result); err != nil {
@@ -506,7 +503,7 @@ func TestValidateCandidateUsesActualMatchesAndRequiresProjectedMakers(t *testing
 			"total_legs=2",
 			"group=0",
 			"market=spot",
-			`pair="A/FB"`,
+			`pair="A/` + assetid.FB + `"`,
 			"side=BUY",
 			`expected_makers="ask"`,
 			`actual_matches="ask:9@` + scaledPrice(1) + `"`,
@@ -537,7 +534,7 @@ func TestValidateCandidateUsesActualMatchesAndRequiresProjectedMakers(t *testing
 func TestValidateCandidateRejectsChangedFundingAccount(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "5000")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "5000")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 	ctx := proposalContext("sender-validation", 2, 2)
 	batch, err := machine.Prepare(ctx, nil, crossedMarket(ctx))
@@ -550,15 +547,84 @@ func TestValidateCandidateRejectsChangedFundingAccount(t *testing.T) {
 	}
 }
 
+func TestSpotArbitrageUsesNetReceiptsAfterFeeActivation(t *testing.T) {
+	state := newMemoryState()
+	seedAccount(t, state, testArbitrageAccount, 0)
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "10000")
+	seedBalance(t, state, testArbitrageAccount, "Q", "100000")
+	machine := enabledMachine(t, state, DefaultConfig(), new(int))
+	ctx := proposalContext("spot-fees", 2, 2)
+	market := proposalMarket(ctx,
+		spotLevel("A", "Q", pb.OrderSide_BUY, scaledPrice(1), "ask", "alice", "10000"),
+		spotLevel("A", "Q", pb.OrderSide_SELL, scaledPrice(2), "bid", "bob", "10000"),
+	)
+	batch, err := machine.Prepare(ctx, nil, market)
+	if err != nil || batch == nil || len(batch.Transactions) != 2 {
+		t.Fatalf("prepare net profitable route: batch=%v err=%v", batch, err)
+	}
+	result := &interfaces.ProposalSimulationResult{Valid: true}
+	for i, want := range []struct{ maker, quantity, price, token, fee string }{
+		{"ask", "10000", scaledPrice(1), "A", "5"},
+		{"bid", "9995", scaledPrice(2), "Q", "9"},
+	} {
+		tx := batch.Transactions[i]
+		if tx.GetOrderTx().Amount != want.quantity {
+			t.Fatalf("leg %d amount=%s want=%s", i, tx.GetOrderTx().Amount, want.quantity)
+		}
+		result.Receipts = append(result.Receipts, interfaces.ProposalSimulationReceipt{
+			TxID: tx.GetTxId(), Status: "SUCCEED",
+			Events: []interfaces.ProposalSimulationEvent{{Kind: "ORDER_MATCHED", Payload: map[string]string{
+				"maker_order_id": want.maker, "quantity": want.quantity, "price": want.price,
+				"spot_taker_fee": want.fee, "spot_taker_fee_token": want.token,
+			}}},
+		})
+	}
+	if err := machine.ValidateCandidate(ctx, batch, result); err != nil {
+		t.Fatalf("net profitable execution rejected: %v", err)
+	}
+	delete(result.Receipts[0].Events[0].Payload, "spot_taker_fee")
+	if err := machine.ValidateCandidate(ctx, batch, result); err == nil || !strings.Contains(err.Error(), "incorrect spot fee") {
+		t.Fatalf("execution missing its spot fee was accepted: %v", err)
+	}
+}
+
+func TestSpotCrossRouteFundsSecondLegAfterFees(t *testing.T) {
+	f := finder{}
+	ask := publicLimitOrder{
+		orderID: "ask", leg: Leg{BaseToken: "A", QuoteToken: "Q", Side: pb.OrderSide_SELL},
+		price: big.NewInt(100000000), amount: big.NewInt(10000),
+	}
+	bid := publicLimitOrder{
+		orderID: "bid", leg: Leg{BaseToken: "A", QuoteToken: "Q", Side: pb.OrderSide_BUY},
+		price: big.NewInt(200000000), amount: big.NewInt(10000),
+	}
+	forward, err := f.quoteSellThenBuy(0, &crossOpportunity{
+		comparison: publicOrderComparison{first: ask, second: bid},
+	}, big.NewInt(2000), func(string) (*big.Int, error) { return big.NewInt(10000), nil })
+	if err != nil || forward == nil || forward.restoresBook ||
+		forward.legs[1].baseAmount.String() != "9995" || forward.finalOutput.String() != "19981" {
+		t.Fatalf("incorrect net forward route: plan=%+v err=%v", forward, err)
+	}
+
+	reverse := f.quoteTracedReverseSettlement(0, &crossOpportunity{
+		comparison: publicOrderComparison{first: bid, second: ask}, secondRemainder: big.NewInt(5),
+	}, big.NewInt(10000), big.NewInt(2000))
+	if reverse == nil || reverse.restoresBook || !reverse.residualProfit ||
+		reverse.legs[1].baseAmount.String() != "10005" || reverse.finalOutput.String() != "10000" ||
+		reverse.profit.String() != "9985" {
+		t.Fatalf("incorrect net reverse route: plan=%+v", reverse)
+	}
+}
+
 func TestMachineReservesAllFeesWhenRouteStartsInFB(t *testing.T) {
 	state := newMemoryState()
 	seedAccount(t, state, testArbitrageAccount, 0)
-	seedBalance(t, state, testArbitrageAccount, "FB", "2005")
+	seedBalance(t, state, testArbitrageAccount, assetid.FB, "2005")
 	machine := enabledMachine(t, state, DefaultConfig(), new(int))
 	ctx := proposalContext("fb-prefix", 1, 2)
 	market := proposalMarket(ctx,
-		spotLevel("A", "FB", pb.OrderSide_BUY, scaledPrice(1), "ask", "alice", "100"),
-		spotLevel("A", "FB", pb.OrderSide_SELL, scaledPrice(1000), "bid", "bob", "100"),
+		spotLevel("A", assetid.FB, pb.OrderSide_BUY, scaledPrice(1), "ask", "alice", "100"),
+		spotLevel("A", assetid.FB, pb.OrderSide_SELL, scaledPrice(1000), "bid", "bob", "100"),
 	)
 	batch, err := machine.Prepare(ctx, nil, market)
 	if err != nil {

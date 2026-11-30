@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -10,15 +11,25 @@ import (
 	"dex/future"
 	"dex/keys"
 	"dex/pb"
+	"dex/queryevents"
 
 	"google.golang.org/protobuf/proto"
+)
+
+var (
+	spotTradeRecordFamilyPrefix   = strings.TrimSuffix(keys.KeyTradeRecordPrefix(""), "_")
+	futureTradeRecordFamilyPrefix = strings.TrimSuffix(keys.KeyFutureTradeRecordPrefix(""), "_")
 )
 
                                                                              
                                                                             
                                                                             
                                                                                
-func buildBlockReadModel(block *pb.Block, finalDiff []WriteOp) (*pb.BlockReadModel, error) {
+func buildBlockReadModel(block *pb.Block, finalDiff []WriteOp, receipts ...[]*Receipt) (*pb.BlockReadModel, error) {
+	return buildBlockReadModelWithMinerEarnings(block, finalDiff, nil, receipts...)
+}
+
+func buildBlockReadModelWithMinerEarnings(block *pb.Block, finalDiff []WriteOp, earnings *queryevents.MinerEarningsProjection, receipts ...[]*Receipt) (*pb.BlockReadModel, error) {
 	if block == nil || block.Header == nil || block.BlockHash == "" {
 		return nil, fmt.Errorf("cannot build read model for incomplete block")
 	}
@@ -39,11 +50,24 @@ func buildBlockReadModel(block *pb.Block, finalDiff []WriteOp) (*pb.BlockReadMod
 			Retention: retention,
 		}
 	}
+	                                                                         
+	                                                            
+	put(keys.KeyHolderProjectionVersion(), []byte("1"), pb.ReadModelRetention_READ_MODEL_RETENTION_CURRENT)
+	if earnings != nil {
+		if earnings.Version != queryevents.MinerEarningsVersion || earnings.Height != block.Header.Height || earnings.BlockID != block.BlockHash || earnings.Proposer != keys.MinerAddress(block.Header.Miner) {
+			return nil, fmt.Errorf("miner earnings projection does not match finalized block")
+		}
+		raw, err := json.Marshal(earnings)
+		if err != nil {
+			return nil, fmt.Errorf("encode miner earnings: %w", err)
+		}
+		put(queryevents.MinerEarningsKey, raw, pb.ReadModelRetention_READ_MODEL_RETENTION_BLOCK_SCOPED)
+	}
 
 	for i := range finalDiff {
 		op := &finalDiff[i]
 		family := readModelFamily(op.Key)
-		if family == "" {
+		if family == "" || (family == "trade" && op.Del) {
 			continue
 		}
 		retention := readModelRetentionForKey(op.Key)
@@ -73,6 +97,9 @@ func buildBlockReadModel(block *pb.Block, finalDiff []WriteOp) (*pb.BlockReadMod
 		}
 	}
 
+	if err := projectObserverFacts(block, finalDiff, receipts, put); err != nil {
+		return nil, err
+	}
 	orderedKeys := make([]string, 0, len(mutations))
 	for key := range mutations {
 		orderedKeys = append(orderedKeys, key)
@@ -100,6 +127,9 @@ func buildBlockReadModel(block *pb.Block, finalDiff []WriteOp) (*pb.BlockReadMod
 
 func readModelFamily(key string) string {
 	switch {
+	case strings.HasPrefix(key, keys.KeyBalanceFamilyPrefix()),
+		strings.HasPrefix(key, keys.KeyAssetClaimTotalFamilyPrefix()):
+		return "holder_current"
 	case strings.HasPrefix(key, keys.KeyUserActivityFamilyPrefix()):
 		return "activity"
 	case strings.HasPrefix(key, keys.KeySpotAccountOrderFamilyPrefix()):
@@ -108,6 +138,9 @@ func readModelFamily(key string) string {
 		return "future_order"
 	case strings.HasPrefix(key, keys.KeyFuturePositionHistoryPrefix()):
 		return "future_position_history"
+	case strings.HasPrefix(key, spotTradeRecordFamilyPrefix),
+		strings.HasPrefix(key, futureTradeRecordFamilyPrefix):
+		return "trade"
 	default:
 		return ""
 	}
@@ -128,31 +161,49 @@ func conservationAuditDiff(diff []WriteOp) []WriteOp {
 	return filtered
 }
 
+var (
+	finalizedNodeActivityPrefix              = keys.KeyUserActivityFamilyPrefix()
+	finalizedNodeSpotOrderPrefix             = keys.KeySpotAccountOrderFamilyPrefix()
+	finalizedNodeFutureRecentPrefix          = keys.KeyFutureAccountOrderFamilyPrefix() + "recent|"
+	finalizedNodeFuturePositionHistoryPrefix = keys.KeyFuturePositionHistoryPrefix()
+	finalizedNodeAccountPrefix               = keys.KeyAccount("")
+)
+
                                                                              
                                                                          
                                                                       
                                                                        
                                                     
+                                                                            
+                                                                                     
 func finalizedNodeDiff(diff []WriteOp) []WriteOp {
 	filtered := make([]WriteOp, 0, len(diff))
-	activityPrefix := keys.KeyUserActivityFamilyPrefix()
-	spotOrderPrefix := keys.KeySpotAccountOrderFamilyPrefix()
-	futureRecentPrefix := keys.KeyFutureAccountOrderFamilyPrefix() + "recent|"
-	futurePositionHistoryPrefix := keys.KeyFuturePositionHistoryPrefix()
 	for i := range diff {
-		key := diff[i].Key
-		if strings.HasPrefix(key, activityPrefix) ||
-			strings.HasPrefix(key, spotOrderPrefix) ||
-			strings.HasPrefix(key, futureRecentPrefix) ||
-			strings.HasPrefix(key, futurePositionHistoryPrefix) {
+		op := &diff[i]
+		key := op.Key
+		if strings.HasPrefix(key, finalizedNodeActivityPrefix) ||
+			strings.HasPrefix(key, finalizedNodeSpotOrderPrefix) ||
+			strings.HasPrefix(key, finalizedNodeFutureRecentPrefix) ||
+			strings.HasPrefix(key, finalizedNodeFuturePositionHistoryPrefix) {
 			continue
 		}
-		filtered = append(filtered, diff[i])
+		if op.HasOldValue && op.OldValueAuthoritative {
+			if op.Del && !op.OldExists {
+				continue
+			}
+			if !op.Del && op.OldExists && bytes.Equal(op.Value, op.OldValue) && !strings.HasPrefix(key, finalizedNodeAccountPrefix) {
+				continue
+			}
+		}
+		filtered = append(filtered, *op)
 	}
 	return filtered
 }
 
 func readModelRetentionForKey(key string) pb.ReadModelRetention {
+	if strings.HasPrefix(key, keys.KeyBalanceFamilyPrefix()) || strings.HasPrefix(key, keys.KeyAssetClaimTotalFamilyPrefix()) {
+		return pb.ReadModelRetention_READ_MODEL_RETENTION_CURRENT
+	}
 	if (strings.HasPrefix(key, keys.KeySpotAccountOrderFamilyPrefix()) ||
 		strings.HasPrefix(key, keys.KeyFutureAccountOrderFamilyPrefix())) &&
 		strings.Contains(key, "|status:open|") {

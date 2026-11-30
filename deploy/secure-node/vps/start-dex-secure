@@ -31,8 +31,8 @@ for name in DEX_BIN DEX_CONFIG_DIR DEX_PEERS_FILE DEX_DATA_DIR \
     require_absolute_path "$name"
 done
 
-[[ "$DEX_MINER_ADDRESS" =~ ^fbc1[023456789acdefghjklmnpqrstuvwxyz]{39}$ ]] || \
-    die 'DEX_MINER_ADDRESS must be one canonical lowercase fbc address'
+[[ "$DEX_MINER_ADDRESS" =~ ^0x[0-9a-f]{40}$ ]] || \
+    die 'DEX_MINER_ADDRESS must be one canonical lowercase 0x address'
 [[ "${DEX_DATA_DIR##*/}" == "$DEX_MINER_ADDRESS" ]] || \
     die 'DEX_DATA_DIR must use DEX_MINER_ADDRESS as its final path component'
 [[ "${DEX_SECRET_IDENTITY_FILE##*/}" == "$DEX_MINER_ADDRESS.secret_fetch" ]] || \
@@ -68,8 +68,8 @@ for tool in /usr/bin/jq /usr/bin/ssh /usr/bin/timeout; do
 done
 
 /usr/bin/jq -e --arg miner "$DEX_MINER_ADDRESS" --arg mode "$DEX_BOOTSTRAP_MODE" '
-    def fbc_address:
-        type == "string" and test("^fbc1[023456789acdefghjklmnpqrstuvwxyz]{39}$");
+    def account_address:
+        type == "string" and length == 42 and test("^0x[0-9a-f]{40}$");
     def public_hex:
         type == "string" and length > 0 and (length % 2 == 0) and test("^[0-9A-Fa-f]+$");
     def secret_field:
@@ -98,8 +98,8 @@ done
         ([.. | objects | keys[] | select(secret_field)] | length == 0) and
         (all(.genesis_validators[];
             only_keys(["address", "reward_address", "secp_public_key", "bls_public_key", "is_miner"]) and
-            (.address | fbc_address) and
-            (.reward_address | fbc_address) and
+            (.address | account_address) and
+            (.reward_address | account_address) and
             (.secp_public_key | type == "string" and test("^(02|03)[0-9A-Fa-f]{64}$")) and
             (.bls_public_key | public_hex) and
             (.is_miner == true))) and
@@ -107,7 +107,7 @@ done
         (all(.bootstrap_endpoints[];
             . as $route |
             ($route | only_keys(["address", "endpoint"])) and
-            ($route.address | fbc_address) and
+            ($route.address | account_address) and
             ($route.endpoint | public_endpoint) and
             ($validator_addresses | index($route.address) != null))) and
         ([.bootstrap_endpoints[].address] | length == (unique | length)) and
@@ -184,9 +184,9 @@ private_key=$(fetch_secret private)
 wrap_key=$(fetch_secret wrap)
 [[ "$private_key" != "$wrap_key" ]] || die 'private key and wrap key must be independent values'
 
-# Bash process substitution creates anonymous inherited pipe descriptors on Linux.
-# The validated secrets are never placed in argv, exported environment variables,
-# or named temporary files.
+                                                                                  
+                                                                                 
+                           
 exec 3< <(printf '%s\n' "$private_key")
 exec 4< <(printf '%s\n' "$wrap_key")
 unset private_key wrap_key

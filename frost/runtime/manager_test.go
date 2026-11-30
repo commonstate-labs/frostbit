@@ -387,6 +387,8 @@ type fakeStateReader struct {
 	data map[string][]byte
 }
 
+func (r *fakeStateReader) NetworkChainID() uint64 { return 51025 }
+
 func newFakeStateReader() *fakeStateReader {
 	return &fakeStateReader{data: make(map[string][]byte)}
 }

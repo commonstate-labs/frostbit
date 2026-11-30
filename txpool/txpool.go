@@ -47,6 +47,7 @@ type TxPool struct {
 	executionGuardByTxID   map[string]uint64
 	pendingAdmissions      map[string]*pendingAdmission
 	pendingAccounts        map[string]*pendingAccount
+	pendingGuardianIntents map[string]string
 	pendingBytes           int64
 	localProtocolPending   int
 	maintenanceCursor      int
@@ -72,8 +73,17 @@ type TxPool struct {
 	                                                                   
 	emergency       *lifecycle.EmergencyStop
 	syncPressure    interfaces.SyncPressureReader
+	rebroadcast     func(*pb.AnyTx)
 	finalizedHeight atomic.Uint64
+
+	govCacheMu sync.RWMutex
+	govCache   txpoolGovCache
 }
+
+const (
+	pendingRebroadcastInterval      = 10 * time.Second
+	pendingRetryRebroadcastCooldown = 3 * time.Second
+)
 
                                                                                                     
 func (tp *TxPool) SetEmergencyStop(e *lifecycle.EmergencyStop) {
@@ -88,6 +98,15 @@ func (tp *TxPool) SetSyncPressureReader(reader interfaces.SyncPressureReader) {
 		return
 	}
 	tp.syncPressure = reader
+}
+
+func (tp *TxPool) SetRebroadcast(fn func(*pb.AnyTx)) {
+	if tp == nil {
+		return
+	}
+	tp.mu.Lock()
+	tp.rebroadcast = fn
+	tp.mu.Unlock()
 }
 
                                                             
@@ -130,6 +149,7 @@ func NewTxPoolWithConfig(dbManager *db.Manager, validator TxValidator, address s
 		executionGuardByTxID:   make(map[string]uint64),
 		pendingAdmissions:      make(map[string]*pendingAdmission),
 		pendingAccounts:        make(map[string]*pendingAccount),
+		pendingGuardianIntents: make(map[string]string),
 		validator:              validator,
 		stopChan:               make(chan struct{}),
 		pendingSaveQueue:       make(chan *pb.AnyTx, pendingSaveQueueSize),
@@ -213,6 +233,9 @@ func (tp *TxPool) submitTx(anyTx *pb.AnyTx, fromIP string, onAdded OnTxAddedCall
 	                                                                   
 	                                                                          
 	if txID != "" && tp.HasTransaction(txID) {
+		if onAdded != nil && tp.tryMarkPendingRebroadcast(txID, time.Now(), pendingRetryRebroadcastCooldown) {
+			onAdded(txID)
+		}
 		return false, nil
 	}
 	                                                                             
@@ -377,6 +400,7 @@ func pendingAnyTxPriority(anyTx *pb.AnyTx) int {
 		*pb.AnyTx_FrostVaultDkgRevealTx,
 		*pb.AnyTx_FrostVaultDkgValidationSignedTx,
 		*pb.AnyTx_FrostVaultTransitionSignedTx,
+		*pb.AnyTx_FrostGuardianSignatureTx,
 		*pb.AnyTx_CertSignTx:
 		return 0
 	default:
@@ -469,6 +493,11 @@ func (tp *TxPool) insertPending(anyTx *pb.AnyTx) (bool, error) {
 	}
 	if tp.isTxApplied(txID) {
 		return false, tp.CacheAnyTx(anyTx)
+	}
+	if guardianTx := anyTx.GetFrostGuardianSignatureTx(); guardianTx != nil {
+		if err := tp.verifyGuardianSignatureAdmission(anyTx, guardianTx); err != nil {
+			return false, err
+		}
 	}
 	state, err := tp.readAdmissionState(anyTx.GetBase().FromAddress)
 	if err != nil {
@@ -604,7 +633,13 @@ func (p *TxPool) loadFromDB() {
 		added, err := p.insertPending(tx)
 		if err != nil || !added {
 			_ = p.dbManager.DeletePendingAnyTx(tx.GetTxId())
+			continue
 		}
+		p.mu.Lock()
+		if entry := p.pendingAdmissions[tx.GetTxId()]; entry != nil {
+			entry.lastBroadcast = time.Time{}
+		}
+		p.mu.Unlock()
 	}
 }
 
@@ -693,23 +728,20 @@ func (p *TxPool) recordFinalizedHeight(height uint64) {
 }
 
 func (p *TxPool) isExecutionGuardExpired(tx *pb.AnyTx) bool {
-	if p == nil || tx == nil || !pb.TxRequiresAccountNonce(tx) {
+	if p == nil {
 		return false
 	}
-	base := tx.GetBase()
-	if base == nil || base.TargetHeight == 0 {
-		return false
-	}
-	return base.TargetHeight <= p.finalizedHeight.Load()
+	lastHeight := pb.TxLastValidHeight(tx)
+	return lastHeight != 0 && lastHeight <= p.finalizedHeight.Load()
 }
 
                                                                               
 func (p *TxPool) trackExecutionGuardUnlocked(txID string, tx *pb.AnyTx) {
-	if p == nil || txID == "" || tx == nil || !pb.TxRequiresAccountNonce(tx) {
+	if p == nil || txID == "" {
 		return
 	}
-	base := tx.GetBase()
-	if base == nil || base.TargetHeight == 0 {
+	lastHeight := pb.TxLastValidHeight(tx)
+	if lastHeight == 0 {
 		return
 	}
 	if p.executionGuardByHeight == nil {
@@ -719,7 +751,7 @@ func (p *TxPool) trackExecutionGuardUnlocked(txID string, tx *pb.AnyTx) {
 		p.executionGuardByTxID = make(map[string]uint64)
 	}
 	if previous, exists := p.executionGuardByTxID[txID]; exists {
-		if previous == base.TargetHeight {
+		if previous == lastHeight {
 			return
 		}
 		if ids := p.executionGuardByHeight[previous]; ids != nil {
@@ -729,13 +761,13 @@ func (p *TxPool) trackExecutionGuardUnlocked(txID string, tx *pb.AnyTx) {
 			}
 		}
 	}
-	ids := p.executionGuardByHeight[base.TargetHeight]
+	ids := p.executionGuardByHeight[lastHeight]
 	if ids == nil {
 		ids = make(map[string]struct{})
-		p.executionGuardByHeight[base.TargetHeight] = ids
+		p.executionGuardByHeight[lastHeight] = ids
 	}
 	ids[txID] = struct{}{}
-	p.executionGuardByTxID[txID] = base.TargetHeight
+	p.executionGuardByTxID[txID] = lastHeight
 }
 
 func (p *TxPool) untrackExecutionGuardUnlocked(txID string) {

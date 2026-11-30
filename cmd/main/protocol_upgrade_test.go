@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"dex/keys"
 	"dex/pb"
 	"dex/protocol"
 )
@@ -27,6 +28,13 @@ func (r protocolStartupReader) GetFinalizedStateHeight() (uint64, bool, error) {
 
 func TestFresh51025StartupHasNoPendingMigration(t *testing.T) {
 	reader := protocolStartupReader{data: map[string]string{}}
+	if status, err := validatePersistedProtocolUpgradeState(reader, 51025, 0); err != nil || status.Version != protocol.LegacyVersion || status.Pending != nil {
+		t.Fatalf("height=0 status=%+v err=%v", status, err)
+	}
+	if _, err := validatePersistedProtocolUpgradeState(reader, 51025, 1); err == nil {
+		t.Fatal("missing 51025 token metadata receipt at height 1 was accepted")
+	}
+	reader.data[keys.KeyTokenMetadataUpgradeReceipt()] = protocol.TokenMetadataReceiptValue(51025)
 	for _, height := range []uint64{1, 42584, 42600, 1000000} {
 		reader.height = height
 		status, err := validatePersistedProtocolUpgradeState(reader, 51025, reader.height)

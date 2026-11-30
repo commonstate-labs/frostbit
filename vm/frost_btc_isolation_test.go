@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,7 +17,7 @@ import (
 )
 
 func btcIsolationParentForTest(id string) *FrostWithdrawRequest {
-	return &FrostWithdrawRequest{WithdrawID: id, Chain: "btc", Asset: "BTC", Amount: "20000", BroadcastFee: "0", Seq: 1,
+	return &FrostWithdrawRequest{WithdrawID: id, Chain: "btc", Asset: assetid.BTC, Amount: "20000", BroadcastFee: "0", Seq: 1,
 		To: testBTCTaprootAddress, Status: WithdrawStatusQueued, BtcProtocolVersion: 3,
 		BtcUnallocatedAmount: "20000", BtcClaimedAmount: "0", BtcSignedAmount: "0", BtcRefundedAmount: "0",
 		BtcMaxTotalFee: "10000", BtcCommittedFee: "0", BtcMaxParts: 4, BtcNextPartSeq: 1}

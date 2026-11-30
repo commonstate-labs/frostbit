@@ -1,83 +1,131 @@
 package handlers
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+
+	"dex/assetid"
 	"dex/interfaces"
 	"dex/keys"
 	"dex/protocol"
-	"encoding/json"
-	"reflect"
-	"testing"
-
-	"net/http/httptest"
 )
 
-func TestHandleSpotMarketsUnionsExplicitAndTradedMarkets(t *testing.T) {
-	explicit, err := protocol.EncodeMarketIdentity("FB", "br_quote")
+func marketConfigTestRow(t *testing.T, prefix, base, quote string) interfaces.KVPair {
+	t.Helper()
+	encoded, err := protocol.EncodeMarketIdentity(base, quote)
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorder := httptest.NewRecorder()
-	handleSpotMarketsWithScan(recorder, func(prefix string, _ int, _ bool) ([]interfaces.KVPair, error) {
-		switch prefix {
-		case keys.KeySpotMarketConfigPrefix():
-			return []interfaces.KVPair{
-				{Key: keys.KeySpotMarketConfig("FB_br_quote"), Value: explicit},
-			}, nil
-		case keys.KeySpotLastPricePrefix():
-			return []interfaces.KVPair{
-				{Key: keys.KeySpotLastPrice("FB_br_quote")},
-				{Key: keys.KeySpotLastPrice("BTC_USDT")},
-				{Key: keys.KeySpotLastPrice("br_base_br_quote")},
-			}, nil
-		default:
-			t.Fatalf("unexpected prefix %q", prefix)
-			return nil, nil
-		}
-	})
-	var got futureMarketsResponse
-	if err := json.Unmarshal(recorder.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
+	return interfaces.KVPair{Key: prefix + base + "_" + quote, Value: encoded}
+}
+
+func handleSpotMarketsWithScan(w http.ResponseWriter, scan futureOrderedScanFunc) {
+	writeMarketDirectory(w, scan, "spot", keys.KeySpotMarketConfigPrefix())
+}
+
+func handleFutureMarketsWithScan(w http.ResponseWriter, scan futureOrderedScanFunc) {
+	writeMarketDirectory(w, scan, "future", keys.KeyFutureMarketConfigPrefix())
+}
+
+func TestHandleSpotMarketsReturnsRegisteredPairs(t *testing.T) {
+	testExplicitMarketDirectory(t, keys.KeySpotMarketConfigPrefix(), handleSpotMarketsWithScan)
+}
+
+func testExplicitMarketDirectory(t *testing.T, prefix string, handle func(http.ResponseWriter, futureOrderedScanFunc)) {
+	t.Helper()
+	fb := marketConfigTestRow(t, prefix, assetid.FB, assetid.ETHUSDT)
+	eth := marketConfigTestRow(t, prefix, assetid.ETH, assetid.ETHUSDC)
+	btcPair := assetid.BTC + "_" + assetid.ETHUSDC
+	invalid := []interfaces.KVPair{
+		{Key: prefix},
+		{Key: prefix + btcPair},
+		{Key: prefix + btcPair, Value: []byte(btcPair)},
+		{Key: prefix + btcPair, Value: fb.Value},
+		{Key: prefix + btcPair, Value: []byte{255}},
+		marketConfigTestRow(t, keys.KeySpotLastPricePrefix(), assetid.BTC, assetid.ETHUSDC),
+		marketConfigTestRow(t, prefix, "BTC", "USDT"),
+		marketConfigTestRow(t, prefix, assetid.FB, "0x"+strings.ToUpper(assetid.ETHUSDC[2:])),
+		marketConfigTestRow(t, prefix, "0x"+strings.Repeat("0", 64), assetid.ETHUSDC),
 	}
-	want := []string{"BTC_USDT", "FB_br_quote", "br_base_br_quote"}
-	if !reflect.DeepEqual(got.Pairs, want) {
-		t.Fatalf("pairs=%v want=%v", got.Pairs, want)
-	}
-	wantMarkets := []marketDirectoryEntry{
-		{Pair: "BTC_USDT", BaseToken: "BTC", QuoteToken: "USDT"},
-		{Pair: "FB_br_quote", BaseToken: "FB", QuoteToken: "br_quote"},
-	}
-	if !reflect.DeepEqual(got.Markets, wantMarkets) {
-		t.Fatalf("markets=%+v want=%+v", got.Markets, wantMarkets)
+	fbEntry := marketDirectoryEntry{Pair: assetid.FB + "_" + assetid.ETHUSDT, BaseToken: assetid.FB, QuoteToken: assetid.ETHUSDT}
+	ethEntry := marketDirectoryEntry{Pair: assetid.ETH + "_" + assetid.ETHUSDC, BaseToken: assetid.ETH, QuoteToken: assetid.ETHUSDC}
+	for _, tc := range []struct {
+		name string
+		rows []interfaces.KVPair
+		want futureMarketsResponse
+	}{
+		{"only invalid rows", invalid, futureMarketsResponse{Pairs: []string{}, Markets: []marketDirectoryEntry{}}},
+		{"sorted unique registrations", append(invalid, eth, interfaces.KVPair{Key: fb.Key}, fb, eth), futureMarketsResponse{
+			Pairs: []string{fbEntry.Pair, ethEntry.Pair}, Markets: []marketDirectoryEntry{fbEntry, ethEntry},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			scans := 0
+			handle(w, func(gotPrefix string, limit int, reverse bool) ([]interfaces.KVPair, error) {
+				scans++
+				if gotPrefix != prefix || limit != marketDirectoryLimit+1 || reverse {
+					t.Fatalf("invalid directory scan: prefix=%q limit=%d reverse=%v", gotPrefix, limit, reverse)
+				}
+				return tc.rows, nil
+			})
+			var got futureMarketsResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if scans != 1 || w.Code != http.StatusOK || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("scans=%d status=%d directory=%+v want=%+v", scans, w.Code, got, tc.want)
+			}
+		})
 	}
 }
 
-func TestHandleSpotMarketsLegacyFallbackDoesNotGuessAmbiguousPairs(t *testing.T) {
-	recorder := httptest.NewRecorder()
-	handleSpotMarketsWithScan(recorder, func(prefix string, _ int, _ bool) ([]interfaces.KVPair, error) {
-		switch prefix {
-		case keys.KeySpotMarketConfigPrefix():
-			return []interfaces.KVPair{
-				{Key: keys.KeySpotMarketConfig("ETH_USDT"), Value: []byte("ETH_USDT")},
-				{Key: keys.KeySpotMarketConfig("br_base_br_quote"), Value: []byte("br_base_br_quote")},
-				{Key: keys.KeySpotMarketConfig("CORRUPT_USDT"), Value: []byte("not-a-legacy-marker")},
-			}, nil
-		case keys.KeySpotLastPricePrefix():
-			return nil, nil
-		default:
-			t.Fatalf("unexpected prefix %q", prefix)
-			return nil, nil
+func TestMarketDirectoryBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		prefix string
+		handle func(http.ResponseWriter, futureOrderedScanFunc)
+	}{
+		{"spot", keys.KeySpotMarketConfigPrefix(), handleSpotMarketsWithScan},
+		{"future", keys.KeyFutureMarketConfigPrefix(), handleFutureMarketsWithScan},
+	} {
+		rows := make([]interfaces.KVPair, marketDirectoryLimit+1)
+		for i := range rows {
+			rows[i] = marketConfigTestRow(t, tc.prefix, fmt.Sprintf("0x10%062x", i), assetid.ETHUSDT)
 		}
-	})
-	var got futureMarketsResponse
-	if err := json.Unmarshal(recorder.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	wantPairs := []string{"CORRUPT_USDT", "ETH_USDT", "br_base_br_quote"}
-	if !reflect.DeepEqual(got.Pairs, wantPairs) {
-		t.Fatalf("pairs=%v want=%v", got.Pairs, wantPairs)
-	}
-	wantMarkets := []marketDirectoryEntry{{Pair: "ETH_USDT", BaseToken: "ETH", QuoteToken: "USDT"}}
-	if !reflect.DeepEqual(got.Markets, wantMarkets) {
-		t.Fatalf("markets=%+v want=%+v", got.Markets, wantMarkets)
+		for _, n := range []int{marketDirectoryLimit - 1, marketDirectoryLimit, marketDirectoryLimit + 1} {
+			t.Run(fmt.Sprintf("%s/%d", tc.name, n), func(t *testing.T) {
+				w := httptest.NewRecorder()
+				scans := 0
+				tc.handle(w, func(prefix string, limit int, reverse bool) ([]interfaces.KVPair, error) {
+					scans++
+					if prefix != tc.prefix || limit != marketDirectoryLimit+1 || reverse {
+						t.Fatalf("invalid directory scan: prefix=%q limit=%d reverse=%v", prefix, limit, reverse)
+					}
+					return rows[:n], nil
+				})
+				if scans != 1 {
+					t.Fatalf("scans=%d, want 1", scans)
+				}
+				if n > marketDirectoryLimit {
+					if w.Code != http.StatusRequestEntityTooLarge {
+						t.Fatalf("overflow status=%d", w.Code)
+					}
+					return
+				}
+				var got futureMarketsResponse
+				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+					t.Fatal(err)
+				}
+				if w.Code != http.StatusOK || len(got.Pairs) != n || len(got.Markets) != n {
+					t.Fatalf("status=%d pairs=%d markets=%d want %d", w.Code, len(got.Pairs), len(got.Markets), n)
+				}
+			})
+		}
 	}
 }

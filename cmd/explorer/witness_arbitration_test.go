@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"dex/pb"
@@ -69,14 +70,20 @@ func TestWitnessViewsPreserveArchivedEvidenceWithoutExtraReads(t *testing.T) {
 	request := &pb.RechargeRequest{
 		RequestId: requestID, ChallengeId: "archived-challenge", Status: pb.RechargeRequestStatus_RECHARGE_REJECTED,
 		CreateHeight: 100, SelectionHeight: 102, DecisionHeight: 110, VoteAcceptUntilHeight: 111, FinalizeHeight: 130,
-		OriginalPositions: []*pb.WitnessVote{{RequestId: requestID, WitnessAddress: "request-position", VoteType: pb.WitnessVoteType_VOTE_PASS, TxId: "request-original-tx", Timestamp: 110}},
+		OriginalPositions: []*pb.WitnessVote{{
+			RequestId: requestID, WitnessAddress: "request-position", VoteType: pb.WitnessVoteType_VOTE_PASS, TxId: "request-original-tx", Timestamp: 110,
+			RechargeBlockHeight: 800000, RechargeBlockHash: strings.Repeat("11", 32), ReferenceBlockHeight: 800001, ReferenceBlockHash: strings.Repeat("22", 32),
+		}},
 	}
 	challenge := &pb.ChallengeRecord{
 		ChallengeId: "archived-challenge", RequestId: requestID, ChallengerAddress: "challenger",
 		BallotRound:  ballot,
 		CreateHeight: 115, SelectionHeight: 117, FinalizeHeight: 130, FinalVote: pb.WitnessVoteType_VOTE_FAIL,
 		Status: pb.ChallengeStatus_CHALLENGE_FINALIZED, Finalized: true, ChallengeSuccess: true, Settled: true,
-		OriginalVotes:       []*pb.WitnessVote{{RequestId: requestID, WitnessAddress: "frozen-original", VoteType: pb.WitnessVoteType_VOTE_PASS, TxId: "challenge-original-tx", Timestamp: 110}},
+		OriginalVotes: []*pb.WitnessVote{{
+			RequestId: requestID, WitnessAddress: "frozen-original", VoteType: pb.WitnessVoteType_VOTE_PASS, TxId: "challenge-original-tx", Timestamp: 110,
+			RechargeBlockHeight: 18446744073709551614, RechargeBlockHash: "0x" + strings.Repeat("aa", 32), ReferenceBlockHeight: 18446744073709551615, ReferenceBlockHash: "0x" + strings.Repeat("bb", 32),
+		}},
 		OrdinaryVotes:       []*pb.WitnessVote{{RequestId: requestID, WitnessAddress: "ordinary-judge", VoteType: pb.WitnessVoteType_VOTE_FAIL, BallotRound: ballot, Round: 2, TxId: "ordinary-tx", Timestamp: 125}},
 		OrdinaryVotesFrozen: true,
 	}
@@ -135,12 +142,27 @@ func TestWitnessViewsPreserveArchivedEvidenceWithoutExtraReads(t *testing.T) {
 			if len(got.OriginalPositions) != 1 || got.OriginalPositions[0].WitnessAddress != "request-position" || got.OriginalPositions[0].TxId != "request-original-tx" || len(got.OriginalVotes) != 1 || got.OriginalVotes[0].WitnessAddress != "frozen-original" || got.OriginalVotes[0].TxId != "challenge-original-tx" {
 				t.Fatalf("request positions and challenge snapshot were conflated: %+v", got)
 			}
+			if got.OriginalPositions[0].RechargeBlockHeight != "800000" || got.OriginalPositions[0].RechargeBlockHash != strings.Repeat("11", 32) || got.OriginalPositions[0].ReferenceBlockHeight != "800001" || got.OriginalPositions[0].ReferenceBlockHash != strings.Repeat("22", 32) {
+				t.Fatalf("original position external evidence lost: %+v", got.OriginalPositions[0])
+			}
+			if got.OriginalVotes[0].RechargeBlockHeight != "18446744073709551614" || got.OriginalVotes[0].RechargeBlockHash != "0x"+strings.Repeat("aa", 32) || got.OriginalVotes[0].ReferenceBlockHeight != "18446744073709551615" || got.OriginalVotes[0].ReferenceBlockHash != "0x"+strings.Repeat("bb", 32) {
+				t.Fatalf("frozen original vote uint64/hash evidence lost: %+v", got.OriginalVotes[0])
+			}
 			if len(got.OrdinaryVotes) != 1 || got.OrdinaryVotes[0].BallotRound != "9007199254740993" || got.OrdinaryVotes[0].Round != 2 || got.OrdinaryVotes[0].VoteType != int32(pb.WitnessVoteType_VOTE_FAIL) || got.OrdinaryVotes[0].TxId != "ordinary-tx" {
 				t.Fatalf("ordinary ballot evidence lost: %+v", got)
 			}
+			var rawOrdinary []map[string]json.RawMessage
 			var raw []map[string]json.RawMessage
 			if err := json.Unmarshal(recorder.Body.Bytes(), &raw); err != nil {
 				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw[0]["ordinary_votes"], &rawOrdinary); err != nil || len(rawOrdinary) != 1 {
+				t.Fatalf("ordinary_votes decode failed: %v", err)
+			}
+			for _, omitted := range []string{"recharge_block_height", "recharge_block_hash", "reference_block_height", "reference_block_hash"} {
+				if _, present := rawOrdinary[0][omitted]; present {
+					t.Fatalf("non-evidence vote must omit %q: %s", omitted, raw[0]["ordinary_votes"])
+				}
 			}
 			for _, field := range []string{"decision_height", "vote_accept_until_height", "original_positions", "challenge_create_height", "challenge_selection_height", "challenge_finalize_height", "challenge_final_vote", "challenger_address", "original_votes", "ordinary_votes", "ordinary_votes_frozen"} {
 				if _, present := raw[0][field]; !present {

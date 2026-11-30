@@ -20,9 +20,13 @@ try {
     if ($LASTEXITCODE -ne 0 -or $goBuildPackages.Count -eq 0) { throw "failed to enumerate buildable Go packages" }
 
     Write-Host "==> public config credential-field check" -ForegroundColor Cyan
-    $fieldPattern = '"[^"\r\n]*(private[_-]?key|privateKey|mnemonic|seed[_-]?phrase|password|api[_-]?token|access[_-]?token)[^"\r\n]*"\s*:'
+    $secretKeyWords = '(private[_-]?key|privateKey|frost[_-]?wrap[_-]?key|mnemonic|seed[_-]?phrase|password|passphrase|api[_-]?token|access[_-]?token)'
+    $fieldPatterns = @(
+        "[""'][^""'\r\n:]*$secretKeyWords[^""'\r\n:]*[""']\s*:",
+        "^\s*(-\s+)?[A-Za-z0-9_.-]*$secretKeyWords[A-Za-z0-9_.-]*\s*:"
+    )
     $configFiles = @(Get-ChildItem -LiteralPath config, deploy -Recurse -File | Where-Object { $_.Extension -in ".json", ".yml", ".yaml" })
-    $fieldMatches = @($configFiles | Select-String -Pattern $fieldPattern -CaseSensitive:$false)
+    $fieldMatches = @($configFiles | Select-String -Pattern $fieldPatterns -CaseSensitive:$false)
     if ($fieldMatches.Count -ne 0) { throw "public config contains a secret-bearing field name: $($fieldMatches[0].Path):$($fieldMatches[0].LineNumber)" }
     $secretFiles = @(Get-ChildItem -LiteralPath config, deploy -Recurse -File | Where-Object { $_.Extension -in ".key", ".pem", ".p12", ".pfx", ".keystore" })
     if ($secretFiles.Count -ne 0) { throw "public config contains a secret-bearing file type: $($secretFiles[0].FullName)" }
@@ -46,21 +50,7 @@ try {
     Invoke-Checked "explorer npm ci" { & npm --prefix explorer ci --no-audit --no-fund }
     Invoke-Checked "explorer test" { & npm --prefix explorer test }
     Invoke-Checked "explorer build" { & npm --prefix explorer run build }
-    Invoke-Checked "wallet npm ci" { & npm --prefix wallet ci --no-audit --no-fund }
-    Invoke-Checked "wallet test" { & npm --prefix wallet test }
-    Invoke-Checked "wallet build" { & npm --prefix wallet run build }
-
-    Write-Host "==> generated protobuf check" -ForegroundColor Cyan
-    $generatedProto = Join-Path ([IO.Path]::GetTempPath()) ("dex-data-proto-" + [Guid]::NewGuid().ToString("N") + ".js")
-    try {
-        Push-Location wallet
-        try { Invoke-Checked "wallet protobuf generation" { & npx --no-install pbjs -t static-module -w es6 --es6 -o $generatedProto ../pb/data.proto } } finally { Pop-Location }
-        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $generatedProto).Hash -ne (Get-FileHash -Algorithm SHA256 -LiteralPath wallet/lib/data_proto.js).Hash) {
-            throw "wallet/lib/data_proto.js is stale; regenerate it from pb/data.proto"
-        }
-    } finally {
-        Remove-Item -Force -LiteralPath $generatedProto -ErrorAction SilentlyContinue
-    }
+    Write-Host "==> generated Go protobuf check" -ForegroundColor Cyan
     if (-not (Select-String -LiteralPath pb/data.pb.go -SimpleMatch '// source: pb/data.proto' -Quiet)) { throw "pb/data.pb.go is not the generated output for pb/data.proto" }
 
     Write-Host "==> public verification passed" -ForegroundColor Green

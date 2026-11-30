@@ -1,5 +1,5 @@
                      
-export interface NodeSummary {
+export interface PublicNodeSummary {
   address: string
   miner_address?: string
   status?: string
@@ -9,58 +9,12 @@ export interface NodeSummary {
   latency_ms?: number
   error?: string
   block?: BlockSummary
-                                                                        
-  block_timing?: BlockTiming
-  frost_metrics?: FrostMetrics
-  resources?: SystemResources
-  pending_blocks_count?: number                                      
-  pending_tx_count?: number                                        
-  pending_headers?: PendingHeaderInfo[]                                   
                        
   is_syncing?: boolean                                      
   sync_target_height?: number                         
   is_snapshot_sync?: boolean                                
-  is_paused?: boolean                                                
   is_miner?: boolean
   liveness_state?: number
-}
-
-                           
-export interface SystemResources {
-  collected_at_unix_ms?: number
-  process_cpu_pct?: number
-  process_memory_bytes?: number
-  go_heap_alloc_bytes?: number
-  go_heap_sys_bytes?: number
-  go_heap_inuse_bytes?: number
-  go_routines?: number
-  host_cpu_pct?: number
-  host_mem_total_bytes?: number
-  host_mem_used_bytes?: number
-  host_mem_available_bytes?: number
-  disk_path?: string
-  disk_total_bytes?: number
-  disk_used_bytes?: number
-  disk_free_bytes?: number
-  error?: string
-}
-
-                                                                              
-export type PublicNodeSummary = Omit<NodeSummary, 'resources' | 'block_timing' | 'frost_metrics' | 'is_paused'>
-
-export type NodeDetails = PublicNodeSummary & {
-  recent_blocks?: BlockHeader[]
-}
-
-                                                                      
-export interface OperatorNodeDiagnostics {
-  address: string
-  resources?: SystemResources
-  block_timing?: BlockTiming
-  frost_metrics?: FrostMetrics
-  logs?: LogLine[]
-  is_paused?: boolean
-  errors?: string[]
 }
 
                   
@@ -74,13 +28,6 @@ export interface BlockHeader {
   block_reward?: string
   timestamp?: number
   window: number
-}
-
-            
-export interface LogLine {
-  timestamp: string
-  level: string
-  message: string
 }
 
                
@@ -99,68 +46,11 @@ export interface BlockSummary {
   state_root?: string                           
 }
 
-                                                           
-export interface PendingHeaderInfo {
-  block_id: string
-  height: number
-  proposer: string
-  window: number
-  votes: number
-  is_preferred: boolean
-}
-
-               
-export interface FrostMetrics {
-  heap_alloc: number
-  heap_sys: number
-  num_goroutine: number
-  frost_jobs: number
-  frost_withdraws: number
-  api_call_stats?: Record<string, number>
-  channel_stats?: ChannelStat[]
-}
-
-                 
-export interface ChannelStat {
-  name: string                       
-  module: string                   
-  len: number                      
-  cap: number                
-  usage: number                           
-}
-
                      
 export interface NodesResponse {
   base_port: number
   count: number
   nodes: string[]
-}
-
-               
-export interface SummaryRequest {
-  nodes: string[]
-  include_block: boolean
-  include_frost: boolean
-}
-
-               
-export interface SummaryResponse {
-  generated_at?: string
-  nodes: PublicNodeSummary[]
-  errors?: string[]
-  selected?: string[]
-  elapsed_ms?: number
-}
-
-                  
-export interface ExplorerState {
-  nodes: string[]
-  customNodes: string[]
-  selected: Set<string>
-  auto: boolean
-  includeBlock: boolean
-  intervalMs: number
-  timer: number | null
 }
 
                                        
@@ -229,8 +119,18 @@ export interface TxSummary {
 }
 
                
+export interface TxPendingDiagnostics {
+  state: 'waiting_previous' | 'pending' | 'unknown'
+  node: string
+  tx_nonce?: string
+  finalized_nonce?: string
+  pending_first_gap_nonce?: string
+  observed_height?: string
+}
+
 export interface TxInfo {
   tx_id: string
+  indexed_summary?: boolean
   tx_type?: string
   from_address?: string
   to_address?: string
@@ -244,6 +144,7 @@ export interface TxInfo {
   index?: number
   signature?: string
   input_data?: string
+  pending_diagnostics?: TxPendingDiagnostics
 }
 
                      
@@ -269,6 +170,7 @@ export interface TxRequest {
 export interface TxResponse {
   transaction?: TxInfo
   error?: string
+  error_code?: 'transaction_not_found'
 }
 
                                  
@@ -335,46 +237,10 @@ export interface RentStatus {
   }
 }
 
-export interface BlockTiming {
-  height: number
-  block_id: string
-  tx_count: number
-  recorded_at_unix_ms: number
-  total_ms: number
-  consensus_ms: number
-  prepare_ms: number
-  load_block_ms: number
-  vm_commit_wait_ms: number
-  vm_commit_ms: number
-  vm_build_spec_ms?: number
-  vm_apply_and_flush_ms?: number
-  pool_remove_ms: number
-  materialize_block_ms: number
-  save_block_ms: number
-  finalize_flush_ms: number
-  update_finalized_state_ms: number
-  cleanup_ms: number
-  cache_hit: boolean
-  loaded_from_db: boolean
-  error?: string
-  steps?: BlockTimingStep[]
-}
-
-export interface BlockTimingStep {
-  seq: number
-  name: string
-  duration_ms: number
-  duration: string
-  fields?: BlockTimingField[]
-}
-
-export interface BlockTimingField {
-  key: string
-  value: string
-}
-
 export interface AccountInfo {
   address: string
+  account_kind?: 'protocol'
+  balances_complete?: boolean
                                                                         
                                                              
   exists?: boolean
@@ -399,15 +265,7 @@ export interface AddressResponse {
   error?: string
 }
 
-                     
-export interface FrostPlanningLog {
-  step: string
-  status: string
-  message: string
-  timestamp: number
-}
-
-                        
+                                                                                 
 export interface FrostWithdrawQueueItem {
   withdraw_id: string
   requester?: string
@@ -425,15 +283,7 @@ export interface FrostWithdrawQueueItem {
   vault_id?: number
   request_height?: number
   job_id?: string
-  planning_logs?: FrostPlanningLog[]
   derived_status?: string
-  derived_reason?: string
-  last_planning_step?: string
-  last_planning_status?: string
-  last_planning_message?: string
-  last_planning_at?: number
-  failure_reason?: string
-  failure_at?: number
 }
 
 export interface FrostWithdrawJobItem {
@@ -445,14 +295,7 @@ export interface FrostWithdrawJobItem {
   withdraw_count: number
   withdraw_ids: string[]
   total_amount: string
-  last_planning_step?: string
-  last_planning_status?: string
-  last_planning_message?: string
-  last_planning_at?: number
-  failure_reason?: string
-  failure_at?: number
   derived_status?: string
-  derived_reason?: string
   synthetic?: boolean
 }
 
@@ -486,6 +329,31 @@ export interface FrostWithdrawMonitorInvalidation {
   revision: string
 }
 
+export type FrostSigningPartyState =
+  | 'QUEUED'
+  | 'WAITING_OPERATOR'
+  | 'SIGNING'
+  | 'OBSERVED_DONE'
+  | 'BLOCKED'
+  | 'CONFIRMED'
+  | 'CANCELLED'
+  | 'UNKNOWN'
+
+export interface FrostSigningPartyProgress {
+  state: FrostSigningPartyState
+  timestamp?: number
+  retrying?: boolean
+}
+
+export interface FrostDualSigningProgress {
+  scope: 'single' | 'btc_part'
+  chain_status: string
+  authority_basis: 'onchain' | 'runtime_observed' | 'runtime_partial' | 'unobserved'
+  operator: FrostSigningPartyProgress
+  guardian: FrostSigningPartyProgress
+  updated_at?: number
+}
+
 export interface FrostWithdrawDetailResponse {
   asset?: string
   vault_id?: number
@@ -498,10 +366,8 @@ export interface FrostWithdrawDetailResponse {
   receiver: string
   height: number
   job_id?: string
-  planning_logs: FrostPlanningLog[]
-  log_source_count: number
-  queried_nodes: number
-  partial: boolean
+  derived_status?: string
+  signing_progress?: FrostDualSigningProgress
 }
 
                                                                               
@@ -584,6 +450,10 @@ export interface WitnessVote {
   reason?: string
   timestamp?: number
   tx_id?: string
+  recharge_block_height?: string | number
+  recharge_block_hash?: string
+  reference_block_height?: string | number
+  reference_block_hash?: string
 }
 
 export interface WitnessRequest {
@@ -592,6 +462,7 @@ export interface WitnessRequest {
   original_positions?: WitnessVote[]
   challenge_create_height?: number
   challenge_selection_height?: number
+  challenge_selection_ready_height?: number
   challenge_finalize_height?: number
   challenge_final_vote?: string
   challenger_address?: string
@@ -601,6 +472,8 @@ export interface WitnessRequest {
   request_id: string
   native_chain: string
   native_tx_hash: string
+  native_vout?: number
+  deposit_event_index?: number
   native_contract?: string
   token_address: string
   amount: string
@@ -614,6 +487,7 @@ export interface WitnessRequest {
   status: string
   create_height?: number
   selection_height?: number
+  selection_ready_height?: number
   deadline_height?: number
   last_voting_deadline_height?: number
   shelve_height?: number
@@ -653,6 +527,35 @@ export interface WitnessRequest {
   selection_beacon?: string
 }
 
+export interface WitnessHistoryRow {
+  owner: string
+  request_id: string
+  native_chain: string
+  native_tx_hash: string
+  native_vout?: number
+  deposit_event_index?: number
+  native_contract?: string
+  token_address: string
+  amount: string
+  create_height: number
+  finalize_height: number
+  roles: string[]
+  stage: string
+  mine: string
+  deadline_height: number
+  ballot_round?: string
+}
+export interface WitnessHistoryFilter {
+  role?: string; stage?: string; chain?: string; mine?: string; search?: string
+  cursor?: string; limit?: number
+}
+export interface WitnessHistoryPage {
+  items: WitnessHistoryRow[]
+  next_cursor?: string
+  has_more: boolean
+  coverage: { version: number; partial: boolean; complete_from_height: number; generation: number }
+}
+
 export const RECHARGE_ECONOMICS_LAUNCH_V1 = 1
 
 export interface RechargeRewardAttribution {
@@ -670,7 +573,6 @@ export interface RechargeRewardResponse {
   missing_request_ids?: string[]
   next_after?: string
 }
-
 
                                                                   
 export interface WitnessConfig {
@@ -878,6 +780,7 @@ export interface TxRecord {
 
                      
 export interface TxHistoryResponse {
+  history_sync?: unknown
   address: string
   total_count: number
   limit: number
@@ -915,6 +818,7 @@ export interface OrderBookData {
 export interface TradeRecord {
   id: string
   time: string
+  observed_at?: number
   height?: number
   price: string
   amount: string
@@ -923,28 +827,31 @@ export interface TradeRecord {
   taker_order_id?: string
 }
 
-                                    
-export interface PendingBlock {
-  block_id: string
-  height: number
-  parent_id: string
-  proposer: string
-  window: number
-  votes: number                                
-  is_preferred: boolean                               
+export type FBExchangeChain = 'btc' | 'eth' | 'bnb' | 'base' | 'arb' | 'trx'
+
+export interface FBExchangeChainConfig {
+  receive_address: string
+  network?: string             
+  evm_chain_id?: string                     
+  tron_network?: string        
 }
 
-                     
-export interface HeightConsensusState {
-  height: number
-  preference: string
-  confidence: number
-  finalized: boolean
+export interface FBExchangeAssetConfig {
+  chain: FBExchangeChain
+  symbol: string
+  asset_id: string
+  decimals: number
+  price_usd: string                                            
 }
 
-                           
-export interface PendingBlocksResponse {
-  blocks: PendingBlock[]
-  height_states?: HeightConsensusState[]
-  error?: string
+export interface FBExchangeConfig {
+  enabled: boolean
+  version?: number
+  chain_id?: string
+  min_fb?: string                                                    
+  memo_prefix?: string           
+  fb_asset_id?: string
+  fb_decimals?: number       
+  chains?: Partial<Record<FBExchangeAssetConfig['chain'], FBExchangeChainConfig>>
+  assets?: FBExchangeAssetConfig[]
 }

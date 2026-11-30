@@ -47,11 +47,23 @@ func createHttp3Client(cfg *config.Config, selfAddress, localEndpoint string) *h
 		Allow0RTT:       false,
 	}
 	var transportMu sync.Mutex
-	var qt *quic.Transport
+	var qt, publicQT *quic.Transport
 	localUDPAddr := localIPv4UDPAddr(localEndpoint)
-	getTransport := func() (*quic.Transport, error) {
+	getTransport := func(remote *net.UDPAddr) (*quic.Transport, error) {
+		usePublic := localUDPAddr != nil && localUDPAddr.IP.IsLoopback() && remote != nil && !remote.IP.IsLoopback()
 		transportMu.Lock()
 		defer transportMu.Unlock()
+		if usePublic {
+			if publicQT != nil {
+				return publicQT, nil
+			}
+			udpConn, err := net.ListenUDP("udp4", nil)
+			if err != nil {
+				return nil, err
+			}
+			publicQT = &quic.Transport{Conn: udpConn}
+			return publicQT, nil
+		}
 		if qt != nil {
 			return qt, nil
 		}
@@ -68,11 +80,11 @@ func createHttp3Client(cfg *config.Config, selfAddress, localEndpoint string) *h
 		TLSClientConfig:    tlsCfg,
 		QUICConfig:         quicCfg,
 		Dial: func(ctx context.Context, addr string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
-			qt, err := getTransport()
+			udpAddr, err := net.ResolveUDPAddr("udp4", addr)
 			if err != nil {
 				return nil, err
 			}
-			udpAddr, err := net.ResolveUDPAddr("udp4", addr)
+			qt, err := getTransport(udpAddr)
 			if err != nil {
 				return nil, err
 			}

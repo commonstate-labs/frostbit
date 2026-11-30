@@ -176,7 +176,7 @@ func TestProbationPromotion(t *testing.T) {
 
 	for h := uint64(2); h <= 6; h++ {
 		reporter := []string{"reporter-a", "reporter-b", "reporter-c"}[int(h)%3]
-		tr.ProcessBlockWithReporter(sv, h, reporter, []uint32{0}, nil)
+		tr.ProcessBlockWithOnlineReporter(sv, h, reporter, []uint32{0}, nil, []uint32{0})
 	}
 
 	if !tr.IsActive("alice") {

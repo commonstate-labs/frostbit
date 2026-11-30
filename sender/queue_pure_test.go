@@ -73,6 +73,53 @@ func TestIsPeerUnavailableSendError(t *testing.T) {
 	}
 }
 
+func TestIsRemoteUnreachableSendError(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"peer health skipped", ErrPeerHealthSkipped, true},
+		{"wrapped peer health skipped", &wrappedErr{inner: ErrPeerHealthSkipped}, true},
+		{"connection refused", errors.New("connect: connection refused"), true},
+		{"deadline exceeded", context.DeadlineExceeded, true},
+		{"net timeout", fakeNetTimeout{}, true},
+		{"no route", errors.New("sendto: no route to host"), true},
+		{"http 500", &httpStatusError{op: "POST", statusCode: 500, body: "internal"}, true},
+		{"http 503", &httpStatusError{op: "POST", statusCode: 503, body: "paused"}, true},
+		{"wrapped http 503", &wrappedErr{inner: &httpStatusError{op: "POST", statusCode: 503}}, true},
+		{"http 429", &httpStatusError{op: "POST", statusCode: 429, body: "rate limited"}, false},
+		{"http 429 with timeout text", &httpStatusError{op: "POST", statusCode: 429, body: "timeout"}, false},
+		{"http 400", &httpStatusError{op: "POST", statusCode: 400, body: "bad request"}, false},
+		{"http 403", &httpStatusError{op: "POST", statusCode: 403, body: "forbidden"}, false},
+		{"queue full", errors.New("send queue control queue full or stopped"), false},
+		{"queue expired", errors.New("send task expired in control queue after 10s"), false},
+		{"queue stopped", errors.New("send queue stopped"), false},
+		{"local sign error", errors.New("failed to sign PullQuery: key missing"), false},
+		{"empty address", errors.New("empty resolved peer address"), false},
+	}
+	for _, tc := range cases {
+		if got := IsRemoteUnreachableSendError(tc.err); got != tc.want {
+			t.Errorf("%s: got=%v want=%v", tc.name, got, tc.want)
+		}
+	}
+	                                                                     
+	for _, tc := range []struct {
+		code int
+		want bool
+	}{{503, true}, {500, true}, {429, false}, {400, false}} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "timeout body", tc.code)
+		}))
+		err := postProtobufNoReply(&SendTask{Target: strings.TrimPrefix(srv.URL, "https://")}, srv.Client(), "doSendPullQuery", "/pullquery", []byte{1})
+		srv.Close()
+		if got := IsRemoteUnreachableSendError(err); got != tc.want {
+			t.Errorf("http %d via postProtobufNoReply: got=%v want=%v (err=%v)", tc.code, got, tc.want, err)
+		}
+	}
+}
+
 func TestPeerHealthSkipsUntilProbeWindow(t *testing.T) {
 	h := newPeerHealthTracker()
 	target := "192.0.2.21:6000"

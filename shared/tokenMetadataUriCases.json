@@ -1,0 +1,672 @@
+[
+  {
+    "name": "empty",
+    "uri": "",
+    "valid": false
+  },
+  {
+    "name": "https-only",
+    "uri": "https://",
+    "valid": false
+  },
+  {
+    "name": "dns-basic",
+    "uri": "https://example.com/icon.png",
+    "valid": true
+  },
+  {
+    "name": "dns-no-path",
+    "uri": "https://example.com",
+    "valid": true
+  },
+  {
+    "name": "dns-query-only",
+    "uri": "https://example.com?x=1",
+    "valid": true
+  },
+  {
+    "name": "scheme-uppercase",
+    "uri": "HTTPS://example.com/icon.png",
+    "valid": false
+  },
+  {
+    "name": "scheme-http",
+    "uri": "http://example.com/icon.png",
+    "valid": false
+  },
+  {
+    "name": "scheme-ipfs",
+    "uri": "ipfs://example.com/icon.png",
+    "valid": false
+  },
+  {
+    "name": "scheme-data",
+    "uri": "data:image/png;base64,AA==",
+    "valid": false
+  },
+  {
+    "name": "scheme-javascript",
+    "uri": "javascript:alert(1)",
+    "valid": false
+  },
+  {
+    "name": "scheme-relative",
+    "uri": "//example.com/icon.png",
+    "valid": false
+  },
+  {
+    "name": "empty-userinfo",
+    "uri": "https://@example.com/icon.png",
+    "valid": false
+  },
+  {
+    "name": "userinfo",
+    "uri": "https://alice@example.com/icon.png",
+    "valid": false
+  },
+  {
+    "name": "userinfo-password",
+    "uri": "https://alice:secret@example.test/icon.png",
+    "valid": false
+  },
+  {
+    "name": "raw-at-path",
+    "uri": "https://example.com/a@b.png",
+    "valid": false
+  },
+  {
+    "name": "raw-at-query",
+    "uri": "https://example.com/a?email=a@b",
+    "valid": false
+  },
+  {
+    "name": "triple-slash",
+    "uri": "https:///example.com/icon.png",
+    "valid": false
+  },
+  {
+    "name": "quadruple-slash",
+    "uri": "https:////example.com/icon.png",
+    "valid": false
+  },
+  {
+    "name": "authority-query-empty",
+    "uri": "https://?x=1",
+    "valid": false
+  },
+  {
+    "name": "backslash-host",
+    "uri": "https://example.com\\other/icon.png",
+    "valid": false
+  },
+  {
+    "name": "backslash-path",
+    "uri": "https://example.com/a\\b.png",
+    "valid": false
+  },
+  {
+    "name": "fragment",
+    "uri": "https://example.com/a#fragment",
+    "valid": false
+  },
+  {
+    "name": "empty-fragment",
+    "uri": "https://example.com/a#",
+    "valid": false
+  },
+  {
+    "name": "feff-host",
+    "uri": "https://﻿example.com/icon.png",
+    "valid": false
+  },
+  {
+    "name": "feff-path",
+    "uri": "https://example.com/a﻿b",
+    "valid": false
+  },
+  {
+    "name": "space-host",
+    "uri": "https://example .com/a",
+    "valid": false
+  },
+  {
+    "name": "space-path",
+    "uri": "https://example.com/a b",
+    "valid": false
+  },
+  {
+    "name": "tab",
+    "uri": "https://example.com/a\tb",
+    "valid": false
+  },
+  {
+    "name": "line-feed",
+    "uri": "https://example.com/a\nb",
+    "valid": false
+  },
+  {
+    "name": "carriage-return",
+    "uri": "https://example.com/a\rb",
+    "valid": false
+  },
+  {
+    "name": "nul",
+    "uri": "https://example.com/a\u0000b",
+    "valid": false
+  },
+  {
+    "name": "del",
+    "uri": "https://example.com/ab",
+    "valid": false
+  },
+  {
+    "name": "c1-control",
+    "uri": "https://example.com/ab",
+    "valid": false
+  },
+  {
+    "name": "next-line",
+    "uri": "https://example.com/ab",
+    "valid": false
+  },
+  {
+    "name": "nbsp",
+    "uri": "https://example.com/a b",
+    "valid": false
+  },
+  {
+    "name": "ogham-space",
+    "uri": "https://example.com/a b",
+    "valid": false
+  },
+  {
+    "name": "em-space",
+    "uri": "https://example.com/a b",
+    "valid": false
+  },
+  {
+    "name": "line-separator",
+    "uri": "https://example.com/a b",
+    "valid": false
+  },
+  {
+    "name": "paragraph-separator",
+    "uri": "https://example.com/a b",
+    "valid": false
+  },
+  {
+    "name": "narrow-nbsp",
+    "uri": "https://example.com/a b",
+    "valid": false
+  },
+  {
+    "name": "medium-space",
+    "uri": "https://example.com/a b",
+    "valid": false
+  },
+  {
+    "name": "ideographic-space",
+    "uri": "https://example.com/a　b",
+    "valid": false
+  },
+  {
+    "name": "zero-width-space-path",
+    "uri": "https://example.com/a​b",
+    "valid": true
+  },
+  {
+    "name": "chinese-path-query",
+    "uri": "https://example.com/图标/币.png?名字=代币",
+    "valid": true
+  },
+  {
+    "name": "unicode-host",
+    "uri": "https://例子.公司/图标.png",
+    "valid": false
+  },
+  {
+    "name": "punycode-host",
+    "uri": "https://xn--fsqu00a.xn--55qx5d/图标.png",
+    "valid": true
+  },
+  {
+    "name": "dns-uppercase",
+    "uri": "https://CDN.Example.COM/a",
+    "valid": true
+  },
+  {
+    "name": "dns-single-label",
+    "uri": "https://localhost/a",
+    "valid": true
+  },
+  {
+    "name": "dns-hyphen",
+    "uri": "https://a-b.example/icon.png",
+    "valid": true
+  },
+  {
+    "name": "dns-leading-hyphen",
+    "uri": "https://-a.example/icon.png",
+    "valid": false
+  },
+  {
+    "name": "dns-trailing-hyphen",
+    "uri": "https://a-.example/icon.png",
+    "valid": false
+  },
+  {
+    "name": "dns-empty-label",
+    "uri": "https://a..example/icon.png",
+    "valid": false
+  },
+  {
+    "name": "dns-trailing-dot",
+    "uri": "https://example.com./icon.png",
+    "valid": false
+  },
+  {
+    "name": "dns-leading-dot",
+    "uri": "https://.example.com/icon.png",
+    "valid": false
+  },
+  {
+    "name": "dns-underscore",
+    "uri": "https://a_b.example/icon.png",
+    "valid": false
+  },
+  {
+    "name": "dns-tilde",
+    "uri": "https://a~b.example/icon.png",
+    "valid": false
+  },
+  {
+    "name": "dns-final-numeric",
+    "uri": "https://example.123/icon.png",
+    "valid": false
+  },
+  {
+    "name": "dns-final-digit-prefix",
+    "uri": "https://example.3com/icon.png",
+    "valid": false
+  },
+  {
+    "name": "dns-intermediate-number",
+    "uri": "https://123.example/icon.png",
+    "valid": true
+  },
+  {
+    "name": "dns-encoded-label",
+    "uri": "https://%65xample.com/icon.png",
+    "valid": false
+  },
+  {
+    "name": "dns-encoded-at",
+    "uri": "https://%40example.com/icon.png",
+    "valid": false
+  },
+  {
+    "name": "port-1",
+    "uri": "https://example.com:1/a",
+    "valid": true
+  },
+  {
+    "name": "port-443",
+    "uri": "https://example.com:443/a",
+    "valid": true
+  },
+  {
+    "name": "port-65535",
+    "uri": "https://example.com:65535/a",
+    "valid": true
+  },
+  {
+    "name": "port-65536",
+    "uri": "https://example.com:65536/a",
+    "valid": false
+  },
+  {
+    "name": "port-zero",
+    "uri": "https://example.com:0/a",
+    "valid": false
+  },
+  {
+    "name": "port-leading-zero",
+    "uri": "https://example.com:0443/a",
+    "valid": false
+  },
+  {
+    "name": "port-empty",
+    "uri": "https://example.com:/a",
+    "valid": false
+  },
+  {
+    "name": "port-empty-no-path",
+    "uri": "https://example.com:",
+    "valid": false
+  },
+  {
+    "name": "port-double-colon",
+    "uri": "https://example.com::443/a",
+    "valid": false
+  },
+  {
+    "name": "port-extra-colon",
+    "uri": "https://example.com:443:1/a",
+    "valid": false
+  },
+  {
+    "name": "port-negative",
+    "uri": "https://example.com:-1/a",
+    "valid": false
+  },
+  {
+    "name": "port-plus",
+    "uri": "https://example.com:+443/a",
+    "valid": false
+  },
+  {
+    "name": "port-hex",
+    "uri": "https://example.com:0x1bb/a",
+    "valid": false
+  },
+  {
+    "name": "port-unicode-digits",
+    "uri": "https://example.com:４４３/a",
+    "valid": false
+  },
+  {
+    "name": "ipv4",
+    "uri": "https://127.0.0.1/a",
+    "valid": true
+  },
+  {
+    "name": "ipv4-zero",
+    "uri": "https://0.0.0.0/a",
+    "valid": true
+  },
+  {
+    "name": "ipv4-max",
+    "uri": "https://255.255.255.255:65535/a",
+    "valid": true
+  },
+  {
+    "name": "ipv4-overflow",
+    "uri": "https://256.0.0.1/a",
+    "valid": false
+  },
+  {
+    "name": "ipv4-leading-zero",
+    "uri": "https://127.00.0.1/a",
+    "valid": false
+  },
+  {
+    "name": "ipv4-octal",
+    "uri": "https://0177.0.0.1/a",
+    "valid": false
+  },
+  {
+    "name": "ipv4-short",
+    "uri": "https://127.1/a",
+    "valid": false
+  },
+  {
+    "name": "ipv4-short-three",
+    "uri": "https://127.0.1/a",
+    "valid": false
+  },
+  {
+    "name": "ipv4-integer",
+    "uri": "https://2130706433/a",
+    "valid": false
+  },
+  {
+    "name": "ipv4-hex-integer",
+    "uri": "https://0x7f000001/a",
+    "valid": false
+  },
+  {
+    "name": "ipv4-hex-component",
+    "uri": "https://0x7f.0.0.1/a",
+    "valid": false
+  },
+  {
+    "name": "ipv4-extra-component",
+    "uri": "https://1.2.3.4.5/a",
+    "valid": false
+  },
+  {
+    "name": "ipv4-trailing-dot",
+    "uri": "https://127.0.0.1./a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-loopback",
+    "uri": "https://[::1]/a",
+    "valid": true
+  },
+  {
+    "name": "ipv6-zero",
+    "uri": "https://[::]/a",
+    "valid": true
+  },
+  {
+    "name": "ipv6-full",
+    "uri": "https://[2001:0DB8:0000:0000:0000:0000:0000:0001]/a",
+    "valid": true
+  },
+  {
+    "name": "ipv6-compressed",
+    "uri": "https://[2001:db8::1]:443/a",
+    "valid": true
+  },
+  {
+    "name": "ipv6-leading-compression",
+    "uri": "https://[::1:2:3:4:5:6:7]/a",
+    "valid": true
+  },
+  {
+    "name": "ipv6-trailing-compression",
+    "uri": "https://[1:2:3:4:5:6:7::]/a",
+    "valid": true
+  },
+  {
+    "name": "ipv6-hex-mapped",
+    "uri": "https://[::ffff:c000:201]/a",
+    "valid": true
+  },
+  {
+    "name": "ipv6-ipvfuture",
+    "uri": "https://[v1.any]/icon.png",
+    "valid": false
+  },
+  {
+    "name": "ipv6-zone",
+    "uri": "https://[fe80::1%eth0]/a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-encoded-zone",
+    "uri": "https://[fe80::1%25eth0]/a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-ipv4-tail",
+    "uri": "https://[::ffff:192.0.2.1]/a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-invalid-letter",
+    "uri": "https://[2001:db8::g]/a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-long-group",
+    "uri": "https://[2001:db8::00001]/a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-double-compression",
+    "uri": "https://[2001::db8::1]/a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-triple-colon",
+    "uri": "https://[2001:::1]/a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-too-few",
+    "uri": "https://[1:2:3:4:5:6:7]/a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-too-many",
+    "uri": "https://[1:2:3:4:5:6:7:8:9]/a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-no-compression-room",
+    "uri": "https://[1:2:3:4:5:6:7:8::]/a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-empty",
+    "uri": "https://[]/a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-missing-close",
+    "uri": "https://[::1/a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-extra-close",
+    "uri": "https://[::1]]/a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-no-brackets",
+    "uri": "https://2001:db8::1/a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-empty-port",
+    "uri": "https://[::1]:/a",
+    "valid": false
+  },
+  {
+    "name": "ipv6-noncanonical-port",
+    "uri": "https://[::1]:0443/a",
+    "valid": false
+  },
+  {
+    "name": "percent-at-path",
+    "uri": "https://example.com/a%40b.png",
+    "valid": true
+  },
+  {
+    "name": "percent-at-query",
+    "uri": "https://example.com/a?x=%40",
+    "valid": true
+  },
+  {
+    "name": "percent-unicode",
+    "uri": "https://example.com/%E5%9B%BE%E6%A0%87.png",
+    "valid": true
+  },
+  {
+    "name": "percent-lowercase",
+    "uri": "https://example.com/%e5%9b%be.png",
+    "valid": true
+  },
+  {
+    "name": "percent-encoded-control",
+    "uri": "https://example.com/a%0Ab",
+    "valid": true
+  },
+  {
+    "name": "percent-encoded-slash",
+    "uri": "https://example.com/a%2Fb",
+    "valid": true
+  },
+  {
+    "name": "percent-encoded-percent",
+    "uri": "https://example.com/%25",
+    "valid": true
+  },
+  {
+    "name": "percent-terminal",
+    "uri": "https://example.com/a%",
+    "valid": false
+  },
+  {
+    "name": "percent-one-digit",
+    "uri": "https://example.com/a%2",
+    "valid": false
+  },
+  {
+    "name": "percent-invalid-digit",
+    "uri": "https://example.com/a%2G",
+    "valid": false
+  },
+  {
+    "name": "percent-invalid-query",
+    "uri": "https://example.com/a?x=%GG",
+    "valid": false
+  },
+  {
+    "name": "percent-invalid-unicode",
+    "uri": "https://example.com/%币",
+    "valid": false
+  },
+  {
+    "name": "dns-label-63",
+    "uri": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example/a",
+    "valid": true
+  },
+  {
+    "name": "dns-label-64",
+    "uri": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example/a",
+    "valid": false
+  },
+  {
+    "name": "dns-host-253",
+    "uri": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd/a",
+    "valid": true
+  },
+  {
+    "name": "dns-host-254",
+    "uri": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd/a",
+    "valid": false
+  },
+  {
+    "name": "uri-bytes-511",
+    "uri": "https://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "valid": true
+  },
+  {
+    "name": "uri-bytes-512",
+    "uri": "https://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "valid": true
+  },
+  {
+    "name": "uri-bytes-513",
+    "uri": "https://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "valid": false
+  },
+  {
+    "name": "unicode-uri-bytes-511",
+    "uri": "https://example.com/币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币xx",
+    "valid": true
+  },
+  {
+    "name": "unicode-uri-bytes-512",
+    "uri": "https://example.com/币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币xxx",
+    "valid": true
+  },
+  {
+    "name": "unicode-uri-bytes-513",
+    "uri": "https://example.com/币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币币xxxx",
+    "valid": false
+  }
+]

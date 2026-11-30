@@ -46,7 +46,7 @@ spec:
             - name: DEX_ENV
               value: test
             - name: DEX_MINER_ADDRESS
-              value: replace-with-canonical-fbc-miner-address
+              value: replace-with-canonical-0x-miner-address
             - name: DEX_EXPLORER_SERVICE_TOKEN
               valueFrom:
                 secretKeyRef:

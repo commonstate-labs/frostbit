@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { FB_ASSET_ID } from '../../shared/assetMetadata.mjs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, type App } from 'vue'
 import { createI18n } from 'vue-i18n'
@@ -8,6 +9,8 @@ import en from './locales/en'
 import type { AccountInfo } from './types'
 import { clearDecimals, initDecimals } from './utils'
 import { wallet } from './walletStore'
+
+const walletState = wallet as { connected: boolean; address: string }
 
 const mocks = vi.hoisted(() => ({
   subscribe: vi.fn(),
@@ -18,8 +21,16 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('./walletStore', async () => {
   const { reactive } = await import('vue')
-  return { wallet: reactive({ connected: true, address: 'fbc1qtester000000000000000000000000000000000' }) }
+  return {
+    wallet: reactive({ connected: true, address: '0xa6a7b2d19bec824d51cdcc8e652747919b7b60ab' }),
+    walletAvailable: () => true,
+    sendWalletTransaction: mocks.sendTransaction,
+  }
 })
+
+vi.mock('./local20Wallet', async importOriginal => ({
+  ...await importOriginal<typeof import('./local20Wallet')>(),
+}))
 
 vi.mock('./useWebSocket', () => ({
   subscribe: mocks.subscribe,
@@ -29,9 +40,8 @@ vi.mock('./useWebSocket', () => ({
 
 vi.mock('./api', () => ({ fetchReferralHistory: mocks.fetchReferralHistory }))
 
-const walletAddress = 'fbc1qtester000000000000000000000000000000000'
-const boundAddress = 'fbc1qbound0000000000000000000000000000000000'
-const staleAddress = 'fbc1qstale0000000000000000000000000000000000'
+const walletAddress = '0xa6a7b2d19bec824d51cdcc8e652747919b7b60ab'
+const boundAddress = '0xe9c5800ef707adbf03a98f6f4401e7918f4effc7'
 
 let app: App<Element> | undefined
 let root: HTMLDivElement | undefined
@@ -48,7 +58,7 @@ function account(rewardAddress = '', overrides: Partial<AccountInfo> = {}): Acco
   return {
     address: walletAddress,
     nonce: 1,
-    balances: { FB: { balance: '6400000000', miner_locked_balance: '3200000000' } },
+    balances: { [FB_ASSET_ID]: { balance: '6400000000', miner_locked_balance: '3200000000' } },
     is_miner: true,
     miner_identity_complete: true,
     reward_address: rewardAddress,
@@ -90,10 +100,9 @@ describe('fixed miner reward address', () => {
     mocks.unsubscribe.mockReset()
     mocks.fetchReferralHistory.mockReset().mockResolvedValue({ records: [], has_more: false, next_cursor: '' })
     mocks.sendTransaction.mockReset().mockResolvedValue({ txId: 'stake-tx' })
-    wallet.connected = true
-    wallet.address = walletAddress
+    walletState.connected = true
+    walletState.address = walletAddress
     initDecimals([{ symbol: 'FB', decimals: 8 }])
-    vi.stubGlobal('frostbit', { sendTransaction: mocks.sendTransaction })
     vi.stubGlobal('alert', vi.fn())
   })
 
@@ -113,20 +122,18 @@ describe('fixed miner reward address', () => {
     const element = mount()
     await pushAccount(account(`  ${boundAddress}  `))
 
-    expect(element.querySelector('[data-testid="stake-bound-reward-address"]')?.textContent).toContain('fbc1qbound')
+    expect(element.querySelector('[data-testid="stake-bound-reward-address"]')?.textContent)
+      .toContain(`${boundAddress.slice(0, 10)}…${boundAddress.slice(-8)}`)
     expect(element.querySelector('[data-testid="stake-reward-address-advanced"]')).toBeNull()
   })
 
-  it('keeps the advanced reward address input available before an address is bound', async () => {
+  it('leaves reward-address changes and miner transactions to the node', async () => {
     const element = mount()
     await pushAccount(account())
-
-    const advanced = element.querySelector('[data-testid="stake-reward-address-advanced"]')
-    expect(advanced).not.toBeNull()
-    expect(element.querySelector('[data-testid="stake-reward-address-input"]')).toBeNull()
-    advanced!.querySelector<HTMLButtonElement>('button')!.click()
-    await flush()
-    expect(element.querySelector('[data-testid="stake-reward-address-input"]')).not.toBeNull()
+    expect(element.querySelector('[data-testid="stake-reward-address-advanced"]')).toBeNull()
+    expect(element.querySelector('[data-testid="stake-inject-button"]')).toBeNull()
+    expect(element.textContent).toContain(en.referral.local20NodeManaged)
+    expect(mocks.sendTransaction).not.toHaveBeenCalled()
   })
 
   it('does not flash either reward address section before account state arrives', () => {
@@ -145,7 +152,7 @@ describe('fixed miner reward address', () => {
     await pushAccount(account('', {
       is_miner: false,
       miner_identity_complete: false,
-      balances: { FB: { balance: '6400000000', miner_locked_balance: '0' } },
+      balances: { [FB_ASSET_ID]: { balance: '6400000000', miner_locked_balance: '0' } },
       liveness: undefined,
     }))
 
@@ -171,49 +178,49 @@ describe('fixed miner reward address', () => {
     expect(location.hash).toBe('#docs_center/node-mining-deploy-join')
   })
 
-  it('keeps the full stake controls for active or identity-complete miners', async () => {
+  it('keeps stake status for active or identity-complete miners', async () => {
     const element = mount()
     await pushAccount(account('', { is_miner: true, miner_identity_complete: false }))
     expect(element.querySelector('[data-testid="stake-registration-guide"]')).toBeNull()
     expect(element.querySelector('.stake-big')).not.toBeNull()
-    expect(element.querySelector('[data-testid="stake-amount-input"]')).not.toBeNull()
-    expect(element.querySelector('[data-testid="stake-inject-button"]')).not.toBeNull()
-    expect(element.querySelector('[data-testid="stake-redeem-button"]')).not.toBeNull()
+    expect(element.querySelector('[data-testid="stake-amount-input"]')).toBeNull()
+    expect(element.querySelector('[data-testid="stake-inject-button"]')).toBeNull()
+    expect(element.querySelector('[data-testid="stake-redeem-button"]')).toBeNull()
     expect(element.querySelector('[data-testid="miner-endpoint-card"]')).not.toBeNull()
 
     await pushAccount(account('', { is_miner: false, miner_identity_complete: true }))
     expect(element.querySelector('[data-testid="stake-registration-guide"]')).toBeNull()
     expect(element.querySelector('.stake-big')).not.toBeNull()
-    expect(element.querySelector('[data-testid="stake-amount-input"]')).not.toBeNull()
-    expect(element.querySelector('[data-testid="stake-inject-button"]')).not.toBeNull()
-    expect(element.querySelector('[data-testid="stake-redeem-button"]')).not.toBeNull()
+    expect(element.querySelector('[data-testid="stake-amount-input"]')).toBeNull()
+    expect(element.querySelector('[data-testid="stake-inject-button"]')).toBeNull()
+    expect(element.querySelector('[data-testid="stake-redeem-button"]')).toBeNull()
     expect(element.querySelector('[data-testid="miner-endpoint-card"]')).not.toBeNull()
   })
 
-  it('keeps full fund controls for an unregistered account that still has locked principal', async () => {
+  it('keeps fund status for an unregistered account that still has locked principal', async () => {
     const element = mount()
     await pushAccount(account('', {
       is_miner: false,
       miner_identity_complete: false,
-      balances: { FB: { balance: '6400000000', miner_locked_balance: '1' } },
+      balances: { [FB_ASSET_ID]: { balance: '6400000000', miner_locked_balance: '1' } },
       liveness: undefined,
     }))
 
     expect(element.querySelector('[data-testid="stake-registration-warning"]')).toBeNull()
     expect(element.querySelector('.stake-big')).not.toBeNull()
     expect(element.querySelector('.stake-split')).not.toBeNull()
-    expect(element.querySelector('[data-testid="stake-amount-input"]')).not.toBeNull()
-    expect(element.querySelector('[data-testid="stake-inject-button"]')).not.toBeNull()
-    expect(element.querySelector('[data-testid="stake-redeem-button"]')).not.toBeNull()
+    expect(element.querySelector('[data-testid="stake-amount-input"]')).toBeNull()
+    expect(element.querySelector('[data-testid="stake-inject-button"]')).toBeNull()
+    expect(element.querySelector('[data-testid="stake-redeem-button"]')).toBeNull()
     expect(element.querySelector('[data-testid="miner-endpoint-card"]')).not.toBeNull()
   })
 
-  it('keeps full fund controls for an exited or frozen account with liveness history', async () => {
+  it('keeps fund status for an exited or frozen account with liveness history', async () => {
     const element = mount()
     await pushAccount(account('', {
       is_miner: false,
       miner_identity_complete: false,
-      balances: { FB: { balance: '6400000000', miner_locked_balance: '0' } },
+      balances: { [FB_ASSET_ID]: { balance: '6400000000', miner_locked_balance: '0' } },
       liveness: { index: 1, state: 2, state_name: 'frozen', stake: 0, join_height: 10, exit_height: 120, kicked: true },
     }))
 
@@ -221,31 +228,34 @@ describe('fixed miner reward address', () => {
     expect(element.querySelector('.stake-big')).not.toBeNull()
     expect(element.querySelector('.stake-exit')?.textContent).toContain('#120')
     expect(element.querySelector('.stake-split')).not.toBeNull()
-    expect(element.querySelector('[data-testid="stake-amount-input"]')).not.toBeNull()
-    expect(element.querySelector('[data-testid="stake-inject-button"]')).not.toBeNull()
-    expect(element.querySelector('[data-testid="stake-redeem-button"]')).not.toBeNull()
+    expect(element.querySelector('[data-testid="stake-amount-input"]')).toBeNull()
+    expect(element.querySelector('[data-testid="stake-inject-button"]')).toBeNull()
+    expect(element.querySelector('[data-testid="stake-redeem-button"]')).toBeNull()
     expect(element.querySelector('[data-testid="miner-endpoint-card"]')).not.toBeNull()
   })
 
-  it('drops a stale unbound input when the live account becomes bound before ADD', async () => {
+
+  it('binds a Local20 referrer through the wallet facade and leaves miner actions to the node', async () => {
+    walletState.address = '0x1111111111111111111111111111111111111111'
     const element = mount()
-    await pushAccount(account())
-    element.querySelector<HTMLButtonElement>('[data-testid="stake-reward-address-advanced"] button')!.click()
-    await flush()
-    setInput(element.querySelector<HTMLInputElement>('[data-testid="stake-reward-address-input"]')!, staleAddress)
+    await pushAccount(account('', { address: wallet.address }))
+    const legacy = vi.fn()
+    vi.stubGlobal('frostbit', { sendTransaction: legacy })
+
+    expect(element.querySelector('[data-testid="stake-inject-button"]')).toBeNull()
+    expect(element.querySelector('[data-testid="stake-redeem-button"]')).toBeNull()
+    expect(element.querySelector('[data-testid="miner-endpoint-card"] input')).toBeNull()
+    const referrerCard = element.querySelector('[data-testid="referrer-card"]')!
+    const input = referrerCard.querySelector<HTMLInputElement>('input')!
+    const submit = referrerCard.querySelector<HTMLButtonElement>('button')!
+    setInput(input, '  0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf  ')
+    submit.click()
     await flush()
 
-    await pushAccount(account(boundAddress))
-    expect(element.querySelector('[data-testid="stake-reward-address-advanced"]')).toBeNull()
-    setInput(element.querySelector<HTMLInputElement>('[data-testid="stake-amount-input"]')!, '1')
-    element.querySelector<HTMLButtonElement>('[data-testid="stake-inject-button"]')!.click()
-    await flush()
-
-    expect(mocks.sendTransaction).toHaveBeenCalledWith({
-      type: 'miner',
-      op: 'ADD',
-      amount: '100000000',
-      reward_address: '',
+    expect(mocks.sendTransaction).toHaveBeenCalledExactlyOnceWith('node-1', {
+      type: 'set_referrer',
+      referrerAddress: '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf',
     })
+    expect(legacy).not.toHaveBeenCalled()
   })
 })

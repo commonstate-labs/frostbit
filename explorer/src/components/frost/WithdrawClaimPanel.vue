@@ -2,24 +2,39 @@
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatUnits } from 'ethers'
-import { fetchWalletTransactionReceipt, fetchWithdrawResult, fetchBTCWithdrawPart } from '../../api'
+import { fetchWalletTransactionReceipt, fetchWithdrawResult, fetchBTCWithdrawPart, fetchFrostWithdrawDetail } from '../../api'
 import { baseHttp } from '../../explorerStore'
-import { wallet } from '../../walletStore'
+import { sendWalletTransaction, wallet, walletAvailable } from '../../walletStore'
 import { assetDisplayLabel, assetMetadata, assetMetadataForAddress } from '../../assetMetadata'
 import { claimTronBase58, validateWithdrawResult, withdrawalExplorerURL } from '../../withdrawClaim'
 import { externalWalletErrorMessage, externalWalletGateway, ExternalWalletConnectionError, type ExternalWalletConnection, type ExternalWalletID, type ExternalWalletKind, type ExternalWithdrawalCacheIdentity, type ExternalWithdrawalExecution } from '../../externalWalletGateway'
-import type { WithdrawResult } from '../../types'
+import type { FrostDualSigningProgress, FrostSigningPartyState, FrostWithdrawDetailResponse, WithdrawResult } from '../../types'
 import ExternalWalletSelector from './ExternalWalletSelector.vue'
 import HandoverClaimActions from './HandoverClaimActions.vue'
 import { legacyWithdrawalHash } from '../../externalWithdrawalExecution'
 import BTCParts from './BTCParts.vue'
 import { detailRouteHref } from '../../detailRoutes'
 
-const props = defineProps<{ node?: string; withdrawId?: string; requestTxId?: string; draftChain?: string; jobId?: string }>()
+const props = defineProps<{
+  node?: string
+  withdrawId?: string
+  requestTxId?: string
+  draftChain?: string
+  jobId?: string
+  requestHeight?: number
+  currentHeight?: number
+  detailManaged?: boolean
+  detail?: FrostWithdrawDetailResponse | null
+  detailLoading?: boolean
+  detailError?: string
+}>()
 const emit = defineEmits<{ (event: 'result', result: WithdrawResult): void }>()
 const { t, locale } = useI18n()
 const ui = (zh: string, en: string) => locale.value === 'en' ? en : zh
 const result = ref<WithdrawResult | null>(null)
+const localDetail = ref<FrostWithdrawDetailResponse | null>(null)
+const localDetailLoading = ref(false)
+const localDetailError = ref('')
 const loading = ref(false)
 const error = ref('')
 const feedback = ref('')
@@ -35,10 +50,16 @@ const externalStatusError = ref('')
 const externalChecking = ref(false)
 type DexReceiptState = 'idle' | 'pending' | 'confirmed' | 'failed'
 const dexReceiptState = ref<DexReceiptState>('idle')
+const receiptBlockHeight = ref(0)
+const BATCH_WAIT_BLOCKS = 100
 const WITHDRAW_POLL_INTERVAL_MS = 2_500
+const DETAIL_POLL_INTERVAL_MS = 10_000
 let requestSeq = 0
+let detailSeq = 0
 let controller: AbortController | null = null
+let detailController: AbortController | null = null
 let pollTimer: number | null = null
+let detailPollTimer: number | null = null
 let externalPollTimer: number | null = null
 let disposed = false
 const identity = computed(() => JSON.stringify([baseHttp(), props.node, wallet.address, props.withdrawId, props.requestTxId, props.jobId]))
@@ -98,7 +119,7 @@ const displayMetadata = computed(() => {
   if (current.status !== 'SIGNED') return undefined
   if (current.chain.toUpperCase() !== 'BTC' && typeof current.is_native !== 'boolean') return undefined
   const contract = current.is_native || current.chain.toUpperCase() === 'BTC' ? '' : current.chain.toUpperCase() === 'TRX' ? claimTronBase58(current.token_address!) : current.token_address
-  return assetMetadata({ address: current.asset, native_chain: current.chain, native_contract: contract })
+  return assetMetadata({ address: current.asset, native_chain: current.chain, native_contract: contract }, false)
 })
 function formatResultAmount(raw?: string) {
   if (!raw) return ''
@@ -241,6 +262,7 @@ async function load() {
         return
       }
       dexReceiptState.value = 'confirmed'
+      if (receipt.block_height) receiptBlockHeight.value = Number(receipt.block_height)
     }
     if (cancelRequestTxId.value) {
       const receipt = await fetchWalletTransactionReceipt(props.node || '', cancelRequestTxId.value, controller.signal)
@@ -288,19 +310,126 @@ async function load() {
     }
   }
 }
+const effectiveDetail = computed(() => props.detailManaged ? (props.detail ?? null) : localDetail.value)
+const effectiveDetailError = computed(() => props.detailManaged ? (props.detailError ?? '') : localDetailError.value)
+const isQueuedBatch = computed(() => !btcParent.value && result.value?.status === 'QUEUED')
+const batchFullSize = computed(() => isBTC.value ? 256 : 64)
+const frostProgressTitle = computed(() => isQueuedBatch.value ? t('withdrawClaim.batchWaitingTitle') : t('withdrawClaim.frostSigningTitle'))
+const frostProgressDetail = computed(() => isQueuedBatch.value ? t('withdrawClaim.batchWaitingDetail', { size: batchFullSize.value, blocks: BATCH_WAIT_BLOCKS }) : t('withdrawClaim.frostSigningDetail'))
+const queuedBatchProgress = computed(() => {
+  const req = Number(props.requestHeight || effectiveDetail.value?.height || receiptBlockHeight.value || 0)
+  const cur = Number(props.currentHeight || 0)
+  if (!isQueuedBatch.value || req <= 0 || cur <= 0) return null
+  const target = req + BATCH_WAIT_BLOCKS
+  return { target, remaining: Math.max(0, target - cur), elapsed: Math.min(BATCH_WAIT_BLOCKS, Math.max(0, cur - req)) }
+})
+const detailTarget = computed(() => {
+  if (props.detailManaged || !hasRequest.value || btcParent.value || !props.node) return null
+  const current = result.value
+  if (!current || !['SIGNING', 'CLAIMED'].includes(current.status) || !current.withdraw_id) return null
+  return { node: props.node, withdrawId: current.withdraw_id, jobId: props.jobId || '' }
+})
+const dualSigningProgress = computed<FrostDualSigningProgress | null>(() => {
+  const current = result.value
+  if (!current || btcParent.value) return null
+  const scope: FrostDualSigningProgress['scope'] = props.jobId ? 'btc_part' : 'single'
+  if (signed.value) {
+    return { scope, chain_status: 'SIGNED', authority_basis: 'onchain', operator: { state: 'CONFIRMED' }, guardian: { state: 'CONFIRMED' } }
+  }
+  if (cancelled.value) {
+    return { scope, chain_status: current.status, authority_basis: 'onchain', operator: { state: 'CANCELLED' }, guardian: { state: 'CANCELLED' } }
+  }
+  if (current.status === 'QUEUED') {
+    return { scope, chain_status: 'QUEUED', authority_basis: 'onchain', operator: { state: 'QUEUED' }, guardian: { state: 'QUEUED' } }
+  }
+  const detail = effectiveDetail.value
+  if (detail?.signing_progress && detail.withdraw_id === current.withdraw_id && detail.signing_progress.authority_basis !== 'onchain') {
+    return detail.signing_progress
+  }
+  if (effectiveDetailError.value) {
+    return { scope, chain_status: current.status, authority_basis: 'runtime_partial', operator: { state: 'UNKNOWN' }, guardian: { state: 'UNKNOWN' } }
+  }
+  return { scope, chain_status: current.status, authority_basis: 'unobserved', operator: { state: 'SIGNING' }, guardian: { state: 'WAITING_OPERATOR' } }
+})
+function partyStateLabel(party: 'operator' | 'guardian', state: FrostSigningPartyState): string {
+  if (state === 'BLOCKED') return t(`withdrawClaim.partyState.${party === 'guardian' ? 'GUARDIAN_BLOCKED' : 'OPERATOR_BLOCKED'}`)
+  return t(`withdrawClaim.partyState.${state}`)
+}
+function partyStateTone(state: FrostSigningPartyState): string {
+  if (state === 'CONFIRMED' || state === 'OBSERVED_DONE') return 'done'
+  if (state === 'BLOCKED') return 'blocked'
+  if (state === 'SIGNING') return 'active'
+  if (state === 'CANCELLED') return 'cancelled'
+  return 'pending'
+}
+const partyBasisText = computed(() => {
+  const progress = dualSigningProgress.value
+  if (!progress) return ''
+  if (progress.authority_basis === 'onchain') return t('withdrawClaim.partyBasisOnchain')
+  if (effectiveDetailError.value) return t('withdrawClaim.partyBasisError')
+  if (progress.authority_basis === 'runtime_observed') return t('withdrawClaim.partyBasisObserved')
+  if (progress.authority_basis === 'runtime_partial') return t('withdrawClaim.partyBasisPartial')
+  return t('withdrawClaim.partyBasisUnobserved')
+})
+function clearDetailPollTimer() {
+  if (detailPollTimer !== null) window.clearTimeout(detailPollTimer)
+  detailPollTimer = null
+}
+function stopStandaloneDetail() {
+  detailSeq++
+  clearDetailPollTimer()
+  detailController?.abort()
+  detailController = null
+  localDetailLoading.value = false
+}
+async function loadStandaloneDetail(target: { node: string; withdrawId: string; jobId: string }) {
+  const seq = ++detailSeq
+  clearDetailPollTimer()
+  detailController?.abort()
+  const nextController = new AbortController()
+  detailController = nextController
+  localDetailLoading.value = true
+  try {
+    const detail = await fetchFrostWithdrawDetail(target.node, target.withdrawId, nextController.signal, target.jobId || undefined)
+    if (disposed || seq !== detailSeq || nextController.signal.aborted) return
+    localDetail.value = detail
+    localDetailError.value = ''
+  } catch (cause) {
+    if (!disposed && seq === detailSeq && !nextController.signal.aborted) {
+      localDetailError.value = cause instanceof Error ? cause.message : String(cause)
+    }
+  } finally {
+    if (detailController === nextController) detailController = null
+    if (!disposed && seq === detailSeq) {
+      localDetailLoading.value = false
+      const latest = detailTarget.value
+      if (latest && latest.node === target.node && latest.withdrawId === target.withdrawId && latest.jobId === target.jobId) {
+        detailPollTimer = window.setTimeout(() => { detailPollTimer = null; void loadStandaloneDetail(latest) }, DETAIL_POLL_INTERVAL_MS)
+      }
+    }
+  }
+}
+
 watch(identity, () => {
-  clearPollTimer(); clearExternalPollTimer()
-  result.value = null; connection.value = null; feedback.value = ''; txHash.value = ''; error.value = ''; cancelRequestTxId.value = ''
+  clearPollTimer(); clearExternalPollTimer(); stopStandaloneDetail()
+  result.value = null; localDetail.value = null; localDetailError.value = ''
+  connection.value = null; feedback.value = ''; txHash.value = ''; error.value = ''; cancelRequestTxId.value = ''
   externalExecution.value = null; externalStatusError.value = ''; externalChecking.value = false
   frostSigningFailed.value = false
+  receiptBlockHeight.value = 0
   dexReceiptState.value = props.requestTxId ? 'pending' : props.withdrawId || props.jobId ? 'confirmed' : 'idle'
   const legacyHash = readSavedExternalHash(legacyStorageKey.value)
   if (legacyHash) txHash.value = legacyHash
   void load()
 }, { immediate: true })
+watch(() => detailTarget.value ? JSON.stringify(detailTarget.value) : '', () => {
+  const target = detailTarget.value
+  if (!target) { stopStandaloneDetail(); return }
+  void loadStandaloneDetail(target)
+}, { immediate: true })
 watch(externalWalletKind, kind => { externalWalletID.value = externalWalletGateway.wallets.preferred(kind) })
 watch(externalWalletID, () => { connection.value = null; feedback.value = ''; error.value = ''; externalStatusError.value = ''; clearExternalPollTimer() })
-onUnmounted(() => { disposed = true; requestSeq++; clearPollTimer(); clearExternalPollTimer(); controller?.abort() })
+onUnmounted(() => { disposed = true; requestSeq++; clearPollTimer(); clearExternalPollTimer(); stopStandaloneDetail(); controller?.abort() })
 
 async function connect() {
   const call = validated.value
@@ -358,34 +487,26 @@ async function broadcastBTC() {
     if (current === identity.value) { error.value = errorMessage(cause); feedback.value = '' }
   } finally { busy.value = false }
 }
-function boundedOriginalRequestProof(current: WithdrawResult): string | undefined {
-  const proof = String(current.original_request_tx || '').trim()
-  if (!/^0x(?:[0-9a-fA-F]{2})+$/.test(proof)) return undefined
-  if ((proof.length - 2) / 2 > 16 * 1024) return undefined
-  return `0x${proof.slice(2).toLowerCase()}`
-}
 async function cancelWithdrawal() {
   const currentResult = result.value
   if (!currentResult || !canCancel.value || cancelBusy.value || cancelRequestTxId.value) return
-  if (!window.frostbit) {
-    error.value = t('trading.installWallet')
+  if (!walletAvailable()) {
+    error.value = t('trading.walletRequired')
     return
   }
   if (!window.confirm(t('withdrawClaim.cancelConfirm'))) return
 
   const current = identity.value
-  const payload: { type: 'frost_withdraw_cancel'; withdrawId: string; originalRequestTx?: string } = {
+  const payload: { type: 'frost_withdraw_cancel'; withdrawId: string } = {
     type: 'frost_withdraw_cancel',
     withdrawId: currentResult.withdraw_id,
   }
-  const proof = boundedOriginalRequestProof(currentResult)
-  if (proof) payload.originalRequestTx = proof
 
   cancelBusy.value = true
   error.value = ''
   feedback.value = t('withdrawClaim.cancelSubmitting')
   try {
-    const response = await window.frostbit.sendTransaction(payload)
+    const response = await sendWalletTransaction(props.node || '', payload)
     if (disposed || current !== identity.value) return
     cancelRequestTxId.value = String(response?.txId || response?.tx_id || '').trim()
     feedback.value = t('withdrawClaim.cancelSubmitted')
@@ -429,11 +550,62 @@ function download() {
           <span>{{ dexReceiptState === 'confirmed' ? t('withdrawClaim.dexConfirmed') : dexReceiptState === 'failed' ? t('withdrawClaim.dexFailed') : t('withdrawClaim.awaitingConfirmation') }}</span>
         </p>
         <div v-if="frostSigningActive" class="frost-signing-progress" role="status" aria-live="polite" data-testid="frost-signing-progress">
-          <div class="frost-signing-copy">
-            <span class="frost-signing-spinner" aria-hidden="true"></span>
-            <span><strong>{{ t('withdrawClaim.frostSigningTitle') }}</strong><small>{{ t('withdrawClaim.frostSigningDetail') }}</small></span>
+          <template v-if="btcParent">
+            <div class="frost-signing-copy">
+              <span class="frost-signing-spinner" aria-hidden="true"></span>
+              <span><strong>{{ t('withdrawClaim.frostSigningTitle') }}</strong><small>{{ t('withdrawClaim.btcParentDualSigningHint') }}</small></span>
+            </div>
+          </template>
+          <template v-else>
+            <div class="frost-signing-copy">
+              <span class="frost-signing-spinner" aria-hidden="true"></span>
+              <span><strong>{{ frostProgressTitle }}</strong><small>{{ frostProgressDetail }}</small></span>
+            </div>
+            <p v-if="queuedBatchProgress" class="signing-basis-note" data-testid="withdraw-batch-progress">{{ queuedBatchProgress.remaining > 0 ? t('withdrawClaim.batchWaitingProgress', { elapsed: queuedBatchProgress.elapsed, blocks: BATCH_WAIT_BLOCKS, target: queuedBatchProgress.target, remaining: queuedBatchProgress.remaining, size: batchFullSize }) : t('withdrawClaim.batchWaitingDue', { target: queuedBatchProgress.target }) }}</p>
+            <div v-if="dualSigningProgress" class="dual-signing-grid" data-testid="dual-signing-status">
+              <div class="signing-party-card" :class="partyStateTone(dualSigningProgress.operator.state)" data-testid="operator-signing-card">
+                <div class="signing-party-head">
+                  <span class="signing-party-label">{{ t('withdrawClaim.operatorPartyTitle') }}</span>
+                  <span v-if="dualSigningProgress.operator.retrying" class="signing-party-retry">{{ t('withdrawClaim.partyRetrying') }}</span>
+                </div>
+                <div class="signing-party-state">
+                  <span v-if="partyStateTone(dualSigningProgress.operator.state) === 'active'" class="party-spinner" aria-hidden="true"></span>
+                  <span v-else-if="partyStateTone(dualSigningProgress.operator.state) === 'done'" class="party-icon done" aria-hidden="true">✓</span>
+                  <span v-else-if="partyStateTone(dualSigningProgress.operator.state) === 'blocked'" class="party-icon blocked" aria-hidden="true">!</span>
+                  <span v-else class="party-dot" aria-hidden="true"></span>
+                  <strong>{{ partyStateLabel('operator', dualSigningProgress.operator.state) }}</strong>
+                </div>
+              </div>
+              <div class="signing-party-card" :class="partyStateTone(dualSigningProgress.guardian.state)" data-testid="guardian-signing-card">
+                <div class="signing-party-head">
+                  <span class="signing-party-label">{{ t('withdrawClaim.guardianPartyTitle') }}</span>
+                  <span v-if="dualSigningProgress.guardian.retrying" class="signing-party-retry">{{ t('withdrawClaim.partyRetrying') }}</span>
+                </div>
+                <div class="signing-party-state">
+                  <span v-if="partyStateTone(dualSigningProgress.guardian.state) === 'active'" class="party-spinner" aria-hidden="true"></span>
+                  <span v-else-if="partyStateTone(dualSigningProgress.guardian.state) === 'done'" class="party-icon done" aria-hidden="true">✓</span>
+                  <span v-else-if="partyStateTone(dualSigningProgress.guardian.state) === 'blocked'" class="party-icon blocked" aria-hidden="true">!</span>
+                  <span v-else class="party-dot" aria-hidden="true"></span>
+                  <strong>{{ partyStateLabel('guardian', dualSigningProgress.guardian.state) }}</strong>
+                </div>
+              </div>
+            </div>
+            <p v-if="partyBasisText" class="signing-basis-note" :class="{ warn: Boolean(effectiveDetailError) || dualSigningProgress?.authority_basis === 'runtime_partial' }" data-testid="dual-signing-basis">{{ partyBasisText }}</p>
+            <div class="frost-signing-track" role="progressbar" :aria-label="frostProgressTitle" :aria-valuetext="frostProgressDetail"><span></span></div>
+          </template>
+        </div>
+        <div v-else-if="signed && !btcParent && dualSigningProgress" class="dual-signing-confirmed" data-testid="dual-signing-status">
+          <div class="dual-signing-grid">
+            <div class="signing-party-card done" data-testid="operator-signing-card">
+              <div class="signing-party-head"><span class="signing-party-label">{{ t('withdrawClaim.operatorPartyTitle') }}</span></div>
+              <div class="signing-party-state"><span class="party-icon done" aria-hidden="true">✓</span><strong>{{ partyStateLabel('operator', dualSigningProgress.operator.state) }}</strong></div>
+            </div>
+            <div class="signing-party-card done" data-testid="guardian-signing-card">
+              <div class="signing-party-head"><span class="signing-party-label">{{ t('withdrawClaim.guardianPartyTitle') }}</span></div>
+              <div class="signing-party-state"><span class="party-icon done" aria-hidden="true">✓</span><strong>{{ partyStateLabel('guardian', dualSigningProgress.guardian.state) }}</strong></div>
+            </div>
           </div>
-          <div class="frost-signing-track" role="progressbar" :aria-label="t('withdrawClaim.frostSigningTitle')" :aria-valuetext="t('withdrawClaim.frostSigningDetail')"><span></span></div>
+          <p class="signing-basis-note" data-testid="dual-signing-basis">{{ partyBasisText }}</p>
         </div>
         <p v-if="result" class="claim-status" role="status">{{ result.status === 'PARTIALLY_CANCELLED' ? ui('已部分签名交付，未分配余额已退款', 'Partially delivered; unallocated remainder refunded') : signed ? t('withdrawClaim.signed') : cancelled ? t('withdrawClaim.cancelled') : ['SIGNING', 'CLAIMED'].includes(result.status) ? t('withdrawClaim.signing') : t('withdrawClaim.queued') }}</p>
         <p v-if="error && (!signed || !validated)" class="claim-error" role="alert">{{ error }}</p>
@@ -602,6 +774,27 @@ function download() {
 .frost-signing-spinner{width:16px;height:16px;box-sizing:border-box;border:2px solid rgba(165,180,252,.25);border-top-color:#a5b4fc;border-radius:50%;animation:frost-signing-spin .85s linear infinite;flex:0 0 auto}
 .frost-signing-track{position:relative;height:5px;overflow:hidden;border-radius:999px;background:rgba(99,102,241,.2)}
 .frost-signing-track span{position:absolute;inset:0 auto 0 0;width:38%;border-radius:inherit;background:linear-gradient(90deg,#818cf8,#c4b5fd,#818cf8);animation:frost-signing-sweep 1.4s ease-in-out infinite}
+.dual-signing-confirmed{display:grid;gap:8px;padding:12px 14px;border:1px solid rgba(52,211,153,.28);border-radius:11px;background:rgba(52,211,153,.06)}
+.dual-signing-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.signing-party-card{display:grid;gap:6px;padding:10px 12px;border-radius:9px;border:1px solid rgba(148,163,184,.2);background:rgba(15,23,42,.55);min-width:0}
+.signing-party-card.done{border-color:rgba(52,211,153,.35);background:rgba(16,185,129,.1)}
+.signing-party-card.active{border-color:rgba(99,102,241,.4);background:rgba(99,102,241,.1)}
+.signing-party-card.blocked{border-color:rgba(245,158,11,.45);background:rgba(245,158,11,.1)}
+.signing-party-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.signing-party-label{font-size:11px;font-weight:700;color:#cbd5e1}
+.signing-party-retry{font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(99,102,241,.22);color:#c7d2fe}
+.signing-party-state{display:flex;align-items:center;gap:7px;font-size:12px;color:#e2e8f0}
+.signing-party-card.done .signing-party-state{color:#6ee7b7}
+.signing-party-card.active .signing-party-state{color:#c7d2fe}
+.signing-party-card.blocked .signing-party-state{color:#fbbf24}
+.signing-basis-note{font-size:11px;color:#94a3b8;line-height:1.45}
+.signing-basis-note.warn{color:#fbbf24}
+.party-spinner{width:13px;height:13px;box-sizing:border-box;border:2px solid rgba(165,180,252,.25);border-top-color:#a5b4fc;border-radius:50%;animation:frost-signing-spin .85s linear infinite;flex:0 0 auto}
+.party-icon{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;border-radius:50%;font-size:10px;font-weight:800;flex:0 0 auto}
+.party-icon.done{background:rgba(52,211,153,.2);color:#6ee7b7}
+.party-icon.blocked{background:rgba(245,158,11,.22);color:#fbbf24}
+.party-dot{width:7px;height:7px;border-radius:50%;background:#64748b;flex:0 0 auto}
+@media(max-width:640px){.dual-signing-grid{grid-template-columns:1fr}}
 @keyframes frost-signing-spin{to{transform:rotate(360deg)}}
 @keyframes frost-signing-sweep{0%{transform:translateX(-115%)}100%{transform:translateX(365%)}}
 @media(prefers-reduced-motion:reduce){.frost-signing-spinner,.frost-signing-track span{animation:none}.frost-signing-track span{left:31%}}

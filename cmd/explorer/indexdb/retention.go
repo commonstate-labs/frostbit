@@ -13,6 +13,7 @@ import (
                                                                              
                                                                  
 type heightManifest struct {
+	GapStart               uint64           `json:"gap_start,omitempty"`
 	Keys                   []string         `json:"keys"`
 	TxIDs                  []string         `json:"tx_ids,omitempty"`
 	AddressDeltas          map[string]int   `json:"address_deltas,omitempty"`
@@ -98,7 +99,15 @@ func (idb *IndexDB) PruneToKeepLimited(currentHeight, keepHeights uint64, maxHei
                                                                              
 func (idb *IndexDB) PruneToKeepLimitedResult(currentHeight, keepHeights uint64, maxHeights int) (RetentionResult, error) {
 	result := RetentionResult{CurrentHeight: currentHeight, KeepHeights: keepHeights}
-	if idb == nil || keepHeights == 0 || currentHeight <= keepHeights {
+	if idb == nil || keepHeights == 0 {
+		return result, nil
+	}
+	retentionMu.Lock()
+	defer retentionMu.Unlock()
+	if currentHeight <= keepHeights {
+		if _, err := idb.pruneKLinesLimited(defaultKLinePruneDeletesPerRun); err != nil {
+			return result, err
+		}
 		return result, nil
 	}
 	if maxHeights <= 0 {
@@ -106,8 +115,6 @@ func (idb *IndexDB) PruneToKeepLimitedResult(currentHeight, keepHeights uint64, 
 	}
 	target := currentHeight - keepHeights
 	result.TargetHeight = target
-	retentionMu.Lock()
-	defer retentionMu.Unlock()
 
 	cursor, err := idb.retentionCursor()
 	if err != nil {
@@ -145,11 +152,25 @@ func (idb *IndexDB) PruneToKeepLimitedResult(currentHeight, keepHeights uint64, 
 		result.ProcessedHeights++
 		if pruned {
 			result.PrunedHeights++
+		} else {
+			_, end, err := idb.HistoryGapAt(height)
+			if err != nil {
+				return result, err
+			}
+			if end > height {
+				height = min(end, target)
+				if err := idb.Set(KeyRetentionCursor, strconv.FormatUint(height+1, 10)); err != nil {
+					return result, err
+				}
+			}
 		}
 		result.CursorAfter = height + 1
 	}
 	if result.CursorAfter <= target {
 		result.PendingHeights = target - result.CursorAfter + 1
+	}
+	if _, err := idb.pruneKLinesLimited(defaultKLinePruneDeletesPerRun); err != nil {
+		return result, err
 	}
 	return result, nil
 }
@@ -270,8 +291,15 @@ func (idb *IndexDB) pruneHeight(height uint64) (bool, error) {
 		Partial:    true,
 		Reason:     "explorer retention window",
 	}
-	if existing, existingErr := idb.GetHistoryMetadata(); existingErr == nil && existing != nil && existing.BaseHeight > metadata.BaseHeight {
-		metadata = *existing
+	existing, err := idb.GetHistoryMetadata()
+	if err != nil {
+		return false, err
+	}
+	if existing != nil {
+		metadata.GapCount, metadata.LastGapStart, metadata.LastGapEnd = existing.GapCount, existing.LastGapStart, existing.LastGapEnd
+		if existing.BaseHeight > metadata.BaseHeight {
+			metadata = *existing
+		}
 	}
 	metadataRaw, err := json.Marshal(metadata)
 	if err != nil {

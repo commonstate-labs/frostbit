@@ -23,16 +23,17 @@ import (
                                                                                
                                              
 type DualCustodySigningService struct {
-	inner     types.SigningService
-	reader    types.ChainStateReader
-	client    guardian.Client
-	mu        sync.Mutex
-	params    map[string]*types.SigningSessionParams
-	completed map[string]*types.SignedPackage
+	inner        types.SigningService
+	reader       types.ChainStateReader
+	client       guardian.Client
+	pollInterval time.Duration
+	mu           sync.Mutex
+	params       map[string]*types.SigningSessionParams
+	completed    map[string]*types.SignedPackage
 }
 
 func NewDualCustodySigningService(inner types.SigningService, reader types.ChainStateReader, client guardian.Client) *DualCustodySigningService {
-	return &DualCustodySigningService{inner: inner, reader: reader, client: client, params: make(map[string]*types.SigningSessionParams), completed: make(map[string]*types.SignedPackage)}
+	return &DualCustodySigningService{inner: inner, reader: reader, client: client, pollInterval: 500 * time.Millisecond, params: make(map[string]*types.SigningSessionParams), completed: make(map[string]*types.SignedPackage)}
 }
 func (s *DualCustodySigningService) StartSigningSession(ctx context.Context, p *types.SigningSessionParams) (string, error) {
 	if p == nil {
@@ -98,6 +99,10 @@ func (s *DualCustodySigningService) StartSigningSession(ctx context.Context, p *
 
                                                                                  
 func dualMigrationBase(p *types.SigningSessionParams) (string, error) {
+	if strings.HasPrefix(p.JobID, chain.WithdrawSigningSessionPrefix) {
+		base, _, err := chain.ParseWithdrawSigningSessionID(p.JobID)
+		return base, err
+	}
 	if !strings.HasPrefix(p.JobID, "migration_") {
 		return "", nil
 	}
@@ -180,9 +185,6 @@ func (s *DualCustodySigningService) WaitForCompletion(ctx context.Context, id st
 		}
 		return cloneDualPackage(result), nil
 	}
-	if s.client == nil {
-		return nil, fmt.Errorf("WAITING_GUARDIAN: configure guardian.endpoint")
-	}
 	if s.reader == nil {
 		return nil, fmt.Errorf("guardian finalized state unavailable")
 	}
@@ -191,16 +193,16 @@ func (s *DualCustodySigningService) WaitForCompletion(ctx context.Context, id st
 	if err != nil || !found || proto.Unmarshal(raw, &cfg) != nil {
 		return nil, fmt.Errorf("guardian consensus configuration unavailable")
 	}
+	canonicalJobID, err := dualCanonicalJobID(p)
+	if err != nil {
+		return nil, err
+	}
 	request := guardian.Request{Chain: chain.NormalizeChain(p.Chain), VaultID: p.VaultID, Epoch: p.KeyEpoch, JobID: p.JobID}
 	if strings.HasPrefix(p.JobID, "migration_") {
 		var migration pb.FrostVaultMigrationState
 		key := keys.KeyFrostVaultMigration(request.Chain, p.VaultID, p.KeyEpoch+1)
 		if strings.HasPrefix(p.JobID, "migration_part_") {
-			base, e := dualMigrationBase(p)
-			if e != nil {
-				return nil, e
-			}
-			key = keys.KeyFrostBtcMigrationChildState(base)
+			key = keys.KeyFrostBtcMigrationChildState(canonicalJobID)
 		}
 		raw, found, err = s.reader.Get(key)
 		if err != nil || !found || proto.Unmarshal(raw, &migration) != nil {
@@ -209,25 +211,33 @@ func (s *DualCustodySigningService) WaitForCompletion(ctx context.Context, id st
 		request.TemplateHash = migration.TemplateHash
 	} else {
 		var job pb.FrostWithdrawJobState
-		raw, found, err = s.reader.Get(keys.KeyFrostWithdrawJob(p.JobID))
+		raw, found, err = s.reader.Get(keys.KeyFrostWithdrawJob(canonicalJobID))
 		if err != nil || !found || proto.Unmarshal(raw, &job) != nil {
 			return nil, fmt.Errorf("guardian withdrawal intent unavailable")
 		}
 		request.TemplateHash = job.TemplateHash
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	signatures, err := s.client.Sign(waitCtx, request)
+	onChainKey := keys.KeyFrostGuardianSignature(request.Chain, p.VaultID, p.KeyEpoch, canonicalJobID, request.TemplateHash)
+	signatures, onChainFound, err := s.readOnChainGuardianSignatures(p, cfg.GuardianPubkey, onChainKey)
 	if err != nil {
-		return nil, fmt.Errorf("WAITING_GUARDIAN: %w", err)
+		return nil, err
 	}
-	if len(signatures) != len(p.Messages) {
-		return nil, fmt.Errorf("guardian signature count mismatch")
-	}
-	for i, m := range p.Messages {
-		valid, e := frostcrypto.Verify(p.SignAlgo, cfg.GuardianPubkey, m, signatures[i])
-		if e != nil || !valid {
-			return nil, fmt.Errorf("guardian signature %d failed verification", i)
+	if !onChainFound {
+		waitCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		if s.client != nil {
+			signatures, err = s.client.Sign(waitCtx, request)
+			if err != nil {
+				return nil, fmt.Errorf("WAITING_GUARDIAN: %w", err)
+			}
+			if err := verifyDualGuardianSignatures(p, cfg.GuardianPubkey, signatures); err != nil {
+				return nil, err
+			}
+		} else {
+			signatures, err = s.waitForOnChainGuardianSignatures(waitCtx, id, p, cfg.GuardianPubkey, onChainKey)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	copyResult := cloneDualPackage(result)
@@ -236,6 +246,70 @@ func (s *DualCustodySigningService) WaitForCompletion(ctx context.Context, id st
 		return nil, err
 	}
 	return cloneDualPackage(copyResult), nil
+}
+
+func dualCanonicalJobID(p *types.SigningSessionParams) (string, error) {
+	if strings.HasPrefix(p.JobID, chain.WithdrawSigningSessionPrefix) || strings.HasPrefix(p.JobID, "migration_") {
+		return dualMigrationBase(p)
+	}
+	return p.JobID, nil
+}
+
+func verifyDualGuardianSignatures(p *types.SigningSessionParams, pubkey []byte, signatures [][]byte) error {
+	if len(signatures) != len(p.Messages) {
+		return fmt.Errorf("guardian signature count mismatch")
+	}
+	for i, m := range p.Messages {
+		valid, e := frostcrypto.Verify(p.SignAlgo, pubkey, m, signatures[i])
+		if e != nil || !valid {
+			return fmt.Errorf("guardian signature %d failed verification", i)
+		}
+	}
+	return nil
+}
+
+func (s *DualCustodySigningService) readOnChainGuardianSignatures(p *types.SigningSessionParams, pubkey []byte, onChainKey string) ([][]byte, bool, error) {
+	raw, found, err := s.reader.Get(onChainKey)
+	if err != nil || !found || len(raw) == 0 {
+		return nil, false, err
+	}
+	var state pb.FrostGuardianSignatureState
+	if err := proto.Unmarshal(raw, &state); err != nil {
+		return nil, false, fmt.Errorf("invalid on-chain guardian signature state")
+	}
+	if err := verifyDualGuardianSignatures(p, pubkey, state.Signatures); err != nil {
+		return nil, false, err
+	}
+	return state.Signatures, true, nil
+}
+
+func (s *DualCustodySigningService) waitForOnChainGuardianSignatures(ctx context.Context, id string, p *types.SigningSessionParams, pubkey []byte, onChainKey string) ([][]byte, error) {
+	interval := s.pollInterval
+	if interval <= 0 {
+		interval = 500 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("WAITING_GUARDIAN: waiting for on-chain guardian signature")
+		case <-ticker.C:
+			s.mu.Lock()
+			active := s.params[id] == p
+			s.mu.Unlock()
+			if !active {
+				return nil, fmt.Errorf("signing session was cancelled or superseded")
+			}
+			sigs, found, err := s.readOnChainGuardianSignatures(p, pubkey, onChainKey)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				return sigs, nil
+			}
+		}
+	}
 }
 func (s *DualCustodySigningService) cacheResult(id string, token *types.SigningSessionParams, result *types.SignedPackage) error {
 	s.mu.Lock()

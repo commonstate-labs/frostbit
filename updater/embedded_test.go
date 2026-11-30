@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"dex/protocol"
 )
@@ -55,7 +56,7 @@ type embeddedFixture struct {
 	release                            release
 	manifest                           Manifest
 	manifestBytes, node                []byte
-	latestCalls, assetCalls, execCalls int
+	latestCalls, assetCalls, manifestCalls, nodeCalls, execCalls int
 	execPath                           string
 	lockHeld                           bool
 	execArgs, execEnv                  []string
@@ -90,9 +91,11 @@ func newEmbeddedFixture(t *testing.T) *embeddedFixture {
 			json.NewEncoder(w).Encode(f.release)
 		case "/repos/" + Repository + "/releases/assets/1":
 			f.assetCalls++
+			f.manifestCalls++
 			w.Write(f.manifestBytes)
 		case "/repos/" + Repository + "/releases/assets/2":
 			f.assetCalls++
+			f.nodeCalls++
 			w.Write(f.node)
 		default:
 			http.NotFound(w, r)
@@ -276,9 +279,22 @@ func TestBootstrapWithoutCacheDoesNotCreateAnything(t *testing.T) {
 
 func TestRejectedCandidatesNeverExecOrActivate(t *testing.T) {
 	tests := []struct {
-		name   string
-		change func(*embeddedFixture)
-	}{{"mutable", func(f *embeddedFixture) { f.release.Immutable = false }}, {"draft", func(f *embeddedFixture) { f.release.Draft = true }}, {"prerelease", func(f *embeddedFixture) { f.release.Prerelease = true }}, {"proof", func(f *embeddedFixture) { f.runner.failProof = true }}, {"config", func(f *embeddedFixture) { f.runner.failConfig = true }}, {"chain", func(f *embeddedFixture) { f.manifest.ChainIDs = []uint64{1}; f.refresh(t) }}, {"protocol", func(f *embeddedFixture) { f.manifest.ProtocolVersion++; f.refresh(t) }}, {"db", func(f *embeddedFixture) { f.manifest.DatabaseVersion++; f.refresh(t) }}, {"tampered", func(f *embeddedFixture) { f.node = []byte("wrong") }}, {"unknown baseline", func(f *embeddedFixture) { f.agent.cfg.Info.Version = "dev" }}}
+		name           string
+		change         func(*embeddedFixture)
+		manifestReject bool
+	}{
+		{"mutable", func(f *embeddedFixture) { f.release.Immutable = false }, false},
+		{"draft", func(f *embeddedFixture) { f.release.Draft = true }, false},
+		{"prerelease", func(f *embeddedFixture) { f.release.Prerelease = true }, false},
+		{"proof", func(f *embeddedFixture) { f.runner.failProof = true }, false},
+		{"config", func(f *embeddedFixture) { f.runner.failConfig = true }, false},
+		{"chain", func(f *embeddedFixture) { f.manifest.ChainIDs = []uint64{1}; f.refresh(t) }, true},
+		{"protocol", func(f *embeddedFixture) { f.manifest.ProtocolVersion++; f.refresh(t) }, true},
+		{"db", func(f *embeddedFixture) { f.manifest.DatabaseVersion++; f.refresh(t) }, true},
+		{"goarch", func(f *embeddedFixture) { f.manifest.GOARCH = "arm64"; f.refresh(t) }, true},
+		{"tampered", func(f *embeddedFixture) { f.node = []byte("wrong") }, false},
+		{"unknown baseline", func(f *embeddedFixture) { f.agent.cfg.Info.Version = "dev" }, false},
+	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newEmbeddedFixture(t)
@@ -291,6 +307,97 @@ func TestRejectedCandidatesNeverExecOrActivate(t *testing.T) {
 			}
 			if _, e := os.Stat(filepath.Join(f.cfg.StateDir, "state.json")); !os.IsNotExist(e) {
 				t.Fatal("invalid candidate changed selection journal")
+			}
+			if tc.manifestReject {
+				if f.manifestCalls != 1 || f.nodeCalls != 0 {
+					t.Fatalf("incompatible manifest downloaded node binary: manifest=%d node=%d", f.manifestCalls, f.nodeCalls)
+				}
+				if want := "proof:" + ManifestName("linux", "amd64"); len(f.runner.events) != 1 || f.runner.events[0] != want {
+					t.Fatalf("incompatible manifest ran unexpected helpers: %v", f.runner.events)
+				}
+				entries, _ := os.ReadDir(f.cfg.StateDir)
+				for _, entry := range entries {
+					if strings.HasPrefix(entry.Name(), "download-") {
+						t.Fatalf("temporary download dir leaked: %s", entry.Name())
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestManifestCompatibleAndPollIntervalBounds(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.PollInterval != time.Hour {
+		t.Fatalf("default PollInterval=%s, want 1h", cfg.PollInterval)
+	}
+	f := newEmbeddedFixture(t)
+	c := f.cfg
+	c.PollInterval = time.Minute
+	if e := c.validate(); e != nil {
+		t.Fatalf("1m PollInterval rejected: %v", e)
+	}
+	c.PollInterval = 59 * time.Second
+	if e := c.validate(); e == nil {
+		t.Fatal("59s PollInterval accepted")
+	}
+	if e := manifestCompatible(f.cfg.Info, f.manifest); e != nil {
+		t.Fatalf("valid manifest rejected: %v", e)
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Manifest)
+	}{
+		{"chain", func(m *Manifest) { m.ChainIDs = []uint64{1} }},
+		{"goos", func(m *Manifest) { m.GOOS = "darwin" }},
+		{"goarch", func(m *Manifest) { m.GOARCH = "arm64" }},
+		{"protocol", func(m *Manifest) { m.ProtocolVersion++ }},
+		{"db", func(m *Manifest) { m.DatabaseVersion++ }},
+		{"same-version", func(m *Manifest) { m.Tag, m.Version = f.cfg.Info.Version, f.cfg.Info.Version }},
+		{"downgrade", func(m *Manifest) { m.Tag, m.Version = "v0.9.0", "v0.9.0" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := f.manifest
+			tc.mutate(&m)
+			if e := manifestCompatible(f.cfg.Info, m); e == nil {
+				t.Fatalf("incompatible manifest (%s) accepted", tc.name)
+			}
+		})
+	}
+}
+
+func TestCandidateMismatchAfterCompatibleManifestRejected(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*BinaryInfo)
+	}{
+		{"chain", func(i *BinaryInfo) { i.ChainID = 1 }},
+		{"protocol", func(i *BinaryInfo) { i.ProtocolVersion++ }},
+		{"db", func(i *BinaryInfo) { i.DatabaseVersion++ }},
+		{"goarch", func(i *BinaryInfo) { i.GOARCH = "arm64" }},
+		{"commit", func(i *BinaryInfo) { i.Commit = strings.Repeat("c", 40) }},
+		{"upgrade-schedule", func(i *BinaryInfo) {
+			i.UpgradeSchedule = []protocol.Upgrade{{Version: 4, ActivationHeight: 100, ID: "coordinated"}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEmbeddedFixture(t)
+			tc.mutate(&f.runner.info)
+			if _, e := f.agent.PrepareOnce(context.Background()); e == nil {
+				t.Fatalf("mismatched candidate (%s) accepted", tc.name)
+			}
+			if f.manifestCalls != 1 || f.nodeCalls != 1 {
+				t.Fatalf("unexpected download counts: manifest=%d node=%d", f.manifestCalls, f.nodeCalls)
+			}
+			events := strings.Join(f.runner.events, ",")
+			if strings.Count(events, "proof:") != 2 || !strings.Contains(events, "--upgrade-info") || strings.Contains(events, "--check-config") {
+				t.Fatalf("unexpected helper sequence: %v", f.runner.events)
+			}
+			if _, e := os.Stat(filepath.Join(f.cfg.StateDir, "state.json")); !os.IsNotExist(e) {
+				t.Fatal("mismatched candidate wrote state.json")
+			}
+			if entries, _ := os.ReadDir(filepath.Join(f.cfg.StateDir, "versions")); len(entries) != 0 {
+				t.Fatalf("mismatched candidate cached binary: %v", entries)
 			}
 		})
 	}

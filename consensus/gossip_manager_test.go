@@ -75,6 +75,7 @@ func TestHandleGossipRelaysNewBlockExactlyOnce(t *testing.T) {
 		&gossipRelayTestEventBus{},
 		logs.NewNodeLogger("gossip-relay-test", 0),
 	)
+	gm.SetQueryManager(&QueryManager{livenessTracker: verifiedParticipantTrackerForTest()})
 	pm := mustNewProposalManagerWithProposer(t,
 		"node-self",
 		transport,

@@ -62,3 +62,23 @@ func TestGuardianValidatingNodeURLBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardianKeySourceValidation(t *testing.T) {
+	for _, args := range [][]string{
+		{"serve", "--frost-config", "a.json", "--node-url", "https://127.0.0.1:6000"},
+		{"serve", "--keys", "k.json", "--keys-fd", "3", "--frost-config", "a.json", "--node-url", "https://127.0.0.1:6000"},
+		{"serve", "--keys-fd", "2", "--frost-config", "a.json", "--node-url", "https://127.0.0.1:6000"},
+	} {
+		if err := run(args); err == nil {
+			t.Fatalf("invalid serve args accepted: %v", args)
+		}
+	}
+	f := filepath.Join(t.TempDir(), "k.json")
+	if err := os.WriteFile(f, []byte(`{"ok":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := readGuardianKeys(f, -1)
+	if err != nil || string(raw) != `{"ok":true}` {
+		t.Fatalf("readGuardianKeys: raw=%q err=%v", raw, err)
+	}
+}

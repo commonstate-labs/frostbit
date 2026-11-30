@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func TestContainerEntrypointUsesInheritedDescriptors(t *testing.T) {
 		`exec "$register_bin" --private-key-fd=3 --print-address`,
 		"register requires --confirm-ready as the first argument",
 		"register journal path is fixed by the container entrypoint",
-		`exec "$register_bin" --private-key-fd=3 "$@" --state-file=/state/registration.json`,
+		`exec "$register_bin" register --config="$miner_cli_config" --private-key-fd=3 "$@" --state-file=/state/registration.json`,
 		"config requires exactly one print mode",
 		"/run/secrets/dex-miner/private_key",
 		"/run/secrets/dex-arbitrage/private_key",
@@ -262,7 +263,6 @@ func TestPublicCIVerifiesBothSourceAndExportedTrees(t *testing.T) {
 	for _, required := range []string{
 		"actions/setup-node@v4",
 		"explorer/package-lock.json",
-		"wallet/package-lock.json",
 		"bash scripts/verify-public.sh",
 		"GOFLAGS: -buildvcs=false",
 		"-f scripts/package/main.go && -f scripts/publicguard/main.go",
@@ -292,7 +292,7 @@ func TestPublicRepositoryIgnoreContract(t *testing.T) {
 	if strings.Contains(gitignore, "explorer/package-lock.json") {
 		t.Fatal("explorer/package-lock.json is still ignored; npm ci would not be reproducible")
 	}
-	for _, required := range []string{"!bin/README.md", "!bin/README.en.md"} {
+	for _, required := range []string{"!bin/README.md", "!bin/README.en.md", "!bin/README.zh-CN.md"} {
 		if !strings.Contains(gitignore, required) {
 			t.Errorf("release documentation would be lost in a fresh repository: missing %q", required)
 		}
@@ -304,10 +304,23 @@ func TestPublicRepositoryIgnoreContract(t *testing.T) {
 }
 
 func TestPublicTemplatesDoNotLinkOperatorAccountsOrInfrastructure(t *testing.T) {
-	bodies := []string{
-		readDeploymentFile(t, "..", "bin", "README.md"),
-		readDeploymentFile(t, "..", "bin", "README.en.md"),
-		readDeploymentFile(t, "k8s", "prod.yaml"),
+	officialDocsLink := regexp.MustCompile(`\]\(https://frostbit\.io/(?:#docs_center/[a-z0-9-]+)?\)`)
+	officialRepoLink := regexp.MustCompile(`\]\(https://github\.com/commonstate-labs/frostbit/(?:releases/(?:latest|tag/v[0-9]+\.[0-9]+\.[0-9]+)|blob/main/deploy/(?:PUBLICATION\.md|updater/README\.md))\)`)
+	bodies := []string{readDeploymentFile(t, "k8s", "prod.yaml")}
+	for _, name := range []string{"README.md", "README.en.md", "README.zh-CN.md"} {
+		for _, parts := range [][]string{{"..", "bin", name}, {"..", name}} {
+			data, err := os.ReadFile(filepath.Join(parts...))
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				t.Fatalf("read %v: %v", parts, err)
+			}
+			body := officialDocsLink.ReplaceAllString(string(data), "]()")
+			body = officialRepoLink.ReplaceAllString(body, "]()")
+			bodies = append(bodies, body)
+			break
+		}
 	}
 	for _, body := range bodies {
 		lower := strings.ToLower(body)

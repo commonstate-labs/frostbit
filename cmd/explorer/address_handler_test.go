@@ -8,13 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"dex/assetid"
 	"dex/pb"
 
 	"google.golang.org/protobuf/proto"
 )
 
 func TestHandleAddressReturnsZeroAccountWhenNodeReportsNotFound(t *testing.T) {
-	const address = "fbc1qtestaccount"
+	const address = "0xf1b0000000000000000000000000000000000085"
 	node := newAccountErrorTestNode(t, "account not found: not found")
 	s := &server{
 		client:       node.Client(),
@@ -54,7 +55,7 @@ func TestHandleAddressPreservesNonNotFoundNodeError(t *testing.T) {
 		allowedNodes: map[string]struct{}{strings.TrimPrefix(node.URL, "https://"): {}},
 	}
 
-	response := requestAddressForTest(t, s, strings.TrimPrefix(node.URL, "https://"), "fbc1qtestaccount")
+	response := requestAddressForTest(t, s, strings.TrimPrefix(node.URL, "https://"), "0xf1b0000000000000000000000000000000000085")
 	if response.Error != "account not found: state database unavailable" {
 		t.Fatalf("response error = %q", response.Error)
 	}
@@ -64,7 +65,7 @@ func TestHandleAddressPreservesNonNotFoundNodeError(t *testing.T) {
 }
 
 func TestHandleAddressUsesDefaultNodeWhenRequestOmitsNode(t *testing.T) {
-	const address = "fbc1qtestaccount"
+	const address = "0xf1b0000000000000000000000000000000000085"
 	node := newAccountBalanceTestNode(t, address, "123456789", "")
 	nodeAddress := strings.TrimPrefix(node.URL, "https://")
 	s := &server{
@@ -78,13 +79,13 @@ func TestHandleAddressUsesDefaultNodeWhenRequestOmitsNode(t *testing.T) {
 	if response.Error != "" {
 		t.Fatalf("unexpected response error: %s", response.Error)
 	}
-	if response.Account == nil || response.Account.Balances["FB"] == nil {
+	if response.Account == nil || response.Account.Balances[assetid.FB] == nil {
 		t.Fatalf("missing account balance: %+v", response.Account)
 	}
 	if !response.Account.Exists {
 		t.Fatal("existing node account was reported as absent")
 	}
-	if got := response.Account.Balances["FB"].Balance; got != "123456789" {
+	if got := response.Account.Balances[assetid.FB].Balance; got != "123456789" {
 		t.Fatalf("FB balance = %q", got)
 	}
 	if response.Account.RentStatus == nil || response.Account.RentStatus.SpendableFB != "123456789" {
@@ -98,7 +99,7 @@ func TestHandleAddressUsesDefaultNodeWhenRequestOmitsNode(t *testing.T) {
 }
 
 func TestHandleAddressPreservesBalanceFetchError(t *testing.T) {
-	const address = "fbc1qtestaccount"
+	const address = "0xf1b0000000000000000000000000000000000085"
 	node := newAccountBalanceTestNode(t, address, "", "state database unavailable")
 	nodeAddress := strings.TrimPrefix(node.URL, "https://")
 	s := &server{
@@ -117,7 +118,7 @@ func TestHandleAddressPreservesBalanceFetchError(t *testing.T) {
 }
 
 func TestHandleAddressPreservesRentStatusFetchError(t *testing.T) {
-	const address = "fbc1qtestaccount"
+	const address = "0xf1b0000000000000000000000000000000000085"
 	node := newAccountBalanceTestNode(t, address, "123", "", "state database unavailable")
 	nodeAddress := strings.TrimPrefix(node.URL, "https://")
 	s := &server{
@@ -136,14 +137,14 @@ func TestHandleAddressPreservesRentStatusFetchError(t *testing.T) {
 }
 
 func TestHandleAddressRejectsMissingNodeConfiguration(t *testing.T) {
-	response := requestAddressForTest(t, &server{}, "", "fbc1qtestaccount")
+	response := requestAddressForTest(t, &server{}, "", "0xf1b0000000000000000000000000000000000085")
 	if response.Error != "node is not configured" || response.Account != nil {
 		t.Fatalf("response = %+v", response)
 	}
 }
 
 func TestHandleAddressRequireRemoteNeverFallsBackToLocalState(t *testing.T) {
-	const address = "fbc1qtestaccount"
+	const address = "0xf1b0000000000000000000000000000000000085"
 	body, err := json.Marshal(addressRequest{Address: address, RequireRemote: true})
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +197,7 @@ func newAccountBalanceTestNode(t *testing.T, address, balance, balanceError stri
 	mux.HandleFunc("/getaccountbalances", func(w http.ResponseWriter, _ *http.Request) {
 		response := &pb.GetAccountBalancesResponse{Error: balanceError}
 		if balanceError == "" {
-			response.Balances = map[string]*pb.TokenBalance{"FB": {Balance: balance}}
+			response.Balances = map[string]*pb.TokenBalance{assetid.FB: {Balance: balance}}
 		}
 		data, err := proto.Marshal(response)
 		if err != nil {
@@ -227,13 +228,13 @@ func writeAccountAssetForTest(t *testing.T, w http.ResponseWriter, address, bala
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"owner":           address,
-		"token":           "FB",
+		"token":           assetid.FB,
 		"balance_buckets": balance,
 		"indexed_claims":  "0",
 		"total":           balance,
 		"rent": map[string]any{
 			"owner":                address,
-			"token":                "FB",
+			"token":                assetid.FB,
 			"managed":              true,
 			"state":                "renting",
 			"as_of_height":         10,

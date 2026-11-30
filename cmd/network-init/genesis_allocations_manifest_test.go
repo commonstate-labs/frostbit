@@ -1,6 +1,7 @@
 package main
 
 import (
+	"dex/assetid"
 	"encoding/json"
 	"math/big"
 	"os"
@@ -10,9 +11,10 @@ import (
 	"testing"
 
 	"dex/config"
+	"dex/protocol"
 )
 
-const testOrdinaryGenesisAddress = "fbc1qw508d6qejxtdg4y5r3zarvary0c5xw7kng2fs8"
+const testOrdinaryGenesisAddress = "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
 
 func TestGenerateNetworkMergesStrictPublicGenesisAllocations(t *testing.T) {
 	tokens := config.DefaultGenesisConfig().Tokens
@@ -45,7 +47,7 @@ func TestGenerateNetworkMergesStrictPublicGenesisAllocations(t *testing.T) {
 func TestGenericProfileAcceptsOnlyExplicitOrdinaryAllocations(t *testing.T) {
 	output := filepath.Join(t.TempDir(), "network")
 	allocation := config.GenesisAlloc{Balances: map[string]config.GenesisBalance{
-		"FB": {Balance: "1000000000000"},
+		assetid.FB: {Balance: "1000000000000"},
 	}}
 	if err := generateNetworkTopologyWithProfileAndAllocations(
 		output, 2, 2, 51022, "127.0.0.1", 6000, "", runtimeProfileGeneric,
@@ -75,7 +77,7 @@ func TestGenericProfileAcceptsOnlyExplicitOrdinaryAllocations(t *testing.T) {
 }
 
 func TestLoadPublicGenesisAllocationsFailsClosed(t *testing.T) {
-	allocation := config.GenesisAlloc{Balances: map[string]config.GenesisBalance{"FB": {Balance: "1"}}}
+	allocation := config.GenesisAlloc{Balances: map[string]config.GenesisBalance{assetid.FB: {Balance: "1"}}}
 	document := publicGenesisAllocationsDocument{
 		SchemaVersion: publicGenesisAllocationsSchema,
 		Kind:          publicGenesisAllocationsKind,
@@ -115,17 +117,17 @@ func TestOrdinaryGenesisAllocationValidationRejectsMinerStateAndMalformedAmounts
 		mutate func(config.GenesisAlloc) config.GenesisAlloc
 	}{
 		{"miner locked", func(a config.GenesisAlloc) config.GenesisAlloc {
-			b := a.Balances["FB"]
+			b := a.Balances[assetid.FB]
 			b.MinerLockedBalance = "1"
-			a.Balances["FB"] = b
+			a.Balances[assetid.FB] = b
 			return a
 		}},
 		{"leading zero", func(a config.GenesisAlloc) config.GenesisAlloc {
-			a.Balances["FB"] = config.GenesisBalance{Balance: "01"}
+			a.Balances[assetid.FB] = config.GenesisBalance{Balance: "01"}
 			return a
 		}},
 		{"missing asset", func(a config.GenesisAlloc) config.GenesisAlloc {
-			delete(a.Balances, "FB")
+			delete(a.Balances, assetid.FB)
 			return a
 		}},
 	}
@@ -184,4 +186,115 @@ func quarterSupplyAllocation(t *testing.T, tokens []config.GenesisToken) config.
 		balances[token.Address] = config.GenesisBalance{Balance: new(big.Int).Quo(supply, big.NewInt(4)).String()}
 	}
 	return config.GenesisAlloc{Balances: balances}
+}
+
+func TestMainnet51025ProductionGenesisAllocationsWithValidatorFundingSource(t *testing.T) {
+	const (
+		launchAddr    = "0x2432fbbc486c7f01f3960bbe3155f595d147ad07"
+		incentivePool = "0x661420f2dda9d1da7377e25f943b56507d00a754"
+	)
+	prodGenesis, err := config.LoadGenesisConfig(filepath.Join("..", "..", "config", "env", "prod", "genesis.json"))
+	if err != nil {
+		t.Fatalf("load checked-in prod genesis: %v", err)
+	}
+	allocations := prodGenesis.Alloc
+	if len(allocations) != 18 {
+		t.Fatalf("prod genesis account count=%d want 18", len(allocations))
+	}
+	if _, err := os.Stat(filepath.Join("..", "..", "deploy", "mainnet51025")); err == nil {
+		manifestAllocs, err := loadPublicGenesisAllocations(filepath.Join("..", "..", "deploy", "mainnet51025", "genesis-allocations.mainnet51025.json"))
+		if err != nil {
+			t.Fatalf("load mainnet 51025 allocations manifest: %v", err)
+		}
+		if !reflect.DeepEqual(prodGenesis.Alloc, manifestAllocs) {
+			t.Fatal("checked-in config/env/prod/genesis.json alloc does not match deploy/mainnet51025/genesis-allocations.mainnet51025.json")
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("stat deploy/mainnet51025: %v", err)
+	}
+
+	                                                                                                                                             
+	overAllocDir := filepath.Join(t.TempDir(), "over-alloc")
+	err = generateNetworkTopologyWithValidatorFundingSource(
+		overAllocDir, 4, 4, protocol.ProductionChainID, "127.0.0.1", 6000, "",
+		runtimeProfileGeneric, allocations, false, "", testNetworkGuardian(),
+	)
+	if err == nil || !strings.Contains(err.Error(), "exceeds total_supply") {
+		t.Fatalf("without funding source err=%v want exceeds total_supply", err)
+	}
+	if _, statErr := os.Stat(overAllocDir); !os.IsNotExist(statErr) {
+		t.Fatalf("failed generation left directory behind: %v", statErr)
+	}
+
+	                                                                                                                 
+	outputDir := filepath.Join(t.TempDir(), "mainnet51025")
+	if err := generateNetworkTopologyWithValidatorFundingSource(
+		outputDir, 4, 4, protocol.ProductionChainID, "127.0.0.1", 6000, "",
+		runtimeProfileGeneric, allocations, false, incentivePool, testNetworkGuardian(),
+	); err != nil {
+		t.Fatalf("generate mainnet 51025 with funding source: %v", err)
+	}
+	genesis, err := config.LoadGenesisConfig(filepath.Join(outputDir, "genesis.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(genesis.Tokens, config.ProductionGenesisTokens()) {
+		t.Fatal("generated mainnet 51025 tokens do not match ProductionGenesisTokens()")
+	}
+	if len(genesis.Alloc) != 22 {
+		t.Fatalf("generated mainnet 51025 alloc count=%d want 22 (4 validators + 18 ordinary)", len(genesis.Alloc))
+	}
+	if got := genesis.Alloc[launchAddr].Balances[assetid.FB].Balance; got != "12900000000000000" {
+		t.Fatalf("launch address FB=%s want 12900000000000000", got)
+	}
+	if got := genesis.Alloc[incentivePool].Balances[assetid.FB].Balance; got != "499974400000000" {
+		t.Fatalf("incentive pool FB=%s want 499974400000000 (5M - 256 FB)", got)
+	}
+	sumFB := new(big.Int)
+	for addr, item := range genesis.Alloc {
+		fb, ok := item.Balances[assetid.FB]
+		if !ok {
+			t.Fatalf("missing FB balance for %s", addr)
+		}
+		if fb.Balance != "" {
+			v, _ := new(big.Int).SetString(fb.Balance, 10)
+			sumFB.Add(sumFB, v)
+		}
+		if fb.MinerLockedBalance != "" {
+			v, _ := new(big.Int).SetString(fb.MinerLockedBalance, 10)
+			sumFB.Add(sumFB, v)
+		}
+	}
+	wantTotal := new(big.Int).SetUint64(protocol.ProductionGenesisFBSupplyRaw)
+	if sumFB.Cmp(wantTotal) != 0 {
+		t.Fatalf("total allocated FB=%s want %s", sumFB, wantTotal)
+	}
+	if err := validateExistingNetworkTopologyWithProfile(outputDir, 4, 4, protocol.ProductionChainID, runtimeProfileGeneric); err != nil {
+		t.Fatalf("validateExistingNetworkTopology failed: %v", err)
+	}
+	if err := validatePublicGenesisAllocationsMatchWithOptions(outputDir, allocations, false, false, incentivePool); err != nil {
+		t.Fatalf("validatePublicGenesisAllocationsMatchWithOptions failed: %v", err)
+	}
+	if err := validatePublicGenesisAllocationsMatchWithOptions(outputDir, allocations, false, false, ""); err == nil {
+		t.Fatal("matching without funding source unexpectedly succeeded")
+	}
+
+	                                                                                                                         
+	exactDrain := map[string]config.GenesisAlloc{
+		testOrdinaryGenesisAddress: {Balances: map[string]config.GenesisBalance{
+			assetid.FB: {Balance: "25600000000"},                         
+		}},
+	}
+	if _, err := applyValidatorFundingSource(exactDrain, nil, testOrdinaryGenesisAddress, big.NewInt(25600000000)); err == nil || !strings.Contains(err.Error(), "strictly exceed") {
+		t.Fatalf("exact drain err=%v want strictly exceed", err)
+	}
+	if _, err := applyValidatorFundingSource(exactDrain, nil, testOrdinaryGenesisAddress, big.NewInt(25600000001)); err == nil || !strings.Contains(err.Error(), "strictly exceed") {
+		t.Fatalf("shortfall err=%v want strictly exceed", err)
+	}
+	if _, err := applyValidatorFundingSource(exactDrain, nil, incentivePool, big.NewInt(1)); err == nil || !strings.Contains(err.Error(), "not present") {
+		t.Fatalf("missing source err=%v want not present", err)
+	}
+	if _, err := applyValidatorFundingSource(exactDrain, nil, " "+testOrdinaryGenesisAddress, big.NewInt(1)); err == nil || !strings.Contains(err.Error(), "canonical 0x account") {
+		t.Fatalf("whitespace source err=%v want canonical 0x account", err)
+	}
 }

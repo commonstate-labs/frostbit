@@ -35,8 +35,8 @@ func TestFormalRentFundingReportsMakersBeyondPreparedPage(t *testing.T) {
 	sv, asset, pair := fundingFixture(t, false, 5000)
 
 	const (
-		smallMaker   = "fbc1qformalsmallmaker00000000000000000000000"
-		blockedMaker = "fbc1qformalblockedmaker000000000000000000000"
+		smallMaker   = "0xf1b0000000000000000000000000000000000039"
+		blockedMaker = "0xf1b0000000000000000000000000000000000032"
 	)
 	giveBalance(t, sv, smallMaker, rent.FeeToken, big.NewInt(1000))
 	fundingOrder(t, sv, smallMaker, "zzzz-formal-small", asset, rent.FeeToken, pb.OrderSide_BUY, 1, 105_000_000)
@@ -96,7 +96,7 @@ func TestFormalRentFundingReportsMakersBeyondPreparedPage(t *testing.T) {
                                                                          
 func TestFormalRentSweepUsesStrictMonotonicCursor(t *testing.T) {
 	const (
-		owner       = "fbc1qformalsweepcursor000000000000000000000"
+		owner       = "0xf1b000000000000000000000000000000000003a"
 		height      = uint64(25)
 		balanceRows = 17
 		pageSize    = 4

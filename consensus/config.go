@@ -90,7 +90,7 @@ func DefaultConfig() *Config {
 			Beta:                 15,
 			PollInterval:         chainconfig.DefaultConsensusPollInterval,
 			QueryTimeout:         4 * time.Second,
-			MaxConcurrentQueries: 8,
+			MaxConcurrentQueries: chainconfig.DefaultConsensusMaxConcurrentQueries,
 			NumHeights:           10,
 			BlocksPerHeight:      5,
 		},

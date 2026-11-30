@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"dex/config"
 	"dex/consensus"
+	"dex/frost/runtime/roast"
 	"dex/frost/security"
 	"dex/interfaces"
 	"dex/keys"
@@ -30,6 +31,16 @@ import (
 type peerGateContextKey uint8
 
 const peerGatePushQueryContextKey peerGateContextKey = iota
+
+                                                                            
+                                                                            
+type peerAdmission uint8
+
+const (
+	peerInvalid peerAdmission = iota
+	peerIneligible
+	peerAllowed
+)
 
 func withVerifiedPushQuery(ctx context.Context, msg *pb.PushQuery) context.Context {
 	if msg == nil {
@@ -201,6 +212,8 @@ func NewPeerGate(cfg config.PeerGateConfig, logger logs.Logger) *PeerGate {
 			"/service/gossip": true, "/service/syncblocks": true,
 			"/statedb/snapshot/shards":  true,
 			"/statedb/checkpoint/files": true, "/statedb/checkpoint/chunk": true,
+			"/cert/chain": true, "/cert/get": true,
+			"/token/holders/state": true,
 		},
 		pathRates:         pathRates,
 		defaultPathRPS:    cfg.DefaultPathRPS,
@@ -383,6 +396,10 @@ func (pg *PeerGate) Middleware(path string, next http.HandlerFunc) http.HandlerF
 				http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
 				return
 			}
+			if !pg.isTrustedMiner(ip) {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			next(w, r)
 			return
 		}
@@ -429,8 +446,10 @@ func (pg *PeerGate) Middleware(path string, next http.HandlerFunc) http.HandlerF
 				http.Error(w, "Failed to read body", http.StatusBadRequest)
 				return
 			}
-			if !pg.verifyChitAdmission(ip, bodyBytes) {
-				pg.recordFailure(ip)
+			if admission := pg.classifyChitAdmission(ip, bodyBytes); admission != peerAllowed {
+				if admission == peerInvalid {
+					pg.recordFailure(ip)
+				}
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
@@ -460,7 +479,11 @@ func (pg *PeerGate) Middleware(path string, next http.HandlerFunc) http.HandlerF
 
 		                                                    
 		if pg.trustedOnlyPaths[path] {
-			pg.recordFailure(ip)
+			                                                                    
+			                                                                     
+			                                                                  
+			                                                                 
+			                                                                    
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -484,10 +507,12 @@ func (pg *PeerGate) Middleware(path string, next http.HandlerFunc) http.HandlerF
 
 		var verifiedPushQuery *pb.PushQuery
 		gateStarted := pushTrace.begin("gate")
-		ok := pg.verifyAndPromoteWithPushQuery(ip, path, bodyBytes, &verifiedPushQuery, pushTrace)
+		admission := pg.classifyAndPromoteWithPushQuery(ip, path, bodyBytes, &verifiedPushQuery, pushTrace)
 		pushTrace.end(pushGate, gateStarted)
-		if !ok {
-			pg.recordFailure(ip)
+		if admission != peerAllowed {
+			if admission == peerInvalid {
+				pg.recordFailure(ip)
+			}
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -511,27 +536,32 @@ func (pg *PeerGate) verifyAndPromote(ip, path string, body []byte) bool {
 }
 
 func (pg *PeerGate) verifyAndPromoteWithPushQuery(ip, path string, body []byte, parsedPushQuery **pb.PushQuery, trace *pushRequestTrace) bool {
+	return pg.classifyAndPromoteWithPushQuery(ip, path, body, parsedPushQuery, trace) == peerAllowed
+}
+
+func (pg *PeerGate) classifyAndPromoteWithPushQuery(ip, path string, body []byte, parsedPushQuery **pb.PushQuery, trace *pushRequestTrace) peerAdmission {
 	var address string
 	var verified bool
+	var frostEnvelope *pb.FrostEnvelope
 
 	switch path {
 	case "/frostmsgbatch":
 		batch, err := decodeFrostBatch(body)
 		if err != nil {
-			return false
+			return peerInvalid
 		}
 		                                                                       
 		                                                                      
 		for _, raw := range batch.Envelopes {
 			if pg.verifyAndPromote(ip, "/frostmsg", raw) {
-				return true
+				return peerAllowed
 			}
 		}
-		return false
+		return peerInvalid
 	case "/pushquery":
 		msg := &pb.PushQuery{}
 		if err := pb.UnmarshalSanitize(body, msg); err != nil {
-			return false
+			return peerInvalid
 		}
 		trace.query(msg, false)
 		address = msg.Address
@@ -548,12 +578,12 @@ func (pg *PeerGate) verifyAndPromoteWithPushQuery(ip, path string, body []byte, 
 		                                                                         
 		                                                                            
 		                                                                              
-		return false
+		return peerInvalid
 
 	case "/pullquery":
 		var msg pb.PullQuery
 		if err := pb.UnmarshalSanitize(body, &msg); err != nil {
-			return false
+			return peerInvalid
 		}
 		address = msg.Address
 		if len(msg.Signature) > 0 {
@@ -563,31 +593,27 @@ func (pg *PeerGate) verifyAndPromoteWithPushQuery(ip, path string, body []byte, 
 	case "/frostmsg":
 		var msg pb.FrostEnvelope
 		if err := pb.UnmarshalSanitize(body, &msg); err != nil {
-			return false
+			return peerInvalid
 		}
 		address = msg.From
 		verified = pg.verifyFrostEnvelopeSignature(address, &msg)
+		frostEnvelope = &msg
 
 	default:
-		return false
+		return peerInvalid
 	}
 
-	if address == "" {
-		return false
+	                                                                           
+	if address == "" || !verified {
+		return peerInvalid
 	}
 
-	                                                                                                  
+	                                                                       
+	                                                                         
 	if path == "/frostmsg" {
-		if !pg.isMiner(address) && !pg.isPendingTransitionParticipant(address) {
-			return false
+		if !pg.isMiner(address) && !pg.isServingVaultParticipant(frostEnvelope) && !pg.isPendingTransitionParticipant(address) {
+			return peerInvalid
 		}
-	} else if !pg.isMiner(address) {
-		return false
-	}
-
-	                                       
-	if !verified {
-		return false
 	}
 
 	sourceStarted := trace.begin("source_gate")
@@ -595,7 +621,12 @@ func (pg *PeerGate) verifyAndPromoteWithPushQuery(ip, path string, body []byte, 
 	trace.end(pushSourceGate, sourceStarted)
 	if !allowedSource {
 		pg.logger.Warn("[PeerGate] reject %s from IP %s: source does not match registered endpoint", address, ip)
-		return false
+		return peerInvalid
+	}
+	                                                                          
+	                                                                             
+	if path != "/frostmsg" && !pg.isMiner(address) {
+		return peerIneligible
 	}
 
 	                                                                           
@@ -603,25 +634,32 @@ func (pg *PeerGate) verifyAndPromoteWithPushQuery(ip, path string, body []byte, 
 	if boundSource {
 		pg.promote(ip, address)
 	}
-	return true
+	return peerAllowed
 }
 
                                                                               
                                                                               
                                                                                 
 func (pg *PeerGate) verifyChitAdmission(ip string, body []byte) bool {
+	return pg.classifyChitAdmission(ip, body) == peerAllowed
+}
+
+func (pg *PeerGate) classifyChitAdmission(ip string, body []byte) peerAdmission {
 	var msg pb.Chits
 	if err := pb.UnmarshalSanitize(body, &msg); err != nil {
-		return false
+		return peerInvalid
 	}
-	if msg.Address == "" || len(msg.ChitSignature) == 0 || !pg.isMiner(msg.Address) {
-		return false
+	if msg.Address == "" || len(msg.ChitSignature) == 0 {
+		return peerInvalid
 	}
 	if !pg.sourceIPMatches(msg.Address, ip) {
 		pg.logger.Warn("[PeerGate] reject Chits from %s at IP %s: source does not match registered endpoint", msg.Address, ip)
-		return false
+		return peerInvalid
 	}
-	return true
+	if !pg.isMiner(msg.Address) {
+		return peerIneligible
+	}
+	return peerAllowed
 }
 
                                                                 
@@ -757,6 +795,38 @@ func (pg *PeerGate) isMinerOrFrozen(address string) bool {
 	return pg.isMiner(address)
 }
 
+                                                                               
+                                                                              
+                                                                                  
+                                                                           
+                                                                                 
+func (pg *PeerGate) isServingVaultParticipant(envelope *pb.FrostEnvelope) bool {
+	if envelope == nil || pg.dbManager == nil || envelope.From == "" ||
+		(envelope.Kind != pb.FrostEnvelopeKind_FROST_ENVELOPE_KIND_ROAST_REQUEST &&
+			envelope.Kind != pb.FrostEnvelopeKind_FROST_ENVELOPE_KIND_ROAST_RESPONSE) {
+		return false
+	}
+	msg, err := roast.EnvelopeFromPB(envelope)
+	if err != nil || msg.Chain == "" || msg.Epoch == 0 {
+		return false
+	}
+	raw, err := pg.dbManager.Get(keys.KeyFrostVaultState(msg.Chain, msg.VaultID))
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	var vault pb.FrostVaultState
+	if proto.Unmarshal(raw, &vault) != nil || vault.Chain != msg.Chain || vault.VaultId != msg.VaultID ||
+		vault.KeyEpoch != msg.Epoch || len(vault.GroupPubkey) == 0 || (vault.Status != "ACTIVE" && vault.Status != "DRAINING") {
+		return false
+	}
+	for _, member := range vault.CommitteeMembers {
+		if member == envelope.From {
+			return true
+		}
+	}
+	return false
+}
+
                                                                                          
                                                                                        
 func (pg *PeerGate) isPendingTransitionParticipant(address string) bool {
@@ -833,6 +903,19 @@ func (pg *PeerGate) isVerifiedSource(ip string) bool {
 	entry := pg.trustedIPs[ip]
 	pg.mu.RUnlock()
 	return entry != nil && time.Since(time.Unix(atomic.LoadInt64(&entry.LastSeen), 0)) <= pg.trustedTTL
+}
+
+                                                                        
+                                                                            
+func (pg *PeerGate) isTrustedMiner(ip string) bool {
+	pg.mu.RLock()
+	entry := pg.trustedIPs[ip]
+	var address string
+	if entry != nil {
+		address = entry.Address
+	}
+	pg.mu.RUnlock()
+	return address != "" && pg.isMiner(address)
 }
 
                                

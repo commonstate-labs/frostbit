@@ -1,6 +1,7 @@
 package vm_test
 
 import (
+	"dex/assetid"
 	dbpkg "dex/db"
 	"fmt"
 	"math/big"
@@ -22,7 +23,7 @@ func TestBatchOrderBookRebuild_SinglePair(t *testing.T) {
 	                     
 	createTestAccount(t, db, "test_user", "BTC", "10.0")
 	createTestAccount(t, db, "test_user", "USDT", "100000.0")
-	createTestAccount(t, db, "test_user", "FB", "1000000")
+	createTestAccount(t, db, "test_user", assetid.FB, "1000000")
 
 	executor := createTestExecutor(db)
 
@@ -79,7 +80,7 @@ func TestBatchOrderBookRebuild_MultiplePairs(t *testing.T) {
 	createTestAccount(t, db, "test_user", "ETH", "1000.0")
 	createTestAccount(t, db, "test_user", "TRX", "10000.0")
 	createTestAccount(t, db, "test_user", "USDT", "1000000.0")
-	createTestAccount(t, db, "test_user", "FB", "10000000")
+	createTestAccount(t, db, "test_user", assetid.FB, "10000000")
 
 	executor := createTestExecutor(db)
 
@@ -136,7 +137,7 @@ func TestBatchOrderBookRebuild_Performance(t *testing.T) {
 	createTestAccount(t, db, "test_user", "DOGE", "1000000.0")
 	createTestAccount(t, db, "test_user", "ADA", "1000000.0")
 	createTestAccount(t, db, "test_user", "USDT", "10000000.0")
-	createTestAccount(t, db, "test_user", "FB", "100000000")
+	createTestAccount(t, db, "test_user", assetid.FB, "100000000")
 
 	executor := createTestExecutor(db)
 
@@ -206,7 +207,7 @@ func TestBatchOrderBookRebuild_EmptyOrderBook(t *testing.T) {
 	                     
 	createTestAccount(t, db, "test_user", "BTC", "10.0")
 	createTestAccount(t, db, "test_user", "USDT", "100000.0")
-	createTestAccount(t, db, "test_user", "FB", "1000000")
+	createTestAccount(t, db, "test_user", assetid.FB, "1000000")
 
 	executor := createTestExecutor(db)
 
@@ -241,9 +242,9 @@ func TestBatchOrderBookRebuild_Matching(t *testing.T) {
 
 	                     
 	createTestAccount(t, db, "seller", "BTC", "10.0")
-	createTestAccount(t, db, "seller", "FB", "1000000")
+	createTestAccount(t, db, "seller", assetid.FB, "1000000")
 	createTestAccount(t, db, "test_user", "USDT", "100000.0")
-	createTestAccount(t, db, "test_user", "FB", "1000000")
+	createTestAccount(t, db, "test_user", assetid.FB, "1000000")
 
 	executor := createTestExecutor(db)
 
@@ -307,9 +308,9 @@ func TestBatchOrderBookRebuild_MixedOperations(t *testing.T) {
 	                     
 	createTestAccount(t, db, "test_user", "BTC", "10.0")
 	createTestAccount(t, db, "test_user", "USDT", "100000.0")
-	createTestAccount(t, db, "test_user", "FB", "1000000")
+	createTestAccount(t, db, "test_user", assetid.FB, "1000000")
 	createTestAccount(t, db, "user1", "BTC", "10.0")
-	createTestAccount(t, db, "user1", "FB", "1000000")
+	createTestAccount(t, db, "user1", assetid.FB, "1000000")
 
 	executor := createTestExecutor(db)
 

@@ -5,7 +5,9 @@ package workers
 
 import (
 	"context"
+	"dex/frost/chain"
 	"fmt"
+	"strings"
 	"time"
 
 	"dex/frost/runtime/planning"
@@ -17,6 +19,18 @@ import (
 
                                                       
 func (w *WithdrawWorker) processJobAsync(ctx context.Context, job *planning.Job) {
+	                                                                            
+	coordinations, err := w.resolveWithdrawCoordinations([]*planning.Job{job})
+	if err != nil || (w.cachedWithdrawSignedTx(job.JobID) == nil && coordinations[job.JobID].coordinator != w.localAddress) {
+		return
+	}
+	if err := w.preparePendingWithdrawSignedTxs([]*planning.Job{job}, coordinations); err != nil {
+		return
+	}
+	w.processPreparedJobAsync(ctx, job)
+}
+
+func (w *WithdrawWorker) processPreparedJobAsync(ctx context.Context, job *planning.Job) {
 	if skip, reason, err := w.shouldSkipJob(job); err != nil {
 		w.Logger.Warn("[WithdrawWorker] skip-check failed for job %s: %v", job.JobID, err)
 		return
@@ -25,21 +39,14 @@ func (w *WithdrawWorker) processJobAsync(ctx context.Context, job *planning.Job)
 		return
 	}
 
-	isCoordinator, coordinatorAddr, err := w.isJobCoordinator(job)
-	if err != nil {
-		w.Logger.Warn("[WithdrawWorker] failed to resolve coordinator for job %s: %v", job.JobID, err)
-		return
-	}
-	if !isCoordinator {
-		w.Logger.Trace("[WithdrawWorker] skip job %s: local=%s coordinator=%s", job.JobID, w.localAddress, coordinatorAddr)
-		return
-	}
-
 	                                                                        
-	                                                                           
-	                                             
 	if cached := w.cachedWithdrawSignedTx(job.JobID); cached != nil {
 		w.submitPreparedWithdrawSignedTx(ctx, job, cached)
+		return
+	}
+	isCoordinator, coordinatorAddr, err := w.isJobCoordinator(job)
+	if err != nil || !isCoordinator {
+		w.Logger.Trace("[WithdrawWorker] skip job %s: local=%s coordinator=%s err=%v", job.JobID, w.localAddress, coordinatorAddr, err)
 		return
 	}
 
@@ -65,6 +72,30 @@ func (w *WithdrawWorker) processJobAsync(ctx context.Context, job *planning.Job)
 			w.Logger.Error("[WithdrawWorker] invalid finalized account reservation for job %s: %v", job.JobID, err)
 			return
 		}
+	}
+	                                                                         
+	                                                                           
+	coordinations, err := w.resolveWithdrawCoordinations([]*planning.Job{job})
+	if err != nil {
+		w.Logger.Warn("[WithdrawWorker] resolve claimed job: %v", err)
+		return
+	}
+	coordination := coordinations[job.JobID]
+	if coordination.coordinator != w.localAddress {
+		return
+	}
+	if coordination.enabled {
+		if !coordination.claimed {
+			return
+		}
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		attemptCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		attempt := &withdrawAttempt{anchor: coordination.anchor, round: coordination.round, cancel: cancel}
+		w.withdrawAttempts.Store(job.JobID, attempt)
+		defer func() { cancel(); w.withdrawAttempts.CompareAndDelete(job.JobID, attempt) }()
+		ctx = attemptCtx
 	}
 	w.Logger.Info("[WithdrawWorker] claim applied for job %s, starting signing", job.JobID)
 
@@ -94,7 +125,7 @@ func (w *WithdrawWorker) processJobAsync(ctx context.Context, job *planning.Job)
 
 	sessionParams := &SigningSessionParams{
 		RequireGuardian: true,
-		JobID:           job.JobID,
+		JobID:           coordination.sessionID,
 		Chain:           job.Chain,
 		VaultID:         job.VaultID,
 		KeyEpoch:        job.KeyEpoch,
@@ -130,7 +161,11 @@ func (w *WithdrawWorker) waitAndSubmit(ctx context.Context, job *planning.Job, s
 	waitCtx := context.Background()
 	if ctx != nil {
 		                                                                                  
-		waitCtx = context.WithoutCancel(ctx)
+		if strings.HasPrefix(sessionID, chain.WithdrawSigningSessionPrefix) {
+			waitCtx = ctx
+		} else {
+			waitCtx = context.WithoutCancel(ctx)
+		}
 	}
 	signedPkg, err := w.signingService.WaitForCompletion(waitCtx, sessionID, timeout)
 	if err != nil {
@@ -147,7 +182,7 @@ func (w *WithdrawWorker) waitAndSubmit(ctx context.Context, job *planning.Job, s
 			JobID:       job.JobID,
 			WithdrawIDs: job.WithdrawIDs,
 			Logs: []*pb.FrostPlanningLog{
-				{Step: "Signing", Status: "FAILED", Message: fmt.Sprintf("Signing session failed: %s", reason), Timestamp: uint64(time.Now().UnixMilli())},
+				{Step: "Signing", Status: "FAILED", Message: fmt.Sprintf("Signing session %s failed: %s", sessionID, reason), Timestamp: uint64(time.Now().UnixMilli())},
 			},
 		})
 		return false
@@ -157,7 +192,7 @@ func (w *WithdrawWorker) waitAndSubmit(ctx context.Context, job *planning.Job, s
 		JobID:       job.JobID,
 		WithdrawIDs: job.WithdrawIDs,
 		Logs: []*pb.FrostPlanningLog{
-			{Step: "Signing", Status: "OK", Message: "Aggregation signature completed", Timestamp: uint64(time.Now().UnixMilli())},
+			{Step: "Signing", Status: "OK", Message: fmt.Sprintf("Signing session %s completed: Aggregation signature completed", sessionID), Timestamp: uint64(time.Now().UnixMilli())},
 		},
 	})
 

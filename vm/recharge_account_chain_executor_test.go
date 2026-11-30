@@ -1,6 +1,7 @@
 package vm_test
 
 import (
+	"dex/assetid"
 	"dex/keys"
 	"dex/pb"
 	"dex/protocol"
@@ -25,8 +26,8 @@ func TestAccountDepositFailedTransactionsPreserveBlockLegacyMigration(t *testing
 	}
 	user := utils.GenerateTestIdentity(8301)
 	put(keys.KeyAccount(user.Address), &pb.Account{Address: user.Address})
-	put(keys.KeyBalance(user.Address, "FB"), &pb.TokenBalanceRecord{
-		Address: user.Address, Token: "FB", Balance: &pb.TokenBalance{Balance: "10000000000"},
+	put(keys.KeyBalance(user.Address, assetid.FB), &pb.TokenBalanceRecord{
+		Address: user.Address, Token: assetid.FB, Balance: &pb.TokenBalance{Balance: "10000000000"},
 	})
 	put(keys.KeyFrostVaultConfig("eth", 0), &pb.FrostVaultConfig{
 		Chain: "eth", VaultCount: 1, DepositProtocol: protocol.DepositProtocolVault, DepositDexChainId: 1,

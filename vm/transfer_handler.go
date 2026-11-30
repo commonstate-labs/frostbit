@@ -271,7 +271,7 @@ func maybeApplyRentActivationFee(sv StateView, transfer *pb.Transaction) (bool, 
 		return false, nil
 	}
 	service := rent.NewService(rentStateViewStore{sv: sv}, rent.WithClaimMarkerFastPath())
-	policy := rent.DefaultPolicy()
+	policy := rentPolicyFromGov(sv, transfer.Base.ExecutedHeight)
 	evaluation, err := service.IsExempt(transfer.To, policy)
 	if err != nil {
 		return false, err
@@ -302,9 +302,13 @@ func maybeApplyRentActivationFee(sv StateView, transfer *pb.Transaction) (bool, 
 		}
 		break
 	}
-	fee, err := parseBalanceStrict("rent activation fee", rent.DefaultActivationFeeRaw)
-	if err != nil {
-		return false, err
+	fee := policy.ActivationFee
+	if fee == nil || fee.Sign() <= 0 {
+		var err error
+		fee, err = parseBalanceStrict("rent activation fee", rent.DefaultActivationFeeRaw)
+		if err != nil {
+			return false, err
+		}
 	}
 	fromFB := GetBalance(sv, transfer.Base.FromAddress, rent.FeeToken)
 	fromAvail, err := parseBalanceStrict("sender FB balance", fromFB.Balance)
@@ -328,5 +332,9 @@ func maybeApplyRentActivationFee(sv StateView, transfer *pb.Transaction) (bool, 
 	}
 	toFB.Balance = nextTo.String()
 	SetBalance(sv, transfer.To, rent.FeeToken, toFB)
+	if activityObservationEnabled(sv) {
+		recordUserActivity(sv, transfer.Base.FromAddress, &UserActivityRecord{Kind: "RENT_ACTIVATION_OUT", Height: transfer.Base.ExecutedHeight, TxID: transfer.Base.TxId, Amount: fee.String(), Token: rent.FeeToken, Ref: transfer.To})
+		recordUserActivity(sv, transfer.To, &UserActivityRecord{Kind: "RENT_ACTIVATION_IN", Height: transfer.Base.ExecutedHeight, TxID: transfer.Base.TxId, Amount: fee.String(), Token: rent.FeeToken, Ref: transfer.Base.FromAddress})
+	}
 	return true, nil
 }

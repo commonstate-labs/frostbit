@@ -81,8 +81,8 @@ describe('WebSocket subscription refresh', () => {
   it('switches a closed-position cursor and restores the live first page', async () => {
     const { refreshSubscription, subscribe } = await import('./useWebSocket')
     const callback = vi.fn()
-    const firstPage = { address: 'fbc1owner', status: 'closed', cursor: '', limit: '10', request_id: 'live-1' }
-    const nextPage = { address: 'fbc1owner', status: 'closed', cursor: 'cursor-1', limit: '10', request_id: 'append-2' }
+    const firstPage = { address: '0x66be90b49992e2d7012701aa77a13cc53db119c8', status: 'closed', cursor: '', limit: '10', request_id: 'live-1' }
+    const nextPage = { address: '0x66be90b49992e2d7012701aa77a13cc53db119c8', status: 'closed', cursor: 'cursor-1', limit: '10', request_id: 'append-2' }
     const restoredFirstPage = { ...firstPage, request_id: 'live-3' }
 
     subscribe('my_closed_positions', firstPage, callback)
@@ -163,6 +163,7 @@ describe('WebSocket subscription refresh', () => {
 
   it('cancels old reconnect work and ignores an already queued old timer', async () => {
     vi.useFakeTimers()
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5)
     const timers = vi.spyOn(window, 'setTimeout')
     const { subscribe, useWebSocket } = await import('./useWebSocket')
     const { setExplorer } = await import('./explorerStore')
@@ -190,5 +191,70 @@ describe('WebSocket subscription refresh', () => {
     expect(MockWebSocket.instances).toHaveLength(3)
     expect(MockWebSocket.instances[2].url).toBe('wss://backend-b.example/api/ws')
     timers.mockRestore()
+    random.mockRestore()
+  })
+
+  it('drops stale out-of-order height frames and resets lastHeight on refresh, param change, and reconnect', async () => {
+    const { refreshSubscription, subscribe } = await import('./useWebSocket')
+    const callback = vi.fn()
+    subscribe('orderbook', { node: 'auto', pair: 'FB_USDT' }, callback)
+    const socket = MockWebSocket.instances[0]
+
+    socket.onmessage?.({ data: JSON.stringify({ topic: 'orderbook', height: 100, data: { seq: 1 } }) })
+    socket.onmessage?.({ data: JSON.stringify({ topic: 'orderbook', height: 99, data: { seq: 2 } }) })
+    socket.onmessage?.({ data: JSON.stringify({ topic: 'orderbook', height: 100, data: { seq: 3 } }) })
+    expect(callback).toHaveBeenCalledTimes(2)
+    expect(callback.mock.calls.map(c => c[0])).toEqual([{ seq: 1 }, { seq: 3 }])
+
+    refreshSubscription('orderbook', { node: 'auto', pair: 'FB_USDT' }, callback)
+    socket.onmessage?.({ data: JSON.stringify({ topic: 'orderbook', height: 50, data: { seq: 4 } }) })
+    expect(callback).toHaveBeenLastCalledWith({ seq: 4 })
+
+    subscribe('orderbook', { node: 'auto', pair: 'BTC_USDT' }, callback)
+    socket.onmessage?.({ data: JSON.stringify({ topic: 'orderbook', height: 10, data: { seq: 5 } }) })
+    expect(callback).toHaveBeenLastCalledWith({ seq: 5 })
+
+    socket.onopen?.()
+    socket.onmessage?.({ data: JSON.stringify({ topic: 'orderbook', height: 5, data: { seq: 6 } }) })
+    expect(callback).toHaveBeenLastCalledWith({ seq: 6 })
+  })
+
+  it('dispatches structured server error frames with or without data payload', async () => {
+    const { subscribe } = await import('./useWebSocket')
+    const callback = vi.fn()
+    subscribe('my_positions', { node: 'auto', address: '0x1' }, callback)
+    const socket = MockWebSocket.instances[0]
+
+    socket.onmessage?.({ data: JSON.stringify({ topic: 'my_positions', error: 'limit exceeded', code: 'SUB_LIMIT' }) })
+    expect(callback).toHaveBeenLastCalledWith({ error: 'limit exceeded', code: 'SUB_LIMIT' })
+
+    socket.onmessage?.({ data: JSON.stringify({ topic: 'my_positions', code: 'UPSTREAM_ERR', data: { request_id: 'req-1' } }) })
+    expect(callback).toHaveBeenLastCalledWith({ request_id: 'req-1', error: 'UPSTREAM_ERR', code: 'UPSTREAM_ERR' })
+  })
+
+  it('uses jittered exponential backoff capped at 15s and resets on open', async () => {
+    vi.useFakeTimers()
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0)                
+    const { subscribe } = await import('./useWebSocket')
+    subscribe('summary', {}, vi.fn())
+
+    const delays = [750, 1500, 3000, 6000, 11250, 11250]                                   
+    for (let i = 0; i < delays.length; i++) {
+      const current = MockWebSocket.instances[i]
+      current.readyState = MockWebSocket.CLOSED
+      current.onclose?.()
+      await vi.advanceTimersByTimeAsync(delays[i] - 1)
+      expect(MockWebSocket.instances).toHaveLength(i + 1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(MockWebSocket.instances).toHaveLength(i + 2)
+    }
+
+    const latest = MockWebSocket.instances[MockWebSocket.instances.length - 1]
+    latest.onopen?.()
+    latest.readyState = MockWebSocket.CLOSED
+    latest.onclose?.()
+    await vi.advanceTimersByTimeAsync(750)
+    expect(MockWebSocket.instances).toHaveLength(delays.length + 2)
+    random.mockRestore()
   })
 })

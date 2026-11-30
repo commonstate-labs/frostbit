@@ -214,6 +214,33 @@ type LivenessOnlineReportSink interface {
 	ReportLivenessWithOnline(sampled, offline, online []string)
 }
 
+                                                                            
+                                                                                
+type LivenessObservationSource struct {
+	Height uint64
+	SeqID  uint32
+}
+
+func (s LivenessObservationSource) Compare(other LivenessObservationSource) int {
+	if s.Height < other.Height || (s.Height == other.Height && s.SeqID < other.SeqID) {
+		return -1
+	}
+	if s == other {
+		return 0
+	}
+	return 1
+}
+
+type LivenessSourcedReportSink interface {
+	ReportLivenessAt(source LivenessObservationSource, sampled, offline, online []string)
+}
+
+                                                                            
+                                                         
+type LivenessSourcedInvalidator interface {
+	InvalidateLivenessAt(source LivenessObservationSource, addresses []string)
+}
+
                                                                                  
 type LivenessHeaderReporter interface {
 	GetSampledReports() []uint32
@@ -230,6 +257,12 @@ type LivenessAtomicHeaderReporter interface {
                                                                                
 type LivenessOnlineHeaderReporter interface {
 	GetLivenessReportsWithOnline() (sampled, offline, online []uint32)
+}
+
+                                                                              
+                                                                                 
+type LivenessHeightHeaderReporter interface {
+	GetLivenessReportsAt(height uint64) (sampled, offline, online []uint32)
 }
 
 type LivenessLocalReporter interface {
@@ -290,6 +323,22 @@ type LivenessVaultEligibilityTracker interface {
                                                                           
 type LivenessStakeTracker interface {
 	UpdateMinerStake(sv LivenessWriteView, address string, totalStake uint64, height uint64) error
+}
+
+                                                                                              
+type WeightedConsensusVoter struct {
+	Address string
+	Weight  uint64
+}
+
+                                                                                   
+                                                                          
+type ConsensusVoterSnapshot struct {
+	Height      uint64
+	ActiveCount int
+	TotalWeight uint64
+	Members     []WeightedConsensusVoter
+	PrefixSums  []uint64
 }
 
                                                

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"dex/assetid"
 	"dex/keys"
 	"dex/pb"
 	"errors"
@@ -40,7 +41,7 @@ func (mgr *Manager) GetAccount(address string) (*pb.Account, error) {
 
                                      
 func (mgr *Manager) CalcStake(addr string) (decimal.Decimal, error) {
-	balKey := keys.KeyBalance(addr, "FB")
+	balKey := keys.KeyBalance(addr, assetid.FB)
 	val, err := mgr.Read(balKey)
 	if err != nil || val == "" {
 		return decimal.Zero, nil

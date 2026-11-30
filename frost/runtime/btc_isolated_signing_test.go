@@ -7,6 +7,7 @@ import (
 	"dex/frost/chain"
 	"dex/frost/chain/btc"
 	"dex/frost/guardian"
+	"dex/frost/runtime/types"
 	"dex/keys"
 	"dex/pb"
 	"google.golang.org/protobuf/proto"
@@ -15,7 +16,7 @@ import (
 func newBTCIsolatedSigningFixture(t *testing.T) *btcSigningValidatorFixture {
 	t.Helper()
 	f := newBTCSigningValidatorFixture(t)
-	old := f.env.SessionID
+	old := f.jobID
 	var job pb.FrostWithdrawJobState
 	proto.Unmarshal(f.reader.data[keys.KeyFrostWithdrawJob(old)], &job)
 	template, _ := btc.FromJSON(job.TemplateData)
@@ -66,7 +67,17 @@ func newBTCIsolatedSigningFixture(t *testing.T) *btcSigningValidatorFixture {
 	put(keys.KeyFrostWithdraw(parent.WithdrawId), parent)
 	f.reader.data[keys.KeyFrostBtcWithdrawPart(parent.WithdrawId, 1)] = []byte(job.JobId)
 	f.reader.data[f.lockKey] = []byte(job.JobId)
-	f.env.SessionID = job.JobId
+	f.jobID = job.JobId
+	coord, err := chain.WithdrawCoordinatorAtRound(job.JobId, job.KeyEpoch, vault.CommitteeMembers, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := chain.WithdrawSigningSessionID(job.JobId, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.env.SessionID = sessionID
+	f.env.From = types.NodeID(coord)
 	f.messages, _ = template.ComputeTaprootSighash([][]byte{u.ScriptPubkey}, btc.SighashDefault)
 	return f
 }
@@ -76,12 +87,12 @@ func TestBTCIsolatedSigningBindsPartWithoutParentSigningStatus(t *testing.T) {
 	if e := newSigningRequestValidator(f.reader)(f.env, f.messages); e != nil {
 		t.Fatal(e)
 	}
-	if f.reader.scanCount != 0 || f.reader.batchCount != 1 {
-		t.Fatal("isolated signer must batch its point reads")
+	if f.reader.scanCount != 0 || f.reader.batchCount != 2 || f.reader.getCount != 0 {
+		t.Fatalf("isolated signer must batch its point reads: gets=%d batches=%d scans=%d", f.reader.getCount, f.reader.batchCount, f.reader.scanCount)
 	}
 	var job pb.FrostWithdrawJobState
-	proto.Unmarshal(f.reader.data[keys.KeyFrostWithdrawJob(f.env.SessionID)], &job)
-	if _, e := ResolveGuardianIntent(f.reader, guardian.Request{Chain: "btc", VaultID: f.env.VaultID, Epoch: f.env.Epoch, JobID: job.JobId, TemplateHash: job.TemplateHash}); e != nil {
+	proto.Unmarshal(f.reader.data[keys.KeyFrostWithdrawJob(f.jobID)], &job)
+	if _, e := ResolveGuardianIntent(f.reader, guardian.Request{Chain: "btc", VaultID: f.env.VaultID, Epoch: f.env.Epoch, JobID: f.env.SessionID, TemplateHash: job.TemplateHash}); e != nil {
 		t.Fatal(e)
 	}
 }
@@ -91,7 +102,7 @@ func TestBTCIsolatedSigningRejectsPartFieldMutation(t *testing.T) {
 		t.Run(field, func(t *testing.T) {
 			f := newBTCIsolatedSigningFixture(t)
 			var job pb.FrostWithdrawJobState
-			proto.Unmarshal(f.reader.data[keys.KeyFrostWithdrawJob(f.env.SessionID)], &job)
+			proto.Unmarshal(f.reader.data[keys.KeyFrostWithdrawJob(f.jobID)], &job)
 			switch field {
 			case "gross":
 				job.BtcGrossAmount = "125001"

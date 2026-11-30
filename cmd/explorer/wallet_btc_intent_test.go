@@ -38,7 +38,7 @@ func TestValidateBTCIntentURLRequiresExplicitLoopbackEndpoint(t *testing.T) {
 }
 
 func TestDepositAddressBTCRegistersDerivationBeforeReturningAddress(t *testing.T) {
-	const receiver = "fbc1qw508d6qejxtdg4y5r3zarvary0c5xw7kng2fs8"
+	const receiver = "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
 	groupPubkey, err := hex.DecodeString("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
 	if err != nil {
 		t.Fatal(err)

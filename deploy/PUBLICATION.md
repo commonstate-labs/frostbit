@@ -45,8 +45,8 @@ configuration.
 Include:
 
 - Go source and tests under the runtime packages, `go.mod`, and `go.sum`.
-- `pb/data.proto` plus its generated Go and wallet JavaScript outputs.
-- Explorer and wallet source, manifests, package files, and lockfiles; omit
+- `pb/data.proto` plus its generated Go output.
+- Explorer source, package files, and lockfile; omit
   `node_modules` and built `dist` directories.
 - Audited Solidity contracts, scripts, tests, and lockfile; omit every `.env`,
   Hardhat cache, artifact, deployment-output, and local account file.

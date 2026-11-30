@@ -65,7 +65,7 @@ func (c *memoryLateJoinConsensus) SetVerifiedSyncObserver(observer func(consensu
 
 func testLateJoinMarkerNode() *NodeInstance {
 	return &NodeInstance{
-		Address:                 "fbc1qmarker-test-node",
+		Address:                 "0xf1b0000000000000000000000000000000000047-test-node",
 		NetworkChainID:          991,
 		FrostPeerManifestDigest: bytes.Repeat([]byte{0x5a}, 32),
 	}
@@ -96,7 +96,7 @@ func TestLateJoinSyncMarkerSurvivesResumeAndBindsNetwork(t *testing.T) {
 		t.Fatal("marker from another genesis peer manifest was accepted")
 	}
 	otherNode := *node
-	otherNode.Address = "fbc1qother-node"
+	otherNode.Address = "0xf1b000000000000000000000000000000000004c-node"
 	if _, _, err := loadFrostLateJoinSyncMarker(store, chain, &otherNode); err == nil {
 		t.Fatal("marker from another local node identity was accepted")
 	}

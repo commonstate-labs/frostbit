@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"dex/assetid"
 	"dex/config"
 	"dex/consensus"
 	"dex/db"
@@ -269,7 +270,7 @@ func TestNodeLauncherStartFreshLateJoinSeedsTrustedGenesisBeforeNetworking(t *te
 	genesisCfg := config.DefaultGenesisConfig()
 	genesisCfg.Alloc = map[string]config.GenesisAlloc{
 		"default": {Balances: map[string]config.GenesisBalance{
-			"FB": {Balance: "1000000000", MinerLockedBalance: vm.MinMinerStake.String()},
+			assetid.FB: {Balance: "1000000000", MinerLockedBalance: vm.MinMinerStake.String()},
 		}},
 	}
 	frostCfg := config.DefaultFrostConfig()

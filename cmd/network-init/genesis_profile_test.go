@@ -1,6 +1,7 @@
 package main
 
 import (
+	"dex/assetid"
 	"encoding/json"
 	"math/big"
 	"os"
@@ -24,7 +25,7 @@ func TestGenesisAllocationForRuntimeProfileKeepsLegacyProfilesMinimal(t *testing
 			if len(allocation.Balances) != 1 {
 				t.Fatalf("balance count=%d want=1: %#v", len(allocation.Balances), allocation.Balances)
 			}
-			fb := allocation.Balances["FB"]
+			fb := allocation.Balances[assetid.FB]
 			if fb.Balance != vm.MinMinerStake.String() || fb.MinerLockedBalance != vm.MinMinerStake.String() {
 				t.Fatalf("legacy profile FB allocation changed: %#v", fb)
 			}
@@ -273,21 +274,21 @@ func TestPhysical20FrostStressGenesisValidationFailsClosed(t *testing.T) {
 		}},
 		{"missing validator asset", func(g *config.GenesisConfig) {
 			a := g.Alloc[validators[0].Address]
-			delete(a.Balances, "FB")
+			delete(a.Balances, assetid.FB)
 			g.Alloc[validators[0].Address] = a
 		}},
 		{"wrong available balance", func(g *config.GenesisConfig) {
 			a := g.Alloc[validators[0].Address]
-			balance := a.Balances["FB"]
+			balance := a.Balances[assetid.FB]
 			balance.Balance = "1"
-			a.Balances["FB"] = balance
+			a.Balances[assetid.FB] = balance
 			g.Alloc[validators[0].Address] = a
 		}},
 		{"wrong miner stake", func(g *config.GenesisConfig) {
 			a := g.Alloc[validators[0].Address]
-			balance := a.Balances["FB"]
+			balance := a.Balances[assetid.FB]
 			balance.MinerLockedBalance = "0"
-			a.Balances["FB"] = balance
+			a.Balances[assetid.FB] = balance
 			g.Alloc[validators[0].Address] = a
 		}},
 		{"changed token supply", func(g *config.GenesisConfig) {
@@ -372,17 +373,17 @@ func TestPhysical20FrostStressRejectsUnderfundedDirectory(t *testing.T) {
 
 func TestValidateGenesisAllocationsWithinSupply(t *testing.T) {
 	genesis := &config.GenesisConfig{
-		Tokens: []config.GenesisToken{{Address: "ASSET", TotalSupply: "100"}},
+		Tokens: []config.GenesisToken{{Address: assetid.FB, Type: "SYSTEM", TotalSupply: "100"}},
 		Alloc: map[string]config.GenesisAlloc{
-			"validator-a": {Balances: map[string]config.GenesisBalance{"ASSET": {Balance: "60", MinerLockedBalance: "10"}}},
-			"validator-b": {Balances: map[string]config.GenesisBalance{"ASSET": {Balance: "30"}}},
+			"validator-a": {Balances: map[string]config.GenesisBalance{assetid.FB: {Balance: "60", MinerLockedBalance: "10"}}},
+			"validator-b": {Balances: map[string]config.GenesisBalance{assetid.FB: {Balance: "30"}}},
 		},
 	}
 	if err := validateGenesisAllocationsWithinSupply(genesis); err != nil {
 		t.Fatalf("exact supply allocation rejected: %v", err)
 	}
 	allocation := genesis.Alloc["validator-b"]
-	allocation.Balances["ASSET"] = config.GenesisBalance{Balance: "31"}
+	allocation.Balances[assetid.FB] = config.GenesisBalance{Balance: "31"}
 	genesis.Alloc["validator-b"] = allocation
 	if err := validateGenesisAllocationsWithinSupply(genesis); err == nil {
 		t.Fatal("allocation exceeding total supply was accepted")
@@ -400,9 +401,9 @@ func expectedFrostStressBalances(t *testing.T, tokens []config.GenesisToken, val
 		}
 		balances[token.Address] = config.GenesisBalance{Balance: new(big.Int).Quo(supply, denominator).String()}
 	}
-	fb := balances["FB"]
+	fb := balances[assetid.FB]
 	fb.MinerLockedBalance = vm.MinMinerStake.String()
-	balances["FB"] = fb
+	balances[assetid.FB] = fb
 	return balances
 }
 

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -29,6 +30,7 @@ import (
 	"dex/cmd/explorer/syncer"
 	"dex/config"
 	"dex/db"
+	bridgeasset "dex/frost/asset"
 	"dex/frost/chain/btc"
 	"dex/keys"
 	"dex/logs"
@@ -47,10 +49,17 @@ import (
 type server struct {
 	client                  *http.Client
 	gateway                 *nodeGateway
+	guard                   *ResourceGuard
+	wsHub                   *wsHub
 	recentTipCache          *boundedTTLCache[recentNodeTip]
 	recentTxCache           *boundedTTLCache[[]*txRecord]
+	recentBlocks            recentBlockCache
 	tokenDirectoryCache     *boundedTTLCache[*tradingTokenDirectory]
 	tokenDirectoryCacheOnce sync.Once
+	recentTokensMu          sync.Mutex
+	recentTokens            map[string]time.Time
+	activeVaultsCache       *boundedTTLCache[cachedActiveVaults]
+	activeVaultsCacheOnce   sync.Once
 	tokenIconIdentityCache  *boundedTTLCache[tokenIconIdentity]
 	tokenIconCache          *boundedTTLCache[tokenIconResult]
 	tokenIconClient         *http.Client
@@ -61,15 +70,26 @@ type server struct {
 	withdrawMonitorCache    *boundedTTLCache[*frostWithdrawMonitorSnapshot]
 	withdrawDetailCache     *boundedTTLCache[[]byte]
 	withdrawCacheOnce       sync.Once
+	minerListCache          *boundedTTLCache[[]byte]
+	minerListCacheOnce      sync.Once
 	withdrawMonitorHeight   atomic.Uint64
 	withdrawRefreshEpoch    atomic.Uint64
 	timeout                 time.Duration
+	submitTimeout           time.Duration
 	defaultNodes            []string
 	basePort                int
 	count                   int
 	btcIntentURL            string
 	btcIntentClient         *http.Client
 	serviceToken            string
+	walletDeployment        *local20WalletDeployment
+
+	spotMarketDirectoryCache     *boundedTTLCache[*spotMarketDirectory]
+	spotMarketDirectoryCacheOnce sync.Once
+	spotMarketScanUntil          sync.Map
+	spotAssets                   []spotListedAsset
+	fbExchangeConfigJSON         []byte
+	campaignsStore               *campaignStore
 
 	                                                                                                    
 	                                                                                          
@@ -88,10 +108,6 @@ type server struct {
 	nodeDBs []*db.Manager
 	cfg     *config.Config
 	chainID uint64
-
-	                                                                        
-	                                                                      
-	simulatorAuth *simulatorOperatorAuth
 }
 
 const btcIntentURLEnv = "DEX_BTC_INTENT_URL"
@@ -117,11 +133,12 @@ type recentNodeTip struct {
 }
 
 type tradingPairToken struct {
-	Address        string `json:"address"`
-	Type           string `json:"type"`
-	NativeChain    string `json:"native_chain,omitempty"`
-	NativeContract string `json:"native_contract,omitempty"`
-	IconURL        string `json:"icon_url,omitempty"`
+	Address        string            `json:"address"`
+	Type           string            `json:"type"`
+	NativeChain    string            `json:"native_chain,omitempty"`
+	NativeContract string            `json:"native_contract,omitempty"`
+	IconURL        string            `json:"icon_url,omitempty"`
+	Metadata       *pb.TokenMetadata `json:"metadata,omitempty"`
 }
 
 type tradingPairInfo struct {
@@ -380,7 +397,7 @@ type summaryRequest struct {
 	Nodes        []string `json:"nodes"`
 	IncludeBlock bool     `json:"include_block"`
 	                                                                           
-	                                                               
+	                                                                       
 	IncludeFrost bool `json:"include_frost"`
 }
 
@@ -424,7 +441,7 @@ type nodeDetails struct {
 }
 
                                                                              
-                                                                          
+                                                          
                                                  
 type nodeDiagnostics struct {
 	Address      string              `json:"address"`
@@ -643,20 +660,24 @@ type txRequest struct {
 type txResponse struct {
 	Transaction *txInfo `json:"transaction,omitempty"`
 	Error       string  `json:"error,omitempty"`
+	ErrorCode   string  `json:"error_code,omitempty"`
 }
 
 type txInfo struct {
-	TxID           string                 `json:"tx_id"`
-	TxType         string                 `json:"tx_type,omitempty"`
-	FromAddress    string                 `json:"from_address,omitempty"`
-	ToAddress      string                 `json:"to_address,omitempty"`
-	Value          string                 `json:"value,omitempty"`
-	Status         string                 `json:"status,omitempty"`
-	Error          string                 `json:"error,omitempty"`
-	ExecutedHeight uint64                 `json:"executed_height,omitempty"`
-	Fee            string                 `json:"fee,omitempty"`
-	Nonce          uint64                 `json:"nonce,omitempty"`
-	Details        map[string]interface{} `json:"details,omitempty"`
+	TxID               string                 `json:"tx_id"`
+	TxType             string                 `json:"tx_type,omitempty"`
+	FromAddress        string                 `json:"from_address,omitempty"`
+	ToAddress          string                 `json:"to_address,omitempty"`
+	Value              string                 `json:"value,omitempty"`
+	Status             string                 `json:"status,omitempty"`
+	Error              string                 `json:"error,omitempty"`
+	ExecutedHeight     uint64                 `json:"executed_height,omitempty"`
+	Fee                string                 `json:"fee,omitempty"`
+	Nonce              *uint64                `json:"nonce,omitempty"`
+	Index              *int                   `json:"index,omitempty"`
+	IndexedSummary     bool                   `json:"indexed_summary,omitempty"`
+	Details            map[string]interface{} `json:"details,omitempty"`
+	PendingDiagnostics *txPendingDiagnostics  `json:"pending_diagnostics,omitempty"`
 }
 
                                 
@@ -673,6 +694,8 @@ type addressResponse struct {
 
 type accountInfo struct {
 	Address               string                   `json:"address"`
+	AccountKind           string                   `json:"account_kind,omitempty"`
+	BalancesComplete      *bool                    `json:"balances_complete,omitempty"`
 	Exists                bool                     `json:"exists"`
 	Nonce                 uint64                   `json:"nonce"`
 	Balances              map[string]*tokenBalance `json:"balances,omitempty"`
@@ -795,9 +818,14 @@ func main() {
 	                                                          
 	count := flag.Int("count", cfg.Network.DefaultNumNodes+10, "Number of nodes")
 	nodesFlag := flag.String("nodes", "", "Comma-separated node addresses (host:port)")
+	local20WalletConfig := flag.String("local20-wallet-config", "", "explicit same-machine Local20 wallet deployment JSON; empty disables LAN wallet access")
 	operatorIdentitiesFlag := flag.String("operator-identities", "", "Path to an operator-local identities.json used for physical node routing; contains no private keys")
 	webDirFlag := flag.String("web-dir", "", "Path to explorer static files")
+	spotListPath := flag.String("spot-asset-list", "", "Optional network-specific JSON whitelist for spot and perpetual market discovery")
+	fbExchangeConfigPath := flag.String("fb-exchange-config", strings.TrimSpace(os.Getenv(fbExchangeConfigEnv)), "Optional public JSON configuration for FB exchange")
+	campaignsDataPath := flag.String("campaigns-data", strings.TrimSpace(os.Getenv(campaignsDataEnv)), "Optional read-only JSON file or directory for Campaigns Center")
 	timeout := flag.Duration("timeout", 3*time.Second, "Per-request timeout")
+	submitTimeout := flag.Duration("submit-timeout", 12*time.Second, "Transaction submission timeout")
 	dataDir := flag.String("data-dir", "./explorer_data", "Path to explorer index database")
 	syncNode := flag.String("sync-node", "", "Node to sync blocks from; empty selects the first resolved node")
 	syncInterval := flag.Duration("sync-interval", 5*time.Second, "Block sync interval")
@@ -817,11 +845,8 @@ func main() {
 	maxWSSubscriptionGroups := flag.Int("max-ws-subscription-groups", defaultMaxWSSubscriptionGroups, "Maximum unique WebSocket topic+parameter groups")
 	wsWorkers := flag.Int("ws-workers", defaultWSWorkers, "Maximum concurrent WebSocket subscription refreshes")
 	maxEventStreams := flag.Int("max-event-streams", 32, "Maximum node event-stream connections")
-	adminListen := flag.String("admin-listen", "127.0.0.1:8081", "Private Explorer admin listen address; empty disables admin endpoints")
+	adminListen := flag.String("admin-listen", "127.0.0.1:8081", "Loopback-only Explorer admin listen address; empty disables admin endpoints")
 	adminToken := flag.String("admin-token", os.Getenv("EXPLORER_ADMIN_TOKEN"), "Required X-Explorer-Admin-Token for the admin listener")
-	simulatorOperatorAddresses := flag.String("simulator-operator-addresses", os.Getenv(simulatorOperatorAddressesEnv), "Comma-separated fbc1 accounts allowed to control the simulator and explicitly enabled Explorer operator features (max 64)")
-	simulatorOperatorAddressesFile := flag.String("simulator-operator-addresses-file", "", "Path to a regular, non-symlink file containing one allowed fbc1 operator account per line; cannot be combined with --simulator-operator-addresses or its environment variable")
-	enableOperatorNodeControl := flag.Bool("enable-operator-node-control", parseBool(os.Getenv(operatorNodeControlEnabledEnv)), "Expose wallet-authorized node controls and read-only diagnostics on the public Explorer listener")
 	btcIntentURL := flag.String("btc-intent-url", strings.TrimSpace(os.Getenv(btcIntentURLEnv)), "Authenticated loopback endpoint for BTC deposit-intent registration")
 	ipTLSEnabled := flag.Bool("ip-tls", true, "Enable optional background IP HTTPS certificate issuance and renewal; failure never blocks the normal HTTP backend")
 	ipTLSIP := flag.String("ip-tls-ip", "", "One public IP to certify; empty discovers a unique public listener/interface address")
@@ -842,12 +867,20 @@ func main() {
 	}
 	genesisCfg, err := config.LoadGenesisConfig(config.ConfigPath(configDir, "genesis.json"))
 	if err != nil {
-		log.Printf("Warning: failed to load genesis config from %s: %v", configDir, err)
-		genesisCfg = config.DefaultGenesisConfig()
+		log.Fatalf("failed to load Explorer genesis configuration from %s: %v", configDir, err)
 	}
 	if !setFlags["base-port"] {
 		*basePort = cfg.Network.BasePort
 	}
+	spotAssets, err := loadSpotAssetWhitelist(genesisCfg, *spotListPath)
+	if err != nil {
+		log.Fatalf("invalid Explorer spot asset list: %v", err)
+	}
+	fbExchangeConfigJSON, err := loadFBExchangeConfigJSON(*fbExchangeConfigPath)
+	if err != nil {
+		log.Fatalf("invalid Explorer FB exchange config: %v", err)
+	}
+	campaignsStore := newCampaignStore(*campaignsDataPath)
 	if !setFlags["host"] && cfg.Network.AdvertiseHost != "" {
 		*host = cfg.Network.AdvertiseHost
 	}
@@ -877,6 +910,16 @@ func main() {
 
 	client, transport := newHTTP3Client(*timeout)
 	defer transport.Close()
+	walletDeployment, err := loadLocal20WalletDeployment(*local20WalletConfig, genesisCfg.EffectiveChainID(), *listenAddr, defaultNodes)
+	if err != nil {
+		log.Fatalf("invalid Local20 wallet deployment: %v", err)
+	}
+	defer walletDeployment.close()
+	closeWalletTransport, err := installLocal20WalletLoopback(client, genesisCfg.EffectiveChainID(), *listenAddr, defaultNodes, *timeout, walletDeployment)
+	if err != nil {
+		log.Fatalf("failed to configure local wallet transport: %v", err)
+	}
+	defer closeWalletTransport()
 
 	                           
 	idb, err := indexdb.New(*dataDir)
@@ -884,6 +927,9 @@ func main() {
 		log.Fatalf("failed to open index database: %v", err)
 	}
 	defer idb.Close()
+	if err := idb.EnableNotifications(); err != nil {
+		log.Fatalf("message index migration failed: %v", err)
+	}
 
 	                                                                  
 	var nodeDB *db.Manager
@@ -923,10 +969,10 @@ func main() {
 		log.Fatalf("sync node %q is not present in the resolved Explorer topology", syncNodeAddr)
 	}
 
-	                  
+	                                                                 
 	var blockSyncer *syncer.Syncer
 	if syncNodeAddr != "" {
-		blockSyncer = syncer.New(idb, "https://"+syncNodeAddr, *syncInterval)
+		blockSyncer = syncer.New(idb, "https://"+syncNodeAddr, *syncInterval, genesisCfg.EffectiveChainID())
 		blockSyncer.SetMaxBlocksPerSync(*syncMaxBlocks)
 		blockSyncer.SetIndexRetentionHeights(*indexRetentionHeights)
 		blockSyncer.SetIndexPruneMaxHeights(*indexPruneMaxHeights)
@@ -936,29 +982,15 @@ func main() {
 		if nodeDB != nil {
 			blockSyncer.SetNodeDB(nodeDB)
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		if err := blockSyncer.Start(ctx); err != nil {
-			log.Printf("Warning: failed to start syncer: %v", err)
-		} else {
-			log.Printf("Started block syncer, syncing from %s", syncNodeAddr)
-		}
 	} else if nodeDB != nil {
 		                                                                              
-		blockSyncer = syncer.New(idb, "", *syncInterval)
+		blockSyncer = syncer.New(idb, "", *syncInterval, genesisCfg.EffectiveChainID())
 		blockSyncer.SetMaxBlocksPerSync(*syncMaxBlocks)
 		blockSyncer.SetIndexRetentionHeights(*indexRetentionHeights)
 		blockSyncer.SetIndexPruneMaxHeights(*indexPruneMaxHeights)
 		blockSyncer.SetIndexDiskPressureFreeBytes(*indexDiskPressureFreeBytes)
 		blockSyncer.SetIndexDiskPressureKeepRecentHeights(*indexDiskPressureKeepRecentHeights)
 		blockSyncer.SetNodeDB(nodeDB)
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		if err := blockSyncer.Start(ctx); err != nil {
-			log.Printf("Warning: failed to start local syncer: %v", err)
-		} else {
-			log.Printf("Started block syncer (local DB mode)")
-		}
 	}
 
 	                                                              
@@ -967,6 +999,16 @@ func main() {
 		allowedNodes[n] = struct{}{}
 	}
 	gateway := newNodeGateway(client, defaultNodes, *maxNodeConcurrent)
+	gateway.StartHealthProbe(explorerDefaultHealthProbeInterval)
+	defer gateway.Stop()
+	if blockSyncer != nil && syncNodeAddr != "" {
+		                                                                 
+		                                                        
+		blockSyncer.SetHolderHTTPClient(client)
+		blockSyncer.EnableTokenHolders()
+		blockSyncer.EnableMarketDepthRecovery()
+		blockSyncer.EnableAssetTransactions()
+	}
 	                                                                                     
 	var corsOrigins []string
 	if env := strings.TrimSpace(os.Getenv("EXPLORER_CORS_ORIGINS")); env != "" {
@@ -977,13 +1019,6 @@ func main() {
 		}
 	}
 	guard := newResourceGuard(*maxInflight)
-	resolvedSimulatorOperatorAddresses, err := resolveSimulatorOperatorAddresses(
-		*simulatorOperatorAddresses,
-		*simulatorOperatorAddressesFile,
-	)
-	if err != nil {
-		log.Fatalf("invalid Explorer operator address source: %v", err)
-	}
 	rawServiceToken := os.Getenv(config.ExplorerServiceTokenEnv)
 	if strings.TrimSpace(rawServiceToken) != "" {
 		if err := config.ValidateExplorerServiceToken(rawServiceToken); err != nil {
@@ -998,23 +1033,11 @@ func main() {
 			log.Fatalf("BTC intent endpoint requires a valid Explorer service token: %v", err)
 		}
 	}
-	if err := validateSimulatorOperatorServiceToken(resolvedSimulatorOperatorAddresses, rawServiceToken); err != nil {
-		log.Fatalf("invalid Explorer operator service configuration: %v", err)
-	}
-	simulatorAuth, err := newSimulatorOperatorAuth(
-		resolvedSimulatorOperatorAddresses,
-		os.Getenv(simulatorPublicOriginEnv),
-		genesisCfg.EffectiveChainID(),
-		*enableOperatorNodeControl,
-		guard.clientIP,
-	)
-	if err != nil {
-		log.Fatalf("invalid Explorer operator authorization configuration: %v", err)
-	}
 
 	srv := &server{
 		client:               client,
 		gateway:              gateway,
+		guard:                guard,
 		recentTipCache:       newBoundedTTLCache[recentNodeTip](len(defaultNodes)*2+1, 64<<10, 4),
 		recentTxCache:        newBoundedTTLCache[[]*txRecord](128, 32<<20, 4),
 		tokenDirectoryCache:  newBoundedTTLCache[*tradingTokenDirectory](maxInt(1, len(defaultNodes)), tradingTokenDirectoryCacheBytes, 2),
@@ -1022,6 +1045,7 @@ func main() {
 		withdrawMonitorCache: newBoundedTTLCache[*frostWithdrawMonitorSnapshot](128, 32<<20, 4),
 		withdrawDetailCache:  newBoundedTTLCache[[]byte](128, 16<<20, 4),
 		timeout:              *timeout,
+		submitTimeout:        *submitTimeout,
 		defaultNodes:         defaultNodes,
 		basePort:             *basePort,
 		count:                len(defaultNodes),
@@ -1033,7 +1057,9 @@ func main() {
 		nodeDBs:              nodeDBs,
 		cfg:                  cfg,
 		chainID:              genesisCfg.EffectiveChainID(),
-		simulatorAuth:        simulatorAuth,
+		spotAssets:           spotAssets,
+		fbExchangeConfigJSON: fbExchangeConfigJSON,
+		campaignsStore:       campaignsStore,
 		btcIntentURL:         strings.TrimSpace(*btcIntentURL),
 		btcIntentClient: &http.Client{
 			Transport: &http.Transport{Proxy: nil},
@@ -1042,22 +1068,42 @@ func main() {
 				return http.ErrUseLastResponse
 			},
 		},
-		serviceToken: strings.TrimSpace(rawServiceToken),
+		serviceToken:     strings.TrimSpace(rawServiceToken),
+		walletDeployment: walletDeployment,
+	}
+	defer srv.recentBlocks.stopLocalReads()
+	if walletDeployment != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+		err := srv.verifyWalletDeployment(ctx)
+		cancel()
+		if err != nil {
+			log.Fatalf("Local20 wallet startup check failed: %v", err)
+		}
 	}
 
 	hub := newWSHub(srv, *maxWSClients, *maxWSSubscriptions, *maxWSSubscriptionGroups, *wsWorkers)
 	hub.clientIP = guard.clientIP
+	srv.wsHub = hub
 	go hub.run()
 	if blockSyncer != nil {
-		                                                                    
-		                                                                      
-		blockSyncer.SetOnBlockIndexed(func(height uint64) {
-			srv.markFrostWithdrawMonitorHeight(height)
-			hub.TriggerTopic("my_closed_positions")
+		                                                                                                    
+		                                                                                                
+		blockSyncer.SetOnBlockDirty(func(dirty indexdb.BlockDirtySet) {
+			srv.markFrostWithdrawMonitorHeight(dirty.Height)
+			srv.invalidateTokenDirectoryForDirty(dirty)
+			invalidateExplorerKLineCache(dirty)
+			hub.OnBlockDirty(dirty)
 		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if err := blockSyncer.Start(ctx); err != nil {
+			log.Fatalf("start block syncer: %v", err)
+		}
+		stopSampler := startMarketDepthSampler(ctx, srv.marketDepthObserver())
+		defer stopSampler()
 	}
 
-	                                                                                                      
+	                                                    
 	eventNodes := append([]string(nil), defaultNodes...)
 	if syncNodeAddr != "" {
 		found := false
@@ -1088,7 +1134,13 @@ func main() {
 	defer nodeEvents.Stop()
 	go func() {
 		for range nodeEvents.Signal() {
-			hub.Trigger()
+			if blockSyncer == nil {
+				hub.Trigger()
+			} else {
+				                                                                                       
+				                                                                             
+				hub.TriggerTopic("summary")
+			}
 		}
 	}()
 	go func() {
@@ -1096,10 +1148,14 @@ func main() {
 			if msg.Type != "block.finalized" || msg.Height == 0 {
 				continue
 			}
+			srv.noteRecentBlockFinalized(msg.Height, msg.BlockID)
+			hub.InvalidateRecentBlocksCache()
+			hub.TriggerRecentBlocks()
 			srv.markFrostWithdrawMonitorHeight(msg.Height)
-			hub.TriggerTopic("withdraw_monitor_v2")
 			if blockSyncer != nil {
 				blockSyncer.Trigger(msg.Height)
+			} else {
+				hub.TriggerTopic("withdraw_monitor_v2")
 			}
 		}
 	}()
@@ -1126,74 +1182,8 @@ func main() {
 	if ipTLS != nil {
 		mux.Handle(ipTLSChallengePrefix, ipTLS.ChallengeHandler())
 	}
-	mux.HandleFunc("/api/ws", hub.handleWS)
-	mux.HandleFunc("/api/nodes", srv.handleNodes)
-	mux.HandleFunc("/api/summary", srv.handleSummary)
-	mux.HandleFunc("/api/node/details", srv.handleNodeDetails)
-	mux.HandleFunc("/api/block", srv.handleBlock)
-	mux.HandleFunc("/api/tx", srv.handleTx)
-	mux.HandleFunc("/api/address", srv.handleAddress)
-	mux.HandleFunc("/api/txhistory", srv.handleTxHistory)
-	mux.HandleFunc("/api/sync/status", srv.handleSyncStatus)
-	mux.HandleFunc("/api/recentblocks", srv.handleRecentBlocks)                            
-	mux.HandleFunc("/api/recenttxs", srv.handleRecentTxs)                                                          
-	mux.HandleFunc("/api/frost/withdraw/queue", srv.handleFrostWithdrawQueue)
-	mux.HandleFunc("/api/frost/withdraw/jobs", srv.handleFrostWithdrawJobs)
-	mux.HandleFunc("/api/frost/withdraw/page", srv.handleFrostWithdrawMonitorPage)
-	mux.HandleFunc("/api/frost/withdraw/detail", srv.handleFrostWithdrawDetail)
-	mux.HandleFunc("/api/frost/withdraw/result", srv.handleFrostWithdrawResult)
-	mux.HandleFunc("/api/frost/withdraw/batch", srv.handleFrostReadonlyV2Proxy("/frost/withdraw/batch"))
-	mux.HandleFunc("/api/frost/btc/policy", srv.handleFrostReadonlyV2Proxy("/frost/btc/policy"))
-	mux.HandleFunc("/api/frost/withdraw/parts", srv.handleFrostReadonlyV2Proxy("/frost/withdraw/parts"))
-	mux.HandleFunc("/api/frost/withdraw/part", srv.handleFrostReadonlyV2Proxy("/frost/withdraw/part"))
-	mux.HandleFunc("/api/frost/vault/migration/parts", srv.handleFrostReadonlyV2Proxy("/frost/vault/migration/parts"))
-	mux.HandleFunc("/api/frost/vault/handover/page", srv.handleFrostReadonlyV2Proxy("/frost/vault/handover/page"))
-	mux.HandleFunc("/api/witness/requests", srv.handleWitnessRequests)
-	mux.HandleFunc("/api/witness/rewards", srv.handleFutureProxy("/witness/rewards"))
-	mux.HandleFunc("/api/witness/my_requests", srv.handleWitnessMyRequests)
-	mux.HandleFunc("/api/witness/list", srv.handleWitnessList)
-	mux.HandleFunc("/api/witness/config", srv.handleFutureProxy("/witness/config"))
-	mux.HandleFunc("/api/witness/challenge_quote", srv.handleFutureProxy("/witness/challenge_quote"))
-	mux.HandleFunc("/api/frost/dkg/list", srv.handleFrostDKGSessions)
-	mux.HandleFunc("/api/frost/dkg/progress", srv.handleFutureProxy("/frost/dkg/progress"))
-	mux.HandleFunc("/api/frost/vault/migration/detail", srv.handleFrostMigrationDetail)
-	mux.HandleFunc("/api/frost/vault/migration/download", srv.handleFutureProxy("/frost/vault/migration/download"))
-	mux.HandleFunc("/api/frost/withdraw/availability", srv.handleFrostWithdrawAvailability)
-	mux.HandleFunc("/api/frost/vault/list", srv.handleFrostVaults)
-	mux.HandleFunc("/api/frost/vault/activity", srv.handleFrostVaultActivity)
-	mux.HandleFunc("/api/frost/vault/utxos", srv.handleFrostVaultUTXOs)
-	registerExplorerPublicOrderBookRoutes(mux, srv)
-	mux.HandleFunc("/api/trades", srv.handleTrades)
-	mux.HandleFunc("/api/klines", srv.handleKLines)
-	mux.HandleFunc("/api/myorders", srv.handleMyOrders)
-	                                       
-	mux.HandleFunc("/api/referral/info", srv.handleFutureProxy("/referral/info"))
-	mux.HandleFunc("/api/referral/rebates", srv.handleFutureProxy("/referral/rebates"))
-	                                                                    
-	mux.HandleFunc("/api/user/activity", srv.handleUserActivity)
-	                                                                        
-	mux.HandleFunc("/api/future/positions", srv.handleFuturePositionsReadModel)
-	mux.HandleFunc("/api/future/market", srv.handleFutureProxy("/future/market"))
-	mux.HandleFunc("/api/future/orderbook", srv.handleFutureProxy("/future/orderbook"))
-	mux.HandleFunc("/api/future/trades", srv.handleFutureProxy("/future/trades"))
-	mux.HandleFunc("/api/future/klines", srv.handleFutureKLines)
-	mux.HandleFunc("/api/future/myorders", srv.handleFutureMyOrders)
-	mux.HandleFunc("/api/pendingblocks", srv.handlePendingBlocks)
-	                                                      
-	mux.HandleFunc("/api/wallet/submittx", srv.handleWalletSubmitTx)
-	mux.HandleFunc("/api/wallet/nonce", srv.handleWalletNonce)
-	mux.HandleFunc("/api/wallet/receipt", srv.handleWalletReceipt)
-	mux.HandleFunc("/api/wallet/deposit-address", srv.handleWalletDepositAddress)
-	               
-	mux.HandleFunc("/api/token", srv.handleTokenQuery)
-	mux.HandleFunc("/api/tokenregistry", srv.handleTokenRegistryQuery)
-	mux.HandleFunc("/api/tokens", srv.handleTokens)
-	mux.HandleFunc("/api/token-icon", srv.handleTokenIcon)
-	mux.HandleFunc("/api/tradingpairs", srv.handleTradingPairs)
-	                                                  
-	mux.HandleFunc("/api/cert/summary", srv.handleFutureProxy("/cert/summary"))
-	registerSimulatorOperatorRoutes(mux, srv, simulatorAuth)
-	mux.Handle("/", http.FileServer(http.Dir(webDir)))
+	registerExplorerPublicRoutes(mux, srv, hub)
+	mux.Handle("/", explorerStaticHandler(webDir))
 
 	if *maxConnections <= 0 {
 		effectiveMaxWSClients := *maxWSClients
@@ -1219,14 +1209,11 @@ func main() {
 
 	var adminServer *http.Server
 	if addr := strings.TrimSpace(*adminListen); addr != "" {
-		if !isLoopbackListenAddress(addr) && strings.TrimSpace(*adminToken) == "" {
-			log.Fatalf("refusing non-loopback admin listener %q without --admin-token", addr)
+		if err := validateExplorerAdminListenAddress(addr); err != nil {
+			log.Fatal(err)
 		}
 		adminMux := http.NewServeMux()
-		adminMux.HandleFunc("/api/node/pause", srv.handleNodePause)
-		adminMux.HandleFunc("/api/debug/toggle_miner", srv.handleMinerToggleProxy)
-		adminMux.Handle("/api/simulator/config", simulatorNoStoreHandler(http.HandlerFunc(srv.handleSimulatorConfig)))
-		registerExplorerAdminOrderBookRoutes(adminMux, srv)
+		registerExplorerAdminRoutes(adminMux, srv)
 		adminServer = &http.Server{
 			Addr:              addr,
 			Handler:           logRequests(guard.WrapAdmin(adminMux, *adminToken)),
@@ -1511,11 +1498,34 @@ func (s *server) pickNode(node string) string {
 	return resolved
 }
 
+func (s *server) timeoutOrDefault() time.Duration {
+	if s != nil && s.timeout > 0 {
+		return s.timeout
+	}
+	return explorerDefaultRequestTimeout
+}
+
+func (s *server) effectiveSubmitTimeout() time.Duration {
+	if s != nil && s.submitTimeout > 0 {
+		return s.submitTimeout
+	}
+	if s != nil && s.timeout > 12*time.Second {
+		return s.timeout
+	}
+	return 12 * time.Second
+}
+
                                                                                   
                                                                                                 
 func (s *server) isNodeAllowed(node string) bool {
+	if strings.TrimSpace(node) == "" {
+		return false
+	}
 	if s != nil && s.gateway != nil {
 		return s.gateway.IsAllowed(node)
+	}
+	if isExplicitAutoNode(node) {
+		return s != nil && len(s.defaultNodes) > 0
 	}
 	node = normalizeExplorerNode(node)
 	if node == "" {
@@ -1587,7 +1597,7 @@ func (s *server) handleSummary(w http.ResponseWriter, r *http.Request) {
 
 	start := time.Now()
 	                                                                          
-	                                                             
+	                                                           
 	results, errs := s.collectSummary(r.Context(), nodes, req.IncludeBlock)
 	resp := summaryResponse{
 		GeneratedAt: time.Now().Format(time.RFC3339),
@@ -1638,13 +1648,33 @@ func parseBool(value string) bool {
 }
 
 func (s *server) handleBlock(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodPost && r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET, POST")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	var req blockRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if r.Method == http.MethodGet {
+		q := r.URL.Query()
+		req.Node = strings.TrimSpace(q.Get("node"))
+		req.Hash = strings.TrimSpace(q.Get("hash"))
+		if rawHeight := strings.TrimSpace(q.Get("height")); rawHeight != "" {
+			h, err := strconv.ParseUint(rawHeight, 10, 64)
+			if err != nil {
+				writeJSON(w, blockResponse{Error: "invalid height"})
+				return
+			}
+			req.Height = h
+		}
+	} else if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, blockResponse{Error: "invalid request body"})
+		return
+	}
+
+	node, hasNode := s.resolveNode(req.Node)
+	if !isAutoNodeToken(req.Node) && !hasNode {
+		writeJSON(w, blockResponse{Error: "node is not allowed"})
 		return
 	}
 
@@ -1653,14 +1683,14 @@ func (s *server) handleBlock(w http.ResponseWriter, r *http.Request) {
 	blockFromLocal := false
 
 	                                       
-	if req.Node != "" {
-		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
+	if hasNode {
+		ctx, cancel := context.WithTimeout(r.Context(), s.timeoutOrDefault())
 		defer cancel()
 
 		if req.Hash != "" {
-			block, fetchErr = s.fetchBlockByID(ctx, req.Node, req.Hash)
+			block, fetchErr = s.fetchBlockByID(ctx, node, req.Hash)
 		} else {
-			block, fetchErr = s.fetchBlockByHeight(ctx, req.Node, req.Height)
+			block, fetchErr = s.fetchBlockByHeight(ctx, node, req.Height)
 		}
 	}
 
@@ -1692,10 +1722,10 @@ func (s *server) handleBlock(w http.ResponseWriter, r *http.Request) {
 	}
 
 	                                                            
-	if req.Node != "" && block != nil && block.Header != nil {
-		chitsCtx, chitsCancel := context.WithTimeout(r.Context(), s.timeout)
+	if hasNode && block != nil && block.Header != nil {
+		chitsCtx, chitsCancel := context.WithTimeout(r.Context(), s.timeoutOrDefault())
 		defer chitsCancel()
-		chits := s.fetchChits(chitsCtx, req.Node, block.Header.Height)
+		chits := s.fetchChits(chitsCtx, node, block.Header.Height)
 		if chits != nil {
 			info.FinalizationChits = chits
 			info.Timestamp = explorerChitsObservedAt(chits)
@@ -1713,6 +1743,9 @@ func (s *server) handleBlock(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if r.Method == http.MethodGet && info != nil && info.BlockHash != "" {
+		w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
+	}
 	writeJSON(w, blockResponse{Block: info})
 }
 
@@ -1741,6 +1774,33 @@ type recentBlocksResponse struct {
 	Error  string            `json:"error,omitempty"`
 }
 
+func (s *server) buildRecentBlocksResponse(ctx context.Context, req recentBlocksRequest) recentBlocksResponse {
+	count := recentBlockCount(req.Count)
+
+	var blocks []blockHeaderInfo
+	var fetchErr error
+
+	                                       
+	if req.Node != "" {
+		blocks, fetchErr = s.fetchRecentBlockHeaders(ctx, req.Node, count)
+	}
+
+	                                                                   
+	if blocks == nil && s.nodeDB != nil {
+		blocks, fetchErr = s.cachedRecentBlocks(ctx, "", count)
+	}
+
+	if fetchErr != nil {
+		return recentBlocksResponse{Error: fetchErr.Error()}
+	}
+
+	if blocks == nil {
+		blocks = []blockHeaderInfo{}
+	}
+
+	return recentBlocksResponse{Blocks: blocks}
+}
+
                                               
 func (s *server) handleRecentBlocks(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -1754,66 +1814,7 @@ func (s *server) handleRecentBlocks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	count := req.Count
-	if count <= 0 {
-		count = 100
-	}
-	if count > 100 {
-		count = 100
-	}
-
-	var blocks []blockHeaderInfo
-	var fetchErr error
-
-	                                       
-	if req.Node != "" {
-		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
-		defer cancel()
-
-		if remoteBlocks, err := s.fetchRecentBlockHeaders(ctx, req.Node, count); err == nil {
-			blocks = remoteBlocks
-		} else {
-			fetchErr = err
-		}
-	}
-
-	                                                                   
-	if blocks == nil && s.nodeDB != nil {
-		localBlocks, err := localGetRecentBlocks(s.nodeDB, count)
-		if err == nil {
-			blocks = make([]blockHeaderInfo, 0, len(localBlocks))
-			for _, b := range localBlocks {
-				info := blockHeaderInfo{
-					Height:      b.Header.Height,
-					BlockHash:   b.BlockHash,
-					Miner:       keys.MinerAddress(b.Header.Miner),
-					TxCount:     len(b.Body),
-					Accumulated: localBlockReward(s.nodeDB, b.Header.Height, b.AccumulatedReward),
-					Timestamp:   localFinalizedObservedAt(s.nodeDB, b.Header.Height),
-					Window:      b.Header.Window,
-				}
-				info.BlockReward = info.Accumulated
-				if len(b.Header.StateRoot) > 0 {
-					info.StateRoot = fmt.Sprintf("%x", b.Header.StateRoot)
-				}
-				blocks = append(blocks, info)
-			}
-			fetchErr = nil
-		} else {
-			fetchErr = err
-		}
-	}
-
-	if fetchErr != nil {
-		writeJSON(w, recentBlocksResponse{Error: fetchErr.Error()})
-		return
-	}
-
-	if blocks == nil {
-		blocks = []blockHeaderInfo{}
-	}
-
-	writeJSON(w, recentBlocksResponse{Blocks: blocks})
+	writeJSON(w, s.buildRecentBlocksResponse(r.Context(), req))
 }
 
                                       
@@ -1825,6 +1826,7 @@ type recentTxsRequest struct {
 
                                        
 type recentTxsResponse struct {
+	historyView
 	Txs   []*txRecord `json:"txs"`
 	Error string      `json:"error,omitempty"`
 }
@@ -1873,28 +1875,26 @@ func (s *server) handleRecentTxs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var indexRecs []*indexdb.TxRecord
-	var indexQueryErr, indexHeightErr error
+	var indexErr error
 	var indexHeight uint64
 	if s.indexDB != nil {
-		indexRecs, indexQueryErr = s.indexDB.GetRecentTxs(req.TxType, count)
-		if indexQueryErr == nil {
-			indexHeight, indexHeightErr = s.indexDB.GetSyncHeight()
-		}
+		                                                                       
+		indexRecs, indexHeight, indexErr = s.indexDB.GetRecentTxsWithHeight(req.TxType, count)
 	} else {
-		indexQueryErr = errors.New("index db not available")
+		indexErr = errors.New("index db not available")
 	}
 	indexTxs := recentTxRecordsFromIndex(indexRecs)
-	indexErr := indexQueryErr
-	if indexErr == nil {
-		indexErr = indexHeightErr
-	}
+	view := s.historyView()
+	                                                                         
+	                                                                         
+	hasIndex := indexErr == nil && indexHeight > 0
 
 	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 	defer cancel()
 	node, tip, tipErr := s.recentTxSourceTip(ctx, req.Node)
 	if tipErr != nil {
-		if indexQueryErr == nil && len(indexTxs) > 0 {
-			writeJSON(w, recentTxsResponse{Txs: indexTxs})
+		if hasIndex {
+			writeJSON(w, recentTxsResponse{Txs: indexTxs, historyView: view})
 			return
 		}
 		if indexErr != nil {
@@ -1904,13 +1904,23 @@ func (s *server) handleRecentTxs(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if indexQueryErr == nil && indexHeightErr == nil && indexHeight >= tip {
-		writeJSON(w, recentTxsResponse{Txs: indexTxs})
+	if hasIndex && indexHeight >= tip {
+		writeJSON(w, recentTxsResponse{Txs: indexTxs, historyView: view})
 		return
 	}
 
-	txs, fallbackErr := s.recentTxRecordsFromNodeTip(ctx, node, tip, req.TxType, count)
+	var afterHeight uint64
+	if hasIndex {
+		afterHeight = indexHeight
+	}
+	txs, fallbackErr := s.recentTxRecordsFromNodeRange(ctx, node, tip, afterHeight, req.TxType, count)
 	if fallbackErr != nil {
+		if hasIndex {
+			                                                                    
+			                                                            
+			writeJSON(w, recentTxsResponse{Txs: indexTxs, historyView: view})
+			return
+		}
 		if indexErr != nil {
 			writeJSON(w, recentTxsResponse{Error: fmt.Sprintf("index query failed: %v; node fallback failed: %v", indexErr, fallbackErr)})
 		} else {
@@ -1918,7 +1928,56 @@ func (s *server) handleRecentTxs(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	writeJSON(w, recentTxsResponse{Txs: txs})
+	if hasIndex {
+		if !view.partial() && tip-indexHeight > recentTxFallbackBlockLimit(count) {
+			                                                                     
+			                                                                     
+			                                                                   
+			if len(txs) < count {
+				writeJSON(w, recentTxsResponse{Txs: indexTxs, historyView: view})
+				return
+			}
+		} else {
+			txs = mergeRecentTxRecords(indexTxs, txs, count)
+		}
+	}
+	writeJSON(w, recentTxsResponse{Txs: txs, historyView: view})
+}
+
+                                                                             
+                                                                           
+                                                                           
+                                                                                 
+func mergeRecentTxRecords(indexed, tail []*txRecord, limit int) []*txRecord {
+	type occurrence struct {
+		height  uint64
+		txIndex int
+		txID    string
+	}
+	byID := make(map[occurrence]*txRecord, len(indexed)+len(tail))
+	for _, rec := range tail {
+		byID[occurrence{rec.Height, rec.TxIndex, rec.TxID}] = rec
+	}
+	for _, rec := range indexed {
+		byID[occurrence{rec.Height, rec.TxIndex, rec.TxID}] = rec
+	}
+	merged := make([]*txRecord, 0, len(byID))
+	for _, rec := range byID {
+		merged = append(merged, rec)
+	}
+	sort.Slice(merged, func(i, j int) bool {
+		if merged[i].Height != merged[j].Height {
+			return merged[i].Height > merged[j].Height
+		}
+		if merged[i].TxIndex != merged[j].TxIndex {
+			return merged[i].TxIndex > merged[j].TxIndex
+		}
+		return merged[i].TxID < merged[j].TxID
+	})
+	if len(merged) > limit {
+		merged = merged[:limit]
+	}
+	return merged
 }
 
 func recentTxRecordsFromIndex(recs []*indexdb.TxRecord) []*txRecord {
@@ -1988,6 +2047,13 @@ func (s *server) recentTxRecordsFromNode(ctx context.Context, node, txType strin
 }
 
 func (s *server) recentTxRecordsFromNodeTip(ctx context.Context, node string, tip uint64, txType string, limit int) ([]*txRecord, error) {
+	return s.recentTxRecordsFromNodeRange(ctx, node, tip, 0, txType, limit)
+}
+
+                                                                               
+                                                                               
+                                                                             
+func (s *server) recentTxRecordsFromNodeRange(ctx context.Context, node string, tip, afterHeight uint64, txType string, limit int) ([]*txRecord, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -1995,13 +2061,13 @@ func (s *server) recentTxRecordsFromNodeTip(ctx context.Context, node string, ti
 		limit = 200
 	}
 	txType = strings.TrimSpace(txType)
-	if tip == 0 {
+	if tip <= afterHeight {
 		return []*txRecord{}, nil
 	}
 	if s.recentTxCache == nil {
-		return s.loadRecentTxRecordsFromNodeTip(ctx, node, tip, txType, limit)
+		return s.loadRecentTxRecordsFromNodeRange(ctx, node, tip, afterHeight, txType, limit)
 	}
-	cacheKey := fmt.Sprintf("%s|%d|%s|%d", node, tip, txType, limit)
+	cacheKey := fmt.Sprintf("%s|%d|%d|%s|%d", node, tip, afterHeight, txType, limit)
 	return s.recentTxCache.GetOrLoad(ctx, cacheKey, time.Second, func(context.Context) ([]*txRecord, int64, error) {
 		                                                                         
 		                                                                          
@@ -2012,7 +2078,7 @@ func (s *server) recentTxRecordsFromNodeTip(ctx context.Context, node string, ti
 		}
 		loadCtx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		records, err := s.loadRecentTxRecordsFromNodeTip(loadCtx, node, tip, txType, limit)
+		records, err := s.loadRecentTxRecordsFromNodeRange(loadCtx, node, tip, afterHeight, txType, limit)
 		return records, recentTxRecordsCacheWeight(records), err
 	})
 }
@@ -2028,7 +2094,7 @@ func recentTxRecordsCacheWeight(records []*txRecord) int64 {
 	return weight
 }
 
-func (s *server) loadRecentTxRecordsFromNodeTip(ctx context.Context, node string, tip uint64, txType string, limit int) ([]*txRecord, error) {
+func (s *server) loadRecentTxRecordsFromNodeRange(ctx context.Context, node string, tip, afterHeight uint64, txType string, limit int) ([]*txRecord, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -2036,13 +2102,13 @@ func (s *server) loadRecentTxRecordsFromNodeTip(ctx context.Context, node string
 		limit = 200
 	}
 	txType = strings.TrimSpace(txType)
-	if tip == 0 {
+	if tip <= afterHeight {
 		return []*txRecord{}, nil
 	}
 	maxScan := recentTxFallbackBlockLimit(limit)
 	filterAll := txType == "" || txType == "all"
 	results := make([]*txRecord, 0, limit)
-	for height, scanned := tip, uint64(0); height > 0 && scanned < maxScan && len(results) < limit; height, scanned = height-1, scanned+1 {
+	for height, scanned := tip, uint64(0); height > afterHeight && scanned < maxScan && len(results) < limit; height, scanned = height-1, scanned+1 {
 		block, err := s.fetchBlockByHeight(ctx, node, height)
 		if err != nil {
 			return nil, fmt.Errorf("fetch block %d: %w", height, err)
@@ -2088,12 +2154,18 @@ func recentTxFallbackBlockLimit(limit int) uint64 {
 }
 
 func (s *server) handleTx(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodPost && r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET, POST")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	var req txRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if r.Method == http.MethodGet {
+		q := r.URL.Query()
+		req.Node = strings.TrimSpace(q.Get("node"))
+		req.TxID = strings.TrimSpace(q.Get("tx_id"))
+	} else if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, txResponse{Error: "invalid request body"})
 		return
 	}
@@ -2104,13 +2176,30 @@ func (s *server) handleTx(w http.ResponseWriter, r *http.Request) {
 
 	var anyTx *pb.AnyTx
 	var fetchErr error
+	fromSelectedNode := false
+	nodeTxNotFound := false
 
-	                                       
-	if req.Node != "" {
-		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
+	                                          
+	                                                                                                                                      
+	node, hasNode := "", false
+	if r.Method == http.MethodGet || strings.TrimSpace(req.Node) != "" {
+		node, hasNode = s.resolveNode(req.Node)
+		if !isAutoNodeToken(req.Node) && !hasNode {
+			writeJSON(w, txResponse{Error: "node is not allowed"})
+			return
+		}
+	}
+	if hasNode {
+		req.Node = node
+		ctx, cancel := context.WithTimeout(r.Context(), s.timeoutOrDefault())
 		defer cancel()
 
 		anyTx, fetchErr = s.fetchTxByID(ctx, req.Node, req.TxID)
+		fromSelectedNode = fetchErr == nil && anyTx != nil
+		var statusErr *nodeHTTPStatusError
+		nodeTxNotFound = errors.As(fetchErr, &statusErr) && statusErr.StatusCode == http.StatusNotFound
+	} else {
+		req.Node = ""
 	}
 
 	                                                       
@@ -2119,11 +2208,35 @@ func (s *server) handleTx(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if fetchErr != nil || anyTx == nil {
+		if s.indexDB != nil {
+			record, err := s.indexDB.GetTxRecord(req.TxID)
+			if err != nil {
+				writeJSON(w, txResponse{Error: "failed to read transaction index"})
+				return
+			}
+			if record != nil {
+				if record.TxID != req.TxID || record.Height == 0 || record.TxIndex < 0 {
+					writeJSON(w, txResponse{Error: "invalid transaction index record"})
+					return
+				}
+				writeJSON(w, txResponse{Transaction: &txInfo{
+					TxID: record.TxID, TxType: record.TxType, FromAddress: record.FromAddress,
+					ToAddress: record.ToAddress, Value: record.Value, Status: record.Status,
+					ExecutedHeight: record.Height, Fee: record.Fee, Nonce: &record.Nonce,
+					Index: &record.TxIndex, IndexedSummary: true,
+				}})
+				return
+			}
+		}
 		errMsg := "transaction not found"
 		if fetchErr != nil {
 			errMsg = fetchErr.Error()
 		}
-		writeJSON(w, txResponse{Error: errMsg})
+		errorCode := ""
+		if nodeTxNotFound {
+			errorCode = "transaction_not_found"
+		}
+		writeJSON(w, txResponse{Error: errMsg, ErrorCode: errorCode})
 		return
 	}
 
@@ -2137,12 +2250,24 @@ func (s *server) handleTx(w http.ResponseWriter, r *http.Request) {
 	} else if s.nodeDB != nil {
 		receipt, _ = localGetTxReceipt(s.nodeDB, req.TxID)
 	}
-	if receipt != nil {
+	if receipt != nil && receipt.TxId == req.TxID {
 		if receipt.Fee != "" {
 			info.Fee = receipt.Fee
 		}
 		if receipt.Error != "" {
 			info.Error = receipt.Error
+		}
+		if receipt.Status == pb.Status_SUCCEED.String() || receipt.Status == pb.Status_FAILED.String() {
+			info.Status = receipt.Status
+			info.ExecutedHeight = receipt.BlockHeight
+		}
+	}
+	if info.Status == pb.Status_PENDING.String() && pb.TxRequiresAccountNonce(anyTx) && req.Node != "" {
+		info.PendingDiagnostics = unknownTxPendingDiagnostics(req.Node)
+		if fromSelectedNode {
+			ctxPending, cancelPending := context.WithTimeout(r.Context(), s.timeout)
+			defer cancelPending()
+			info.PendingDiagnostics = s.fetchTxPendingDiagnostics(ctxPending, req.Node, anyTx)
 		}
 	}
 
@@ -2165,6 +2290,11 @@ func (s *server) handleTx(w http.ResponseWriter, r *http.Request) {
 		s.enrichWitnessRequestInfo(ctx4, req.Node, info)
 	}
 
+	                                                                                                                                   
+	if r.Method == http.MethodGet && info != nil && !info.IndexedSummary && info.ExecutedHeight > 0 &&
+		(info.Status == pb.Status_SUCCEED.String() || info.Status == pb.Status_FAILED.String()) {
+		w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
+	}
 	writeJSON(w, txResponse{Transaction: info})
 }
 
@@ -2308,6 +2438,9 @@ func (s *server) fetchTxByID(ctx context.Context, node string, txID string) (*pb
 	if err := s.fetchProto(ctx, node, "/getdata", req, &resp); err != nil {
 		return nil, err
 	}
+	if resp.GetTxId() != txID {
+		return nil, errors.New("node returned a mismatched transaction")
+	}
 	return &resp, nil
 }
 
@@ -2339,13 +2472,14 @@ func (s *server) handleAddress(w http.ResponseWriter, r *http.Request) {
 
 	var account *pb.Account
 	var balances map[string]*pb.TokenBalance
+	var balancesComplete *bool
 	var liveness *pb.MinerLivenessInfo
 	var fbAsset *rent.AssetSummary
 	var rentStatus *rent.AccountRentStatus
 	var fetchErr error
 	remoteNotFound := false
 	node, hasNode := s.resolveNode(req.Node)
-	if strings.TrimSpace(req.Node) != "" && !hasNode {
+	if !isAutoNodeToken(req.Node) && !hasNode {
 		writeJSON(w, addressResponse{Error: "node is not allowed"})
 		return
 	}
@@ -2353,21 +2487,32 @@ func (s *server) handleAddress(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, addressResponse{Error: "an authoritative node is required"})
 		return
 	}
+	if req.Address == rent.RecycleFundAccount {
+		info, err := s.recycleFundInfo(r.Context(), node)
+		if err != nil {
+			writeJSON(w, addressResponse{Error: err.Error()})
+			return
+		}
+		writeJSON(w, addressResponse{Account: info})
+		return
+	}
 
 	                                       
 	if hasNode {
-		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
+		ctx, cancel := context.WithTimeout(r.Context(), s.timeoutOrDefault())
 		defer cancel()
 
 		account, liveness, fetchErr = s.fetchAccountByAddress(ctx, node, req.Address)
 		remoteNotFound = isAccountNotFoundError(fetchErr)
 		if fetchErr == nil {
+			var complete bool
 			var err error
-			balances, err = s.fetchAccountBalances(ctx, node, req.Address)
+			balances, complete, err = s.fetchAccountBalancesPaged(ctx, node, req.Address)
 			if err != nil {
 				writeJSON(w, addressResponse{Error: err.Error()})
 				return
 			}
+			balancesComplete = &complete
 			asset, status, err := s.fetchAccountAsset(ctx, node, req.Address, rent.FeeToken)
 			if err != nil {
 				writeJSON(w, addressResponse{Error: fmt.Sprintf("failed to fetch account rent status: %v", err)})
@@ -2434,6 +2579,9 @@ func (s *server) handleAddress(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	info := convertAccountToInfo(account, balances, liveness, fbAsset, rentStatus)
+	if info != nil && balancesComplete != nil {
+		info.BalancesComplete = balancesComplete
+	}
 	writeJSON(w, addressResponse{Account: info})
 }
 
@@ -2471,8 +2619,78 @@ func (s *server) fetchAccountByAddress(ctx context.Context, node string, address
 	return resp.Account, resp.Liveness, nil
 }
 
-                                                                  
+const (
+	explorerBalancePageLimit = 256
+	explorerMaxBalancePages  = 16
+)
+
+                                                                                                           
 func (s *server) fetchAccountBalances(ctx context.Context, node string, address string) (map[string]*pb.TokenBalance, error) {
+	balances, _, err := s.fetchAccountBalancesPaged(ctx, node, address)
+	return balances, err
+}
+
+func (s *server) fetchAccountBalancesPaged(ctx context.Context, node string, address string) (map[string]*pb.TokenBalance, bool, error) {
+	resolvedNode := s.pickNode(node)
+	if resolvedNode == "" {
+		return nil, false, fmt.Errorf("failed to fetch account balances: node is not allowed")
+	}
+	balances := make(map[string]*pb.TokenBalance)
+	cursor := ""
+	for page := 0; page < explorerMaxBalancePages; page++ {
+		q := url.Values{}
+		q.Set("address", address)
+		q.Set("limit", strconv.Itoa(explorerBalancePageLimit))
+		if cursor != "" {
+			q.Set("cursor", cursor)
+		}
+		u := fmt.Sprintf("https://%s/account/balances/page?%s", resolvedNode, q.Encode())
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to fetch account balances: %w", err)
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("X-Node-Address", "explorer-api")
+		resp, err := s.nodeDo(req)
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to fetch account balances: %w", err)
+		}
+		if page == 0 && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusBadRequest) {
+			_ = resp.Body.Close()
+			legacy, legacyErr := s.fetchAccountBalancesLegacy(ctx, resolvedNode, address)
+			return legacy, legacyErr == nil && len(legacy) < 100, legacyErr
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			msg := readNodeErrorMessage(resp)
+			_ = resp.Body.Close()
+			return nil, false, fmt.Errorf("failed to fetch account balances: status %d: %s", resp.StatusCode, msg)
+		}
+		data, err := readResponseBody(resp)
+		_ = resp.Body.Close()
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to fetch account balances: %w", err)
+		}
+		var pageResp struct {
+			Balances   map[string]*pb.TokenBalance `json:"balances"`
+			NextCursor string                      `json:"next_cursor"`
+		}
+		if err := json.Unmarshal(data, &pageResp); err != nil {
+			return nil, false, fmt.Errorf("failed to fetch account balances: %w", err)
+		}
+		for token, bal := range pageResp.Balances {
+			if bal != nil {
+				balances[token] = bal
+			}
+		}
+		if pageResp.NextCursor == "" || pageResp.NextCursor == cursor {
+			return balances, true, nil
+		}
+		cursor = pageResp.NextCursor
+	}
+	return balances, false, nil
+}
+
+func (s *server) fetchAccountBalancesLegacy(ctx context.Context, node string, address string) (map[string]*pb.TokenBalance, error) {
 	var resp pb.GetAccountBalancesResponse
 	req := &pb.GetAccountBalancesRequest{Address: address}
 	if err := s.fetchProto(ctx, node, "/getaccountbalances", req, &resp); err != nil {
@@ -2551,6 +2769,17 @@ func (s *server) localAccountAsset(address, token string) (*rent.AssetSummary, *
 	return summary, status, nil
 }
 
+func accountTokenBalance(bal *pb.TokenBalance) *tokenBalance {
+	return &tokenBalance{
+		Balance:               bal.Balance,
+		OrderFrozenBalance:    bal.OrderFrozenBalance,
+		MinerLockedBalance:    bal.MinerLockedBalance,
+		LiquidLockedBalance:   bal.LiquidLockedBalance,
+		WitnessLockedBalance:  bal.WitnessLockedBalance,
+		LeverageLockedBalance: bal.LeverageLockedBalance,
+	}
+}
+
 func convertAccountToInfo(account *pb.Account, balances map[string]*pb.TokenBalance, liveness *pb.MinerLivenessInfo, fbAsset *rent.AssetSummary, rentStatus *rent.AccountRentStatus) *accountInfo {
 	if account == nil {
 		return nil
@@ -2583,14 +2812,7 @@ func convertAccountToInfo(account *pb.Account, balances map[string]*pb.TokenBala
 	                                          
 	for token, bal := range balances {
 		if bal != nil {
-			info.Balances[token] = &tokenBalance{
-				Balance:               bal.Balance,
-				OrderFrozenBalance:    bal.OrderFrozenBalance,
-				MinerLockedBalance:    bal.MinerLockedBalance,
-				LiquidLockedBalance:   bal.LiquidLockedBalance,
-				WitnessLockedBalance:  bal.WitnessLockedBalance,
-				LeverageLockedBalance: bal.LeverageLockedBalance,
-			}
+			info.Balances[token] = accountTokenBalance(bal)
 		}
 	}
 
@@ -2687,7 +2909,7 @@ func convertAnyTxToInfo(tx *pb.AnyTx) *txInfo {
 		info.Status = base.Status.String()
 		info.ExecutedHeight = base.ExecutedHeight
 		info.Fee = base.Fee
-		info.Nonce = base.Nonce
+		info.Nonce = &base.Nonce
 	}
 	                              
 	toAddr, value := indexdb.ExtractToAndValue(tx)
@@ -3322,7 +3544,7 @@ func (s *server) fetchProto(ctx context.Context, node, path string, req proto.Me
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(httpResp.Body, 4<<10))
-		return fmt.Errorf("status %d: %s", httpResp.StatusCode, strings.TrimSpace(string(msg)))
+		return &nodeHTTPStatusError{StatusCode: httpResp.StatusCode, Message: strings.TrimSpace(string(msg))}
 	}
 
 	data, err := readResponseBody(httpResp)
@@ -3468,9 +3690,9 @@ func frostMetricsFromProto(metrics *pb.MetricsResponse) *frostMetrics {
 	return result
 }
 
-                                                                              
-                                                                            
-                                                                    
+                                                            
+                                                                        
+                                                 
 func (s *server) handleNodeDiagnostics(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
@@ -3565,22 +3787,22 @@ func (s *server) handleNodeDiagnostics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, diagnostics)
 }
 
-func (s *server) fetchRecentBlockHeaders(ctx context.Context, node string, count int) ([]blockHeaderInfo, error) {
-	node = s.pickNode(node)
-	if node == "" {
-		return nil, fmt.Errorf("node is not allowed")
-	}
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-	if blocks, err := s.fetchRecentBlocksJSON(ctx, node, count); err == nil {
+var errRecentBlocksJSONUnsupported = errors.New("node /getrecentblocks JSON unsupported")
+
+func (s *server) loadRecentBlockHeaders(ctx context.Context, node string, count int) ([]blockHeaderInfo, error) {
+	blocks, err := s.fetchRecentBlocksJSON(ctx, node, count)
+	if err == nil {
 		return blocks, nil
+	}
+	if ctx.Err() != nil || !errors.Is(err, errRecentBlocksJSONUnsupported) {
+		return nil, err
 	}
 	var resp pb.GetRecentBlocksResponse
 	req := &pb.GetRecentBlocksRequest{Count: int32(count)}
 	if err := s.fetchProto(ctx, node, "/getrecentblocks", req, &resp); err != nil {
 		return nil, err
 	}
-	blocks := make([]blockHeaderInfo, 0, len(resp.Blocks))
+	blocks = make([]blockHeaderInfo, 0, len(resp.Blocks))
 	for _, h := range resp.Blocks {
 		blocks = append(blocks, blockHeaderInfo{
 			Height:      h.Height,
@@ -3621,7 +3843,11 @@ func (s *server) fetchRecentBlocksJSON(ctx context.Context, node string, count i
 	}
 	defer httpResp.Body.Close()
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		return nil, fmt.Errorf("status %d: %s", httpResp.StatusCode, readNodeErrorMessage(httpResp))
+		msg := readNodeErrorMessage(httpResp)
+		if httpResp.StatusCode == http.StatusBadRequest || httpResp.StatusCode == http.StatusNotAcceptable || httpResp.StatusCode == http.StatusUnsupportedMediaType {
+			return nil, fmt.Errorf("%w: status %d: %s", errRecentBlocksJSONUnsupported, httpResp.StatusCode, msg)
+		}
+		return nil, fmt.Errorf("status %d: %s", httpResp.StatusCode, msg)
 	}
 	data, err := readResponseBody(httpResp)
 	if err != nil {
@@ -3629,7 +3855,7 @@ func (s *server) fetchRecentBlocksJSON(ctx context.Context, node string, count i
 	}
 	var resp recentBlocksResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", errRecentBlocksJSONUnsupported, err)
 	}
 	if resp.Error != "" {
 		return nil, errors.New(resp.Error)
@@ -3800,17 +4026,19 @@ func (s *server) handleTxHistory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := struct {
-		Address    string              `json:"address"`
-		TotalCount int                 `json:"total_count"`
-		Limit      int                 `json:"limit"`
-		Offset     int                 `json:"offset"`
-		Txs        []*indexdb.TxRecord `json:"txs"`
+		Address    string `json:"address"`
+		TotalCount int    `json:"total_count"`
+		historyView
+		Limit  int                 `json:"limit"`
+		Offset int                 `json:"offset"`
+		Txs    []*indexdb.TxRecord `json:"txs"`
 	}{
-		Address:    address,
-		TotalCount: count,
-		Limit:      limit,
-		Offset:     offset,
-		Txs:        txs,
+		Address:     address,
+		TotalCount:  count,
+		historyView: s.historyView(),
+		Limit:       limit,
+		Offset:      offset,
+		Txs:         txs,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -3835,19 +4063,24 @@ func (s *server) handleSyncStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := struct {
-		SyncHeight     uint64 `json:"sync_height"`
-		SyncNode       string `json:"sync_node"`
-		Status         string `json:"status"`
-		PartialHistory bool   `json:"partial_history"`
-		BaseHeight     uint64 `json:"base_height,omitempty"`
-		PartialReason  string `json:"partial_reason,omitempty"`
-		HistoryError   string `json:"history_error,omitempty"`
-		LastSync       string `json:"last_sync,omitempty"`
-		LastSyncAgo    string `json:"last_sync_ago,omitempty"`
+		SyncHeight     uint64                    `json:"sync_height"`
+		SyncNode       string                    `json:"sync_node"`
+		Status         string                    `json:"status"`
+		PartialHistory bool                      `json:"partial_history"`
+		BaseHeight     uint64                    `json:"base_height,omitempty"`
+		PartialReason  string                    `json:"partial_reason,omitempty"`
+		HistoryError   string                    `json:"history_error,omitempty"`
+		HistorySync    *syncer.HistorySyncStatus `json:"history_sync,omitempty"`
+		LastSync       string                    `json:"last_sync,omitempty"`
+		LastSyncAgo    string                    `json:"last_sync_ago,omitempty"`
 	}{
 		SyncHeight: syncHeight,
 		SyncNode:   syncNode,
 		Status:     status,
+	}
+	if s.syncer != nil {
+		historyStatus := s.syncer.GetHistoryStatus()
+		resp.HistorySync = &historyStatus
 	}
 	if historyErr != nil {
 		resp.HistoryError = historyErr.Error()
@@ -3891,6 +4124,7 @@ type OrderBookData struct {
 type TradeRecord struct {
 	ID           string `json:"id"`
 	Time         string `json:"time"`
+	ObservedAt   int64  `json:"observed_at,omitempty"`
 	Height       uint64 `json:"height,omitempty"`
 	Price        string `json:"price"`
 	Amount       string `json:"amount"`
@@ -3908,13 +4142,44 @@ type APIError struct {
 
 const explorerMarketTradesMaxLimit = 500
 
+func buildSpotOrderBookEntries(levels []indexdb.DepthBookLevel) []OrderBookEntry {
+	entries := make([]OrderBookEntry, len(levels))
+	cumQuote := new(big.Int)
+	for i, l := range levels {
+		if q, ok := new(big.Int).SetString(l.Quote, 10); ok {
+			cumQuote.Add(cumQuote, q)
+		}
+		entries[i] = OrderBookEntry{
+			Price:  l.Price,
+			Amount: l.Base,
+			Total:  cumQuote.String(),
+		}
+	}
+	return entries
+}
+
+                                                                                                                         
+func (s *server) getOrderBook(ctx context.Context, node, pair string, depth int) (*OrderBookData, error) {
+	if s.indexDB != nil && strings.TrimSpace(pair) != "" {
+		bids, asks, _, ready, err := s.indexDB.GetSpotOrderBookTop(pair, depth)
+		if err == nil && ready {
+			return &OrderBookData{
+				Pair: pair,
+				Bids: buildSpotOrderBookEntries(bids),
+				Asks: buildSpotOrderBookEntries(asks),
+			}, nil
+		}
+	}
+	return s.fetchOrderBookFromNode(ctx, node, pair)
+}
+
                                         
 func (s *server) handleOrderBook(w http.ResponseWriter, r *http.Request) {
-	node := r.URL.Query().Get("node")
-	node = s.pickNode(node)
-	pair := r.URL.Query().Get("pair")
+	node := s.pickNode(r.URL.Query().Get("node"))
+	pair := strings.TrimSpace(r.URL.Query().Get("pair"))
+	depth := parseOrderBookDepth(r.URL.Query().Get("depth"))
 
-	if node == "" || pair == "" {
+	if pair == "" || (node == "" && s.indexDB == nil) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(APIError{
@@ -3924,11 +4189,10 @@ func (s *server) handleOrderBook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	                                 
-	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
+	ctx, cancel := context.WithTimeout(r.Context(), s.timeoutOrDefault())
 	defer cancel()
 
-	orderBook, err := s.fetchOrderBookFromNode(ctx, node, pair)
+	orderBook, err := s.getOrderBook(ctx, node, pair, depth)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -4213,13 +4477,24 @@ func (s *server) handlePendingBlocks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, pendingBlocksResponse{Blocks: blocks, HeightStates: heightStates})
 }
 
-                                                               
+                                                                                
 func (s *server) handleTokenQuery(w http.ResponseWriter, r *http.Request) {
 	node := r.URL.Query().Get("node")
 	node = s.pickNode(node)
-	addr := r.URL.Query().Get("addr")
+	q := r.URL.Query()
+	addr := q.Get("addr")
+	var native bridgeasset.Identity
+	if q.Has("native_chain") || q.Has("native_contract") {
+		var err error
+		native, err = bridgeasset.Resolve(q.Get("native_chain"), q.Get("native_contract"))
+		if err != nil || addr != "" {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "provide a valid source chain and contract, or a DEX AssetID"})
+			return
+		}
+		addr = native.ID
+	}
 	if node == "" || addr == "" {
-		writeJSON(w, map[string]string{"error": "node and addr are required"})
+		writeJSON(w, map[string]string{"error": "node and asset identity are required"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
@@ -4227,6 +4502,10 @@ func (s *server) handleTokenQuery(w http.ResponseWriter, r *http.Request) {
 	token, err := s.fetchToken(ctx, node, addr)
 	if err != nil {
 		writeJSON(w, map[string]string{"error": err.Error()})
+		return
+	}
+	if native.ID != "" && (token.Type != pb.TokenType_TOKEN_BRIDGED || token.NativeChain != native.Chain || token.NativeContract != native.Contract) {
+		writeJSONStatus(w, http.StatusNotFound, map[string]string{"error": "source identity is not registered"})
 		return
 	}
 	                           
@@ -4239,6 +4518,9 @@ func (s *server) handleTokenQuery(w http.ResponseWriter, r *http.Request) {
 		"can_burn":      token.CanBurn,
 		"type":          token.Type.String(),
 		"create_height": token.CreateHeight,
+	}
+	if token.Metadata != nil {
+		info["metadata"] = token.Metadata
 	}
 	if token.NativeChain != "" {
 		info["native_chain"] = token.NativeChain

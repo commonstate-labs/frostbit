@@ -19,7 +19,7 @@ func TestDefaultConsensusConfig(t *testing.T) {
 			got.K, got.AlphaPreference, got.AlphaConfidence, got.Beta,
 		)
 	}
-	if got.PollInterval != 25*time.Millisecond || got.QueryTimeout != 4*time.Second || got.MaxConcurrentQueries != 8 || got.ProposalInterval != 5*time.Second {
+	if got.PollInterval != 25*time.Millisecond || got.QueryTimeout != 4*time.Second || got.MaxConcurrentQueries != 15 || got.ProposalInterval != 10*time.Second {
 		t.Fatalf("unexpected consensus timing: %+v", got)
 	}
 	if err := cfg.Validate(); err != nil {

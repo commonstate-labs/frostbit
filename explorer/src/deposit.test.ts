@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 import { encodeBytes32String, Interface, ZeroAddress, toBeHex } from 'ethers'
-import { approveDepositToken, buildDepositIntent, canonicalDepositHash, DEPOSIT_INTERFACE, depositCall, depositRequestFields, readDepositProof, readDepositTokenMetadata, validateDepositReceipt, validDepositReceiver, verifyDepositVault, type DepositIntent } from './deposit'
+import { approveDepositToken, buildDepositIntent, canonicalDepositHash, DEPOSIT_INTERFACE, depositCall, depositRequestFields, readDepositProof, readDepositTokenMetadata, validateDepositReceipt, verifyDepositVault, type DepositIntent } from './deposit'
+import { isCanonicalDexAccountAddress, normalizeDexAccountAddress } from './dexAccountAddress'
 import { claimTronBase58, normalizeClaimAddress } from './withdrawClaim'
 import type { DepositAddressResponse } from './api'
 import type { ExternalWalletConnection } from './externalWallet'
 
 const otherEmitter = `0x${'11'.repeat(20)}`, vault = `0x${'22'.repeat(20)}`, token = `0x${'33'.repeat(20)}`, payer = `0x${'44'.repeat(20)}`
 const hash = `0x${'aa'.repeat(32)}`
-const receiver = 'fbc1qw508d6qejxtdg4y5r3zarvary0c5xw7kng2fs8'
+const receiver = '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf'
 const info: DepositAddressResponse = { vault_id: 7, key_epoch: 0, vault_pubkey: '', deposit_address: '', script_pubkey: '', vault_address: vault, dex_chain_id: '51015', evm_chain_id: 1, deposit_version: 2 }
 const intent = buildDepositIntent(info, 'ETH', receiver, token, '100')
 function depositLog(overrides: { emitter?: string; receiver?: string; vault?: string; token?: string; dexChainID?: string; amount?: string } = {}) {
@@ -21,7 +22,7 @@ describe('receiver-bound deposit receipts', () => {
     expect(proof).toMatchObject({ eventIndex: 1, amount: '100', hash })
   })
   it.each(['receiver', 'vault', 'token', 'dexChainID'] as const)('rejects a different %s in a vault event', field => {
-    const overrides = { receiver: `fbc1q${'p'.repeat(38)}`, vault: payer, token: payer, dexChainID: '2' }
+    const overrides = { receiver: `0x${'12'.repeat(20)}`, vault: payer, token: payer, dexChainID: '2' }
     expect(() => validateDepositReceipt(intent, hash, { transactionHash: hash, status: '0x1', logs: [depositLog({ [field]: overrides[field] })] })).toThrow('does not match')
   })
   it('rejects forged emitters, duplicates, failed transactions and missing logs', () => {
@@ -55,11 +56,21 @@ describe('receiver-bound deposit receipts', () => {
     expect(canonicalDepositHash(hash, true)).toBe(hash.slice(2))
     expect(() => canonicalDepositHash(`${hash} `, false)).toThrow()
   })
-  it('checks the DEX receiver checksum before requesting an external payment', () => {
-    expect(validDepositReceiver(receiver)).toBe(true)
-    expect(validDepositReceiver(receiver.toUpperCase())).toBe(false)
-    expect(validDepositReceiver(`${receiver.slice(0, -1)}q`)).toBe(false)
-    expect(() => buildDepositIntent(info, 'ETH', `${receiver.slice(0, -1)}q`, token, '100')).toThrow('checksum')
+  it('normalizes a checksummed user input before accepting it as an exact receiver', () => {
+    const checksummed = '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf'
+    expect(normalizeDexAccountAddress(checksummed)).toBe(checksummed.toLowerCase())
+    expect(normalizeDexAccountAddress(checksummed.replace('5d', '5D'))).toBeNull()
+    expect(isCanonicalDexAccountAddress(receiver)).toBe(true)
+    expect(isCanonicalDexAccountAddress(checksummed)).toBe(false)
+    expect(() => buildDepositIntent(info, 'ETH', checksummed, token, '100')).toThrow('Invalid DEX receiver')
+    const alternateBytes = receiver.replace(/[a-f]/, letter => letter.toUpperCase())
+    expect(() => validateDepositReceipt(intent, hash, { transactionHash: hash, status: '0x1', logs: [depositLog({ receiver: alternateBytes })] })).toThrow('does not match')
+  })
+  it.each(['50120', '51015'])('uses canonical 0x receiver bytes for DEX chain %s', dexChainID => {
+    const depositIntent = buildDepositIntent({ ...info, dex_chain_id: dexChainID }, 'ETH', receiver, token, '100')
+    expect([...DEPOSIT_INTERFACE.decodeFunctionData('depositToken', depositCall(depositIntent).calldata)])
+      .toEqual([token, 100n, receiver])
+    expect(() => buildDepositIntent({ ...info, dex_chain_id: dexChainID }, 'ETH', `${receiver.slice(0, -1)}q`, token, '100')).toThrow('Invalid DEX receiver')
   })
   it('submits TRC20 contracts as canonical Base58Check while preserving the receipt identity', () => {
     const request = depositRequestFields({ intent: { ...intent, chain: 'TRX' }, hash, eventIndex: 4, amount: '100' })

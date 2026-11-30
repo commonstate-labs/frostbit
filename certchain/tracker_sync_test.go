@@ -111,7 +111,7 @@ func TestSyncPendingFromCertificateChainRebuildsMinerSet(t *testing.T) {
 	snapshots := make([]MinerSnapshot, 0, len(initial))
 	for _, miner := range initial {
 		pub, _ := utils.SerializePublicKey(miner.pub)
-		snapshots = append(snapshots, MinerSnapshot{Index: miner.idx, Address: miner.addr, PubKey: pub, EffectiveWeight: 100})
+		snapshots = append(snapshots, MinerSnapshot{Index: miner.idx, Address: miner.addr, PubKey: pub, EffectiveWeight: 5})
 	}
 	tracker.UpdateMinerSet(snapshots)
 	PersistCerts(store, result)
@@ -143,7 +143,7 @@ func TestTrackerBackfillsGenesisAnchorFromFirstCheckpoint(t *testing.T) {
 	list := &pb.CertMinerSnapshotList{}
 	for _, miner := range miners {
 		pub, _ := utils.SerializePublicKey(miner.pub)
-		list.Miners = append(list.Miners, &pb.CertMinerSnapshot{Index: miner.idx, Address: miner.addr, PubKey: pub, EffectiveWeight: 100})
+		list.Miners = append(list.Miners, &pb.CertMinerSnapshot{Index: miner.idx, Address: miner.addr, PubKey: pub, EffectiveWeight: 5})
 	}
 	raw, err := proto.Marshal(list)
 	if err != nil {
@@ -206,7 +206,7 @@ func TestLateCertSignAssemblesOldCheckpoint(t *testing.T) {
 		if err != nil {
 			t.Fatalf("serialize pubkey: %v", err)
 		}
-		snapshots = append(snapshots, MinerSnapshot{Index: mk.idx, Address: mk.addr, PubKey: pub, EffectiveWeight: 100})
+		snapshots = append(snapshots, MinerSnapshot{Index: mk.idx, Address: mk.addr, PubKey: pub, EffectiveWeight: 5})
 	}
 	tracker.UpdateMinerSet(snapshots)
 

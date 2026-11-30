@@ -62,7 +62,6 @@ func newPublicationFixture(t *testing.T) *publicationFixture {
 		"complete.zip",
 		"dex-node-v1.2.3-linux-amd64",
 		"dex-update-linux-amd64.json",
-		"frostbit-wallet-v1.2.3.zip",
 		"frostbit-v1.2.3-source.zip",
 	} {
 		path := filepath.Join(t.TempDir(), name)
@@ -167,7 +166,7 @@ func TestPublishUploadsCompleteDraftBeforeVisibility(t *testing.T) {
 	prefix := "/repos/" + updater.Repository
 	want := []string{"GET " + prefix, "GET " + prefix + "/git/ref/heads/main",
 		"GET " + prefix + "/immutable-releases", "GET " + prefix + "/git/ref/tags/v1.2.3", "POST " + prefix + "/releases",
-		"POST /uploads", "POST /uploads", "POST /uploads", "POST /uploads", "POST /uploads",
+		"POST /uploads", "POST /uploads", "POST /uploads", "POST /uploads",
 		"GET " + prefix + "/git/ref/tags/v1.2.3", "PATCH " + prefix + "/releases/17", "GET " + prefix + "/git/ref/tags/v1.2.3"}
 	if !reflect.DeepEqual(f.events, want) {
 		t.Fatalf("publication sequence\ngot: %v\nwant: %v", f.events, want)

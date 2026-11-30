@@ -82,7 +82,7 @@ func newRentBarrierExecutor(t *testing.T, db *MockDB) *vm.Executor {
 
 func TestRentBarrierPersistsBeforeFeeFailureAndConsumesNonce(t *testing.T) {
 	db := NewMockDB()
-	owner := "fbc1qrentbarrierfee"
+	owner := "0xf1b0000000000000000000000000000000000063"
 	seedRentBarrierAccount(t, db, owner, "600", 0)
 	executor := newRentBarrierExecutor(t, db)
 	tx := rentBarrierTransfer("rent-before-fee", owner, 0, "5000", "1")
@@ -115,7 +115,7 @@ func TestRentBarrierPersistsBeforeFeeFailureAndConsumesNonce(t *testing.T) {
 
 func TestRentBarrierPreventsTransferAtOriginalExpiryExample(t *testing.T) {
 	db := NewMockDB()
-	owner := "fbc1qrentbarrier30422"
+	owner := "0xf1b0000000000000000000000000000000000061"
 	seedRentBarrierAccount(t, db, owner, rent.DefaultActivationFeeRaw, 0)
 	delete(db.data, keys.KeyRentExpiry(10, owner))
 	state := rent.RentState{
@@ -157,7 +157,7 @@ func TestRentBarrierPreventsTransferAtOriginalExpiryExample(t *testing.T) {
 
 func TestRentBarrierSurvivesBusinessRollback(t *testing.T) {
 	db := NewMockDB()
-	owner := "fbc1qrentbarrierbusiness"
+	owner := "0xf1b0000000000000000000000000000000000062"
 	seedRentBarrierAccount(t, db, owner, "2000", 0)
 	executor := newRentBarrierExecutor(t, db)
 	tx := rentBarrierTransfer("rent-before-business", owner, 0, "1000", "600")
@@ -182,7 +182,7 @@ func TestRentBarrierSurvivesBusinessRollback(t *testing.T) {
 
 func TestProtocolDutySettlesRentBeforeChargingFailedTxFee(t *testing.T) {
 	db := NewMockDB()
-	owner := "fbc1qrentbarrierprotocol"
+	owner := "0xf1b0000000000000000000000000000000000065"
 	seedRentBarrierAccount(t, db, owner, "1600", 0)
 	tx := newRuntimeFeeClaimTx("rent-before-protocol-fee", owner)
 	handler := &rentPriorityProtocolHandler{kind: tx.GetKind(), owner: owner}
@@ -236,7 +236,7 @@ func TestProtocolDutySettlesRentBeforeChargingFailedTxFee(t *testing.T) {
 
 func TestInvalidNonceDoesNotTriggerRentSettlement(t *testing.T) {
 	db := NewMockDB()
-	owner := "fbc1qrentbarrierinvalidnonce"
+	owner := "0xf1b0000000000000000000000000000000000064"
 	seedRentBarrierAccount(t, db, owner, "600", 1)
 	executor := newRentBarrierExecutor(t, db)
 	tx := rentBarrierTransfer("rent-invalid-nonce", owner, 0, "1000", "1")
@@ -269,7 +269,7 @@ func TestInvalidNonceDoesNotTriggerRentSettlement(t *testing.T) {
 
 func TestSweepingAccountCannotResumeUserTransactions(t *testing.T) {
 	db := NewMockDB()
-	owner := "fbc1qrentbarriersweeping"
+	owner := "0xf1b0000000000000000000000000000000000066"
 	seedRentBarrierAccount(t, db, owner, "5000", 0)
 	state := rent.RentState{
 		Version: rent.RentStateVersion, Owner: owner, LastAccruedHeight: 5,

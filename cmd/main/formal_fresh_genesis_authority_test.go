@@ -180,16 +180,65 @@ func TestFormalFreshGenesisImportITFDifferential(t *testing.T) {
 			}
 		})
 	}
+	t.Run("production-51025-rejects-plaintext-mode", func(t *testing.T) {
+		fixture := newGenesisImportFixtureWithFormat(t, 3, protocol.ProductionChainID, true)
+		if err := importFrostGenesisSharesFromDirWithFormat(
+			fixture.directory, fixture.nodeID, fixture.chainID, fixture.peerDigest,
+			fixture.config, fixture.reader, fixture.store, fixture.store, nil, true,
+		); err == nil {
+			t.Fatal("plaintext share mode was permitted on production chain 51025")
+		}
+		if fixture.store.saves != 0 || fixture.store.manifestWrites != 0 {
+			t.Fatal("production-chain plaintext rejection wrote shares or receipt")
+		}
+	})
 	t.Run("foreign-chain-plaintext-mode", func(t *testing.T) {
 		fixture := newGenesisImportFixtureWithFormat(t, 3, 771, true)
 		if err := importFrostGenesisSharesFromDirWithFormat(
 			fixture.directory, fixture.nodeID, fixture.chainID, fixture.peerDigest,
 			fixture.config, fixture.reader, fixture.store, fixture.store, nil, true,
 		); err == nil {
-			t.Fatal("plaintext share mode escaped the 51025 development domain")
+			t.Fatal("plaintext share mode escaped the 51520 development domain")
 		}
 		if fixture.store.saves != 0 || fixture.store.manifestWrites != 0 {
 			t.Fatal("foreign-chain plaintext rejection wrote shares or receipt")
+		}
+	})
+}
+
+                                                                                 
+                                                                                   
+func TestFormalFreshGenesisPlaintextChainPolicy(t *testing.T) {
+	if ceremony.PlaintextGenesisChainID != 51520 {
+		t.Fatalf("PlaintextGenesisChainID=%d want=51520", ceremony.PlaintextGenesisChainID)
+	}
+	if ceremony.PlaintextGenesisChainID == protocol.ProductionChainID {
+		t.Fatal("production chain 51025 must never permit plaintext genesis shares")
+	}
+	for _, rejectedChain := range []uint64{protocol.ProductionChainID, protocol.Local20ChainID, 771} {
+		t.Run(fmt.Sprintf("reject-chain-%d", rejectedChain), func(t *testing.T) {
+			fixture := newGenesisImportFixtureWithFormat(t, 3, rejectedChain, true)
+			if err := importFrostGenesisSharesFromDirWithFormat(
+				fixture.directory, fixture.nodeID, fixture.chainID, fixture.peerDigest,
+				fixture.config, fixture.reader, fixture.store, fixture.store, nil, true,
+			); err == nil {
+				t.Fatalf("plaintext genesis share import unexpectedly succeeded for chain %d", rejectedChain)
+			}
+			if fixture.store.saves != 0 || fixture.store.manifestWrites != 0 || len(fixture.store.shares) != 0 {
+				t.Fatalf("rejected plaintext import for chain %d mutated durable store", rejectedChain)
+			}
+		})
+	}
+	t.Run("allow-dev-chain-51520", func(t *testing.T) {
+		fixture := newGenesisImportFixtureWithFormat(t, 3, ceremony.PlaintextGenesisChainID, true)
+		if err := importFrostGenesisSharesFromDirWithFormat(
+			fixture.directory, fixture.nodeID, fixture.chainID, fixture.peerDigest,
+			fixture.config, fixture.reader, fixture.store, fixture.store, nil, true,
+		); err != nil {
+			t.Fatalf("dev chain 51520 plaintext import failed: %v", err)
+		}
+		if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err != nil {
+			t.Fatalf("dev chain 51520 restart preflight failed: %v", err)
 		}
 	})
 }

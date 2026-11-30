@@ -241,7 +241,12 @@ async function deployEvmVault(options, artifact, existing, onPending, dependenci
     const signer = dependencies.signer || new ethers.Wallet(options.privateKey || requireEnv('DEPLOYER_PRIVATE_KEY'), provider);
     const deployer = await signer.getAddress();
     checkExpectedDeployer(expectedDeployer, deployer);
-    const populated = await signer.populateTransaction({ ...creation, value: 0n });
+    let nonce;
+    if (typeof provider.getTransactionCount === 'function') {
+      try { nonce = await beforeDeadline(provider.getTransactionCount(deployer, 'pending'), Date.now() + Math.min(options.timeoutMs, 8000)); }
+      catch (err) { if (/timed?\s*out/i.test(`${err?.message || ''} ${err?.info?.error?.message || ''}`)) nonce = await provider.getTransactionCount(deployer, 'latest'); else throw err; }
+    }
+    const populated = await signer.populateTransaction({ ...creation, value: 0n, ...(nonce !== undefined ? { nonce } : {}) });
     const signed = await signer.signTransaction(populated);
     const parsed = ethers.Transaction.from(signed);
     if (parsed.chainId !== options.chainId || parsed.to !== null || parsed.value !== 0n || parsed.data !== creation.data || parsed.from !== ethers.getAddress(deployer) || parsed.nonce !== populated.nonce) throw new Error('signed deployment transaction differs from requested Vault creation');

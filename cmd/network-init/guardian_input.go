@@ -12,7 +12,7 @@ import (
                                                                                 
 func loadGeneratorGuardian(path string, profile runtimeProfile) (config.GuardianConfig, error) {
 	if strings.TrimSpace(path) == "" {
-		if profile == runtimeProfilePhysical20FrostStress {
+		if profile == runtimeProfilePhysical20FrostStress || profile == runtimeProfileLocalDevnet20 {
 			return config.GuardianConfig{}, fmt.Errorf("--frost-config must supply the public guardian.btcPublicKey and guardian.accountPublicKey")
 		}
 		return config.GuardianConfig{}, nil
@@ -32,11 +32,14 @@ func loadGeneratorGuardian(path string, profile runtimeProfile) (config.Guardian
 }
 
 func requireGeneratorGuardian(profile runtimeProfile, input []config.GuardianConfig) error {
-	if profile != runtimeProfilePhysical20FrostStress {
+	if profile != runtimeProfilePhysical20FrostStress && profile != runtimeProfileLocalDevnet20 {
 		return nil
 	}
 	if len(input) != 1 {
 		return fmt.Errorf("--frost-config must supply the fixed public guardian keys")
+	}
+	if profile == runtimeProfileLocalDevnet20 && input[0].Endpoint != localDevnetGuardianEndpoint {
+		return fmt.Errorf("local-devnet20 requires guardian endpoint %s", localDevnetGuardianEndpoint)
 	}
 	cfg := config.DefaultFrostConfig()
 	cfg.Enabled, cfg.Guardian = true, input[0]

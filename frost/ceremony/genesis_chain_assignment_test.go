@@ -9,25 +9,29 @@ import (
 
 	"dex/config"
 	"dex/utils"
+
+	"github.com/btcsuite/btcd/btcec/v2"
 )
 
                                                                            
-var server5ChainAssignmentAddresses = []string{
-	"fbc1q0nsdkdpy7rjfd4lncjt9m9grxuhygcsesuvh25",
-	"fbc1q42e38p6ft6ryw24aqxcandt22wkjpptdjh3fzx",
-	"fbc1q5wvmtgztpckpth3mpk4ahyxpjuq8wrnamzh8rn",
-	"fbc1qwtw9rlj5ehd3nrtj8893y7ujkav8dsftjyuuvp",
-	"fbc1qzn8zvd6674zssl8ckjh9a4htght3yt55sjeegr",
+var syntheticChainAssignmentAddresses = []string{
+	"0xf1b000000000000000000000000000000000000f",
+	"0xf1b0000000000000000000000000000000000011",
+	"0xf1b0000000000000000000000000000000000012",
+	"0xf1b000000000000000000000000000000000008c",
+	"0xf1b000000000000000000000000000000000008f",
 }
 
 func chainAssignmentRosterForTest(t testing.TB, n int) []string {
 	t.Helper()
 	addresses := make([]string, n)
 	for i := range addresses {
-		var seed [8]byte
-		binary.BigEndian.PutUint64(seed[:], uint64(i+1))
+		var scalar [32]byte
+		binary.BigEndian.PutUint64(scalar[24:], uint64(i+1))
+		privateKey, publicKey := btcec.PrivKeyFromBytes(scalar[:])
+		privateKey.Zero()
 		var err error
-		addresses[i], err = utils.AddressFromSecp256k1PubKey(seed[:])
+		addresses[i], err = utils.AddressFromSecp256k1PubKey(publicKey.SerializeCompressed())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -35,17 +39,17 @@ func chainAssignmentRosterForTest(t testing.TB, n int) []string {
 	return addresses
 }
 
-func TestInitialChainCommitteeServer5Vectors(t *testing.T) {
-	                                                                             
+func TestInitialChainCommitteeSyntheticVectors(t *testing.T) {
+	                                                                                
 	                                                                             
 	want := map[string][]uint64{
-		"arb": {3, 0, 2, 1}, "base": {3, 0, 4, 2}, "bnb": {1, 4, 0, 2},
-		"btc": {0, 4, 3, 2}, "eth": {3, 1, 2, 0}, "trx": {4, 0, 2, 1},
+		"arb": {3, 2, 4, 1}, "base": {3, 2, 1, 0}, "bnb": {0, 1, 3, 2},
+		"btc": {3, 0, 1, 4}, "eth": {2, 0, 4, 1}, "trx": {0, 2, 4, 3},
 	}
 	indices := []uint64{0, 1, 2, 3, 4}
 	used := make(map[uint64]bool)
 	for chain, expected := range want {
-		actual, err := InitialCommitteeIndicesForChain(chain, indices, server5ChainAssignmentAddresses, 4)
+		actual, err := InitialCommitteeIndicesForChain(chain, indices, syntheticChainAssignmentAddresses, 4)
 		if err != nil || !reflect.DeepEqual(actual, expected) {
 			t.Fatalf("%s members=%v want=%v err=%v", chain, actual, expected, err)
 		}
@@ -59,7 +63,7 @@ func TestInitialChainCommitteeServer5Vectors(t *testing.T) {
 		permutedIndices := []uint64{4, 1, 3, 0, 2}
 		permutedAddresses := make([]string, len(indices))
 		for i, index := range permutedIndices {
-			permutedAddresses[i] = server5ChainAssignmentAddresses[index]
+			permutedAddresses[i] = syntheticChainAssignmentAddresses[index]
 		}
 		permuted, err := InitialCommitteeIndicesForChain(chain, permutedIndices, permutedAddresses, 4)
 		if err != nil || !reflect.DeepEqual(permuted, actual) {
@@ -67,7 +71,7 @@ func TestInitialChainCommitteeServer5Vectors(t *testing.T) {
 		}
 	}
 	if len(used) != 5 {
-		t.Fatalf("server5 committee union=%d want=5", len(used))
+		t.Fatalf("synthetic committee union=%d want=5", len(used))
 	}
 }
 
@@ -96,14 +100,14 @@ func TestInitialChainCommitteeRejectsUnboundRosterAndEncoding(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.DefaultFrostConfig()
 			cfg.Committee.TopN = 4                                                 
-			i, a := append([]uint64(nil), indices...), append([]string(nil), server5ChainAssignmentAddresses...)
+			i, a := append([]uint64(nil), indices...), append([]string(nil), syntheticChainAssignmentAddresses...)
 			tc.edit(&cfg, &i, &a)
 			if _, err := InitialCommitteeAssignments(cfg, i, a); err == nil {
 				t.Fatal("invalid full roster/configuration accepted")
 			}
 		})
 	}
-	if _, err := InitialCommitteeIndicesForChain("BTC", indices, server5ChainAssignmentAddresses, 4); err == nil {
+	if _, err := InitialCommitteeIndicesForChain("BTC", indices, syntheticChainAssignmentAddresses, 4); err == nil {
 		t.Fatal("noncanonical chain accepted")
 	}
 }
@@ -148,8 +152,8 @@ func TestInitialChainCommitteeTopNAndCommitteeTierBoundaries(t *testing.T) {
 }
 
 func TestInitialChainCommitteeHashCollisionUsesCanonicalAddress(t *testing.T) {
-	a := initialCommitteeCandidate{index: 99, address: server5ChainAssignmentAddresses[0]}
-	b := initialCommitteeCandidate{index: 0, address: server5ChainAssignmentAddresses[1]}
+	a := initialCommitteeCandidate{index: 99, address: syntheticChainAssignmentAddresses[0]}
+	b := initialCommitteeCandidate{index: 0, address: syntheticChainAssignmentAddresses[1]}
 	if !initialCommitteeCandidateLess(a, b) || initialCommitteeCandidateLess(b, a) || initialCommitteeCandidateLess(a, a) {
 		t.Fatal("equal hash ranks must use canonical address as the total-order tie breaker")
 	}

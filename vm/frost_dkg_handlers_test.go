@@ -4,6 +4,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"dex/keys"
 	"dex/pb"
 	"math/big"
@@ -31,7 +32,7 @@ func TestSlashBond(t *testing.T) {
 			MinerLockedBalance: "0",
 		},
 	}
-	balKey := keys.KeyBalance("0x0001", "FB")
+	balKey := keys.KeyBalance("0x0001", assetid.FB)
 	balData, _ := proto.Marshal(bal)
 	sv.Set(balKey, balData)
 
@@ -47,7 +48,7 @@ func TestSlashBond(t *testing.T) {
 	}
 
 	                                                      
-	updatedBal := GetBalance(sv, "0x0001", "FB")
+	updatedBal := GetBalance(sv, "0x0001", assetid.FB)
 	newBalance, _ := new(big.Int).SetString(updatedBal.Balance, 10)
 	expectedBalance, _ := new(big.Int).SetString("900000000000000000000", 10)          
 	if newBalance.Cmp(expectedBalance) != 0 {
@@ -74,7 +75,7 @@ func TestSlashMinerStake(t *testing.T) {
 			MinerLockedBalance: "1000000000000000000000",                  
 		},
 	}
-	balKey := keys.KeyBalance("0x0002", "FB")
+	balKey := keys.KeyBalance("0x0002", assetid.FB)
 	balData, _ := proto.Marshal(bal)
 	sv.Set(balKey, balData)
 
@@ -92,7 +93,7 @@ func TestSlashMinerStake(t *testing.T) {
 	}
 
 	                                                         
-	updatedBal := GetBalance(sv, "0x0002", "FB")
+	updatedBal := GetBalance(sv, "0x0002", assetid.FB)
 	if updatedBal.MinerLockedBalance != "0" {
 		t.Fatalf("expected MinerLockedBalance to be 0, got %s", updatedBal.MinerLockedBalance)
 	}
@@ -101,7 +102,7 @@ func TestSlashMinerStake(t *testing.T) {
 	if updatedBal.Balance != "500000000000000000000" {
 		t.Fatalf("expected Balance to remain 500 FB, got %s", updatedBal.Balance)
 	}
-	pool := GetBalance(sv, DkgSlashPoolAccount, "FB")
+	pool := GetBalance(sv, DkgSlashPoolAccount, assetid.FB)
 	if pool.Balance != "1000000000000000000000" {
 		t.Fatalf("expected slashed stake in protocol pool, got %s", pool.Balance)
 	}

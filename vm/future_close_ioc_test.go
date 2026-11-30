@@ -48,7 +48,7 @@ func TestFutureCloseOrderRejectsNonOwner(t *testing.T) {
 	pair := "CLOSE_OWNER_USDT"
 	qty := new(big.Int).Set(future.PriceScale)
 	price := new(big.Int).Mul(big.NewInt(100), future.PriceScale)
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	putCloseTestPosition(t, sv, "alice-long", "alice", pair, future.Long, qty, price, 10)
 
 	_, err := NewFutureMatchEngine(sv, 2).CloseOrder(
@@ -68,7 +68,7 @@ func TestFutureCloseOrderNoLiquidityIsSuccessfulIOCWithoutMarkFallback(t *testin
 	pair := "CLOSE_EMPTY_USDT"
 	qty := new(big.Int).Set(future.PriceScale)
 	price := new(big.Int).Mul(big.NewInt(100), future.PriceScale)
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeyFutureMarkPrice(pair), new(big.Int).Mul(big.NewInt(1_000), future.PriceScale).Bytes())
 	putCloseTestPosition(t, sv, "alice-long", "alice", pair, future.Long, qty, price, 10)
 	giveBalance(t, sv, "alice", "USDT", big.NewInt(1_000_000_000_000_000))
@@ -105,7 +105,7 @@ func TestFutureCloseOrderPartialFillIsIOCAndReportsActualFill(t *testing.T) {
 	unit := new(big.Int).Set(future.PriceScale)
 	qty := new(big.Int).Mul(big.NewInt(2), unit)
 	price := new(big.Int).Mul(big.NewInt(100), future.PriceScale)
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	putCloseTestPosition(t, sv, "alice-long", "alice", pair, future.Long, qty, price, 10)
 	giveBalance(t, sv, "alice", "USDT", big.NewInt(1_000_000_000_000_000))
 	seedFutureMakerForCloseTest(t, sv, pair, "one-buy", "bob", future.Long, unit, price, 10, 1)
@@ -163,7 +163,7 @@ func TestFutureCloseOrderHonorsLimitAndMarketSlippage(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			sv := newMemStateView()
 			pair := "CLOSE_PRICE_USDT"
-			sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+			sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 			putCloseTestPosition(t, sv, "alice-long", "alice", pair, future.Long, unit, makerPrice, 10)
 			giveBalance(t, sv, "alice", "USDT", big.NewInt(1_000_000_000_000_000))
 			seedFutureMakerForCloseTest(t, sv, pair, "bid-99", "bob", future.Long, unit, makerPrice, 10, 1)
@@ -189,7 +189,7 @@ func TestFutureCloseOrderCapsQuantityAndSkipsOwnMaker(t *testing.T) {
 		unit := new(big.Int).Set(future.PriceScale)
 		requested := new(big.Int).Mul(big.NewInt(2), unit)
 		price := new(big.Int).Mul(big.NewInt(100), future.PriceScale)
-		sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+		sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 		putCloseTestPosition(t, sv, "alice-long", "alice", pair, future.Long, unit, price, 10)
 		giveBalance(t, sv, "alice", "USDT", big.NewInt(1_000_000_000_000_000))
 		seedFutureMakerForCloseTest(t, sv, pair, "large-bid", "bob", future.Long, requested, price, 10, 1)
@@ -223,7 +223,7 @@ func TestFutureCloseOrderCapsQuantityAndSkipsOwnMaker(t *testing.T) {
 		pair := "CLOSE_SELF_USDT"
 		unit := new(big.Int).Set(future.PriceScale)
 		price := new(big.Int).Mul(big.NewInt(100), future.PriceScale)
-		sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+		sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 		putCloseTestPosition(t, sv, "alice-long", "alice", pair, future.Long, unit, price, 10)
 		seedFutureMakerForCloseTest(t, sv, pair, "alice-own-bid", "alice", future.Long, unit, price, 10, 1)
 
@@ -253,7 +253,7 @@ func TestFutureCloseOrderReportsActualPnLAndPreservesQuote(t *testing.T) {
 		unit := new(big.Int).Set(future.PriceScale)
 		entry := new(big.Int).Mul(big.NewInt(100), unit)
 		exit := new(big.Int).Mul(big.NewInt(90), unit)
-		sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+		sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 		putCloseTestPosition(t, sv, "alice-long", "alice", pair, future.Long, unit, entry, 10)
 		giveBalance(t, sv, "alice", "USDT", big.NewInt(1_000_000_000_000_000))
 		seedFutureMakerForCloseTest(t, sv, pair, "loss-bid", "bob", future.Long, unit, exit, 10, 1)
@@ -283,7 +283,7 @@ func TestFutureCloseOrderReportsActualPnLAndPreservesQuote(t *testing.T) {
 		entry := new(big.Int).Mul(big.NewInt(90), unit)
 		exit := new(big.Int).Mul(big.NewInt(100), unit)
 		availableInsurance := new(big.Int).Mul(big.NewInt(4), unit)
-		sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+		sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 		sv.Set(keys.KeyFutureInsuranceFund(pair), availableInsurance.Bytes())
 		putCloseTestPosition(t, sv, "alice-long", "alice", pair, future.Long, unit, entry, 10)
 		giveBalance(t, sv, "alice", "USDT", big.NewInt(1_000_000_000_000_000))

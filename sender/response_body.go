@@ -4,12 +4,15 @@ import (
 	"compress/gzip"
 	"dex/pb"
 	"dex/types"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"strings"
 )
+
+var errResponseBodyLimit = errors.New("response body exceeds limit")
 
 const (
 	maxControlResponseBytes  = int64(16 << 10)
@@ -58,10 +61,10 @@ func boundedResponseReader(resp *http.Response, op string, maxBytes int64) (io.R
 	                                                                           
 	wireLimit := maxBytes + maxBytes/1000 + (64 << 10)
 	if resp.ContentLength > wireLimit {
-		return nil, nil, fmt.Errorf("%s: response body exceeds wire limit %d bytes", op, wireLimit)
+		return nil, nil, fmt.Errorf("%s: %w: wire limit %d bytes", op, errResponseBodyLimit, wireLimit)
 	}
 	var reader io.Reader = &responseBudgetReader{r: resp.Body, remaining: wireLimit,
-		err: fmt.Errorf("%s: response body exceeds wire limit %d bytes", op, wireLimit)}
+		err: fmt.Errorf("%s: %w: wire limit %d bytes", op, errResponseBodyLimit, wireLimit)}
 	closeReader := func() {}
 	switch strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))) {
 	case "", "identity":
@@ -76,7 +79,7 @@ func boundedResponseReader(resp *http.Response, op string, maxBytes int64) (io.R
 		return nil, nil, fmt.Errorf("%s: unsupported response encoding", op)
 	}
 	return &responseBudgetReader{r: reader, remaining: maxBytes,
-		err: fmt.Errorf("%s: response body exceeds %d bytes", op, maxBytes)}, closeReader, nil
+		err: fmt.Errorf("%s: %w (%d bytes)", op, errResponseBodyLimit, maxBytes)}, closeReader, nil
 }
 
 func readProtobufResponseBody(resp *http.Response, op string) ([]byte, error) {

@@ -310,7 +310,7 @@ func TestGetRecentTxs_ByTypeUsesTypeIndex(t *testing.T) {
 	}
 }
 
-func TestGetRecentTxsAllBoundsSparseBlockScan(t *testing.T) {
+func TestGetRecentTxsAllFindsTransactionsBeyondEmptyBlockWindow(t *testing.T) {
 	idb, err := New(t.TempDir())
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -328,8 +328,8 @@ func TestGetRecentTxsAllBoundsSparseBlockScan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRecentTxs: %v", err)
 	}
-	if len(txs) != 0 {
-		t.Fatalf("sparse scan reached a record beyond %d blocks: %+v", maxRecentAllTypeBlockScan, txs)
+	if len(txs) != 1 || txs[0].TxID != "too-old-for-recent-scan" {
+		t.Fatalf("sparse transaction index did not return the older transaction: %+v", txs)
 	}
 }
 

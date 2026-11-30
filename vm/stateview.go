@@ -1,11 +1,15 @@
 package vm
 
 import (
+	"dex/future"
 	keypkg "dex/keys"
+	"dex/pb"
+	"dex/protocol"
 	statedb "dex/stateDB"
 	"errors"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/cockroachdb/pebble"
@@ -16,12 +20,31 @@ const (
 	stateViewParallelDiffMaxWork = 8
 )
 
+var (
+	futureMarketConfigPrefix = keypkg.KeyFutureMarketConfigPrefix()
+	govParamsStateKey        = keypkg.KeyGovParams()
+)
+
+type cachedGovParams struct {
+	valid   bool
+	chainID uint64
+	height  uint64
+	params  protocol.EffectiveGovParams
+	raw     *pb.GovParams
+}
+
                                               
 
                          
 type ovVal struct {
 	val   []byte
 	exist bool                        
+}
+
+type phaseBaselineVal struct {
+	val   []byte
+	exist bool
+	known bool                                                                                          
 }
 
                                      
@@ -35,28 +58,38 @@ type change struct {
 
                                             
 type overlayStateView struct {
-	mu                  sync.RWMutex
-	networkChainID      uint64                                                                     
-	read                ReadThroughFn
-	baseBatchRead       BatchReadFn
-	scan                ScanFn
-	scanLimit           ScanWithLimitFn
-	scanLimitReverse    ScanWithLimitReverseFn
-	scanLimitOrdered    ScanWithLimitOrderedFn
-	scanLimitAfter      ScanWithLimitOrderedAfterFn
-	scanKeysOrdered     ScanKeysWithLimitOrderedFn
-	scanKeysAfter       ScanKeysWithLimitOrderedAfterFn
-	scanFutureBook      ScanFutureOrderbookFn
-	scanFutureBookVisit ScanFutureOrderbookVisitFn
-	overlay             map[string]ovVal
-	overlayIndex        *overlayKeyIndex
-	baseGetCache        map[string]ovVal
-	baseScanCache       map[string]map[string][]byte
-	baseOrderedCache    map[orderedScanCacheKey][]KVPair
-	activitySeq         map[string]uint32
-	activitySeqLog      []activitySeqChange
-	changelog           []change
-	revision            uint64
+	activityObservationBound bool
+	activityObservation      bool
+	mu                       sync.RWMutex
+	networkChainID           uint64                                                                     
+	executionHeight          uint64
+	executionHeightBound     bool
+	read                     ReadThroughFn
+	baseBatchRead            BatchReadFn
+	scan                     ScanFn
+	scanLimit                ScanWithLimitFn
+	scanLimitReverse         ScanWithLimitReverseFn
+	scanLimitOrdered         ScanWithLimitOrderedFn
+	scanLimitAfter           ScanWithLimitOrderedAfterFn
+	scanKeysOrdered          ScanKeysWithLimitOrderedFn
+	scanKeysAfter            ScanKeysWithLimitOrderedAfterFn
+	scanFutureBook           ScanFutureOrderbookFn
+	scanFutureBookVisit      ScanFutureOrderbookVisitFn
+	openFutureBookCursor     OpenFutureOrderbookCursorFn
+	openKeysCursor           OpenKeysCursorFn
+	overlay                  map[string]ovVal
+	overlayIndex             *overlayKeyIndex
+	baseGetCache             map[string]ovVal
+	baseScanCache            map[string]map[string][]byte
+	baseOrderedCache         map[orderedScanCacheKey][]KVPair
+	futureMarketCache        map[string]future.MarketConfig
+	govParamsCache           cachedGovParams
+	activitySeq              map[string]uint32
+	activitySeqLog           []activitySeqChange
+	changelog                []change
+	revision                 uint64
+	phaseTracking            bool
+	phaseBaseline            map[string]phaseBaselineVal
 }
 
 func (s *overlayStateView) BindNetworkChainID(chainID uint64) {
@@ -65,10 +98,34 @@ func (s *overlayStateView) BindNetworkChainID(chainID uint64) {
 	s.networkChainID = chainID
 }
 
+func (s *overlayStateView) BindOrderbookCursors(openFuture OpenFutureOrderbookCursorFn, openKeys OpenKeysCursorFn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.openFutureBookCursor = openFuture
+	s.openKeysCursor = openKeys
+}
+
+type orderedKeyVisitor interface {
+	VisitOrderedKeysAfter(prefix, startAfter string, limit int, reverse bool, visit func(string) bool) error
+}
+
 func (s *overlayStateView) NetworkChainID() uint64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.networkChainID
+}
+
+                                                                               
+func (s *overlayStateView) BindExecutionHeight(height uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.executionHeight, s.executionHeightBound = height, true
+}
+
+func (s *overlayStateView) ExecutionHeight() (uint64, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.executionHeight, s.executionHeightBound
 }
 
 type orderedScanCacheKey struct {
@@ -189,6 +246,33 @@ func applyWriteOpsToStateView(sv StateView, ops []WriteOp) {
 	}
 }
 
+func (s *overlayStateView) cachedFutureMarket(pair string) (future.MarketConfig, bool) {
+	s.mu.RLock()
+	cfg, ok := s.futureMarketCache[pair]
+	s.mu.RUnlock()
+	return cfg, ok
+}
+
+func (s *overlayStateView) rememberFutureMarket(pair string, cfg future.MarketConfig) {
+	s.mu.Lock()
+	if s.futureMarketCache == nil {
+		s.futureMarketCache = make(map[string]future.MarketConfig, 8)
+	}
+	s.futureMarketCache[pair] = cfg
+	s.mu.Unlock()
+}
+
+func (s *overlayStateView) invalidateFutureMarketLocked(key string) {
+	if key == govParamsStateKey {
+		s.govParamsCache.valid = false
+		clear(s.futureMarketCache)
+		return
+	}
+	if s.futureMarketCache != nil && strings.HasPrefix(key, futureMarketConfigPrefix) {
+		delete(s.futureMarketCache, key[len(futureMarketConfigPrefix):])
+	}
+}
+
 func (s *overlayStateView) ApplyWriteOps(ops []WriteOp) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -200,6 +284,8 @@ func (s *overlayStateView) ApplyWriteOps(ops []WriteOp) {
 		if op.HasOldValue {
 			s.rememberBaseValueLocked(op.Key, op.OldValue, op.OldExists)
 		}
+		s.recordPhaseBaselineLocked(op.Key)
+		s.invalidateFutureMarketLocked(op.Key)
 		if _, has := s.overlay[op.Key]; !has {
 			s.insertOverlayKeyLocked(op.Key)
 		}
@@ -376,6 +462,11 @@ func (s *overlayStateView) Set(key string, val []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.recordPhaseBaselineLocked(key)
+	s.invalidateFutureMarketLocked(key)
+	if key == govParamsStateKey {
+		s.govParamsCache.valid = false
+	}
 	prev, has := s.overlay[key]
 	s.changelog = append(s.changelog, change{key: key, prev: prev, hasPrev: has})
 	if !has {
@@ -386,6 +477,24 @@ func (s *overlayStateView) Set(key string, val []byte) {
 	copy(valCopy, val)
 	s.overlay[key] = ovVal{val: valCopy, exist: true}
 	s.revision++
+}
+
+func (s *overlayStateView) recordPhaseBaselineLocked(key string) {
+	if !s.phaseTracking || key == "" {
+		return
+	}
+	if _, recorded := s.phaseBaseline[key]; recorded {
+		return
+	}
+	if prev, ok := s.overlay[key]; ok {
+		s.phaseBaseline[key] = phaseBaselineVal{val: prev.val, exist: prev.exist, known: true}
+		return
+	}
+	if base, ok := s.baseGetCache[key]; ok {
+		s.phaseBaseline[key] = phaseBaselineVal{val: base.val, exist: base.exist, known: true}
+		return
+	}
+	s.phaseBaseline[key] = phaseBaselineVal{}
 }
 
 func cloneBytes(v []byte) []byte {
@@ -602,11 +711,21 @@ func (s *overlayStateView) NextUserActivitySeq(prefix string) (uint32, error) {
 	}
 	next, ok := s.activitySeq[prefix]
 	if !ok {
-		n, err := s.countEffectivePrefixLocked(prefix)
-		if err != nil {
-			return 0, err
+		if s.activityObservationBound {
+			                                                                  
+			                                                                 
+			for _, k := range s.overlayKeysLocked(prefix, "", "", false) {
+				if s.overlay[k].exist {
+					next++
+				}
+			}
+		} else {
+			n, err := s.countEffectivePrefixLocked(prefix)
+			if err != nil {
+				return 0, err
+			}
+			next = uint32(n)
 		}
-		next = uint32(n)
 	}
 	if next == ^uint32(0) {
 		return 0, errors.New("user activity seq overflow")
@@ -986,46 +1105,198 @@ func (s *overlayStateView) scanOrderedPairsAfterFilledLocked(prefix, startAfter 
 	}
 }
 
-func (s *overlayStateView) scanOrderedKeysAfterFilledLocked(prefix, startAfter string, limit int, reverse bool) ([]string, error) {
-	if limit <= 0 {
-		base, err := s.baseOrderedKeysLocked(prefix, startAfter, limit, reverse)
+type pagedOrderedKeyCursor struct {
+	fetchPage func(cursor string, chunk int) ([]string, error)
+	cursor    string
+	chunk     int
+	page      []string
+	idx       int
+	exhausted bool
+}
+
+func newPagedOrderedKeyCursor(startAfter string, limit int, canPage bool, fetchPage func(cursor string, chunk int) ([]string, error)) (*pagedOrderedKeyCursor, error) {
+	chunk := limit
+	if chunk <= 0 {
+		chunk = 0
+	} else if !canPage {
+		chunk = 0
+	}
+	c := &pagedOrderedKeyCursor{fetchPage: fetchPage, cursor: startAfter, chunk: chunk}
+	if err := c.refill(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *pagedOrderedKeyCursor) refill() error {
+	if c.exhausted {
+		c.page, c.idx = nil, 0
+		return nil
+	}
+	page, err := c.fetchPage(c.cursor, c.chunk)
+	if err != nil {
+		return err
+	}
+	if c.chunk > 0 && len(page) > c.chunk {
+		page = page[:c.chunk]
+	}
+	c.page = page
+	c.idx = 0
+	if len(page) == 0 || c.chunk <= 0 || len(page) < c.chunk {
+		c.exhausted = true
+	} else {
+		c.cursor = page[len(page)-1]
+		c.chunk = growOrderedScanChunk(c.chunk)
+	}
+	return nil
+}
+
+func (c *pagedOrderedKeyCursor) Current() (string, bool) {
+	if c == nil || c.idx >= len(c.page) {
+		return "", false
+	}
+	return c.page[c.idx], true
+}
+
+func (c *pagedOrderedKeyCursor) Next() (bool, error) {
+	if c == nil || c.idx >= len(c.page) {
+		return false, nil
+	}
+	c.idx++
+	if c.idx < len(c.page) {
+		return true, nil
+	}
+	if c.exhausted {
+		return false, nil
+	}
+	if err := c.refill(); err != nil {
+		return false, err
+	}
+	return c.idx < len(c.page), nil
+}
+
+func (c *pagedOrderedKeyCursor) Close() {}
+
+func (s *overlayStateView) visitOrderedKeysAfterLocked(prefix, startAfter string, limit int, reverse bool, visit func(string) bool) error {
+	if visit == nil {
+		return nil
+	}
+	var cur orderedKeyCursor
+	if s.openKeysCursor != nil {
+		opened, ok, err := s.openKeysCursor(prefix, startAfter, reverse)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return s.mergeOrderedKeysWithOverlay(base, prefix, startAfter, reverse), nil
+		if ok {
+			cur = opened
+		}
+	}
+	if cur == nil {
+		canPage := s.scanKeysAfter != nil || s.scanLimitAfter != nil
+		var err error
+		cur, err = newPagedOrderedKeyCursor(startAfter, limit, canPage, func(cursor string, chunk int) ([]string, error) {
+			return s.baseOrderedKeysLocked(prefix, cursor, chunk, reverse)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	defer cur.Close()
+
+	baseKey, baseValid := cur.Current()
+	baseValidated := false
+	prevBaseKey := startAfter
+	emitted := 0
+	stopped := false
+	var walkErr error
+
+	ensureBaseValid := func() bool {
+		if baseValidated {
+			return true
+		}
+		if !orderedAfter(baseKey, prevBaseKey, reverse) {
+			walkErr = errors.New("stateview: non-monotonic ordered base key scan")
+			return false
+		}
+		prevBaseKey = baseKey
+		baseValidated = true
+		return true
+	}
+	advanceBase := func() bool {
+		_, err := cur.Next()
+		if err != nil {
+			walkErr = err
+			return false
+		}
+		baseKey, baseValid = cur.Current()
+		baseValidated = false
+		return true
+	}
+	emit := func(key string) bool {
+		emitted++
+		if !visit(key) || (limit > 0 && emitted >= limit) {
+			stopped = true
+			return false
+		}
+		return true
 	}
 
-	baseCursor := startAfter
-	chunk := limit
-	out := make([]string, 0, limit)
-	for {
-		page, err := s.baseOrderedKeysLocked(prefix, baseCursor, chunk, reverse)
-		if err != nil {
-			return nil, err
-		}
-		if len(page) > chunk {
-			page = page[:chunk]
-		}
-		previous := baseCursor
-		for _, key := range page {
-			if !orderedAfter(key, previous, reverse) {
-				return nil, errors.New("stateview: non-monotonic ordered base key scan")
+	s.visitOverlayWindowLocked(prefix, startAfter, "", reverse, func(ovKey string) bool {
+		for baseValid {
+			if !ensureBaseValid() {
+				return false
 			}
-			previous = key
+			cmp := orderedCompare(baseKey, ovKey, reverse)
+			if cmp < 0 {
+				if !emit(baseKey) {
+					return false
+				}
+				if !advanceBase() {
+					return false
+				}
+				continue
+			}
+			if cmp == 0 {
+				if !advanceBase() {
+					return false
+				}
+			}
+			break
 		}
-		exhausted := len(page) < chunk
-		frontier := ""
-		if !exhausted {
-			frontier = page[len(page)-1]
+		if s.overlay[ovKey].exist {
+			if !emit(ovKey) {
+				return false
+			}
 		}
-		out = append(out, s.mergeOrderedKeyWindowLocked(page, prefix, baseCursor, frontier, reverse, limit-len(out))...)
-		if len(out) >= limit || exhausted {
-			return out, nil
+		return !stopped && walkErr == nil
+	})
+	for !stopped && walkErr == nil && baseValid {
+		if !ensureBaseValid() {
+			break
 		}
-		frontier = page[len(page)-1]
-		baseCursor = frontier
-		chunk = growOrderedScanChunk(chunk)
+		if !emit(baseKey) {
+			break
+		}
+		if !advanceBase() {
+			break
+		}
 	}
+	return walkErr
+}
+
+func (s *overlayStateView) scanOrderedKeysAfterFilledLocked(prefix, startAfter string, limit int, reverse bool) ([]string, error) {
+	capacity := limit
+	if capacity <= 0 {
+		capacity = 0
+	}
+	out := make([]string, 0, capacity)
+	if err := s.visitOrderedKeysAfterLocked(prefix, startAfter, limit, reverse, func(key string) bool {
+		out = append(out, key)
+		return true
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func compareFutureOrderbookKeys(aPrice, aOrder, bPrice, bOrder string, reverse bool) int {
@@ -1149,136 +1420,296 @@ func (s *overlayStateView) visitOverlayWindowLocked(prefix, startAfter, frontier
 	index.tree.AscendGreaterOrEqual(pivot, walk)
 }
 
-func (s *overlayStateView) mergeFutureOrderbookWindowLocked(base []futureOrderbookEntry, prefix, startAfter, frontier string, reverse bool, limit int) []futureOrderbookEntry {
-	_, side, _ := parseFutureOrderbookPrefix(prefix)
-	capacity := len(base)
-	if limit > 0 && capacity > limit {
-		capacity = limit
+func parseOverlayFutureOrderbookKey(prefix, key string) (string, string, bool) {
+	if !strings.HasPrefix(key, prefix) {
+		return "", "", false
 	}
-	out := make([]futureOrderbookEntry, 0, capacity)
-	baseIdx := 0
-	full := func() bool { return limit > 0 && len(out) >= limit }
-	emitBaseBefore := func(priceKey, orderID string) {
-		for baseIdx < len(base) && !full() && compareFutureOrderbookKeys(base[baseIdx].priceKey, base[baseIdx].orderID, priceKey, orderID, reverse) < 0 {
-			out = append(out, base[baseIdx])
-			baseIdx++
-		}
+	rest := key[len(prefix):]
+	const priceMarker = "price:"
+	const orderMarker = "|order_id:"
+	if !strings.HasPrefix(rest, priceMarker) {
+		return "", "", false
 	}
-	s.visitOverlayWindowLocked(prefix, startAfter, frontier, reverse, func(key string) bool {
-		entry, ok := makeOverlayFutureOrderbookEntry(prefix, key, side, s.overlay[key])
-		if !ok {
-			return true
-		}
-		emitBaseBefore(entry.priceKey, entry.orderID)
-		if full() {
-			return false
-		}
-		if baseIdx < len(base) && compareFutureOrderbookKeys(base[baseIdx].priceKey, base[baseIdx].orderID, entry.priceKey, entry.orderID, reverse) == 0 {
-			baseIdx++
-		}
-		if s.overlay[key].exist {
-			out = append(out, entry)
-		}
-		return !full()
-	})
-	for baseIdx < len(base) && !full() {
-		out = append(out, base[baseIdx])
-		baseIdx++
+	rest = rest[len(priceMarker):]
+	if len(rest) <= 67+len(orderMarker) || rest[67:67+len(orderMarker)] != orderMarker {
+		return "", "", false
 	}
-	return out
+	priceKey := rest[:67]
+	orderID := rest[67+len(orderMarker):]
+	if orderID == "" || strings.Contains(priceKey, "|price:") {
+		return "", "", false
+	}
+	return priceKey, orderID, true
 }
 
-type futureOrderbookPageScan func(prefix, startAfter string, limit int, reverse bool) ([]futureOrderbookEntry, bool, error)
+func validFutureOrderbookEntryFields(entry futureOrderbookEntry) bool {
+	return len(entry.priceKey) == 67 && entry.orderID != "" &&
+		!strings.Contains(entry.priceKey, "|price:") &&
+		!strings.Contains(entry.priceKey, "|order_id:")
+}
 
-func (s *overlayStateView) scanFutureOrderbookAfterFilledLocked(prefix, startAfter string, limit int, reverse bool, scanPage futureOrderbookPageScan) ([]futureOrderbookEntry, bool, error) {
-	baseCursor := canonicalFutureOrderbookCursor(prefix, startAfter)
-	if limit <= 0 {
-		base, ok, err := scanPage(prefix, baseCursor, limit, reverse)
-		if err != nil || !ok {
-			return nil, ok, err
-		}
-		previous := baseCursor
-		for _, entry := range base {
-			key, valid := canonicalFutureOrderbookEntryKey(prefix, entry)
-			if !valid || !futureOrderbookEntryAfter(entry, previous, reverse) {
-				return nil, true, errors.New("stateview: non-monotonic future orderbook base scan")
-			}
-			previous = key
-		}
-		return s.mergeFutureOrderbookWindowLocked(base, prefix, baseCursor, "", reverse, limit), true, nil
-	}
+type pagedFutureOrderbookCursor struct {
+	prefix    string
+	scanPage  ScanFutureOrderbookFn
+	cursor    string
+	chunk     int
+	reverse   bool
+	page      []futureOrderbookEntry
+	idx       int
+	exhausted bool
+}
 
-	out := make([]futureOrderbookEntry, 0, limit)
+func newPagedFutureOrderbookCursor(prefix, startAfter string, limit int, reverse bool, scanPage ScanFutureOrderbookFn) (*pagedFutureOrderbookCursor, bool, error) {
 	chunk := limit
-	for len(out) < limit {
-		base, ok, err := scanPage(prefix, baseCursor, chunk, reverse)
-		if err != nil || !ok {
-			return nil, ok, err
-		}
-		if len(base) > chunk {
-			base = base[:chunk]
-		}
-		previous := baseCursor
-		for _, entry := range base {
-			key, valid := canonicalFutureOrderbookEntryKey(prefix, entry)
-			if !valid || !futureOrderbookEntryAfter(entry, previous, reverse) {
-				return nil, true, errors.New("stateview: non-monotonic future orderbook base scan")
-			}
-			previous = key
-		}
-		exhausted := len(base) < chunk
-		frontier := ""
-		if !exhausted {
-			frontier, _ = canonicalFutureOrderbookEntryKey(prefix, base[len(base)-1])
-		}
-		out = append(out, s.mergeFutureOrderbookWindowLocked(base, prefix, baseCursor, frontier, reverse, limit-len(out))...)
-		if len(out) >= limit || exhausted {
-			return out, true, nil
-		}
-		baseCursor = frontier
-		chunk = growOrderedScanChunk(chunk)
+	if chunk <= 0 {
+		chunk = 0
 	}
-	return out, true, nil
+	c := &pagedFutureOrderbookCursor{prefix: prefix, scanPage: scanPage, cursor: startAfter, chunk: chunk, reverse: reverse}
+	ok, err := c.refill()
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	return c, true, nil
 }
 
-func (s *overlayStateView) VisitFutureOrderbookSnapshots(prefix, startAfter string, limit int, reverse bool, visit FutureOrderbookVisitFn) (bool, error) {
-	if s.scanFutureBookVisit == nil || !isFutureOrderbookPriceIndexPrefix(prefix) {
-		return false, nil
+func (c *pagedFutureOrderbookCursor) refill() (bool, error) {
+	if c.exhausted {
+		c.page, c.idx = nil, 0
+		return true, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	scanPage := func(prefix, startAfter string, limit int, reverse bool) ([]futureOrderbookEntry, bool, error) {
-		capacity := limit
-		if capacity <= 0 || capacity > 4096 {
-			capacity = 4096
-		}
-		page := make([]futureOrderbookEntry, 0, capacity)
-		ok, err := s.scanFutureBookVisit(prefix, startAfter, limit, reverse, func(entry futureOrderbookEntry) bool {
-			page = append(page, entry)
-			return limit <= 0 || len(page) < limit
-		})
-		return page, ok, err
-	}
-	page, ok, err := s.scanFutureOrderbookAfterFilledLocked(prefix, startAfter, limit, reverse, scanPage)
+	page, ok, err := c.scanPage(c.prefix, c.cursor, c.chunk, c.reverse)
 	if err != nil || !ok {
 		return ok, err
 	}
-	for _, entry := range page {
-		if !visit(entry) {
-			break
+	if c.chunk > 0 && len(page) > c.chunk {
+		page = page[:c.chunk]
+	}
+	c.page = page
+	c.idx = 0
+	if len(page) == 0 || c.chunk <= 0 || len(page) < c.chunk {
+		c.exhausted = true
+	} else {
+		next, valid := canonicalFutureOrderbookEntryKey(c.prefix, page[len(page)-1])
+		if !valid {
+			c.exhausted = true
+		} else {
+			c.cursor = next
+			c.chunk = growOrderedScanChunk(c.chunk)
 		}
 	}
 	return true, nil
 }
 
+func (c *pagedFutureOrderbookCursor) Current() (futureOrderbookEntry, bool) {
+	if c == nil || c.idx >= len(c.page) {
+		return futureOrderbookEntry{}, false
+	}
+	return c.page[c.idx], true
+}
+
+func (c *pagedFutureOrderbookCursor) Next() (bool, error) {
+	if c == nil || c.idx >= len(c.page) {
+		return false, nil
+	}
+	c.idx++
+	if c.idx < len(c.page) {
+		return true, nil
+	}
+	if c.exhausted {
+		return false, nil
+	}
+	ok, err := c.refill()
+	if err != nil || !ok {
+		return false, err
+	}
+	return c.idx < len(c.page), nil
+}
+
+func (c *pagedFutureOrderbookCursor) Close() {}
+
+func (s *overlayStateView) openFutureBookBaseCursorLocked(prefix, canonicalStart string, limit int, reverse bool) (futureOrderbookCursor, bool, error) {
+	if s.openFutureBookCursor != nil {
+		cur, ok, err := s.openFutureBookCursor(prefix, canonicalStart, reverse)
+		if err != nil || ok {
+			return cur, ok, err
+		}
+	}
+	if s.scanFutureBookVisit != nil {
+		scanPage := func(prefix, startAfter string, limit int, reverse bool) ([]futureOrderbookEntry, bool, error) {
+			capacity := limit
+			if capacity <= 0 || capacity > 4096 {
+				capacity = 4096
+			}
+			page := make([]futureOrderbookEntry, 0, capacity)
+			ok, err := s.scanFutureBookVisit(prefix, startAfter, limit, reverse, func(entry futureOrderbookEntry) bool {
+				page = append(page, entry)
+				return limit <= 0 || len(page) < limit
+			})
+			return page, ok, err
+		}
+		return newPagedFutureOrderbookCursor(prefix, canonicalStart, limit, reverse, scanPage)
+	}
+	if s.scanFutureBook != nil {
+		return newPagedFutureOrderbookCursor(prefix, canonicalStart, limit, reverse, s.scanFutureBook)
+	}
+	return nil, false, nil
+}
+
+func (s *overlayStateView) visitFutureOrderbookSnapshotsLocked(prefix, startAfter string, limit int, reverse bool, visit FutureOrderbookVisitFn) (bool, error) {
+	if !isFutureOrderbookPriceIndexPrefix(prefix) || visit == nil {
+		return false, nil
+	}
+	_, side, _ := parseFutureOrderbookPrefix(prefix)
+	canonicalStart := canonicalFutureOrderbookCursor(prefix, startAfter)
+	var startPriceKey, startOrderID string
+	hasStart := false
+	if canonicalStart != "" {
+		_, startPriceKey, startOrderID, hasStart = parseFutureOrderbookKey(canonicalStart)
+	}
+
+	cur, ok, err := s.openFutureBookBaseCursorLocked(prefix, canonicalStart, limit, reverse)
+	if err != nil || !ok {
+		return ok, err
+	}
+	defer cur.Close()
+
+	baseEntry, baseValid := cur.Current()
+	baseValidated := false
+	hasPrevBase := false
+	var prevBasePrice, prevBaseOrder string
+	emitted := 0
+	stopped := false
+	var walkErr error
+
+	ensureBaseValid := func() bool {
+		if baseValidated {
+			return true
+		}
+		if !validFutureOrderbookEntryFields(baseEntry) {
+			walkErr = errors.New("stateview: non-monotonic future orderbook base scan")
+			return false
+		}
+		if hasPrevBase {
+			if compareFutureOrderbookKeys(baseEntry.priceKey, baseEntry.orderID, prevBasePrice, prevBaseOrder, reverse) <= 0 {
+				walkErr = errors.New("stateview: non-monotonic future orderbook base scan")
+				return false
+			}
+		} else if hasStart {
+			if compareFutureOrderbookKeys(baseEntry.priceKey, baseEntry.orderID, startPriceKey, startOrderID, reverse) <= 0 {
+				walkErr = errors.New("stateview: non-monotonic future orderbook base scan")
+				return false
+			}
+		}
+		prevBasePrice, prevBaseOrder, hasPrevBase = baseEntry.priceKey, baseEntry.orderID, true
+		baseValidated = true
+		return true
+	}
+	advanceBase := func() bool {
+		_, err := cur.Next()
+		if err != nil {
+			walkErr = err
+			return false
+		}
+		baseEntry, baseValid = cur.Current()
+		baseValidated = false
+		return true
+	}
+	emit := func(entry futureOrderbookEntry) bool {
+		emitted++
+		if !visit(entry) || (limit > 0 && emitted >= limit) {
+			stopped = true
+			return false
+		}
+		return true
+	}
+
+	s.visitOverlayWindowLocked(prefix, canonicalStart, "", reverse, func(ovKey string) bool {
+		ovPrice, ovOrder, valid := parseOverlayFutureOrderbookKey(prefix, ovKey)
+		if !valid {
+			return true
+		}
+		for baseValid {
+			if !ensureBaseValid() {
+				return false
+			}
+			cmp := compareFutureOrderbookKeys(baseEntry.priceKey, baseEntry.orderID, ovPrice, ovOrder, reverse)
+			if cmp < 0 {
+				if !emit(baseEntry) {
+					return false
+				}
+				if !advanceBase() {
+					return false
+				}
+				continue
+			}
+			if cmp == 0 {
+				if !advanceBase() {
+					return false
+				}
+			}
+			break
+		}
+		v := s.overlay[ovKey]
+		if v.exist {
+			ovEntry := futureOrderbookEntry{
+				priceKey: ovPrice,
+				orderID:  ovOrder,
+				snapshot: compactFutureOrderSnapshot(ovOrder, side, v.val),
+			}
+			if !emit(ovEntry) {
+				return false
+			}
+		}
+		return !stopped && walkErr == nil
+	})
+	for !stopped && walkErr == nil && baseValid {
+		if !ensureBaseValid() {
+			break
+		}
+		if !emit(baseEntry) {
+			break
+		}
+		if !advanceBase() {
+			break
+		}
+	}
+	return true, walkErr
+}
+
+func (s *overlayStateView) VisitFutureOrderbookSnapshots(prefix, startAfter string, limit int, reverse bool, visit FutureOrderbookVisitFn) (bool, error) {
+	if (s.openFutureBookCursor == nil && s.scanFutureBookVisit == nil && s.scanFutureBook == nil) || !isFutureOrderbookPriceIndexPrefix(prefix) {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.visitFutureOrderbookSnapshotsLocked(prefix, startAfter, limit, reverse, visit)
+}
+
 func (s *overlayStateView) ScanFutureOrderbookSnapshots(prefix, startAfter string, limit int, reverse bool) ([]futureOrderbookEntry, bool, error) {
-	if s.scanFutureBook == nil || !isFutureOrderbookPriceIndexPrefix(prefix) {
+	if (s.openFutureBookCursor == nil && s.scanFutureBook == nil && s.scanFutureBookVisit == nil) || !isFutureOrderbookPriceIndexPrefix(prefix) {
 		return nil, false, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.scanFutureOrderbookAfterFilledLocked(prefix, startAfter, limit, reverse, futureOrderbookPageScan(s.scanFutureBook))
+	capacity := limit
+	if capacity <= 0 {
+		capacity = 0
+	}
+	out := make([]futureOrderbookEntry, 0, capacity)
+	ok, err := s.visitFutureOrderbookSnapshotsLocked(prefix, startAfter, limit, reverse, func(entry futureOrderbookEntry) bool {
+		out = append(out, entry)
+		return true
+	})
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	return out, true, nil
+}
+
+func (s *overlayStateView) VisitOrderedKeysAfter(prefix, startAfter string, limit int, reverse bool, visit func(string) bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.visitOrderedKeysAfterLocked(prefix, startAfter, limit, reverse, visit)
 }
 
 func (s *overlayStateView) ScanWithLimitOrdered(prefix string, limit int, reverse bool) ([]KVPair, error) {
@@ -1352,6 +1783,11 @@ func (s *overlayStateView) Del(key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.recordPhaseBaselineLocked(key)
+	s.invalidateFutureMarketLocked(key)
+	if key == govParamsStateKey {
+		s.govParamsCache.valid = false
+	}
 	prev, has := s.overlay[key]
 	s.changelog = append(s.changelog, change{key: key, prev: prev, hasPrev: has})
 	if !has {
@@ -1387,6 +1823,10 @@ func (s *overlayStateView) Revert(snap int) error {
 	                               
 	for i := len(s.changelog) - 1; i >= snap; i-- {
 		c := s.changelog[i]
+		s.invalidateFutureMarketLocked(c.key)
+		if c.key == govParamsStateKey {
+			s.govParamsCache.valid = false
+		}
 		if c.hasPrev {
 			if _, ok := s.overlay[c.key]; !ok {
 				s.insertOverlayKeyLocked(c.key)
@@ -1414,9 +1854,7 @@ func (s *overlayStateView) Revert(snap int) error {
 	return nil
 }
 
-func (s *overlayStateView) ReleaseHistory() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *overlayStateView) releaseHistoryLocked() {
 	for i := range s.changelog {
 		s.changelog[i] = change{}
 	}
@@ -1426,6 +1864,81 @@ func (s *overlayStateView) ReleaseHistory() {
 	}
 	s.activitySeqLog = s.activitySeqLog[:0]
 	s.revision++
+}
+
+func (s *overlayStateView) ReleaseHistory() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.releaseHistoryLocked()
+}
+
+                                                                                 
+                                                                     
+func (s *overlayStateView) BeginPhaseTracking() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.releaseHistoryLocked()
+	s.phaseTracking = true
+	s.phaseBaseline = make(map[string]phaseBaselineVal, 64)
+}
+
+func (s *overlayStateView) OverlayLen() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.overlay)
+}
+
+func (s *overlayStateView) ForEachOverlayKey(fn func(string) bool) {
+	if fn == nil {
+		return
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for k := range s.overlay {
+		if !fn(k) {
+			return
+		}
+	}
+}
+
+                                                                                
+                                                                               
+                                                                             
+func (s *overlayStateView) PreBlockValuesForPrefix(prefix string) (map[string][]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	keys := s.overlayKeysLocked(prefix, "", "", false)
+	out := make(map[string][]byte, len(keys))
+	for _, k := range keys {
+		if old, ok := s.baseGetCache[k]; ok {
+			if old.exist {
+				out[k] = cloneBytes(old.val)
+			} else {
+				out[k] = nil
+			}
+			continue
+		}
+		if s.read == nil {
+			out[k] = nil
+			continue
+		}
+		v, err := s.read(k)
+		if err != nil {
+			if isStateViewNotFound(err) {
+				s.rememberBaseValueLocked(k, nil, false)
+				out[k] = nil
+				continue
+			}
+			return nil, err
+		}
+		s.rememberBaseValueLocked(k, v, v != nil)
+		if v != nil {
+			out[k] = cloneBytes(v)
+		} else {
+			out[k] = nil
+		}
+	}
+	return out, nil
 }
 
 func (s *overlayStateView) ChangedKeysSince(snap int) map[string]struct{} {
@@ -1461,12 +1974,39 @@ func (s *overlayStateView) PrefetchMissingOldValues() error {
 		missing = append(missing, k)
 	}
 	sort.Strings(missing)
-	batchRead := s.baseBatchRead
-	read := s.read
 	s.mu.RUnlock()
+	return s.prefetchBaseKeys(missing)
+}
+
+func (s *overlayStateView) PrefetchPhaseMissingOldValues() error {
+	s.mu.RLock()
+	if !s.phaseTracking || len(s.phaseBaseline) == 0 {
+		s.mu.RUnlock()
+		return nil
+	}
+	missing := make([]string, 0, len(s.phaseBaseline))
+	for k := range s.phaseBaseline {
+		if _, inOverlay := s.overlay[k]; !inOverlay {
+			continue
+		}
+		if _, ok := s.baseGetCache[k]; ok || !keypkg.IsStatefulKey(k) {
+			continue
+		}
+		missing = append(missing, k)
+	}
+	sort.Strings(missing)
+	s.mu.RUnlock()
+	return s.prefetchBaseKeys(missing)
+}
+
+func (s *overlayStateView) prefetchBaseKeys(missing []string) error {
 	if len(missing) == 0 {
 		return nil
 	}
+	s.mu.RLock()
+	batchRead := s.baseBatchRead
+	read := s.read
+	s.mu.RUnlock()
 	if batchRead != nil {
 		values, err := batchRead(missing)
 		if err != nil {
@@ -1510,95 +2050,89 @@ func (s *overlayStateView) PrefetchMissingOldValues() error {
 	return nil
 }
 
-func (s *overlayStateView) Diff() []WriteOp {
-	s.mu.RLock()
-
-	                                                            
+func (s *overlayStateView) orderedOverlayKeysLocked() []string {
 	orderedKeys := make([]string, 0, len(s.overlay))
+	if s.overlayIndex != nil && s.overlayIndex.tree.Len() == len(s.overlay) {
+		s.overlayIndex.tree.Ascend(func(k string) bool {
+			orderedKeys = append(orderedKeys, k)
+			return true
+		})
+		return orderedKeys
+	}
 	for k := range s.overlay {
 		orderedKeys = append(orderedKeys, k)
 	}
 	sort.Strings(orderedKeys)
-	if len(orderedKeys) >= stateViewParallelDiffMinKeys {
-		if inputs, workers, ok := s.diffInputsForParallelLocked(orderedKeys); ok {
-			s.mu.RUnlock()
-			diff := diffInputsParallel(inputs, workers)
-			return diff
-		}
-	}
-
-	diff := make([]WriteOp, 0, len(s.overlay))
-	for _, k := range orderedKeys {
-		v := s.overlay[k]
-		                                                        
-		op := WriteOp{
-			Key:   k,
-			Value: v.val,
-			Del:   !v.exist,
-		}
-		if old, ok := s.baseGetCache[k]; ok {
-			op.OldValue = cloneBytes(old.val)
-			op.OldExists = old.exist
-			op.HasOldValue = true
-			op.OldValueAuthoritative = true
-		}
-		diff = append(diff, op)
-	}
-	s.mu.RUnlock()
-	return diff
+	return orderedKeys
 }
 
-type stateViewDiffInput struct {
-	key    string
-	value  []byte
-	del    bool
-	old    ovVal
-	hasOld bool
-}
-
-func (s *overlayStateView) diffInputsForParallelLocked(orderedKeys []string) ([]stateViewDiffInput, int, bool) {
+func stateViewDiffWorkers(n int) int {
+	if n < stateViewParallelDiffMinKeys {
+		return 1
+	}
 	workers := runtime.GOMAXPROCS(0)
 	if workers > stateViewParallelDiffMaxWork {
 		workers = stateViewParallelDiffMaxWork
 	}
-	if workers < 2 || len(orderedKeys) < workers*2 {
-		return nil, 0, false
+	if workers < 2 || n < workers*2 {
+		return 1
 	}
-	inputs := make([]stateViewDiffInput, len(orderedKeys))
-	for i, k := range orderedKeys {
-		v := s.overlay[k]
-		inputs[i] = stateViewDiffInput{key: k, value: v.val, del: !v.exist}
-		if old, ok := s.baseGetCache[k]; ok {
-			inputs[i].old = old
-			inputs[i].hasOld = true
-		}
-	}
-	return inputs, workers, true
+	return workers
 }
 
-func diffInputsParallel(inputs []stateViewDiffInput, workers int) []WriteOp {
-	chunk := (len(inputs) + workers - 1) / workers
+                                                                                
+                                                                              
+func (s *overlayStateView) NonQueryAuditDiff() []WriteOp {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	orderedKeys := s.orderedOverlayKeysLocked()
+	n := len(orderedKeys)
+	workers := stateViewDiffWorkers(n)
+	if workers <= 1 {
+		diff := make([]WriteOp, 0, n)
+		for _, k := range orderedKeys {
+			if keypkg.StorageClassForKey(k) == keypkg.StorageQuery {
+				continue
+			}
+			v := s.overlay[k]
+			op := WriteOp{Key: k, Value: v.val, Del: !v.exist}
+			if old, ok := s.baseGetCache[k]; ok {
+				op.OldValue = old.val
+				op.OldExists = old.exist
+				op.HasOldValue = true
+				op.OldValueAuthoritative = true
+			}
+			diff = append(diff, op)
+		}
+		return diff
+	}
+	                                                                               
+	chunk := (n + workers - 1) / workers
 	parts := make([][]WriteOp, workers)
 	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		start := i * chunk
-		if start >= len(inputs) {
+		if start >= n {
 			parts = parts[:i]
 			break
 		}
 		end := start + chunk
-		if end > len(inputs) {
-			end = len(inputs)
+		if end > n {
+			end = n
 		}
 		wg.Add(1)
 		go func(idx, start, end int) {
 			defer wg.Done()
 			part := make([]WriteOp, 0, end-start)
-			for _, in := range inputs[start:end] {
-				op := WriteOp{Key: in.key, Value: in.value, Del: in.del}
-				if in.hasOld {
-					op.OldValue = cloneBytes(in.old.val)
-					op.OldExists = in.old.exist
+			for _, k := range orderedKeys[start:end] {
+				if keypkg.StorageClassForKey(k) == keypkg.StorageQuery {
+					continue
+				}
+				v := s.overlay[k]
+				op := WriteOp{Key: k, Value: v.val, Del: !v.exist}
+				if old, ok := s.baseGetCache[k]; ok {
+					op.OldValue = old.val
+					op.OldExists = old.exist
 					op.HasOldValue = true
 					op.OldValueAuthoritative = true
 				}
@@ -1608,9 +2142,159 @@ func diffInputsParallel(inputs []stateViewDiffInput, workers int) []WriteOp {
 		}(i, start, end)
 	}
 	wg.Wait()
-	diff := make([]WriteOp, 0, len(inputs))
-	for _, part := range parts {
-		diff = append(diff, part...)
+	total := 0
+	for _, p := range parts {
+		total += len(p)
 	}
+	diff := make([]WriteOp, 0, total)
+	for _, p := range parts {
+		diff = append(diff, p...)
+	}
+	return diff
+}
+
+                                                                         
+                                                              
+func (s *overlayStateView) PhaseDiff() []WriteOp {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !s.phaseTracking || len(s.phaseBaseline) == 0 {
+		return nil
+	}
+	orderedKeys := make([]string, 0, len(s.phaseBaseline))
+	for k := range s.phaseBaseline {
+		if _, inOverlay := s.overlay[k]; !inOverlay {
+			continue
+		}
+		orderedKeys = append(orderedKeys, k)
+	}
+	if len(orderedKeys) == 0 {
+		return nil
+	}
+	sort.Strings(orderedKeys)
+	diff := make([]WriteOp, 0, len(orderedKeys))
+	for _, k := range orderedKeys {
+		v := s.overlay[k]
+		op := WriteOp{Key: k, Value: v.val, Del: !v.exist}
+		base := s.phaseBaseline[k]
+		if base.known {
+			op.OldValue = cloneBytes(base.val)
+			op.OldExists = base.exist
+			op.HasOldValue = true
+			op.OldValueAuthoritative = true
+		} else if old, ok := s.baseGetCache[k]; ok {
+			op.OldValue = cloneBytes(old.val)
+			op.OldExists = old.exist
+			op.HasOldValue = true
+			op.OldValueAuthoritative = true
+		}
+		diff = append(diff, op)
+	}
+	return diff
+}
+
+                                                                                   
+                                                                                
+func (s *overlayStateView) Phase1ReadFn() ReadThroughFn {
+	return func(key string) ([]byte, error) {
+		s.mu.RLock()
+		if s.phaseTracking {
+			if b, ok := s.phaseBaseline[key]; ok {
+				if b.known {
+					val, exist := b.val, b.exist
+					s.mu.RUnlock()
+					if !exist {
+						return nil, statedb.ErrNotFound
+					}
+					return cloneBytes(val), nil
+				}
+				if base, ok := s.baseGetCache[key]; ok {
+					val, exist := base.val, base.exist
+					s.mu.RUnlock()
+					if !exist {
+						return nil, statedb.ErrNotFound
+					}
+					return cloneBytes(val), nil
+				}
+				read := s.read
+				s.mu.RUnlock()
+				if read == nil {
+					return nil, statedb.ErrNotFound
+				}
+				return read(key)
+			}
+		}
+		s.mu.RUnlock()
+		val, exist, err := s.Get(key)
+		if err != nil {
+			return nil, err
+		}
+		if !exist {
+			return nil, statedb.ErrNotFound
+		}
+		return val, nil
+	}
+}
+
+func (s *overlayStateView) Diff() []WriteOp {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	                                                            
+	orderedKeys := s.orderedOverlayKeysLocked()
+	n := len(orderedKeys)
+	workers := stateViewDiffWorkers(n)
+	if workers <= 1 {
+		diff := make([]WriteOp, 0, n)
+		for _, k := range orderedKeys {
+			v := s.overlay[k]
+			                                                        
+			op := WriteOp{
+				Key:   k,
+				Value: v.val,
+				Del:   !v.exist,
+			}
+			if old, ok := s.baseGetCache[k]; ok {
+				op.OldValue = cloneBytes(old.val)
+				op.OldExists = old.exist
+				op.HasOldValue = true
+				op.OldValueAuthoritative = true
+			}
+			diff = append(diff, op)
+		}
+		return diff
+	}
+
+	                                                                               
+	chunk := (n + workers - 1) / workers
+	diff := make([]WriteOp, n)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		start := i * chunk
+		if start >= n {
+			break
+		}
+		end := start + chunk
+		if end > n {
+			end = n
+		}
+		wg.Add(1)
+		go func(start, end int) {
+			defer wg.Done()
+			for j := start; j < end; j++ {
+				k := orderedKeys[j]
+				v := s.overlay[k]
+				op := WriteOp{Key: k, Value: v.val, Del: !v.exist}
+				if old, ok := s.baseGetCache[k]; ok {
+					op.OldValue = cloneBytes(old.val)
+					op.OldExists = old.exist
+					op.HasOldValue = true
+					op.OldValueAuthoritative = true
+				}
+				diff[j] = op
+			}
+		}(start, end)
+	}
+	wg.Wait()
 	return diff
 }

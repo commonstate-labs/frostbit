@@ -31,6 +31,8 @@ func (m *AnyTx) GetBase() *BaseMessage {
 		return tx.FrostWithdrawRequestTx.GetBase()
 	case *AnyTx_FrostWithdrawSignedTx:
 		return tx.FrostWithdrawSignedTx.GetBase()
+	case *AnyTx_FrostGuardianSignatureTx:
+		return tx.FrostGuardianSignatureTx.GetBase()
 	case *AnyTx_FrostWithdrawClaimTx:
 		return tx.FrostWithdrawClaimTx.GetBase()
 	case *AnyTx_FrostWithdrawCancelTx:
@@ -67,6 +69,10 @@ func (m *AnyTx) GetBase() *BaseMessage {
 		return tx.FutureOrderCancelTx.GetBase()
 	case *AnyTx_MinerInfoTx:
 		return tx.MinerInfoTx.GetBase()
+	case *AnyTx_GovProposalTx:
+		return tx.GovProposalTx.GetBase()
+	case *AnyTx_GovVoteTx:
+		return tx.GovVoteTx.GetBase()
 	default:
 		return nil
 	}
@@ -111,6 +117,8 @@ func (m *AnyTx) GetKind() string {
 		return "frost_withdraw_request"
 	case *AnyTx_FrostWithdrawSignedTx:
 		return "frost_withdraw_signed"
+	case *AnyTx_FrostGuardianSignatureTx:
+		return "frost_guardian_signature"
 	case *AnyTx_FrostWithdrawClaimTx:
 		return "frost_withdraw_claim"
 	case *AnyTx_FrostWithdrawCancelTx:
@@ -147,6 +155,10 @@ func (m *AnyTx) GetKind() string {
 		return "future_order_cancel"
 	case *AnyTx_MinerInfoTx:
 		return "miner_info"
+	case *AnyTx_GovProposalTx:
+		return "gov_proposal"
+	case *AnyTx_GovVoteTx:
+		return "gov_vote"
 	default:
 		return ""
 	}

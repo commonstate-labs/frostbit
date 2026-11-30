@@ -64,12 +64,30 @@ func newRollingFile(path string, maxBytes int64) (*rollingFile, error) {
 		return nil, fmt.Errorf("log max bytes must be at least 2")
 	}
 	w := &rollingFile{path: path, segmentBytes: maxBytes / 2}
-	if err := os.Remove(path + ".1"); err != nil && !os.IsNotExist(err) {
+	                                                                       
+	                                                                      
+	for _, name := range []string{path, path + ".1"} {
+		info, err := os.Lstat(name)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || info.Size() > w.segmentBytes {
+			return nil, fmt.Errorf("existing log is not a regular bounded segment: %s", name)
+		}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
 		return nil, err
 	}
-	if err := w.openTruncate(); err != nil {
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
 		return nil, err
 	}
+	w.file, w.size = f, info.Size()
 	return w, nil
 }
 

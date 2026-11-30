@@ -6,6 +6,7 @@ ulimit -c 0 2>/dev/null || true
 
 node_bin=${DEX_NODE_BIN:-/app/node}
 register_bin=${DEX_MINER_REGISTER_BIN:-/app/miner-register}
+miner_cli_config=/run/miner/miner-cli.json
 private_key_file=${DEX_PRIVATE_KEY_FILE:-/run/secrets/dex-miner/private_key}
 frost_wrap_key_file=${DEX_FROST_WRAP_KEY_FILE:-/run/secrets/dex-miner/frost_wrap_key}
 arbitrage_private_key_file=${DEX_ARBITRAGE_PRIVATE_KEY_FILE:-/run/secrets/dex-arbitrage/private_key}
@@ -20,7 +21,7 @@ fail() {
 
 mode=node
 case "${1:-}" in
-    check-config|identity|config|node|register|update-endpoint)
+    check-config|identity|config|node|register|update-endpoint|status|exit)
         mode=$1
         shift
         ;;
@@ -40,6 +41,23 @@ reject_managed_secret_flags() {
 }
 
 case "$mode" in
+    status|exit)
+        reject_managed_secret_flags "$@"
+        for lifecycle_arg in "$@"; do
+            case "$lifecycle_arg" in
+                --config|--config=*|--state-file|--state-file=*|--keystore|--keystore=*|--password-fd|--password-fd=*)
+                    fail "lifecycle journal and signing source are managed by the container entrypoint"
+                    ;;
+            esac
+        done
+        if [ "$mode" = status ]; then
+            exec "$register_bin" status "$@" --config="$miner_cli_config" --state-file=/state/exit.json
+        fi
+        [ -f "$private_key_file" ] && [ -r "$private_key_file" ] || \
+            fail "private key secret file is unavailable"
+        exec 3<"$private_key_file"
+        exec "$register_bin" exit "$@" --config="$miner_cli_config" --private-key-fd=3 --state-file=/state/exit.json
+        ;;
     check-config)
         reject_managed_secret_flags "$@"
         exec "$node_bin" --check-config "$@"
@@ -72,7 +90,7 @@ case "$mode" in
         reject_managed_secret_flags "$@"
         for register_arg in "$@"; do
             case "$register_arg" in
-                --state-file|--state-file=*)
+                --config|--config=*|--state-file|--state-file=*|--keystore|--keystore=*|--password-fd|--password-fd=*)
                     fail "register journal path is fixed by the container entrypoint"
                     ;;
             esac
@@ -80,7 +98,7 @@ case "$mode" in
         [ -f "$private_key_file" ] && [ -r "$private_key_file" ] || \
             fail "private key secret file is unavailable"
         exec 3<"$private_key_file"
-        exec "$register_bin" --private-key-fd=3 "$@" --state-file=/state/registration.json
+        exec "$register_bin" register --config="$miner_cli_config" --private-key-fd=3 "$@" --state-file=/state/registration.json
         ;;
     update-endpoint)
         [ "${1:-}" = "--confirm-ready" ] || \
@@ -89,7 +107,7 @@ case "$mode" in
         reject_managed_secret_flags "$@"
         for update_arg in "$@"; do
             case "$update_arg" in
-                --state-file|--state-file=*)
+                --config|--config=*|--state-file|--state-file=*|--keystore|--keystore=*|--password-fd|--password-fd=*)
                     fail "endpoint update journal path is fixed by the container entrypoint"
                     ;;
             esac
@@ -97,7 +115,7 @@ case "$mode" in
         [ -f "$private_key_file" ] && [ -r "$private_key_file" ] || \
             fail "private key secret file is unavailable"
         exec 3<"$private_key_file"
-        exec "$register_bin" --private-key-fd=3 --update-endpoint "$@" --state-file=/state/endpoint-update.json
+        exec "$register_bin" --config="$miner_cli_config" --private-key-fd=3 --update-endpoint "$@" --state-file=/state/endpoint-update.json
         ;;
 esac
 

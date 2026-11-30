@@ -1,21 +1,22 @@
 <script setup lang="ts">
+import { FB_ASSET_ID } from '../../../shared/assetMetadata.mjs'
 import { ref, computed, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { wallet } from '../walletStore'
-import { toRawAmt } from '../utils'
+import { local20WalletErrorMessage } from '../local20Wallet'
+import { normalizeDexAccountAddress } from '../dexAccountAddress'
+import { sendWalletTransaction, wallet, walletAvailable } from '../walletStore'
 import { assetDisplayLabel, assetPairDisplayLabelForKey, assetPairIdentityForKey, formatAssetAmount } from '../assetMetadata'
 import { createSubscriptionTimeout, subscribe, unsubscribe } from '../useWebSocket'
 import type { AccountInfo, RentStatus } from '../types'
 import { fetchReferralHistory, type ReferralHistoryRecord } from '../api'
 import {
-  livenessLabel, livenessClass,
-  hasNonZeroAmount, hasAnyLocked,
+  isUnmanagedRentStatus, livenessLabel, livenessClass, rentLedgerAvailableFB,
+  hasNonZeroAmount,
 } from '../accountHelpers'
 import { isOfflineKicked, isSlashedFreeze } from '../minerLivenessUi'
-import AssetIcon from './AssetIcon.vue'
 import FlashNumber from './FlashNumber.vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const props = defineProps<{ node: string }>()
 
                                                         
@@ -51,27 +52,15 @@ let disposed = false
 const detailTab = ref<'fees' | 'rebates'>('fees')
 
                                   
-                                                                     
-const MINER_FREEZE_BLOCKS = 100
-const stakeAmountInput = ref('')
-const stakeRewardAddr = ref('')
-const stakeAdvancedOpen = ref(false)
-const stakeSubmitting = ref(false)
-const stakeResult = ref('')
 const hasBoundRewardAddress = computed(() => !!account.value?.reward_address?.trim())
 
-function isValidAddressOrEmpty(s: string): boolean {
-  if (!s) return true
-  return /^fbc1[a-z0-9]{25,87}$/.test(s.trim())
-}
-
 const minerLockedBalance = computed(() => {
-  return account.value?.balances?.FB?.miner_locked_balance || '0'
+  return account.value?.balances?.[FB_ASSET_ID]?.miner_locked_balance || '0'
 })
 const hasLockedStake = computed(() => hasNonZeroAmount(minerLockedBalance.value))
 const isActivelyMining = computed(() => !!account.value?.is_miner)
-const canInjectStake = computed(() => isActivelyMining.value || !!account.value?.miner_identity_complete)
-const showRegistrationOnly = computed(() => !!account.value && !canInjectStake.value && !hasLockedStake.value && !account.value.liveness)
+const hasMinerIdentity = computed(() => isActivelyMining.value || !!account.value?.miner_identity_complete)
+const showRegistrationOnly = computed(() => !!account.value && !hasMinerIdentity.value && !hasLockedStake.value && !account.value.liveness)
 const minerExitHeight = computed(() => account.value?.liveness?.exit_height || 0)
 const isInFreezePeriod = computed(() => !isActivelyMining.value && hasLockedStake.value)
 const isFrozenSlashed = computed(() => isSlashedFreeze(account.value?.liveness))
@@ -91,105 +80,9 @@ const minerStateClass = computed(() => {
   return ''
 })
 
-const canRedeem = computed(() => isActivelyMining.value && hasLockedStake.value)
-const redeemDisabledReason = computed(() => {
-  if (isFrozenSlashed.value) return t('referral.stakeRedeemSlashed')
-  if (isKickedUnbonding.value) return t('referral.stakeRedeemKicked', { blocks: MINER_FREEZE_BLOCKS })
-  if (isInFreezePeriod.value) return t('referral.stakeRedeemInFreeze', { blocks: MINER_FREEZE_BLOCKS })
-  if (!hasLockedStake.value) return t('referral.stakeRedeemNone')
-  return ''
-})
-
-async function injectStake() {
-  if (!window.frostbit) return alert(t('referral.installWallet'))
-  if (!wallet.connected) return alert(t('referral.connectFirst'))
-  const display = stakeAmountInput.value.trim()
-  const n = Number(display)
-  if (!display || !Number.isFinite(n) || n <= 0 || !/^\d+(\.\d+)?$/.test(display)) return alert(t('referral.stakeEnterAmount'))
-  let raw: string
-  try { raw = toRawAmt(display, 'FB') } catch { return alert(t('referral.stakeEnterAmount')) }
-  if (raw === '0') return alert(t('referral.stakeEnterAmount'))
-  const rewardAddr = hasBoundRewardAddress.value ? '' : stakeRewardAddr.value.trim()
-  if (!isValidAddressOrEmpty(rewardAddr)) return alert(t('referral.stakeInvalidRewardAddr'))
-
-  stakeSubmitting.value = true
-  stakeResult.value = ''
-  try {
-    const res = await window.frostbit.sendTransaction({
-      type: 'miner', op: 'ADD', amount: raw,
-      reward_address: rewardAddr,
-    })
-    stakeResult.value = t('referral.stakeInjectBroadcast') + (res?.txId ? ` TxID: ${res.txId}` : '')
-    stakeAmountInput.value = ''
-    setTimeout(loadInfo, 2000)
-  } catch (e: any) {
-    stakeResult.value = t('referral.error') + (e.message || e)
-  } finally {
-    stakeSubmitting.value = false
-  }
-}
-
-async function redeemStake() {
-  if (!window.frostbit) return alert(t('referral.installWallet'))
-  if (!wallet.connected) return alert(t('referral.connectFirst'))
-  if (!canRedeem.value) return
-  if (!confirm(t('referral.stakeRedeemConfirm', { blocks: MINER_FREEZE_BLOCKS }))) return
-
-  stakeSubmitting.value = true
-  stakeResult.value = ''
-  try {
-    const res = await window.frostbit.sendTransaction({
-      type: 'miner', op: 'REMOVE', amount: '0',
-    })
-    stakeResult.value = t('referral.stakeExitBroadcast') + (res?.txId ? ` TxID: ${res.txId}` : '')
-    setTimeout(loadInfo, 2000)
-  } catch (e: any) {
-    stakeResult.value = t('referral.error') + (e.message || e)
-  } finally {
-    stakeSubmitting.value = false
-  }
-}
 
                                            
-const endpointInput = ref('')
-const endpointSubmitting = ref(false)
-const endpointResult = ref('')
-const endpointDirty = ref(false)
 const currentEndpoint = computed(() => account.value?.ip || '')
-                                                                                                               
-watch(currentEndpoint, v => { if (!endpointDirty.value) endpointInput.value = v }, { immediate: true })
-
-const ENDPOINT_RE = /^(?:(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-fA-F:]+\]|(?:[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)(?:\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*):([1-9][0-9]{0,4})$/
-function isValidEndpoint(ep: string): boolean {
-  if (!ep) return !account.value?.is_miner
-  if (ep.length > 259) return false
-  if (!ENDPOINT_RE.test(ep)) return false
-  const m = ep.match(/:([0-9]+)$/)
-  const port = m ? Number(m[1]) : 0
-  return port >= 1 && port <= 65535
-}
-
-async function updateEndpoint() {
-  if (!window.frostbit) return alert(t('referral.installWallet'))
-  if (!wallet.connected) return alert(t('referral.connectFirst'))
-  const ep = endpointInput.value.trim()
-  if (!ep && account.value?.is_miner) return alert(t('referral.endpointRequiredActive'))
-  if (!isValidEndpoint(ep)) return alert(t('referral.endpointInvalid'))
-  if (ep === currentEndpoint.value) return
-  if (!ep && !confirm(t('referral.endpointClearConfirm'))) return
-  endpointSubmitting.value = true
-  endpointResult.value = ''
-  try {
-    const res = await window.frostbit.sendTransaction({ type: 'miner_info', endpoint: ep })
-    endpointResult.value = t('referral.endpointBroadcast') + (res?.txId ? ` TxID: ${res.txId}` : '')
-    endpointDirty.value = false
-    setTimeout(loadInfo, 2000)
-  } catch (e: any) {
-    endpointResult.value = t('referral.error') + (e.message || e)
-  } finally {
-    endpointSubmitting.value = false
-  }
-}
 
                                 
 const referrerInput = ref('')
@@ -217,7 +110,7 @@ function copyAddr() {
   setTimeout(() => addrCopied.value = false, 2000)
 }
 
-function formatBalance(v?: string, token = 'FB') {
+function formatBalance(v?: string, token = FB_ASSET_ID) {
   return formatAssetAmount(v, token)
 }
 
@@ -247,7 +140,7 @@ function formatQuoteTotals(records: any[], valueOf: (r: any) => bigint): string 
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([token, amount]) => `${formatAssetAmount(amount.toString(), token)} ${assetDisplayLabel(token)}`.trim())
   if (parts.length) return parts.join(' / ')
-  const zeroToken = Array.from(totals.keys()).sort()[0] || 'FB'
+  const zeroToken = Array.from(totals.keys()).sort()[0] || FB_ASSET_ID
   return `0 ${assetDisplayLabel(zeroToken)}`.trim()
 }
 
@@ -337,6 +230,8 @@ function resetReferralHistory(load = true) {
 }
 
 function onReferralPush(data: any) {
+  if (!wallet.connected || !wallet.address || !props.node) return
+  if (data?.address?.account?.address && data.address.account.address !== wallet.address) return
   referralSubscriptionTimeout.clear()
   if (data?.error) {
     accountLoadError.value = t('referral.loadFailed')
@@ -385,7 +280,14 @@ function loadInfo() {
   resetReferralHistory(true)
 }
 
-watch(() => [wallet.connected, wallet.address, props.node], loadInfo, { immediate: true })
+watch(() => [wallet.connected, wallet.address, props.node], () => {
+  account.value = null
+  referrer.value = ''
+  invitees.value = []
+  inviteesHasMore.value = false
+  bindResult.value = ''
+  loadInfo()
+}, { immediate: true })
 onUnmounted(() => {
   disposed = true
   unsubscribe('referral', onReferralPush)
@@ -394,20 +296,23 @@ onUnmounted(() => {
 })
 
 async function bindReferrer() {
-  if (!window.frostbit) return alert(t('referral.installWallet'))
   if (!wallet.connected) return alert(t('referral.connectFirst'))
-  if (!referrerInput.value.trim()) return alert(t('referral.enterAddress'))
-
+  if (!walletAvailable()) return alert(t('referral.connectFirst'))
+  const input = referrerInput.value.trim()
+  if (!input) return alert(t('referral.enterAddress'))
+  const referrerAddress = normalizeDexAccountAddress(input)
+  if (!referrerAddress) return alert(t('referral.invalidReferrer'))
   bindLoading.value = true
   bindResult.value = ''
   try {
-    const res = await window.frostbit.sendTransaction({
-      type: 'set_referrer', referrerAddress: referrerInput.value.trim(),
+    const res = await sendWalletTransaction(props.node, {
+      type: 'set_referrer', referrerAddress,
     })
     bindResult.value = t('referral.bindSuccess') + (res?.txId ? ` TxID: ${res.txId}` : '')
     setTimeout(loadInfo, 2000)
-  } catch (e: any) {
-    bindResult.value = t('referral.error') + (e.message || e)
+  } catch (error) {
+    const detail = local20WalletErrorMessage(error, locale.value === 'en')
+    bindResult.value = t('referral.error') + detail
   } finally { bindLoading.value = false }
 }
 
@@ -419,7 +324,7 @@ function shortAddr(addr?: string) {
 }
 
                                                          
-const fbBal = computed(() => account.value?.balances?.FB)
+const fbBal = computed(() => account.value?.balances?.[FB_ASSET_ID])
 const fbMining = computed(() => fbBal.value?.miner_locked_balance || '0')
 const fbWitness = computed(() => fbBal.value?.witness_locked_balance || '0')
 const fbOrder = computed(() => fbBal.value?.order_frozen_balance || '0')
@@ -427,11 +332,15 @@ const fbOrder = computed(() => fbBal.value?.order_frozen_balance || '0')
 const RENT_EXEMPT_MIN_RAW = '1000000000'
 const RENT_PER_BLOCK_RAW = '100'
 const RENT_ACTIVATION_FEE_RAW = '1000000'
-const RENT_RECYCLE_ACCOUNT = 'fbc1000000000000000000000000000000000000000'
+const RENT_RECYCLE_ACCOUNT = '__rent_recycle_fund__'
 const accountExists = computed(() => account.value?.exists !== false)
 const rentStatus = computed(() => accountExists.value ? account.value?.rent_status : undefined)
-const rentNominalRaw = computed(() => rentStatus.value?.nominal_fb || account.value?.total_fb_asset || '0')
-const rentAvailableRaw = computed(() => rentStatus.value?.available_fb || '0')
+const rentUnmanaged = computed(() => isUnmanagedRentStatus(rentStatus.value))
+const rentManaged = computed(() => rentStatus.value?.managed === true)
+const rentNominalRaw = computed(() => rentUnmanaged.value
+  ? account.value?.total_fb_asset
+  : rentStatus.value?.nominal_fb || account.value?.total_fb_asset)
+const rentAvailableRaw = computed(() => rentLedgerAvailableFB(account.value))
 const rentSpendableRaw = computed(() => rentStatus.value?.spendable_fb || '0')
 const rentPendingRaw = computed(() => rentStatus.value?.pending_rent_fb || '0')
 const rentUnpaidRaw = computed(() => rentStatus.value?.unpaid_rent_fb || '0')
@@ -463,14 +372,15 @@ const rentDisplayStateKey = computed(() => rentDisplayState(rentStatus.value))
 
 const rentStateMeta = computed(() => {
   if (!accountExists.value) return { label: '已清理 / 当前不存在', cls: 'bad' }
+  if (rentUnmanaged.value) return { label: '不纳入租金', cls: 'muted' }
+  if (!rentManaged.value) return { label: rentStatus.value ? '状态未知' : '读取中', cls: 'muted' }
   const state = rentDisplayStateKey.value
   if (state === 'exempt') return { label: '免租', cls: 'good' }
   if (state === 'renting') return { label: '收租中', cls: 'warn' }
   if (state === 'needs_funding') return { label: '需要补租', cls: 'bad' }
   if (state === 'deferred') return { label: '等待续办', cls: 'bad' }
   if (state === 'sweeping') return { label: '清理中', cls: 'bad' }
-  if (state === 'unmanaged') return { label: '不纳入租金', cls: 'muted' }
-  return { label: rentStatus.value ? '状态未知' : '读取中', cls: 'muted' }
+  return { label: '状态未知', cls: 'muted' }
 })
 
 const rentExpiryLabel = computed(() => {
@@ -492,11 +402,12 @@ const rentNotice = computed(() => {
   if (!accountExists.value) return '当前节点没有这个地址的实时账户状态。它可能从未激活，也可能已因租金不足被清理；出现 RENT_SWEEP 活动即可确认后者。'
   const st = rentStatus.value
   if (!st) return '正在读取链上租金状态。名义 FB 达到 10 FB，或任一创世资产达到各自门槛，即可免租。'
-  if (!st.managed) return '该地址不是本链用户账户，不进入租金生命周期。'
+  if (rentUnmanaged.value) return '该账户当前不参与租金计算。'
+  if (!st.managed) return '链上返回了未知租金状态。'
   const state = rentDisplayState(st)
   if (state === 'exempt') return '账户资产已达到免租门槛；既往租金已经结清，当前没有新增租金。'
   if (state === 'renting') return `当前数值投影到查询高度 #${st.as_of_height}，账户仍在正常租期内。`
-  if (state === 'needs_funding') return `账面可用 FB 无法覆盖累计租金与续租缓冲，还需补入 ${formatBalance(st.required_funding_fb, 'FB')} FB；结清前不能继续主动花费。`
+  if (state === 'needs_funding') return `账面可用 FB 无法覆盖累计租金与续租缓冲，还需补入 ${formatBalance(st.required_funding_fb, FB_ASSET_ID)} FB；结清前不能继续主动花费。`
   if (state === 'deferred') return `自动补租或清理已达到本块工作上限，将在 #${st.work?.next_action_height || st.as_of_height + 1} 继续，期间账户仍不可主动花费。`
   if (state === 'sweeping') return '账户正在分批清理，清理期间没有可花余额；剩余资产会转入协议回收账户。'
   return st.warning || '链上返回了未知租金状态。'
@@ -514,52 +425,54 @@ const rentNotice = computed(() => {
         <span data-testid="rent-state" :class="['rent-status', rentStateMeta.cls]">{{ rentStateMeta.label }}</span>
       </div>
       <p v-if="!accountExists" data-testid="account-absent" class="rent-notice">{{ rentNotice }}</p>
-      <div v-if="accountExists" class="rent-grid">
+      <div v-if="rentManaged || rentUnmanaged" class="rent-grid" :class="{ 'rent-grid-compact': rentUnmanaged }">
         <div class="rent-metric primary">
           <span class="k">账面可用 FB（已落账）</span>
-          <span data-testid="rent-available" class="v"><FlashNumber :raw="rentAvailableRaw" :text="formatBalance(rentAvailableRaw, 'FB')" /> FB</span>
+          <span data-testid="rent-available" class="v"><FlashNumber :raw="rentAvailableRaw" :text="rentAvailableRaw ? formatBalance(rentAvailableRaw, FB_ASSET_ID) + ' FB' : '—'" /></span>
         </div>
-        <div class="rent-metric">
+        <div v-if="rentManaged" class="rent-metric">
           <span class="k">预计可花 FB（按查询高度，未落账）</span>
-          <span data-testid="rent-spendable" class="v">{{ formatBalance(rentSpendableRaw, 'FB') }} FB</span>
+          <span data-testid="rent-spendable" class="v">{{ formatBalance(rentSpendableRaw, FB_ASSET_ID) }} FB</span>
         </div>
-        <div class="rent-metric">
+        <div v-if="rentManaged" class="rent-metric">
           <span class="k">待结租 FB（未落账）</span>
-          <span data-testid="rent-pending" class="v">{{ formatBalance(rentPendingRaw, 'FB') }} FB</span>
+          <span data-testid="rent-pending" class="v">{{ formatBalance(rentPendingRaw, FB_ASSET_ID) }} FB</span>
         </div>
-        <div :class="['rent-metric', { danger: rentUnpaidRaw !== '0' }]">
+        <div v-if="rentManaged" :class="['rent-metric', { danger: rentUnpaidRaw !== '0' }]">
           <span class="k">扣除账面 FB 后未付</span>
-          <span data-testid="rent-unpaid" class="v"><FlashNumber :raw="rentUnpaidRaw" :text="formatBalance(rentUnpaidRaw, 'FB')" /> FB</span>
+          <span data-testid="rent-unpaid" class="v"><FlashNumber :raw="rentUnpaidRaw" :text="formatBalance(rentUnpaidRaw, FB_ASSET_ID)" /> FB</span>
         </div>
-        <div :class="['rent-metric', { danger: rentRequiredFundingRaw !== '0' }]">
+        <div v-if="rentManaged" :class="['rent-metric', { danger: rentRequiredFundingRaw !== '0' }]">
           <span class="k">还需补入</span>
-          <span data-testid="rent-required" class="v"><FlashNumber :raw="rentRequiredFundingRaw" :text="formatBalance(rentRequiredFundingRaw, 'FB')" /> FB</span>
+          <span data-testid="rent-required" class="v"><FlashNumber :raw="rentRequiredFundingRaw" :text="formatBalance(rentRequiredFundingRaw, FB_ASSET_ID)" /> FB</span>
         </div>
         <div class="rent-metric">
           <span class="k">总 FB 资产</span>
-          <span class="v"><FlashNumber :raw="rentNominalRaw" :text="formatBalance(rentNominalRaw, 'FB')" /> FB</span>
+          <span data-testid="rent-total" class="v"><FlashNumber :raw="rentNominalRaw" :text="rentNominalRaw ? formatBalance(rentNominalRaw, FB_ASSET_ID) + ' FB' : '—'" /></span>
         </div>
-        <div class="rent-metric">
+        <div v-if="rentManaged" class="rent-metric">
           <span class="k">每区块租金</span>
-          <span class="v">{{ formatBalance(rentPerBlockRaw, 'FB') }} FB</span>
+          <span class="v">{{ formatBalance(rentPerBlockRaw, FB_ASSET_ID) }} FB</span>
         </div>
-        <div class="rent-metric">
+        <div v-if="rentManaged" class="rent-metric">
           <span class="k">计算截止高度</span>
           <span data-testid="rent-as-of" class="v">#{{ rentStatus?.as_of_height ?? '—' }}</span>
         </div>
       </div>
-      <div v-if="accountExists" class="rent-split">
+      <div v-if="rentManaged" class="rent-split">
         <span>回收高度 {{ rentExpiryLabel }}</span>
-        <span>免租条件 {{ formatBalance(rentExemptMinRaw, 'FB') }} FB / 创世资产达标</span>
-        <span>余额桶 {{ formatBalance(rentBalanceBucketsRaw, 'FB') }} FB</span>
-        <span>归属索引 {{ formatBalance(rentIndexedClaimsRaw, 'FB') }} FB</span>
-        <span>新地址激活费 {{ formatBalance(rentActivationFeeRaw, 'FB') }} FB</span>
+        <span>免租条件 {{ formatBalance(rentExemptMinRaw, FB_ASSET_ID) }} FB / 创世资产达标</span>
+        <span>余额桶 {{ formatBalance(rentBalanceBucketsRaw, FB_ASSET_ID) }} FB</span>
+        <span>归属索引 {{ formatBalance(rentIndexedClaimsRaw, FB_ASSET_ID) }} FB</span>
+        <span>新地址激活费 {{ formatBalance(rentActivationFeeRaw, FB_ASSET_ID) }} FB</span>
         <span v-if="rentWorkLabel">{{ rentWorkLabel }}</span>
       </div>
-      <p v-if="accountExists && rentExemptHolding" class="rent-notice" :title="rentStatus?.exempt_asset">已达标：{{ rentExemptHolding }}</p>
-      <p v-if="accountExists" class="rent-notice">15 种创世资产各设固定数量门槛（约 10U），同一资产包含可用、冻结及实际押金，不同资产不合计。</p>
-      <p v-if="accountExists" class="rent-notice">查询高度每增长一块，只会更新预计可花 FB 与待结租 FB 的投影；账面可用 FB 不会逐块写入。账户发生资金操作或到达租金处理高度时，才会把待结租金额落账。</p>
-      <p v-if="accountExists" class="rent-notice">{{ rentNotice }} 回收账户：<code>{{ rentRecycleAccount }}</code></p>
+      <template v-if="rentManaged">
+        <p v-if="rentExemptHolding" class="rent-notice" :title="rentStatus?.exempt_asset">已达标：{{ rentExemptHolding }}</p>
+        <p class="rent-notice">15 种创世资产各设固定数量门槛（约 10U），同一资产包含可用、冻结及实际押金，不同资产不合计。</p>
+        <p class="rent-notice">查询高度每增长一块，只会更新预计可花 FB 与待结租 FB 的投影；账面可用 FB 不会逐块写入。账户发生资金操作或到达租金处理高度时，才会把待结租金额落账。</p>
+      </template>
+      <p v-if="accountExists" class="rent-notice">{{ rentNotice }}<template v-if="rentManaged"> 回收账户：<code>{{ rentRecycleAccount }}</code></template></p>
     </section>
                             
     <div v-if="!wallet.connected" class="ref-empty">
@@ -599,11 +512,11 @@ const rentNotice = computed(() => {
           </div>
           <div v-if="account?.liveness?.stake" class="id-stat">
             <span class="k">{{ t('referral.livenessStake') }}</span>
-            <span class="v good"><FlashNumber :raw="String(account.liveness.stake)" :text="formatBalance(String(account.liveness.stake), 'FB')" /></span>
+            <span class="v good"><FlashNumber :raw="String(account.liveness.stake)" :text="formatBalance(String(account.liveness.stake), FB_ASSET_ID)" /></span>
           </div>
           <div v-if="account?.unclaimed_reward" class="id-stat">
             <span class="k">{{ t('referral.unclaimedReward') }}</span>
-            <span class="v amber"><FlashNumber :raw="account.unclaimed_reward" :text="formatBalance(account.unclaimed_reward, 'FB')" /></span>
+            <span class="v amber"><FlashNumber :raw="account.unclaimed_reward" :text="formatBalance(account.unclaimed_reward, FB_ASSET_ID)" /></span>
           </div>
         </div>
       </section>
@@ -613,39 +526,6 @@ const rentNotice = computed(() => {
 
                             
         <div class="col">
-
-                                
-          <section class="card" v-if="account">
-            <div class="card-head">
-              <div class="card-title">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-                {{ t('referral.tokenBalances') }}
-              </div>
-            </div>
-
-            <div class="token-list">
-              <div v-for="(bal, token) in account.balances" :key="token" class="token-row">
-                <AssetIcon :asset="String(token)" :size="30" />
-                <div class="tk-sym" :title="String(token)">{{ assetDisplayLabel(String(token)) }}</div>
-                <div class="tk-mid">
-                  <div class="tk-sublabels" v-if="hasAnyLocked(bal)">
-                    <span v-if="hasNonZeroAmount(bal.miner_locked_balance)" class="pill">Miner<b><FlashNumber :raw="bal.miner_locked_balance" :text="formatBalance(bal.miner_locked_balance, token)" /></b></span>
-                    <span v-if="hasNonZeroAmount(bal.witness_locked_balance)" class="pill">Witness<b><FlashNumber :raw="bal.witness_locked_balance" :text="formatBalance(bal.witness_locked_balance, token)" /></b></span>
-                    <span v-if="hasNonZeroAmount(bal.liquid_locked_balance)" class="pill">Liquid<b><FlashNumber :raw="bal.liquid_locked_balance" :text="formatBalance(bal.liquid_locked_balance, token)" /></b></span>
-                    <span v-if="hasNonZeroAmount(bal.leverage_locked_balance)" class="pill">Lev<b><FlashNumber :raw="bal.leverage_locked_balance" :text="formatBalance(bal.leverage_locked_balance, token)" /></b></span>
-                    <span v-if="hasNonZeroAmount(bal.order_frozen_balance)" class="pill">Order<b><FlashNumber :raw="bal.order_frozen_balance" :text="formatBalance(bal.order_frozen_balance, token)" /></b></span>
-                  </div>
-                </div>
-                <div class="tk-amt">
-                  <div class="n"><FlashNumber :raw="bal.balance" :text="formatBalance(bal.balance, token)" /></div>
-                </div>
-              </div>
-
-              <div v-if="!account.balances || Object.keys(account.balances).length === 0" class="empty-state-mini">
-                {{ t('referral.noBalances') }}
-              </div>
-            </div>
-          </section>
 
                                                               
           <section class="card">
@@ -759,6 +639,7 @@ const rentNotice = computed(() => {
               <span v-if="minerStateLabel" :class="['stake-pill', minerStateClass]">{{ minerStateLabel }}</span>
             </div>
 
+            <p class="stake-warning info">{{ t('referral.local20NodeManaged') }}</p>
             <p v-if="showRegistrationOnly" class="stake-warning info" data-testid="stake-registration-warning">
               {{ t('referral.stakeNeedsRegistration') }}
               <a class="stake-registration-link" data-testid="stake-registration-guide" href="#docs_center/node-mining-deploy-join">{{ t('referral.stakeOpenQuickDeployment') }}</a>
@@ -769,7 +650,7 @@ const rentNotice = computed(() => {
               <div>
                 <div class="k">{{ t('referral.stakeCurrent') }}</div>
                 <div class="stake-num-row">
-                  <span class="n"><FlashNumber :raw="minerLockedBalance" :text="formatBalance(minerLockedBalance, 'FB')" /></span>
+                  <span class="n"><FlashNumber :raw="minerLockedBalance" :text="formatBalance(minerLockedBalance, FB_ASSET_ID)" /></span>
                   <span class="u">FB</span>
                 </div>
               </div>
@@ -780,9 +661,9 @@ const rentNotice = computed(() => {
             </div>
 
             <div class="stake-split">
-              <div class="split-cell"><div class="k">Mining</div><div class="v mining"><FlashNumber :raw="fbMining" :text="formatBalance(fbMining, 'FB')" /></div></div>
-              <div class="split-cell"><div class="k">Witness</div><div class="v witness"><FlashNumber :raw="fbWitness" :text="formatBalance(fbWitness, 'FB')" /></div></div>
-              <div class="split-cell"><div class="k">Order</div><div class="v order"><FlashNumber :raw="fbOrder" :text="formatBalance(fbOrder, 'FB')" /></div></div>
+              <div class="split-cell"><div class="k">Mining</div><div class="v mining"><FlashNumber :raw="fbMining" :text="formatBalance(fbMining, FB_ASSET_ID)" /></div></div>
+              <div class="split-cell"><div class="k">Witness</div><div class="v witness"><FlashNumber :raw="fbWitness" :text="formatBalance(fbWitness, FB_ASSET_ID)" /></div></div>
+              <div class="split-cell"><div class="k">Order</div><div class="v order"><FlashNumber :raw="fbOrder" :text="formatBalance(fbOrder, FB_ASSET_ID)" /></div></div>
             </div>
 
                                              
@@ -793,41 +674,7 @@ const rentNotice = computed(() => {
               </div>
             </div>
 
-                                                      
-            <div v-if="account && !hasBoundRewardAddress" class="stake-advanced" data-testid="stake-reward-address-advanced">
-              <button type="button" class="stake-advanced-toggle" @click="stakeAdvancedOpen = !stakeAdvancedOpen">
-                <span class="caret" :class="{ open: stakeAdvancedOpen }">▸</span>
-                {{ t('referral.stakeAdvanced') }}
-                <span v-if="!stakeAdvancedOpen && stakeRewardAddr" class="advanced-badge">·</span>
-              </button>
-              <div v-if="stakeAdvancedOpen" class="stake-advanced-body">
-                <label class="stake-field">
-                  <span class="stake-field-label">{{ t('referral.stakeRewardAddrLabel') }}</span>
-                  <input v-model="stakeRewardAddr" type="text" class="input" data-testid="stake-reward-address-input" :placeholder="t('referral.stakeRewardAddrPlaceholder')" :disabled="stakeSubmitting" />
-                  <span class="stake-field-note">{{ t('referral.stakeRewardImmutableHint') }}</span>
-                </label>
-                <p class="stake-hint">{{ t('referral.stakeAdvancedHint') }}</p>
-                <p class="stake-hint info">{{ t('referral.stakeAdvancedSubmitHint') }}</p>
-              </div>
-            </div>
 
-                           
-            <div class="inject-row">
-              <input v-model="stakeAmountInput" type="text" class="input" data-testid="stake-amount-input" :placeholder="t('referral.stakeAmountPlaceholder')" :disabled="stakeSubmitting || isFrozenSlashed || isKickedUnbonding" />
-              <button class="btn btn-primary" data-testid="stake-inject-button" @click="injectStake" :disabled="stakeSubmitting || isFrozenSlashed || isKickedUnbonding || !canInjectStake">
-                {{ t('referral.stakeInject') }}
-              </button>
-            </div>
-            <p class="stake-hint">{{ t('referral.stakeHint') }}</p>
-
-                           
-            <button class="btn btn-danger full" data-testid="stake-redeem-button" @click="redeemStake" :disabled="!canRedeem || stakeSubmitting">
-              {{ t('referral.stakeRedeem') }}
-            </button>
-            <p v-if="redeemDisabledReason" class="stake-warning">{{ redeemDisabledReason }}</p>
-            <p v-else-if="canRedeem" class="stake-warning info">{{ t('referral.stakeRedeemNotice', { blocks: MINER_FREEZE_BLOCKS }) }}</p>
-
-            <div v-if="stakeResult" class="stake-result" :class="{ error: stakeResult.startsWith(t('referral.error')) }">{{ stakeResult }}</div>
             </template>
           </section>
 
@@ -837,14 +684,9 @@ const rentNotice = computed(() => {
             <div v-if="!showRegistrationOnly" class="mini-card" data-testid="miner-endpoint-card">
               <div class="mh">
                 <span class="mh-title">{{ t('referral.endpointTitle') }}</span>
-                <span class="tiny">{{ currentEndpoint ? t('referral.endpointOnChain') : t('referral.endpointEmpty') }}</span>
+                <span class="tiny">{{ currentEndpoint ? t('referral.endpointCurrent') : t('referral.endpointEmpty') }}</span>
               </div>
-              <div class="inline-form">
-                <input v-model="endpointInput" @input="endpointDirty = true" type="text" class="input sm" :placeholder="t('referral.endpointPlaceholder')" :disabled="endpointSubmitting" />
-                <button class="btn btn-primary sm" @click="updateEndpoint" :disabled="endpointSubmitting || endpointInput.trim() === currentEndpoint">{{ t('referral.endpointUpdate') }}</button>
-              </div>
-              <p class="stake-hint sm">{{ t('referral.endpointHint') }}</p>
-              <div v-if="endpointResult" class="stake-result sm" :class="{ error: endpointResult.startsWith(t('referral.error')) }">{{ endpointResult }}</div>
+              <code v-if="currentEndpoint" class="ref-addr">{{ currentEndpoint }}</code>
             </div>
 
                                 
@@ -858,7 +700,7 @@ const rentNotice = computed(() => {
                 <code class="ref-addr">{{ shortAddr(referrer) }}</code>
               </div>
               <div v-else class="inline-form">
-                <input v-model="referrerInput" class="input sm" :placeholder="t('referral.inputReferrer')" />
+                <input v-model="referrerInput" class="input sm" :placeholder="t('referral.local20ReferrerPlaceholder')" />
                 <button class="btn btn-primary sm" @click="bindReferrer" :disabled="bindLoading">{{ bindLoading ? t('referral.binding') : t('referral.bind') }}</button>
               </div>
               <p v-if="bindResult" class="stake-result sm" :class="{ error: bindResult.startsWith(t('referral.error')) }">{{ bindResult }}</p>
@@ -976,6 +818,7 @@ const rentNotice = computed(() => {
 .rent-status.bad { color: #f87171; background: rgba(239,68,68,0.12); border-color: rgba(239,68,68,0.28); }
 .rent-status.muted { color: #94a3b8; background: rgba(148,163,184,0.08); border-color: rgba(148,163,184,0.16); }
 .rent-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.rent-grid-compact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .rent-metric { background: rgba(0,0,0,0.24); border: 1px solid rgba(255,255,255,0.05); border-radius: 10px; padding: 10px; min-width: 0; }
 .rent-metric.primary { border-color: rgba(251,191,36,0.18); background: rgba(251,191,36,0.06); }
 .rent-metric.danger { border-color: rgba(239,68,68,0.28); background: rgba(239,68,68,0.08); }
@@ -1014,29 +857,6 @@ const rentNotice = computed(() => {
 .card-title.green svg { color: #34d399; }
 .card-title.green { color: #34d399; }
 .tiny { font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em; }
-
-                                              
-.token-list { display: flex; flex-direction: column; }
-.token-row {
-  display: grid; grid-template-columns: 30px 68px 1fr auto;
-  align-items: center; gap: 12px;
-  padding: 9px 4px;
-  border-bottom: 1px solid rgba(255,255,255,0.04);
-}
-.token-row:last-child { border-bottom: none; }
-.token-row:hover { background: rgba(255,255,255,0.02); }
-.tk-sym { font-size: 12px; font-weight: 700; color: #f1f5f9; letter-spacing: 0.02em; }
-.tk-mid { min-width: 0; }
-.tk-sublabels { display: flex; flex-wrap: wrap; gap: 5px; }
-.tk-sublabels .pill {
-  display: inline-flex; align-items: center; gap: 4px;
-  padding: 2px 7px; border-radius: 4px; background: rgba(255,255,255,0.04);
-  border: 1px solid rgba(255,255,255,0.05); font-size: 10px;
-  color: #64748b; font-family: 'JetBrains Mono', monospace;
-}
-.tk-sublabels .pill b { color: #cbd5e1; font-weight: 600; }
-.tk-amt { text-align: right; }
-.tk-amt .n { font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 700; color: #f1f5f9; }
 
                               
 .tabs { display: flex; gap: 2px; background: rgba(0,0,0,0.3); padding: 3px; border-radius: 8px; }
@@ -1120,18 +940,7 @@ const rentNotice = computed(() => {
 .bind-row .lbl { color: #64748b; font-weight: 600; }
 .bind-row .val { color: #cbd5e1; font-size: 11px; }
 
-.stake-advanced { margin: 6px 0; }
-.stake-advanced-toggle { background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 11px; padding: 2px 0; display: inline-flex; align-items: center; gap: 6px; font-family: inherit; }
-.stake-advanced-toggle:hover { color: #cbd5e1; }
-.stake-advanced-toggle .caret { display: inline-block; transition: transform 0.15s; font-size: 10px; }
-.stake-advanced-toggle .caret.open { transform: rotate(90deg); }
-.stake-advanced-toggle .advanced-badge { color: #818cf8; font-size: 14px; line-height: 0; }
-.stake-advanced-body { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; padding: 8px 10px; background: rgba(15,23,42,0.4); border: 1px dashed rgba(148,163,184,0.15); border-radius: 6px; }
-.stake-field { display: flex; flex-direction: column; gap: 3px; }
-.stake-field-label { font-size: 10px; color: #64748b; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
-.stake-field-note { font-size: 11px; color: #fbbf24; line-height: 1.45; }
 
-.inject-row { display: flex; gap: 8px; align-items: stretch; margin-top: 10px; }
 .input {
   flex: 1; min-width: 0;
   background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.08);
@@ -1155,15 +964,8 @@ const rentNotice = computed(() => {
 .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-ghost { background: rgba(255,255,255,0.04); border-color: rgba(255,255,255,0.08); color: #cbd5e1; }
 .btn-ghost:hover { background: rgba(255,255,255,0.08); }
-.btn-danger { background: rgba(239,68,68,0.1); color: #f87171; border-color: rgba(239,68,68,0.25); }
-.btn-danger:hover:not(:disabled) { background: rgba(239,68,68,0.2); }
-.btn-danger:disabled { opacity: 0.4; cursor: not-allowed; }
-.btn.full { width: 100%; margin-top: 10px; }
 .btn.sm { padding: 7px 12px; font-size: 11px; }
 
-.stake-hint { font-size: 11px; color: #64748b; margin: 6px 0 0; line-height: 1.5; }
-.stake-hint.sm { font-size: 10px; margin: 6px 0 0; }
-.stake-hint.info { color: #a5b4fc; }
 .stake-warning { font-size: 11px; color: #fbbf24; margin: 8px 0 0; line-height: 1.45; background: rgba(245,158,11,0.06); border-left: 2px solid rgba(245,158,11,0.4); padding: 7px 10px; border-radius: 4px; }
 .stake-warning.info { color: #a5b4fc; background: rgba(99,102,241,0.06); border-left-color: rgba(99,102,241,0.4); }
 .stake-registration-link { color: #c7d2fe; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }

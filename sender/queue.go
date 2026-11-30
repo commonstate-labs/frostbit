@@ -19,6 +19,8 @@ import (
 	"time"
 )
 
+var ErrPeerHealthSkipped = errors.New("send skipped by peer health gate")
+
                            
 type TaskPriority int
 
@@ -134,10 +136,10 @@ func NewSendQueue(
 		cfg = config.DefaultConfig()
 	}
 
-	                                                                        
-	controlWorkers := workerCount / 3
-	if controlWorkers < 1 {
-		controlWorkers = 1
+	                                                                                                                                                 
+	controlWorkers := config.ResolveSenderControlWorkers(workerCount, cfg.Sender.ControlWorkerCount)
+	if workerCount > 1 && controlWorkers >= workerCount {
+		controlWorkers = workerCount - 1
 	}
 	dataWorkers := workerCount - controlWorkers
 	if dataWorkers < 1 {
@@ -409,7 +411,7 @@ func (sq *SendQueue) shouldSkipForPeerHealth(task *SendTask, now time.Time, queu
 	sq.healthSkipped.Add(1)
 	sq.traceTaskOutcome(task, "drop", "peer_health_skip", now, 0, true)
 	sq.Logger.Debug("[SendQueue][%s] peer health skip target=%s func=%s", queueType, task.Target, task.FuncName())
-	task.fail(fmt.Errorf("send skipped by peer health gate"))
+	task.fail(ErrPeerHealthSkipped)
 	return true
 }
 

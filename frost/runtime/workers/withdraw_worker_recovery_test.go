@@ -160,7 +160,8 @@ func TestWithdrawWorkerRestartResumesFinalizedAccountClaim(t *testing.T) {
 		t.Fatalf("signed submissions=%d tx=%+v, want one for original job", signed, signedTx)
 	}
 	started, params := signing.snapshot()
-	if started != 1 || params == nil || params.JobID != finalized.JobID || params.VaultID != finalized.VaultID ||
+	wantSession, _ := chainpkg.WithdrawSigningSessionID(finalized.JobID, 0)
+	if started != 1 || params == nil || params.JobID != wantSession || params.VaultID != finalized.VaultID ||
 		params.KeyEpoch != finalized.KeyEpoch {
 		t.Fatalf("signing restart used different intent: started=%d params=%+v original=%+v", started, params, finalized)
 	}
@@ -306,6 +307,7 @@ func seedRecoveredAccountClaim(t *testing.T, reader *testStateReader, reservedAm
 		TemplateHash:   append([]byte(nil), result.TemplateHash...),
 		TemplateData:   append([]byte(nil), result.TemplateData...),
 		Status:         "CLAIMED",
+		ClaimHeight:    1,
 		ReservedAmount: reservedAmount,
 		BatchSeq:       "1",
 		RewardTokens:   append([]string(nil), decoded.RewardTokens...),
@@ -327,6 +329,7 @@ func seedRecoveredAccountClaim(t *testing.T, reader *testStateReader, reservedAm
 		LiveSeq:     firstSeq,
 		KeyEpoch:    keyEpoch,
 	}
+	reader.data[keys.KeyLatestHeight()] = []byte("1")
 	reader.data[keys.KeyFrostVaultConfig(chainName, 0)] = mustMarshalRecoveryProto(t, &pb.FrostVaultConfig{AuthorityProtocol: 3, DepositDexChainId: 51025, GuardianPubkey: workerAccountGuardianKey(), Chain: chainName, VaultCount: vaultID + 1})
 	reader.data[keys.KeyFrostWithdrawJob(jobID)] = mustMarshalRecoveryProto(t, jobState)
 	reader.data[keys.KeyFrostWithdraw(withdrawID)] = mustMarshalRecoveryProto(t, withdraw)

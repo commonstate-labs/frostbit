@@ -1,10 +1,12 @@
 package config
 
 import (
-	"dex/protocol"
 	"fmt"
 	"math/big"
 	"strings"
+
+	"dex/assetid"
+	"dex/protocol"
 )
 
                                                                               
@@ -42,7 +44,7 @@ func ValidateFreshFrostGenesisStakePolicy(frost FrostConfig, peers *PeerManifest
 		if !exists {
 			alloc, exists = genesis.Alloc["default"]
 		}
-		balance, hasFB := alloc.Balances["FB"]
+		balance, hasFB := alloc.Balances[assetid.FB]
 		if !exists || !hasFB || balance.MinerLockedBalance == "" {
 			return fmt.Errorf("fresh FROST genesis miner %s requires FB miner_locked_balance", address)
 		}

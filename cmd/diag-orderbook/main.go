@@ -1,6 +1,7 @@
 package main
 
 import (
+	"dex/assetid"
 	"dex/config"
 	"dex/db"
 	"dex/logs"
@@ -932,12 +933,12 @@ func buildSimTradingPairsLocal(genesisCfg *config.GenesisConfig) []simPairLocal 
 		base               string
 		minPrice, maxPrice int64
 	}{
-		{base: "FB", minPrice: 10 * simUnit, maxPrice: 20 * simUnit},
-		{base: "BTC", minPrice: 60_000 * simUnit, maxPrice: 70_000 * simUnit},
-		{base: "ETH", minPrice: 2_500 * simUnit, maxPrice: 3_500 * simUnit},
-		{base: "TRX", minPrice: simUnit / 10, maxPrice: simUnit / 5},
+		{base: assetid.FB, minPrice: 10 * simUnit, maxPrice: 20 * simUnit},
+		{base: assetid.BTC, minPrice: 60_000 * simUnit, maxPrice: 70_000 * simUnit},
+		{base: assetid.ETH, minPrice: 2_500 * simUnit, maxPrice: 3_500 * simUnit},
+		{base: assetid.TRX, minPrice: simUnit / 10, maxPrice: simUnit / 5},
 	}
-	quotes := []string{"ETH.USDT", "ETH.USDC", "BASE.USDC", "ARB.USDC", "BSC.USDT", "BSC.USDC", "ARB.USDT", "TRX.USDT", "ETH.DAI"}
+	quotes := []string{assetid.ETHUSDT, assetid.ETHUSDC, assetid.BASEUSDC, assetid.ARBUSDC, assetid.BNBUSDT, assetid.BNBUSDC, assetid.ARBUSDT, assetid.TRXUSDT, assetid.ETHDAI}
 	pairs := make([]simPairLocal, 0, len(profiles)*len(quotes))
 	for _, profile := range profiles {
 		if !tokenSet[profile.base] || (useBalanceFilter && !balanceSet[profile.base]) {

@@ -80,6 +80,21 @@ type ScanFutureOrderbookFn func(prefix, startAfter string, limit int, reverse bo
 type FutureOrderbookVisitFn func(futureOrderbookEntry) bool
 type ScanFutureOrderbookVisitFn func(prefix, startAfter string, limit int, reverse bool, visit FutureOrderbookVisitFn) (bool, error)
 
+type futureOrderbookCursor interface {
+	Current() (futureOrderbookEntry, bool)
+	Next() (bool, error)
+	Close()
+}
+
+type orderedKeyCursor interface {
+	Current() (string, bool)
+	Next() (bool, error)
+	Close()
+}
+
+type OpenFutureOrderbookCursorFn func(prefix, startAfter string, reverse bool) (futureOrderbookCursor, bool, error)
+type OpenKeysCursorFn func(prefix, startAfter string, reverse bool) (orderedKeyCursor, bool, error)
+
                                  
                                                                                                                                                                                     
 type KindFn func(tx *pb.AnyTx) (string, error)

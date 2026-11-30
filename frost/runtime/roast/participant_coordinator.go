@@ -21,6 +21,15 @@ func (p *Participant) verifyCoordinator(env *Envelope) error {
 		return errors.New("empty committee")
 	}
 
+	if coordinator, withdrawal, err := withdrawAttemptCoordinator(env.SessionID, env.Epoch, committee); withdrawal {
+		if err != nil {
+			return err
+		}
+		if env.From != coordinator {
+			return fmt.Errorf("withdraw request from wrong coordinator: expected=%s got=%s", coordinator, env.From)
+		}
+		return nil
+	}
 	coordIndex := p.computeCoordinatorIndex(env.SessionID, env.Epoch, committee, env.Chain)
 
 	if coordIndex < 0 || coordIndex >= len(committee) {

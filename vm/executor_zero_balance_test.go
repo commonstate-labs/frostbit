@@ -1,6 +1,7 @@
 package vm_test
 
 import (
+	"dex/assetid"
 	"testing"
 	"time"
 
@@ -45,7 +46,7 @@ func (h zeroBalanceTransferHandler) DryRun(tx *pb.AnyTx, sv vm.StateView) ([]vm.
 }
 
 func zeroBalanceTransfer(txID, token, amount string) *pb.AnyTx {
-	                                                                                
+	                                                                                            
 	return &pb.AnyTx{Content: &pb.AnyTx_Transaction{Transaction: &pb.Transaction{
 		Base: &pb.BaseMessage{TxId: txID, FromAddress: "zero-balance-sender", Fee: "1000"},
 		To:   "zero-balance-receiver", TokenAddress: token, Amount: amount,
@@ -57,10 +58,10 @@ func TestExecutorZeroBalanceTransfer(t *testing.T) {
 		for _, tc := range []struct {
 			name, initialFB, token, amount, wantFB, wantReceived, wantStatus string
 		}{
-			{"exact_drain", "6000", "FB", "5000", "0", "5000", "SUCCEED"},
-			{"remaining_balance", "6001", "FB", "5000", "1", "5000", "SUCCEED"},
+			{"exact_drain", "6000", assetid.FB, "5000", "0", "5000", "SUCCEED"},
+			{"remaining_balance", "6001", assetid.FB, "5000", "1", "5000", "SUCCEED"},
 			{"fee_drains_fb", "1000", "ETH.USDT", "5", "0", "5", "SUCCEED"},
-			{"business_failure", "6000", "FB", "5001", "5000", "0", "FAILED"},
+			{"business_failure", "6000", assetid.FB, "5001", "5000", "0", "FAILED"},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				store := NewMockDB()
@@ -142,12 +143,12 @@ func TestExecutorZeroBalancePersistsAcrossRestart(t *testing.T) {
 		}
 	}()
 	store.InitWriteQueue(10, 50*time.Millisecond)
-	createE2ETestAccount(t, store, "zero-balance-sender", map[string]string{"FB": "6000"})
+	createE2ETestAccount(t, store, "zero-balance-sender", map[string]string{assetid.FB: "6000"})
 	require.NoError(t, store.ForceFlush())
 	reg := vm.NewHandlerRegistry()
 	require.NoError(t, vm.RegisterDefaultHandlers(reg))
 	executor := vm.NewExecutor(store, reg, nil)
-	tx := zeroBalanceTransfer("persist-zero-balance", "FB", "5000")
+	tx := zeroBalanceTransfer("persist-zero-balance", assetid.FB, "5000")
 	block := &pb.Block{
 		BlockHash: "block-persist-zero-balance",
 		Header:    &pb.BlockHeader{Height: 1, StateRoot: store.GetStateFingerprint()}, Body: []*pb.AnyTx{tx},

@@ -3,6 +3,7 @@ package vm
 import (
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"fmt"
 	"math/big"
 	"sort"
@@ -12,7 +13,8 @@ import (
 
                                                                                                               
 type SpotEngine struct {
-	sv StateView
+	sv   StateView
+	fees *spotOrderFees
 }
 
 func NewSpotEngine(sv StateView) *SpotEngine {
@@ -64,18 +66,9 @@ func (e *SpotEngine) updateAccountBalancesFromStates(
 		return err
 	}
 
-	for _, ev := range tradeEvents {
-		orderState := stateUpdates[ev.OrderID]
+	settleSide := func(ev SpotTradeUpdate, orderState *pb.OrderState, tradeAmtBI, tradeQuoteAmt, receive *big.Int, feeNote string) error {
 		address := orderState.Owner
-		tradeAmtBI := ev.TradeAmt
-		tradePriceBI := ev.TradePrice
-		tradeQuoteAmt, err := QuoteFromBasePrice(tradeAmtBI, tradePriceBI)
-		if err != nil {
-			return err
-		}
-
 		if orderState.Side == pb.OrderSide_SELL {
-			                                               
 			if err := ledger.Move(MoveRequest{
 				Account: address, Token: orderState.BaseToken, Amount: tradeAmtBI,
 				From: BucketOrderFrozen, To: BucketExternal,
@@ -84,22 +77,18 @@ func (e *SpotEngine) updateAccountBalancesFromStates(
 			}); err != nil {
 				return fmt.Errorf("seller deliver base: %w", err)
 			}
-			                     
 			if err := ledger.Move(MoveRequest{
-				Account: address, Token: orderState.QuoteToken, Amount: tradeQuoteAmt,
+				Account: address, Token: orderState.QuoteToken, Amount: receive,
 				From: BucketExternal, To: BucketAvailable,
 				Reason: "spot_trade_seller_receive_quote",
-				Height: height, TxID: takerTxID, Ref: ev.OrderID,
+				Height: height, TxID: takerTxID, Ref: ev.OrderID, Note: feeNote,
 			}); err != nil {
 				return fmt.Errorf("seller receive quote: %w", err)
 			}
-			continue
+			return nil
 		}
 
-		                        
-		isMarketBuy := ev.OrderID == newOrd.Base.TxId && newOrd.IsMarket
-		if isMarketBuy {
-			                                                              
+		if ev.OrderID == newOrd.Base.TxId && newOrd.IsMarket {
 			if err := ledger.Move(MoveRequest{
 				Account: address, Token: orderState.QuoteToken, Amount: tradeQuoteAmt,
 				From: BucketAvailable, To: BucketExternal,
@@ -109,17 +98,16 @@ func (e *SpotEngine) updateAccountBalancesFromStates(
 				return fmt.Errorf("market buy pay: %w", err)
 			}
 			if err := ledger.Move(MoveRequest{
-				Account: address, Token: orderState.BaseToken, Amount: tradeAmtBI,
+				Account: address, Token: orderState.BaseToken, Amount: receive,
 				From: BucketExternal, To: BucketAvailable,
 				Reason: "spot_market_buy_receive",
-				Height: height, TxID: takerTxID, Ref: ev.OrderID,
+				Height: height, TxID: takerTxID, Ref: ev.OrderID, Note: feeNote,
 			}); err != nil {
 				return fmt.Errorf("market buy receive: %w", err)
 			}
-			continue
+			return nil
 		}
 
-		                                                
 		limitPrice, err := parseBalanceStrict("order price", orderState.Price)
 		if err != nil {
 			return err
@@ -137,15 +125,14 @@ func (e *SpotEngine) updateAccountBalancesFromStates(
 			return fmt.Errorf("buyer pay quote: %w", err)
 		}
 		if err := ledger.Move(MoveRequest{
-			Account: address, Token: orderState.BaseToken, Amount: tradeAmtBI,
+			Account: address, Token: orderState.BaseToken, Amount: receive,
 			From: BucketExternal, To: BucketAvailable,
 			Reason: "spot_trade_buyer_receive_base",
-			Height: height, TxID: takerTxID, Ref: ev.OrderID,
+			Height: height, TxID: takerTxID, Ref: ev.OrderID, Note: feeNote,
 		}); err != nil {
 			return fmt.Errorf("buyer receive base: %w", err)
 		}
-		                                        
-		if tradePriceBI.Cmp(limitPrice) < 0 {
+		if tradePriceBI := ev.TradePrice; tradePriceBI.Cmp(limitPrice) < 0 {
 			refundQuote := new(big.Int).Sub(frozenToDeduct, tradeQuoteAmt) // safe-math-ok: 下一步拒绝负差额，实际退款经过 Ledger.Move 余额校验
 			if refundQuote.Sign() < 0 {
 				return fmt.Errorf("buyer frozen quote below trade quote: frozen=%s trade=%s", frozenToDeduct, tradeQuoteAmt)
@@ -159,6 +146,81 @@ func (e *SpotEngine) updateAccountBalancesFromStates(
 				}); err != nil {
 					return fmt.Errorf("buyer refund: %w", err)
 				}
+			}
+		}
+		return nil
+	}
+
+	govParams := EffectiveGovParamsAt(sv, height)
+	var makerRebate, net, makerNet big.Int
+	for i := 0; i < len(tradeEvents); i += 2 {
+		takerEv, makerEv := tradeEvents[i], tradeEvents[i+1]
+		takerState, makerState := stateUpdates[takerEv.OrderID], stateUpdates[makerEv.OrderID]
+		tradeAmtBI := takerEv.TradeAmt
+		tradeQuoteAmt, err := QuoteFromBasePrice(tradeAmtBI, takerEv.TradePrice)
+		if err != nil {
+			return err
+		}
+
+		takerSell := takerState.Side == pb.OrderSide_SELL
+		takerReceive, makerReceive := tradeAmtBI, tradeQuoteAmt
+		rebateToken := takerState.BaseToken
+		if takerSell {
+			takerReceive, makerReceive = tradeQuoteAmt, tradeAmtBI
+			rebateToken = takerState.QuoteToken
+		}
+
+		var feeNote, makerFeeNote string
+		makerRebate.SetInt64(0)
+		if e.fees != nil {
+			takerFee, makerFee, mRebate, takerProposerFee, makerProposerFee := protocol.SplitSpotFillFees(
+				govParams.SpotTakerFeeBPS, govParams.SpotMakerFeeBPS,
+				govParams.SpotMakerRebateBPS, govParams.SpotProposerFeeBPS,
+				takerReceive, makerReceive,
+			)
+			makerRebate.Set(mRebate)
+			feeRaw := takerFee.String()
+			e.fees.takerFillFees = append(e.fees.takerFillFees, feeRaw)
+			e.fees.makerFillRebates = append(e.fees.makerFillRebates, makerRebate.String())
+			e.fees.minerFillFees = append(e.fees.minerFillFees, takerProposerFee.String())
+			if takerFee.Sign() > 0 {
+				takerReceive = net.Sub(takerReceive, takerFee) // safe-math-ok: takerFee is a fraction of nonnegative proceeds
+				feeNote = "spot_fee=" + feeRaw
+				if takerProposerFee.Sign() > 0 {
+					if takerSell {
+						e.fees.quote.Add(&e.fees.quote, takerProposerFee)
+					} else {
+						e.fees.base.Add(&e.fees.base, takerProposerFee)
+					}
+				}
+			}
+			if makerFee.Sign() > 0 {
+				makerReceive = makerNet.Sub(makerReceive, makerFee) // safe-math-ok: makerFee is a fraction of nonnegative proceeds
+				makerFeeNote = "spot_maker_fee=" + makerFee.String()
+				if makerProposerFee.Sign() > 0 {
+					if takerSell {
+						e.fees.base.Add(&e.fees.base, makerProposerFee)
+					} else {
+						e.fees.quote.Add(&e.fees.quote, makerProposerFee)
+					}
+				}
+			}
+		}
+
+		if err := settleSide(takerEv, takerState, tradeAmtBI, tradeQuoteAmt, takerReceive, feeNote); err != nil {
+			return err
+		}
+		if err := settleSide(makerEv, makerState, tradeAmtBI, tradeQuoteAmt, makerReceive, makerFeeNote); err != nil {
+			return err
+		}
+		if makerRebate.Sign() > 0 {
+			if err := ledger.Move(MoveRequest{
+				Account: makerState.Owner, Token: rebateToken, Amount: &makerRebate,
+				From: BucketFeePool, To: BucketAvailable,
+				Reason: "spot_trade_maker_rebate",
+				Height: height, TxID: takerTxID, Ref: makerEv.OrderID,
+			}); err != nil {
+				return fmt.Errorf("spot maker rebate: %w", err)
 			}
 		}
 	}

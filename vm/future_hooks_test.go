@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	dbpkg "dex/db"
 	"dex/future"
 	"dex/keys"
@@ -154,7 +155,7 @@ func TestPreviewFutureLiquidationCandidatesParallelMatchesSerial(t *testing.T) {
                      
 func TestUpdateMarkPriceEMA_IdleSideNotRefed(t *testing.T) {
 	sv := newMemStateView()
-	pair := "FB_USDT"
+	pair := assetid.FB + "_USDT"
 
 	const unit int64 = 1e8
 	price := func(v int64) []byte { return big.NewInt(v * unit).Bytes() }
@@ -193,7 +194,7 @@ func TestUpdateMarkPriceEMA_IdleSideNotRefed(t *testing.T) {
                                                   
 func TestUpdateMarkPriceEMA_BothSidesConverge(t *testing.T) {
 	sv := newMemStateView()
-	pair := "FB_USDT"
+	pair := assetid.FB + "_USDT"
 
 	sv.Set(keys.KeySpotLastPrice(pair), big.NewInt(15).Bytes())
 	sv.Set(keys.KeyFutureLastPrice(pair), big.NewInt(15).Bytes())
@@ -218,7 +219,7 @@ func TestUpdateMarkPriceEMA_BothSidesConverge(t *testing.T) {
                                                      
 func TestUpdateMarkPriceEMA_OnlyFutureChanged(t *testing.T) {
 	sv := newMemStateView()
-	pair := "FB_USDT"
+	pair := assetid.FB + "_USDT"
 
 	sv.Set(keys.KeySpotLastPrice(pair), big.NewInt(10).Bytes())
 	sv.Set(keys.KeyFutureSpotEMA(pair), big.NewInt(10).Bytes())
@@ -267,8 +268,8 @@ func TestUpdateMarkPriceEMA_ColdStartFutureDoesNotSeedSpotFromFuture(t *testing.
                                                                              
 func TestProcessFutureBlockHooks_FundingRateNotStuckAtClamp(t *testing.T) {
 	sv := newMemStateView()
-	pair := "FB_USDT"
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	pair := assetid.FB + "_USDT"
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 
 	const unit int64 = 1e8
 	price := func(v int64) []byte { return big.NewInt(v * unit).Bytes() }
@@ -318,7 +319,7 @@ func TestProcessFutureBlockHooks_FundingRateNotStuckAtClamp(t *testing.T) {
 func TestProcessFutureBlockHooks_FundingSettlementSweepsHealthyPositions(t *testing.T) {
 	sv := newMemStateView()
 	pair := "BTC_USDT"
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 
 	const unit int64 = 1e8
 	                                                 
@@ -438,7 +439,7 @@ func TestSettleFundingRateIfDue_RollsBackWholeRoundOnSweepError(t *testing.T) {
 		}
 	}
 
-	base.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	base.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	scheduleFutureFundingDue(base, pair, height)
 	if _, err := processFutureBlockHooksWithStats(view, height, nil, nil); err == nil {
 		t.Fatal("future block hook must propagate the funding sweep error")
@@ -578,7 +579,7 @@ func TestProcessFutureBlockHooks_MarkReadErrorRestoresFundingDue(t *testing.T) {
 	const pair = "BTC_USDT"
 	height := future.DefaultFundingInterval
 	base := newMemStateView()
-	base.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	base.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	base.Set(keys.KeySpotLastPrice(pair), big.NewInt(100).Bytes())
 	scheduleFutureFundingDue(base, pair, height)
 	view := &fundingReadErrorView{StateView: base, failKey: keys.KeyFutureSpotEMA(pair)}
@@ -614,7 +615,7 @@ func TestCheckFutureLiquidations_BackfillsEmptyLiqIndex(t *testing.T) {
 	sv := newMemStateView()
 	pair := "BTC_USDT"
 	const unit int64 = 1e8
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	markPrice := big.NewInt(49_000 * unit)
 	sv.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
 	qty := big.NewInt(unit)
@@ -660,7 +661,7 @@ func TestCheckFutureLiquidations_InitialBackfillRepairsUnobservablePartialIndex(
 	markPrice := big.NewInt(49_000 * unit)
 	qty := big.NewInt(unit)
 	margin := future.CalcRequiredMargin(qty, entryPrice, 100)
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
 
 	for _, id := range []string{"indexed_danger", "missing_danger"} {
@@ -718,7 +719,7 @@ func TestCheckFutureLiquidations_FailsClosedOnEitherIndexScanError(t *testing.T)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			base := newMemStateView()
-			base.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+			base.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 			base.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
 			base.Set(keys.KeyFutureLiqIndexBackfillDone(pair), []byte{1})
 			idx := &svLiquidationIndex{sv: base}
@@ -760,7 +761,7 @@ func TestCheckFutureLiquidations_FullScanFailureRollsBackIndexRepair(t *testing.
 	const pair = "BTC_USDT"
 	markPrice := big.NewInt(50_000 * 1e8)
 	base := newMemStateView()
-	base.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	base.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	base.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
 	base.Set(keys.KeyFutureLiqIndexBackfillDone(pair), []byte{1})
 	idx := &svLiquidationIndex{sv: base}
@@ -793,7 +794,7 @@ func TestCheckFutureLiquidations_FullScanFailureRollsBackIndexRepair(t *testing.
 func TestProcessFutureBlockHooks_PropagatesLiquidationScanError(t *testing.T) {
 	const pair = "BTC_USDT"
 	base := newMemStateView()
-	base.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	base.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	base.Set(keys.KeyFutureMarkPrice(pair), big.NewInt(50_000*1e8).Bytes())
 	base.Set(keys.KeyFutureLiqIndexBackfillDone(pair), []byte{1})
 	view := &liquidationScanErrorView{
@@ -809,7 +810,7 @@ func TestProcessFutureBlockHooks_PropagatesLiquidationScanError(t *testing.T) {
 func TestCheckFutureLiquidations_PropagatesMarkPriceReadError(t *testing.T) {
 	const pair = "BTC_USDT"
 	base := newMemStateView()
-	base.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	base.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	base.Set(keys.KeyFutureMarkPrice(pair), big.NewInt(50_000*1e8).Bytes())
 	view := &liquidationScanErrorView{
 		StateView:  base,
@@ -831,7 +832,7 @@ func TestCheckFutureLiquidations_LiquidationWriteErrorRollsBackWholeCheck(t *tes
 	margin := new(big.Int).Set(scale)
 
 	base := newMemStateView()
-	base.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	base.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	base.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
 	base.Set(keys.KeyFutureLiqIndexBackfillDone(pair), []byte{1})
 	putFutureHookPosition(t, base, &pb.FuturePositionState{
@@ -914,7 +915,7 @@ func TestCheckFutureLiquidations_RepairsObservablyIncompleteLiqIndex(t *testing.
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			sv := newMemStateView()
-			sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+			sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 			sv.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
 			                                                                      
 			                            
@@ -966,7 +967,7 @@ func TestCheckFutureLiquidations_ShortMarkFallbackRecordsBuyClose(t *testing.T) 
 	entryPrice := big.NewInt(50_000 * unit)
 	markPrice := big.NewInt(51_000 * unit)
 	qty := big.NewInt(unit)
-	sv.Set(keys.KeyFutureMarketConfig(pair), []byte(pair))
+	sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
 	sv.Set(keys.KeyFutureMarkPrice(pair), markPrice.Bytes())
 	pos := &pb.FuturePositionState{
 		PositionId: "short_pos", Owner: "alice", Pair: pair,
@@ -1022,7 +1023,7 @@ func TestCheckFutureLiquidations_PairPrefixCollisionCannotFillScanCap(t *testing
 		return indexKey
 	}
 
-	base[keys.KeyFutureMarketConfig(pair)] = []byte(pair)
+	base[keys.KeyFutureMarketConfig(pair)] = futureMarketFixture(t, pair)
 	base[keys.KeyFutureMarkPrice(pair)] = markPrice.Bytes()
 	base[keys.KeyFutureLiqIndexBackfillDone(pair)] = []byte{1}
 	putBasePosition(&pb.FuturePositionState{
@@ -1156,4 +1157,352 @@ func assertMarkLiquidationClosingSide(t *testing.T, sv StateView, pair, position
 	if order.Side != int32(want) {
 		t.Fatalf("liquidation order side=%d, want closing side=%d", order.Side, want)
 	}
+}
+
+func TestCheckFutureLiquidations_PositivePendingFundingDoesNotDelayLiquidation(t *testing.T) {
+	const pair = "BTC_USDT"
+	const height = uint64(50)
+	scale := new(big.Int).Set(future.PriceScale)
+	entry := new(big.Int).Mul(big.NewInt(100), scale)
+	mark := new(big.Int).Mul(big.NewInt(994), new(big.Int).Quo(scale, big.NewInt(10)))        
+
+	seed := newMemStateView()
+	seed.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
+	seed.Set(keys.KeyFutureMarkPrice(pair), mark.Bytes())
+	seed.Set(keys.KeyFutureSettleMarkPrice(pair), mark.Bytes())
+	seed.Set(keys.KeyFutureLiqIndexBackfillDone(pair), []byte{1})
+	seed.Set(keys.KeyFutureInsuranceFund(pair), new(big.Int).Mul(big.NewInt(100), scale).Bytes())
+	                                                                                                   
+	_ = (&svCumulativeFundingStore{sv: seed}).SetCumulativeFunding(pair, big.NewInt(-200), big.NewInt(-200))
+
+	eng := newFutureEngine(seed, 1)
+	cfg, _ := eng.GetMarketConfig(pair)
+	posStore := &svPositionStore{sv: seed}
+	alice := &future.Position{
+		ID: "alice_pos_pending", Owner: "alice", Pair: pair, Side: future.Long,
+		EntryPrice: entry, EntryNotionalNumerator: new(big.Int).Mul(entry, scale),
+		Quantity: scale, Margin: scale, Status: future.StatusOpen, OpenHeight: 1,
+		LastCumulativeFunding: big.NewInt(0),
+	}
+	bob := &future.Position{
+		ID: "bob_counter", Owner: "bob", Pair: pair, Side: future.Short,
+		EntryPrice: entry, EntryNotionalNumerator: new(big.Int).Mul(entry, scale),
+		Quantity: scale, Margin: new(big.Int).Mul(big.NewInt(50), scale), Status: future.StatusOpen, OpenHeight: 1,
+		LastCumulativeFunding: big.NewInt(0),
+	}
+	_ = posStore.SetPosition(alice)
+	_ = posStore.SetPosition(bob)
+	eng.RefreshLiquidationIndex(alice, cfg)
+	eng.RefreshLiquidationIndex(bob, cfg)
+
+	sv, read := newCountingOverlayStateView(seed)
+	if err := checkFutureLiquidations(sv, pair, height); err != nil {
+		t.Fatalf("checkFutureLiquidations: %v", err)
+	}
+	if _, exists, _ := sv.Get(keys.KeyFuturePosition(alice.ID)); exists {
+		t.Fatalf("alice position must be liquidated despite positive pending funding")
+	}
+	AuditGlobalConservationDiff(sv.Diff(), height, read)
+}
+
+func TestProcessFutureBlockHooks_FundingSettlementRoutesThroughUnifiedLiquidation(t *testing.T) {
+	const pair = "BTC_USDT"
+	const height = uint64(10)
+	scale := new(big.Int).Set(future.PriceScale)
+	entry := new(big.Int).Mul(big.NewInt(100), scale)
+
+	t.Run("orderbook_executes_funding_induced_liquidation", func(t *testing.T) {
+		seed := newMemStateView()
+		seed.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
+		                                                                                       
+		seed.Set(keys.KeyFutureSpotEMA(pair), entry.Bytes())
+		seed.Set(keys.KeyFutureEMA(pair), new(big.Int).Mul(big.NewInt(105), scale).Bytes())
+		seed.Set(keys.KeyFutureMarkPrice(pair), entry.Bytes())
+		seed.Set(keys.KeyFutureLiqIndexBackfillDone(pair), []byte{1})
+		seed.Set(keys.KeyFutureFundingDue(height, pair), []byte(pair))
+
+		eng := newFutureEngine(seed, 1)
+		cfg, _ := eng.GetMarketConfig(pair)
+		posStore := &svPositionStore{sv: seed}
+		                                                                             
+		alice := &future.Position{
+			ID: "alice_fund_ob", Owner: "alice", Pair: pair, Side: future.Long,
+			EntryPrice: entry, EntryNotionalNumerator: new(big.Int).Mul(entry, scale),
+			Quantity: scale, Margin: scale, Status: future.StatusOpen, OpenHeight: 1,
+			LastCumulativeFunding: big.NewInt(0),
+		}
+		bob := &future.Position{
+			ID: "bob_short", Owner: "bob", Pair: pair, Side: future.Short,
+			EntryPrice: entry, EntryNotionalNumerator: new(big.Int).Mul(entry, scale),
+			Quantity: scale, Margin: new(big.Int).Mul(big.NewInt(50), scale), Status: future.StatusOpen, OpenHeight: 1,
+			LastCumulativeFunding: big.NewInt(0),
+		}
+		_ = posStore.SetPosition(alice)
+		_ = posStore.SetPosition(bob)
+		eng.RefreshLiquidationIndex(alice, cfg)
+		eng.RefreshLiquidationIndex(bob, cfg)
+
+		                                                                                               
+		bidPrice := new(big.Int).Mul(big.NewInt(999), new(big.Int).Quo(scale, big.NewInt(10)))
+		seedPerfOrder(t, seed, pair, "maker", "maker_bid", future.Long, bidPrice, scale, 10)
+
+		sv, read := newCountingOverlayStateView(seed)
+		if err := processFutureBlockHooks(sv, height, nil, nil); err != nil {
+			t.Fatalf("processFutureBlockHooks: %v", err)
+		}
+		if _, exists, _ := sv.Get(keys.KeyFuturePosition(alice.ID)); exists {
+			t.Fatalf("alice position should be liquidated on funding block")
+		}
+		if _, exists, _ := sv.Get(keys.KeyFutureAccountOrder("alice", pair, pb.FutureOrderStatus_FUTURE_ORDER_LIQUIDATED, height, "liq_ob_"+alice.ID)); !exists {
+			t.Fatalf("expected orderbook liquidation record liq_ob_%s on funding block", alice.ID)
+		}
+		if _, exists, _ := sv.Get(keys.KeyFutureAccountOrder("alice", pair, pb.FutureOrderStatus_FUTURE_ORDER_LIQUIDATED, height, "liq_"+alice.ID)); exists {
+			t.Fatalf("unexpected mark-price bypass record when solvent orderbook absorbed liquidation")
+		}
+		AuditGlobalConservationDiff(sv.Diff(), height, read)
+	})
+
+	t.Run("self_topup_rescues_zero_margin_on_funding_block", func(t *testing.T) {
+		seed := newMemStateView()
+		seed.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
+		seed.Set(keys.KeyFutureSpotEMA(pair), entry.Bytes())
+		seed.Set(keys.KeyFutureEMA(pair), new(big.Int).Mul(big.NewInt(105), scale).Bytes())
+		seed.Set(keys.KeyFutureMarkPrice(pair), entry.Bytes())
+		seed.Set(keys.KeyFutureLiqIndexBackfillDone(pair), []byte{1})
+		seed.Set(keys.KeyFutureFundingDue(height, pair), []byte(pair))
+
+		eng := newFutureEngine(seed, 1)
+		cfg, _ := eng.GetMarketConfig(pair)
+		posStore := &svPositionStore{sv: seed}
+		                                                                                                                
+		alice := &future.Position{
+			ID: "alice_topup", Owner: "alice", Pair: pair, Side: future.Long,
+			EntryPrice: entry, EntryNotionalNumerator: new(big.Int).Mul(entry, scale),
+			Quantity: scale, Margin: new(big.Int).Quo(scale, big.NewInt(2)), Status: future.StatusOpen, OpenHeight: 1,
+			LastCumulativeFunding: big.NewInt(0),
+		}
+		_ = posStore.SetPosition(alice)
+		eng.RefreshLiquidationIndex(alice, cfg)
+		seedPerfOrder(t, seed, pair, "alice", "alice_own_bid", future.Long, entry, scale, 10)
+
+		sv, read := newCountingOverlayStateView(seed)
+		if err := processFutureBlockHooks(sv, height, nil, nil); err != nil {
+			t.Fatalf("processFutureBlockHooks: %v", err)
+		}
+		rescued, err := (&svPositionStore{sv: sv}).GetPosition(alice.ID)
+		if err != nil || rescued == nil || rescued.Status != future.StatusOpen || rescued.Margin.Sign() <= 0 {
+			t.Fatalf("expected own maker self-topup to rescue alice on funding block, got pos=%+v err=%v", rescued, err)
+		}
+		AuditGlobalConservationDiff(sv.Diff(), height, read)
+	})
+
+	t.Run("profitable_zero_margin_still_forced_liquidated", func(t *testing.T) {
+		seed := newMemStateView()
+		seed.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
+		                                                                                                               
+		mark := new(big.Int).Mul(big.NewInt(120), scale)
+		seed.Set(keys.KeyFutureSpotEMA(pair), mark.Bytes())
+		seed.Set(keys.KeyFutureEMA(pair), new(big.Int).Mul(big.NewInt(126), scale).Bytes())
+		seed.Set(keys.KeyFutureMarkPrice(pair), mark.Bytes())
+		seed.Set(keys.KeyFutureLiqIndexBackfillDone(pair), []byte{1})
+		seed.Set(keys.KeyFutureFundingDue(height, pair), []byte(pair))
+
+		eng := newFutureEngine(seed, 1)
+		cfg, _ := eng.GetMarketConfig(pair)
+		posStore := &svPositionStore{sv: seed}
+		alice := &future.Position{
+			ID: "alice_prof_zero", Owner: "alice", Pair: pair, Side: future.Long,
+			EntryPrice: entry, EntryNotionalNumerator: new(big.Int).Mul(entry, scale),
+			Quantity: scale, Margin: new(big.Int).Quo(scale, big.NewInt(2)), Status: future.StatusOpen, OpenHeight: 1,
+			LastCumulativeFunding: big.NewInt(0),
+		}
+		bob := &future.Position{
+			ID: "bob_prof_counter", Owner: "bob", Pair: pair, Side: future.Short,
+			EntryPrice: entry, EntryNotionalNumerator: new(big.Int).Mul(entry, scale),
+			Quantity: scale, Margin: new(big.Int).Mul(big.NewInt(50), scale), Status: future.StatusOpen, OpenHeight: 1,
+			LastCumulativeFunding: big.NewInt(0),
+		}
+		_ = posStore.SetPosition(alice)
+		_ = posStore.SetPosition(bob)
+		eng.RefreshLiquidationIndex(alice, cfg)
+		eng.RefreshLiquidationIndex(bob, cfg)
+
+		sv, read := newCountingOverlayStateView(seed)
+		if err := processFutureBlockHooks(sv, height, nil, nil); err != nil {
+			t.Fatalf("processFutureBlockHooks: %v", err)
+		}
+		if _, exists, _ := sv.Get(keys.KeyFuturePosition(alice.ID)); exists {
+			t.Fatalf("profitable zero-margin position must still be liquidated via zeroMarginIDs")
+		}
+		if _, exists, _ := sv.Get(keys.KeyFuturePositionHistory(alice.ID)); !exists {
+			t.Fatalf("expected liquidated position history for %s", alice.ID)
+		}
+		AuditGlobalConservationDiff(sv.Diff(), height, read)
+	})
+}
+
+func TestCheckFutureLiquidations_SmallQtyConservativeBandDoesNotTriggerFullScan(t *testing.T) {
+	const pair = "BTC_USDT"
+	const height = uint64(30)
+	scale := new(big.Int).Set(future.PriceScale)
+	entry := new(big.Int).Mul(big.NewInt(100), scale)
+	mark := new(big.Int).Mul(big.NewInt(100), scale)
+
+	seed := newMemStateView()
+	seed.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
+	seed.Set(keys.KeyFutureMarkPrice(pair), mark.Bytes())
+	seed.Set(keys.KeyFutureLiqIndexBackfillDone(pair), []byte{1})
+
+	eng := newFutureEngine(seed, 1)
+	cfg, _ := eng.GetMarketConfig(pair)
+	posStore := &svPositionStore{sv: seed}
+	                                                                                  
+	                                                                                                       
+	                                                
+	small := &future.Position{
+		ID: "small_qty_healthy", Owner: "alice", Pair: pair, Side: future.Long,
+		EntryPrice: entry, EntryNotionalNumerator: new(big.Int).Mul(entry, big.NewInt(1)),
+		Quantity: big.NewInt(1), Margin: big.NewInt(1), Status: future.StatusOpen, OpenHeight: 1,
+		LastCumulativeFunding: big.NewInt(0),
+	}
+	_ = posStore.SetPosition(small)
+	eng.RefreshLiquidationIndex(small, cfg)
+	consLiq := future.CalcConservativeLiquidationPrice(small, small.Margin, cfg.MaintenanceMarginRateOrDefault())
+	if consLiq.Cmp(mark) < 0 {
+		t.Fatalf("test setup: expected conservative liqPrice %s >= mark %s", consLiq, mark)
+	}
+	if future.ShouldLiquidatePosition(small, small.Margin, mark, cfg.MaintenanceMarginRateOrDefault()) {
+		t.Fatalf("test setup: small position should be healthy at mark=%s", mark)
+	}
+
+	sv, _ := newCountingOverlayStateView(seed)
+	if err := checkFutureLiquidations(sv, pair, height); err != nil {
+		t.Fatalf("checkFutureLiquidations: %v", err)
+	}
+	if sv.pairPosScans != 0 {
+		t.Fatalf("healthy small-qty position in conservative rounding band triggered pair_pos full scan=%d, want 0", sv.pairPosScans)
+	}
+	if _, exists, _ := sv.Get(keys.KeyFuturePosition(small.ID)); !exists {
+		t.Fatalf("healthy small-qty position must remain open")
+	}
+}
+
+func TestProcessFutureBlockHooks_MarkPriceSingleSideStalenessTimeout(t *testing.T) {
+	const pair = "BTC_USDT"
+	scale := new(big.Int).Set(future.PriceScale)
+	p100 := new(big.Int).Mul(big.NewInt(100), scale)
+	p10 := new(big.Int).Mul(big.NewInt(10), scale)
+
+	t.Run("spot_crash_unblocks_after_stale_window_without_mutating_idle_fut_ema", func(t *testing.T) {
+		sv := newMemStateView()
+		sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
+		sv.Set(keys.KeySpotLastPrice(pair), p100.Bytes())
+		sv.Set(keys.KeyFutureLastPrice(pair), p100.Bytes())
+		sv.Set(keys.KeyFutureLiqIndexBackfillDone(pair), []byte{1})
+
+		                                                                                
+		if err := processFutureBlockHooks(sv, 1, map[string]bool{pair: true}, map[string]bool{pair: true}); err != nil {
+			t.Fatalf("block 1 hooks: %v", err)
+		}
+		                                                            
+		eng := newFutureEngine(sv, 1)
+		cfg, _ := eng.GetMarketConfig(pair)
+		posStore := &svPositionStore{sv: sv}
+		alice := &future.Position{
+			ID: "alice_stale_long", Owner: "alice", Pair: pair, Side: future.Long,
+			EntryPrice: p100, EntryNotionalNumerator: new(big.Int).Mul(p100, scale),
+			Quantity: scale, Margin: p10, Status: future.StatusOpen, OpenHeight: 1,
+			LastCumulativeFunding: big.NewInt(0),
+		}
+		bob := &future.Position{
+			ID: "bob_stale_short", Owner: "bob", Pair: pair, Side: future.Short,
+			EntryPrice: p100, EntryNotionalNumerator: new(big.Int).Mul(p100, scale),
+			Quantity: scale, Margin: new(big.Int).Mul(big.NewInt(100), scale), Status: future.StatusOpen, OpenHeight: 1,
+			LastCumulativeFunding: big.NewInt(0),
+		}
+		_ = posStore.SetPosition(alice)
+		_ = posStore.SetPosition(bob)
+		eng.RefreshLiquidationIndex(alice, cfg)
+		eng.RefreshLiquidationIndex(bob, cfg)
+
+		                                                         
+		sv.Set(keys.KeySpotLastPrice(pair), p10.Bytes())
+		for h := uint64(2); h <= future.DefaultMarkStaleBlocks; h++ {
+			if err := processFutureBlockHooks(sv, h, map[string]bool{pair: true}, nil); err != nil {
+				t.Fatalf("block %d hooks: %v", h, err)
+			}
+			                                                                                 
+			gotMark := readPosBig(sv, keys.KeyFutureMarkPrice(pair))
+			if gotMark.Cmp(p100) != 0 {
+				t.Fatalf("block %d (within grace): mark=%s, want pinned %s", h, gotMark, p100)
+			}
+			                                            
+			gotFutEMA := readPosBig(sv, keys.KeyFutureEMA(pair))
+			if gotFutEMA.Cmp(p100) != 0 {
+				t.Fatalf("block %d: idle futEMA mutated to %s, want %s", h, gotFutEMA, p100)
+			}
+		}
+
+		                                                                                                                           
+		markBefore := readPosBig(sv, keys.KeyFutureMarkPrice(pair))
+		spotBefore := readPosBig(sv, keys.KeyFutureSpotEMA(pair))
+		expectedSpot21 := future.CalcEMA(spotBefore, p10, future.DefaultEMAWindow)
+		expectedMark21 := future.CalcEMA(markBefore, expectedSpot21, future.DefaultEMAWindow)
+		if err := processFutureBlockHooks(sv, future.DefaultMarkStaleBlocks+1, map[string]bool{pair: true}, nil); err != nil {
+			t.Fatalf("block 21 hooks: %v", err)
+		}
+		gotMark21 := readPosBig(sv, keys.KeyFutureMarkPrice(pair))
+		if gotMark21.Cmp(expectedMark21) != 0 || gotMark21.Cmp(p100) >= 0 {
+			t.Fatalf("block 21 mark=%s, want %s (< %s)", gotMark21, expectedMark21, p100)
+		}
+		if gotFutEMA := readPosBig(sv, keys.KeyFutureEMA(pair)); gotFutEMA.Cmp(p100) != 0 {
+			t.Fatalf("block 21: idle futEMA mutated to %s, want %s", gotFutEMA, p100)
+		}
+
+		                                                                                     
+		for h := future.DefaultMarkStaleBlocks + 2; h <= future.DefaultMarkStaleBlocks+6; h++ {
+			if err := processFutureBlockHooks(sv, h, map[string]bool{pair: true}, nil); err != nil {
+				t.Fatalf("block %d hooks: %v", h, err)
+			}
+		}
+		if _, exists, _ := sv.Get(keys.KeyFuturePosition(alice.ID)); exists {
+			t.Fatalf("alice long should have been liquidated once stale future side exited mark voting (mark=%s)",
+				readPosBig(sv, keys.KeyFutureMarkPrice(pair)))
+		}
+	})
+
+	t.Run("funding_due_block_advances_stale_mark_with_zero_trades", func(t *testing.T) {
+		sv := newMemStateView()
+		sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
+		sv.Set(keys.KeyFutureSpotEMA(pair), p10.Bytes())
+		sv.Set(keys.KeyFutureEMA(pair), p100.Bytes())
+		sv.Set(keys.KeyFutureMarkPrice(pair), p100.Bytes())
+		sv.Set(keys.KeyFutureLiqIndexBackfillDone(pair), []byte{1})
+		writeFutureEMAHeights(sv, pair, 25, 1)                                                 
+		sv.Set(keys.KeyFutureFundingDue(30, pair), []byte(pair))
+
+		if err := processFutureBlockHooks(sv, 30, nil, nil); err != nil {
+			t.Fatalf("funding-due block hooks: %v", err)
+		}
+		gotMark := readPosBig(sv, keys.KeyFutureMarkPrice(pair))
+		wantMark := future.CalcEMA(p100, p10, future.DefaultEMAWindow)
+		if gotMark.Cmp(wantMark) != 0 {
+			t.Fatalf("funding-due stale mark=%s, want %s", gotMark, wantMark)
+		}
+	})
+
+	t.Run("corrupted_ema_heights_fails_closed_and_rolls_back", func(t *testing.T) {
+		sv := newMemStateView()
+		sv.Set(keys.KeyFutureMarketConfig(pair), futureMarketFixture(t, pair))
+		sv.Set(keys.KeySpotLastPrice(pair), p10.Bytes())
+		sv.Set(keys.KeyFutureMarkPrice(pair), p100.Bytes())
+		sv.Set(keys.KeyFutureEMAHeights(pair), []byte{1, 2, 3})                       
+
+		if err := processFutureBlockHooks(sv, 5, map[string]bool{pair: true}, nil); err == nil {
+			t.Fatalf("expected corrupted EMA heights to fail closed")
+		}
+		if got := readPosBig(sv, keys.KeyFutureMarkPrice(pair)); got.Cmp(p100) != 0 {
+			t.Fatalf("mark price should remain rolled back to %s, got %s", p100, got)
+		}
+	})
 }

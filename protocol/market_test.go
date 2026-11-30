@@ -1,10 +1,14 @@
 package protocol
 
-import "testing"
+import (
+	"testing"
 
-func TestMarketIdentityRoundTripWithUnderscoreAssetIDs(t *testing.T) {
-	base := "FB"
-	quote := "br_718d932d6adfb5e61bfbbbb7b266e13884b6604908067bbe8d5bad1a7159159c"
+	"dex/assetid"
+)
+
+func TestMarketIdentityRoundTripWithCanonicalAssetIDs(t *testing.T) {
+	base := assetid.FB
+	quote := assetid.BASEUSDC
 	pair := base + "_" + quote
 	encoded, err := EncodeMarketIdentity(base, quote)
 	if err != nil {
@@ -20,11 +24,11 @@ func TestMarketIdentityRoundTripWithUnderscoreAssetIDs(t *testing.T) {
 }
 
 func TestMarketIdentityRejectsMismatchedPair(t *testing.T) {
-	encoded, err := EncodeMarketIdentity("FB", "br_quote")
+	encoded, err := EncodeMarketIdentity(assetid.FB, assetid.BASEUSDC)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := DecodeMarketIdentity("FB_other", encoded); err == nil {
+	if _, err := DecodeMarketIdentity(assetid.FB+"_"+assetid.ETHUSDC, encoded); err == nil {
 		t.Fatal("mismatched pair was accepted")
 	}
 }

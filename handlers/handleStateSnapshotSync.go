@@ -54,10 +54,9 @@ func (hm *HandlerManager) HandleStateSnapshotShards(w http.ResponseWriter, r *ht
 	for _, sh := range shards {
 		item := types.StateSnapshotShard{Shard: sh.Shard, Count: sh.Count}
 		if fp, ok := fpByShard[sh.Shard]; ok {
-			item.XorHash = fp.XorHash
 			item.TotalKeyBytes = fp.TotalKeyBytes
 			item.TotalValueBytes = fp.TotalValueBytes
-			item.XorDigest = append([]byte(nil), fp.XorDigest[:]...)
+			item.LtHash = fp.LtHash.BytesSlice()
 		}
 		resp.Shards = append(resp.Shards, item)
 	}

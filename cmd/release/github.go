@@ -216,8 +216,8 @@ func (p *githubPublisher) Publish(tag, commit string, assets []string) error {
 	if _, err := hex.DecodeString(commit); err != nil {
 		return errors.New("invalid build commit")
 	}
-	if len(assets) < 5 {
-		return errors.New("publishing requires the complete archive, node binary, update manifest, wallet ZIP and source ZIP")
+	if len(assets) < 4 {
+		return errors.New("publishing requires the complete archive, node binary, update manifest and source ZIP")
 	}
 	seen := make(map[string]bool, len(assets))
 	for _, asset := range assets {
@@ -230,8 +230,8 @@ func (p *githubPublisher) Publish(tag, commit string, assets []string) error {
 		}
 		seen[name] = true
 	}
-	if !seen[walletArchiveName(tag)] || !seen[sourceArchiveName(tag)] {
-		return errors.New("publishing requires the versioned wallet and source ZIPs")
+	if !seen[sourceArchiveName(tag)] {
+		return errors.New("publishing requires the versioned source ZIP")
 	}
 	if err := p.verifyPublicSource(commit); err != nil {
 		return err

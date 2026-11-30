@@ -1,3 +1,5 @@
+export const FB_ASSET_ID: string
+export function isAssetID(value: unknown): value is string
 export interface AssetMetadata {
   symbol?: string
   name?: string

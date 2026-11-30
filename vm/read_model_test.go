@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"encoding/json"
 	"testing"
 
@@ -19,7 +20,7 @@ func TestBuildBlockReadModelDerivesFrontendIndexes(t *testing.T) {
 		t.Fatal(err)
 	}
 	spot := &pb.OrderState{
-		OrderId: "spot-1", Owner: "alice", BaseToken: "FB", QuoteToken: "USDT",
+		OrderId: "spot-1", Owner: "alice", BaseToken: assetid.FB, QuoteToken: "USDT",
 		Status: pb.OrderStateStatus_ORDER_OPEN, CreateHeight: 7,
 	}
 	spotData, err := proto.Marshal(spot)
@@ -27,7 +28,7 @@ func TestBuildBlockReadModelDerivesFrontendIndexes(t *testing.T) {
 		t.Fatal(err)
 	}
 	futureOrder := &pb.FutureOrderState{
-		OrderId: "future-1", OwnerAddress: "alice", Pair: "FB_USDT",
+		OrderId: "future-1", OwnerAddress: "alice", Pair: assetid.FB + "_USDT",
 		Status: pb.FutureOrderStatus_FUTURE_ORDER_FILLED, CreateHeight: 6,
 	}
 	futureData, err := proto.Marshal(futureOrder)
@@ -35,7 +36,7 @@ func TestBuildBlockReadModelDerivesFrontendIndexes(t *testing.T) {
 		t.Fatal(err)
 	}
 	position := &pb.FuturePositionState{
-		PositionId: "position-1", Owner: "alice", Pair: "FB_USDT", Side: 1,
+		PositionId: "position-1", Owner: "alice", Pair: assetid.FB + "_USDT", Side: 1,
 		EntryPrice: "100", Quantity: "0", Margin: "0", Status: int32(future.StatusLiquidated),
 		OpenHeight: 2, CloseHeight: 7,
 	}
@@ -110,7 +111,7 @@ func TestBuildBlockReadModelDerivesFrontendIndexes(t *testing.T) {
 
 func TestBuildBlockReadModelDerivesRecentDeleteFromPrimaryKey(t *testing.T) {
 	old := &pb.FutureOrderState{
-		OrderId: "future-1", OwnerAddress: "alice", Pair: "FB_USDT",
+		OrderId: "future-1", OwnerAddress: "alice", Pair: assetid.FB + "_USDT",
 		Status: pb.FutureOrderStatus_FUTURE_ORDER_OPEN, CreateHeight: 4,
 	}
 	oldKey := keys.KeyFutureAccountOrderFromState(old)
@@ -139,8 +140,8 @@ func TestBuildBlockReadModelRejectsFuturePositionHistoryDelete(t *testing.T) {
 
 func TestReadModelDiffSeparation(t *testing.T) {
 	activity := WriteOp{Key: keys.KeyUserActivity("alice", 1, 0), Value: []byte("activity")}
-	spot := WriteOp{Key: keys.KeySpotAccountOrder("alice", "FB_USDT", pb.OrderStateStatus_ORDER_OPEN, 1, "s1"), Value: []byte("spot")}
-	future := WriteOp{Key: keys.KeyFutureAccountOrder("alice", "FB_USDT", pb.FutureOrderStatus_FUTURE_ORDER_OPEN, 1, "f1"), Value: []byte("future")}
+	spot := WriteOp{Key: keys.KeySpotAccountOrder("alice", assetid.FB+"_USDT", pb.OrderStateStatus_ORDER_OPEN, 1, "s1"), Value: []byte("spot")}
+	future := WriteOp{Key: keys.KeyFutureAccountOrder("alice", assetid.FB+"_USDT", pb.FutureOrderStatus_FUTURE_ORDER_OPEN, 1, "f1"), Value: []byte("future")}
 	positionHistory := WriteOp{Key: keys.KeyFuturePositionHistory("p1"), Value: []byte("position")}
 	state := WriteOp{Key: keys.KeyAccount("alice"), Value: []byte("state")}
 	diff := []WriteOp{activity, future, spot, positionHistory, state}

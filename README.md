@@ -2,7 +2,7 @@
 
 # FrostBit DEX
 
-FrostBit is a fully decentralized blockchain and on-chain trading system. It features decentralized order matching and custody of funds, with a design that supports large node networks and high transaction throughput. It includes spot and perpetual trading, FROST cross-chain vaults, an Explorer, and a browser wallet.
+FrostBit is a fully decentralized blockchain and on-chain trading system. It features decentralized order matching and custody of funds, with a design that supports large node networks and high transaction throughput. It includes spot and perpetual trading, FROST cross-chain vaults, an Explorer, and integration with MetaMask and OKX Wallet.
 
 [Open Explorer](https://frostbit.io/) · [Docs Center](https://frostbit.io/#docs_center/docs-home) · [Download a release](https://github.com/commonstate-labs/frostbit/releases/latest)
 
@@ -12,7 +12,7 @@ FrostBit is a fully decentralized blockchain and on-chain trading system. It fea
 
 ### Docker quick start
 
-On Linux, prepare Docker, the release bundle's `frostbit-node` script, and the target network's published `image:version@sha256:digest` with its five matching configuration files (`config.json`, `genesis.json`, `frost_default.json`, `witness_default.json`, and `peers.json`). Store the 64-character hex miner key in a separate file and choose a separate, fixed `fbc1` reward address. Once the image and configuration are available, set the variables below and run one command from the extracted release directory to start syncing.
+On Linux, prepare Docker, the release bundle's `frostbit-node` script, and the target network's published `image:version@sha256:digest` with its five matching configuration files (`config.json`, `genesis.json`, `frost_default.json`, `witness_default.json`, and `peers.json`). Store the 64-character hex miner key in a separate file and choose a separate, fixed `0x` reward address. Once the image and configuration are available, set the variables below and run one command from the extracted release directory to start syncing.
 
 ```bash
 sudo ./frostbit-node up \
@@ -48,7 +48,7 @@ Download the Linux bundle for your architecture, extract it, and run `./dex --he
 
 ## Explorer and wallet
 
-The Linux bundle includes `explorer` and `explorer_web/dist/`. You can also download `frostbit-wallet-<version>.zip` separately and load the extracted `wallet/` directory containing `manifest.json` in Chrome or Edge developer mode. See the [Explorer Backend guide](https://frostbit.io/#docs_center/explorer-backend) and the [Wallet Extension guide](https://frostbit.io/#docs_center/wallet-extension).
+The Linux bundle includes `explorer` and `explorer_web/dist/`. Connect MetaMask or OKX Wallet from the Explorer wallet menu. See the [Explorer Backend guide](https://frostbit.io/#docs_center/explorer-backend) and the [Wallet guide](https://frostbit.io/#docs_center/wallet-setup).
 
 ## Develop from source
 

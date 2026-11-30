@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"dex/assetid"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -20,6 +21,7 @@ import (
 
 	"dex/config"
 	"dex/frost/ceremony"
+	"dex/protocol"
 	"dex/utils"
 	"dex/vm"
 
@@ -87,12 +89,13 @@ func main() {
 		endpoints                 = flag.String("endpoints", "", "optional comma-separated exact host:port list; must match --identities (or --validators when omitted)")
 		validateDir               = flag.String("validate-dir", "", "read-only validation of an existing generated network directory")
 		frostInputConfig          = flag.String("frost-config", "", "public FROST config containing the fixed guardian keys; required for physical20-frost-stress")
-		profileName               = flag.String("runtime-profile", string(runtimeProfileGeneric), "runtime profile: generic, physical20-stress, or physical20-frost-stress")
+		profileName               = flag.String("runtime-profile", string(runtimeProfileGeneric), "runtime profile: generic, local-devnet20, physical20-stress, or physical20-frost-stress")
 		applyProfileDir           = flag.String("apply-runtime-profile-dir", "", "atomically apply an explicit runtime profile to an existing public config.json")
 		prepareFrostCeremonyDir   = flag.String("prepare-frost-ceremony-dir", "", "atomically migrate one exact legacy physical20 FROST profile for the standalone genesis ceremony")
 		validateFrostFinalFile    = flag.String("validate-frost-final-file", "", "read-only validation of a standalone-ceremony final frost_default.json")
 		validateFrostRebuildFrom  = flag.String("validate-frost-rebuild-from", "", "with --validate-frost-final-file, verify a genesis rebuild preserves the current phase-one ceremony")
 		genesisAllocFile          = flag.String("genesis-allocations-file", "", "optional strict public manifest of ordinary address-level genesis balances; never contains private keys")
+		validatorFundingSource    = flag.String("genesis-validator-funding-source", "", "optional ordinary address in --genesis-allocations-file whose FB balance funds genesis validator FB allocations")
 		fundTailArbitrageAccounts = flag.Bool("fund-tail-arbitrage-accounts", false, "fund the final --validators identities as non-miner arbitrage accounts (physical20-frost-stress only)")
 	)
 	flag.Parse()
@@ -190,7 +193,7 @@ func main() {
 		return
 	}
 	if strings.TrimSpace(*validateDir) != "" {
-		allowed := map[string]bool{"validate-dir": true, "validators": true, "identities": true, "chain-id": true, "runtime-profile": true, "genesis-allocations-file": true, "fund-tail-arbitrage-accounts": true}
+		allowed := map[string]bool{"validate-dir": true, "validators": true, "identities": true, "chain-id": true, "runtime-profile": true, "genesis-allocations-file": true, "genesis-validator-funding-source": true, "fund-tail-arbitrage-accounts": true}
 		var incompatible string
 		flag.Visit(func(f *flag.Flag) {
 			if !allowed[f.Name] && incompatible == "" {
@@ -199,6 +202,10 @@ func main() {
 		})
 		if incompatible != "" {
 			fmt.Fprintf(os.Stderr, "network-init: --validate-dir cannot be combined with --%s\n", incompatible)
+			os.Exit(1)
+		}
+		if *validatorFundingSource != "" && strings.TrimSpace(*genesisAllocFile) == "" {
+			fmt.Fprintln(os.Stderr, "network-init: --genesis-validator-funding-source requires --genesis-allocations-file")
 			os.Exit(1)
 		}
 		identityCount, err := normalizedIdentityCount(*validators, *identities)
@@ -216,7 +223,7 @@ func main() {
 			os.Exit(1)
 		}
 		if len(expectedAllocations) > 0 {
-			if err := validatePublicGenesisAllocationsMatchWithTailArbitrageFunding(*validateDir, expectedAllocations, profile == runtimeProfilePhysical20FrostStress, *fundTailArbitrageAccounts); err != nil {
+			if err := validatePublicGenesisAllocationsMatchWithOptions(*validateDir, expectedAllocations, profile == runtimeProfilePhysical20FrostStress, *fundTailArbitrageAccounts, *validatorFundingSource); err != nil {
 				fmt.Fprintf(os.Stderr, "network-init: %v\n", err)
 				os.Exit(1)
 			}
@@ -226,6 +233,10 @@ func main() {
 		return
 	}
 
+	if *validatorFundingSource != "" && strings.TrimSpace(*genesisAllocFile) == "" {
+		fmt.Fprintln(os.Stderr, "network-init: --genesis-validator-funding-source requires --genesis-allocations-file")
+		os.Exit(1)
+	}
 	identityCount, err := normalizedIdentityCount(*validators, *identities)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "network-init: %v\n", err)
@@ -241,7 +252,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "network-init: %v\n", err)
 		os.Exit(1)
 	}
-	if err := generateNetworkTopologyWithProfileAndAllocationsAndTailArbitrageFunding(*outputDir, *validators, identityCount, *chainID, *host, *basePort, *endpoints, profile, ordinaryAllocations, *fundTailArbitrageAccounts, guardianInput); err != nil {
+	if err := generateNetworkTopologyWithValidatorFundingSource(*outputDir, *validators, identityCount, *chainID, *host, *basePort, *endpoints, profile, ordinaryAllocations, *fundTailArbitrageAccounts, *validatorFundingSource, guardianInput); err != nil {
 		fmt.Fprintf(os.Stderr, "network-init: %v\n", err)
 		os.Exit(1)
 	}
@@ -321,6 +332,10 @@ func generateNetworkTopologyWithProfileAndAllocations(outputDir string, validato
 }
 
 func generateNetworkTopologyWithProfileAndAllocationsAndTailArbitrageFunding(outputDir string, validatorCount, identityCount int, chainID uint64, advertiseHost string, basePort int, endpointCSV string, profile runtimeProfile, ordinaryAllocations map[string]config.GenesisAlloc, fundTailArbitrageAccounts bool, guardians ...config.GuardianConfig) error {
+	return generateNetworkTopologyWithValidatorFundingSource(outputDir, validatorCount, identityCount, chainID, advertiseHost, basePort, endpointCSV, profile, ordinaryAllocations, fundTailArbitrageAccounts, "", guardians...)
+}
+
+func generateNetworkTopologyWithValidatorFundingSource(outputDir string, validatorCount, identityCount int, chainID uint64, advertiseHost string, basePort int, endpointCSV string, profile runtimeProfile, ordinaryAllocations map[string]config.GenesisAlloc, fundTailArbitrageAccounts bool, validatorFundingSource string, guardians ...config.GuardianConfig) error {
 	cleanOutput, err := cleanNewOutputPath(outputDir)
 	if err != nil {
 		return err
@@ -330,6 +345,9 @@ func generateNetworkTopologyWithProfileAndAllocationsAndTailArbitrageFunding(out
 	}
 	if err := validateTailArbitrageFundingRequest(profile, validatorCount, identityCount, fundTailArbitrageAccounts); err != nil {
 		return err
+	}
+	if validatorFundingSource != "" && len(ordinaryAllocations) == 0 {
+		return fmt.Errorf("--genesis-validator-funding-source requires --genesis-allocations-file")
 	}
 	if chainID == 0 {
 		return fmt.Errorf("--chain-id must be positive")
@@ -345,6 +363,11 @@ func generateNetworkTopologyWithProfileAndAllocationsAndTailArbitrageFunding(out
 	if err != nil {
 		return err
 	}
+	if profile == runtimeProfileLocalDevnet20 {
+		if err := validateLocalDevnetTopology(chainID, validatorCount, identityCount, runtimeHost, resolvedEndpoints); err != nil {
+			return err
+		}
+	}
 	identities := make([]generatedIdentity, 0, identityCount)
 	defer func() {
 		for i := range identities {
@@ -359,7 +382,7 @@ func generateNetworkTopologyWithProfileAndAllocationsAndTailArbitrageFunding(out
 		identities = append(identities, identity)
 	}
 	return createDirectoryAtomically(cleanOutput, func(staging string) error {
-		if err := writeGeneratedNetworkTopologyWithProfileAndAllocationsAndTailArbitrageFunding(staging, identities, validatorCount, identityCount, chainID, runtimeHost, runtimePort, profile, ordinaryAllocations, fundTailArbitrageAccounts, guardians...); err != nil {
+		if err := writeGeneratedNetworkTopologyWithValidatorFundingSource(staging, identities, validatorCount, identityCount, chainID, runtimeHost, runtimePort, profile, ordinaryAllocations, fundTailArbitrageAccounts, validatorFundingSource, guardians...); err != nil {
 			return err
 		}
 		return validateGeneratedNetworkTopologyWithProfileAndTailArbitrageFunding(staging, validatorCount, identityCount, chainID, profile, fundTailArbitrageAccounts)
@@ -571,6 +594,10 @@ func writeGeneratedNetworkTopologyWithProfileAndAllocations(outputDir string, id
 }
 
 func writeGeneratedNetworkTopologyWithProfileAndAllocationsAndTailArbitrageFunding(outputDir string, identities []generatedIdentity, validatorCount, identityCount int, chainID uint64, runtimeHost string, runtimePort int, profile runtimeProfile, ordinaryAllocations map[string]config.GenesisAlloc, fundTailArbitrageAccounts bool, guardians ...config.GuardianConfig) error {
+	return writeGeneratedNetworkTopologyWithValidatorFundingSource(outputDir, identities, validatorCount, identityCount, chainID, runtimeHost, runtimePort, profile, ordinaryAllocations, fundTailArbitrageAccounts, "", guardians...)
+}
+
+func writeGeneratedNetworkTopologyWithValidatorFundingSource(outputDir string, identities []generatedIdentity, validatorCount, identityCount int, chainID uint64, runtimeHost string, runtimePort int, profile runtimeProfile, ordinaryAllocations map[string]config.GenesisAlloc, fundTailArbitrageAccounts bool, validatorFundingSource string, guardians ...config.GuardianConfig) error {
 	if err := validateTopologyCounts(validatorCount, identityCount); err != nil {
 		return err
 	}
@@ -601,7 +628,7 @@ func writeGeneratedNetworkTopologyWithProfileAndAllocationsAndTailArbitrageFundi
 		GenesisValidatorCount: validatorCount,
 		Nodes:                 make([]identityDocumentRecord, 0, identityCount),
 	}
-	genesis, err := defaultGenesisForRuntimeProfile(profile)
+	genesis, err := defaultGenesisForNetwork(profile, chainID)
 	if err != nil {
 		return err
 	}
@@ -636,6 +663,7 @@ func writeGeneratedNetworkTopologyWithProfileAndAllocationsAndTailArbitrageFundi
 	sort.Slice(genesisIdentities, func(i, j int) bool {
 		return genesisIdentities[i].validator.Address < genesisIdentities[j].validator.Address
 	})
+	validatorSet := make(map[string]struct{}, len(genesisIdentities))
 	for _, identity := range genesisIdentities {
 		manifest.GenesisValidators = append(manifest.GenesisValidators, identity.validator)
 		manifest.BootstrapEndpoints = append(manifest.BootstrapEndpoints, identity.endpoint)
@@ -644,6 +672,7 @@ func writeGeneratedNetworkTopologyWithProfileAndAllocationsAndTailArbitrageFundi
 			return err
 		}
 		genesis.Alloc[identity.validator.Address] = allocation
+		validatorSet[identity.validator.Address] = struct{}{}
 	}
 	if fundTailArbitrageAccounts {
 		allocation, err := tailArbitrageAllocationForRuntimeProfile(profile, genesis.Tokens)
@@ -660,6 +689,16 @@ func writeGeneratedNetworkTopologyWithProfileAndAllocationsAndTailArbitrageFundi
 	excludedIdentities := make(map[string]struct{}, len(identities))
 	for _, identity := range identities {
 		excludedIdentities[identity.validator.Address] = struct{}{}
+	}
+	if validatorFundingSource != "" {
+		validatorTotalFB, err := sumGenesisValidatorFB(genesis.Alloc, validatorSet)
+		if err != nil {
+			return fmt.Errorf("sum genesis validator FB: %w", err)
+		}
+		ordinaryAllocations, err = applyValidatorFundingSource(ordinaryAllocations, excludedIdentities, validatorFundingSource, validatorTotalFB)
+		if err != nil {
+			return err
+		}
 	}
 	if err := mergePublicGenesisAllocations(genesis, excludedIdentities, ordinaryAllocations, profile == runtimeProfilePhysical20FrostStress); err != nil {
 		return fmt.Errorf("merge public genesis allocations: %w", err)
@@ -734,8 +773,8 @@ func validateGeneratedNetworkTopologyWithProfileAndTailArbitrageFunding(outputDi
 	if err != nil {
 		return fmt.Errorf("validate generated runtime config: %w", err)
 	}
-	if runtimeConfig.Witness.Enabled {
-		return fmt.Errorf("generated runtime config must disable Witness")
+	if runtimeConfig.Witness.Enabled != (profile == runtimeProfileLocalDevnet20) {
+		return fmt.Errorf("generated runtime Witness enablement does not match profile %q", profile)
 	}
 	if runtimeConfig.Network.DefaultNumNodes != identityCount {
 		return fmt.Errorf("generated runtime node count=%d, want %d", runtimeConfig.Network.DefaultNumNodes, identityCount)
@@ -743,9 +782,25 @@ func validateGeneratedNetworkTopologyWithProfileAndTailArbitrageFunding(outputDi
 	if err := validateRuntimeProfileConfig(runtimeConfig, profile); err != nil {
 		return fmt.Errorf("validate generated runtime profile: %w", err)
 	}
-	frostConfig, err := config.LoadFrostConfig(filepath.Join(outputDir, "frost_default.json"))
+	frostPath := filepath.Join(outputDir, "frost_default.json")
+	frostConfig, err := config.LoadFrostConfig(frostPath)
 	if err != nil {
 		return fmt.Errorf("validate generated FROST config: %w", err)
+	}
+	if profile == runtimeProfileLocalDevnet20 {
+		                                                                     
+		                                                                        
+		data, err := os.ReadFile(frostPath)
+		if err != nil {
+			return err
+		}
+		persisted, err := decodeStrictFrostConfig(data)
+		if err != nil {
+			return fmt.Errorf("invalid persisted local-devnet20 FROST configuration: %w", err)
+		}
+		if err := validateFrostConfigForRuntimeProfile(persisted, profile, validatorCount); err != nil {
+			return err
+		}
 	}
 	if err := validateFrostConfigForRuntimeProfile(frostConfig, profile, validatorCount); err != nil {
 		return fmt.Errorf("validate generated FROST profile: %w", err)
@@ -754,8 +809,8 @@ func validateGeneratedNetworkTopologyWithProfileAndTailArbitrageFunding(outputDi
 	if err != nil {
 		return fmt.Errorf("validate generated Witness config: %w", err)
 	}
-	if witnessConfig.Enabled {
-		return fmt.Errorf("generated Witness config must be disabled")
+	if witnessConfig.Enabled != (profile == runtimeProfileLocalDevnet20) {
+		return fmt.Errorf("generated Witness enablement does not match profile %q", profile)
 	}
 	if err := validateWitnessConfigForRuntimeProfile(witnessConfig, profile); err != nil {
 		return fmt.Errorf("validate generated Witness profile: %w", err)
@@ -779,6 +834,26 @@ func validateGeneratedNetworkTopologyWithProfileAndTailArbitrageFunding(outputDi
 			return fmt.Errorf("validate generated signed FROST deployment proof: %w", err)
 		}
 	}
+	if profile == runtimeProfileLocalDevnet20 {
+		endpoints := make([]string, len(manifest.BootstrapEndpoints))
+		for i, route := range manifest.BootstrapEndpoints {
+			endpoints[i] = route.Endpoint
+		}
+		if err := validateLocalDevnetTopology(chainID, validatorCount, identityCount, runtimeConfig.Network.AdvertiseHost, endpoints); err != nil {
+			return err
+		}
+		for _, v := range manifest.GenesisValidators {
+			if !v.IsMiner {
+				return fmt.Errorf("local-devnet20 requires every genesis validator to be a miner")
+			}
+		}
+		if err := validateFrostConfigForRuntimeProfile(runtimeConfig.Frost, profile, validatorCount); err != nil {
+			return fmt.Errorf("effective runtime FROST configuration: %w", err)
+		}
+		if err := validateWitnessConfigForRuntimeProfile(runtimeConfig.Witness, profile); err != nil {
+			return fmt.Errorf("effective runtime Witness configuration: %w", err)
+		}
+	}
 	if len(manifest.GenesisValidators) != validatorCount || len(manifest.BootstrapEndpoints) != validatorCount {
 		return fmt.Errorf("generated validator or endpoint count is inconsistent")
 	}
@@ -798,9 +873,13 @@ func validateGeneratedNetworkTopologyWithProfileAndTailArbitrageFunding(outputDi
 			tailArbitrageSet[identity.Address] = struct{}{}
 		}
 	}
-	if profile == runtimeProfilePhysical20FrostStress {
+	if profile == runtimeProfilePhysical20FrostStress || profile == runtimeProfileLocalDevnet20 {
 		if err := validatePhysical20FrostStressGenesisWithTailArbitrageFunding(genesis, manifest.GenesisValidators, tailArbitrageSet); err != nil {
 			return fmt.Errorf("validate generated FROST stress genesis profile: %w", err)
+		}
+	} else if profile == runtimeProfileGeneric && chainID == protocol.ProductionChainID {
+		if err := validateProductionGenesisTokens(genesis.Tokens); err != nil {
+			return fmt.Errorf("validate production genesis tokens: %w", err)
 		}
 	}
 	validatorSet := make(map[string]struct{}, len(manifest.GenesisValidators))
@@ -845,7 +924,7 @@ func validateGeneratedNetworkTopologyWithProfileAndTailArbitrageFunding(outputDi
 		if !exists {
 			return fmt.Errorf("genesis allocation is missing for validator %s", validator.Address)
 		}
-		fb, exists := allocation.Balances["FB"]
+		fb, exists := allocation.Balances[assetid.FB]
 		if !exists {
 			return fmt.Errorf("genesis FB allocation is missing for validator %s", validator.Address)
 		}
@@ -921,7 +1000,7 @@ func loadIdentityDocumentForValidation(outputDir string, manifest *config.PeerMa
 		if node.Slot != index {
 			return nil, fmt.Errorf("identity map nodes[%d].slot=%d, want %d", index, node.Slot, index)
 		}
-		if node.Address == "" || strings.TrimSpace(node.Address) != node.Address || !strings.HasPrefix(node.Address, "fbc1") {
+		if !utils.IsDexAddress(node.Address) {
 			return nil, fmt.Errorf("identity map nodes[%d] has invalid address", index)
 		}
 		if _, exists := addresses[node.Address]; exists {

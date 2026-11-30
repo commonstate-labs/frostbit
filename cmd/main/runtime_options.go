@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"dex/config"
+	"dex/updater"
 	"dex/utils"
 	"encoding/hex"
 	"flag"
@@ -19,6 +20,8 @@ import (
 )
 
 type runtimeOptions struct {
+	ExplorerObserver            bool
+	ObserverReplayFromGenesis   bool
 	Env                         string
 	ConfigDir                   string
 	CheckConfig                 bool
@@ -57,6 +60,7 @@ type runtimeOptions struct {
 	NoSimulator                 bool
 	AutoRegisterWitness         bool
 	SimulatorInSingle           bool
+	SimulatorLocalMix           bool
 	SimulatorPartitions         int
 	SimulatorTargetTxsPerBlock  int
 	SimulatorTransfers          bool
@@ -71,13 +75,15 @@ type runtimeOptions struct {
 
 func parseRuntimeOptions() runtimeOptions {
 	var opts runtimeOptions
+	flag.BoolVar(&opts.ExplorerObserver, "explorer-observer", false, "generate Explorer execution events and query sidecars; disabled on ordinary nodes")
+	flag.BoolVar(&opts.ObserverReplayFromGenesis, "observer-replay-from-genesis", false, "replay finalized blocks for complete local Explorer history on loopback chain 50120 or 51520")
 	flag.StringVar(&opts.Env, "env", os.Getenv(config.EnvVarName), "runtime env name; defaults to DEX_ENV or dev")
 	flag.StringVar(&opts.ConfigDir, "config-dir", "", "directory containing config.json/genesis.json/frost_default.json/witness_default.json/peers.json")
 	flag.BoolVar(&opts.CheckConfig, "check-config", false, "validate config/frost/witness files and exit without secrets, logs, databases, or network listeners")
 	flag.BoolVar(&opts.UpgradeInfo, "upgrade-info", false, "print public binary upgrade compatibility as JSON and exit without secrets, logs, databases, or network listeners")
 	flag.BoolVar(&opts.AutoUpdate, "auto-update", true, "check and prepare compatible official GitHub releases inside the node process")
 	flag.StringVar(&opts.AutoUpdateDir, "auto-update-dir", "", "dedicated update cache; defaults to <data-dir>/.node-updates or a per-instance user cache")
-	flag.DurationVar(&opts.AutoUpdateInterval, "auto-update-interval", 10*time.Minute, "background GitHub update check interval (at least one minute)")
+	flag.DurationVar(&opts.AutoUpdateInterval, "auto-update-interval", updater.DefaultConfig().PollInterval, "background GitHub update check interval (at least one minute)")
 	flag.StringVar(&opts.AutoUpdateGHPath, "auto-update-gh-path", "/usr/bin/gh", "absolute path to GitHub CLI supporting release verify-asset")
 	flag.BoolVar(&opts.RetainGenesisProof, "retain-genesis-proof", os.Getenv("DEX_RETAIN_GENESIS_PROOF") == "1", "resume an existing finalized database using its original signed genesis proof; requires an exact persisted genesis marker")
 	flag.StringVar(&opts.BootstrapMode, "bootstrap-mode", "genesis", "bootstrap mode: genesis or latejoin")
@@ -94,7 +100,7 @@ func parseRuntimeOptions() runtimeOptions {
 	flag.BoolVar(&opts.AllowWindowsLocalSecretDir, "allow-windows-local-secret-dir", false, "explicitly allow the Windows-only local debug secret directory source")
 	flag.IntVar(&opts.FrostWrapKeyFD, "frost-wrap-key-fd", -1, "optional inherited Unix FD containing the 32-byte FROST wrap key as hex")
 	flag.StringVar(&opts.FrostGenesisSharesDir, "frost-genesis-shares-dir", "", "optional directory containing this node's sealed standalone-DKG genesis shares")
-	flag.BoolVar(&opts.FrostPlaintextGenesisShares, "frost-plaintext-genesis-shares", false, "explicit development mode: import unencrypted genesis shares on DEX chain 51025")
+	flag.BoolVar(&opts.FrostPlaintextGenesisShares, "frost-plaintext-genesis-shares", false, "explicit development mode: import unencrypted genesis shares on dev chain 51520")
 	flag.StringVar(&opts.ListenAddr, "listen-addr", "", "optional numeric IPv4 host:port used only for local TCP/UDP socket binding")
 	flag.StringVar(&opts.AdvertiseAddr, "advertise-addr", "", "host:port advertised to peers for this node")
 	flag.StringVar(&opts.ExpectedAddress, "expected-address", "", "optional public miner address that the runtime private key must derive")
@@ -105,11 +111,12 @@ func parseRuntimeOptions() runtimeOptions {
 	flag.BoolVar(&opts.NoSimulator, "no-simulator", false, "do not start the built-in tx simulator")
 	flag.BoolVar(&opts.AutoRegisterWitness, "auto-register-witness", true, "automatically stake the configured minimum once for a local genesis validator, independently of the tx simulator")
 	flag.BoolVar(&opts.SimulatorInSingle, "simulator-in-single", false, "allow the built-in tx simulator in single-node process mode")
+	flag.BoolVar(&opts.SimulatorLocalMix, "simulator-local-mix", false, "run the mixed transaction scenarios for the loopback devnet on chain 50120 or 51520")
 	flag.IntVar(&opts.SimulatorPartitions, "simulator-partitions", 1, "number of independent simulator processes sharing the global tx target")
 	flag.IntVar(&opts.SimulatorTargetTxsPerBlock, "simulator-target-txs-per-block", int(simMaxTargetTxsPerBlock), "global simulator transaction target per block (1..5000)")
 	flag.BoolVar(&opts.SimulatorTransfers, "simulator-transfers", true, "enable the simulator random-transfer stream")
 	flag.IntVar(&opts.SimulatorRateBlockSeconds, "simulator-rate-block-seconds", simDefaultRateBlockSeconds, "simulator-only seconds used to convert the per-block tx target into a send rate (1..60)")
-	flag.BoolVar(&opts.EnableOperatorControlAPI, "enable-operator-control-api", false, "enable only explicitly scoped Explorer-token-protected operator controls (simulator, pause, and miner toggle)")
+	flag.BoolVar(&opts.EnableOperatorControlAPI, "enable-operator-control-api", false, "enable only explicitly scoped Explorer-token-protected test/operations controls (simulator and pause; no miner signing)")
 	flag.BoolVar(&opts.EnableDebugAPI, "enable-debug-api", false, "enable sensitive Explorer-token-protected diagnostic HTTP routes")
 	flag.BoolVar(&opts.EnablePprof, "enable-pprof", false, "enable the separate pprof HTTP listener")
 	flag.StringVar(&opts.PprofBind, "pprof-bind", "", "pprof loopback bind host override; defaults to 127.0.0.1")

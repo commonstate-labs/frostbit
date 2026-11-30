@@ -66,6 +66,10 @@ const (
 	                                                                          
 	                                                                        
 	StabilityScenarioSingleNodeNotReady StabilityScenario = "single-node-not-ready"
+	                                                                           
+	                                                                         
+	                                                                     
+	StabilityScenarioCrossRegionSplit StabilityScenario = "cross-region-split"
 
 	                                                                        
 	                                                           
@@ -116,6 +120,15 @@ type StabilityConfig struct {
 
 	FailureSwitchAfter int `json:"failure_switch_after"`
 	TraceLimit         int `json:"trace_limit"`
+
+	                                                                         
+	                                        
+	ExactWeighted            bool                                                           `json:"exact_weighted,omitempty"`
+	ContentionSerialPipeline bool                                                           `json:"contention_serial_pipeline,omitempty"`
+	NodeWeights              []int                                                          `json:"node_weights,omitempty"`
+	CrashedNodes             int                                                            `json:"crashed_nodes,omitempty"`
+	CrashImmediateAbstain    bool                                                           `json:"crash_immediate_abstain,omitempty"`
+	PairLatency              func(from, to int, r *rand.Rand) (delay time.Duration, ok bool) `json:"-"`
 }
 
                                                                                 
@@ -176,7 +189,8 @@ func (c StabilityConfig) Validate() error {
 		StabilityScenarioFragmented,
 		StabilityScenarioVRFNetwork,
 		StabilityScenarioVRFPhaseSkew,
-		StabilityScenarioSingleNodeNotReady:
+		StabilityScenarioSingleNodeNotReady,
+		StabilityScenarioCrossRegionSplit:
 	default:
 		return fmt.Errorf("unknown stability scenario %q", c.Scenario)
 	}
@@ -195,8 +209,17 @@ func (c StabilityConfig) Validate() error {
 	if c.Byzantine < 0 || c.Byzantine >= c.Nodes {
 		return errors.New("byzantine must be in [0, nodes)")
 	}
+	if c.CrashedNodes < 0 || c.CrashedNodes+c.Byzantine >= c.Nodes {
+		return errors.New("crashed + byzantine must be in [0, nodes)")
+	}
+	if len(c.NodeWeights) > 0 && len(c.NodeWeights) != c.Nodes {
+		return errors.New("node weights length must match nodes")
+	}
 	honest := c.Nodes - c.Byzantine
-	if c.EarlyNodes < 1 || c.EarlyNodes > honest {
+	if c.EarlyNodes < 1 || c.EarlyNodes > c.Nodes {
+		return fmt.Errorf("early nodes must be in [1, %d]", c.Nodes)
+	}
+	if c.normalizedScenario() != StabilityScenarioCrossRegionSplit && c.EarlyNodes > honest {
 		return fmt.Errorf("early nodes must be in [1, %d]", honest)
 	}
 	if c.K < 1 {
@@ -365,6 +388,7 @@ func RunStabilitySimulation(config StabilityConfig) (StabilityResult, error) {
 type stabilityNode struct {
 	id             int
 	byzantine      bool
+	crashed        bool
 	known          map[string]bool
 	firstCandidate string
 
@@ -372,6 +396,7 @@ type stabilityNode struct {
 	finalizedAt time.Duration
 
 	readyAt          time.Duration
+	nextAttempt      time.Duration
 	candidateArrival []string
 	activated        map[string]bool
 
@@ -385,11 +410,17 @@ type stabilityPoll struct {
 	requester   int
 	seq         uint64
 	accumulator *PollAccumulator[int]
+	selfBlockID string
+	selfWeight  int
+	sampleSeed  []byte
 	completed   bool
 }
 
 type stabilityPollOutcome struct {
-	votes map[string]int
+	votes       map[string]int
+	selfBlockID string
+	selfWeight  int
+	sampleSeed  []byte
 }
 
 type stabilitySimulation struct {
@@ -442,11 +473,13 @@ func newStabilitySimulation(config StabilityConfig) *stabilitySimulation {
 	heap.Init(&s.clock.events)
 
 	honest := config.Nodes - config.Byzantine
+	liveHonest := honest - config.CrashedNodes
 	s.nodes = make([]*stabilityNode, config.Nodes)
 	for id := 0; id < config.Nodes; id++ {
 		s.nodes[id] = &stabilityNode{
 			id:         id,
 			byzantine:  id >= honest,
+			crashed:    id >= liveHonest && id < honest,
 			known:      make(map[string]bool),
 			activated:  make(map[string]bool),
 			decision:   NewPreferenceState(),
@@ -467,8 +500,52 @@ func newStabilitySimulation(config StabilityConfig) *stabilitySimulation {
 		s.scheduleVRFPhaseSkew()
 	case StabilityScenarioSingleNodeNotReady:
 		s.scheduleSingleNodeNotReady()
+	case StabilityScenarioCrossRegionSplit:
+		s.scheduleCrossRegionSplit()
 	}
 	return s
+}
+
+func (s *stabilitySimulation) scheduleCrossRegionSplit() {
+	if s.config.ParentReadySpread > 0 {
+		s.assignParentReadyTimes()
+	}
+	                                                                       
+	                                                                        
+	                                                                                
+	s.registerCandidate(StabilityBlockA, 0)
+	tA := s.nodes[0].readyAt
+	s.clock.schedule(tA, func() {
+		if !s.nodes[0].crashed {
+			s.deliverCandidate(0, StabilityBlockA)
+			s.scheduleGossip(0, StabilityBlockA, tA)
+		}
+	})
+	if s.config.EarlyNodes < s.config.Nodes {
+		proposerB := s.config.EarlyNodes
+		for proposerB < s.config.Nodes && s.nodes[proposerB].crashed {
+			proposerB++
+		}
+		if proposerB < s.config.Nodes {
+			s.registerCandidate(StabilityBlockB, proposerB)
+			tB := s.nodes[proposerB].readyAt + s.config.CandidateBDelay
+			s.clock.schedule(tB, func() {
+				s.deliverCandidate(proposerB, StabilityBlockB)
+				s.scheduleGossip(proposerB, StabilityBlockB, tB)
+			})
+		}
+	}
+	for id, node := range s.nodes {
+		if node.crashed {
+			continue
+		}
+		nodeID := id
+		readyAt := node.readyAt
+		s.clock.schedule(readyAt, func() {
+			s.activateKnownCandidates(s.nodes[nodeID])
+			s.pollTick(nodeID)
+		})
+	}
 }
 
 func (s *stabilitySimulation) schedulePropagationRace() {
@@ -899,47 +976,126 @@ func applyCanonicalStrengthTieBreak(current PreferenceState) (PreferenceState, b
 	return next, true
 }
 
+func (s *stabilitySimulation) nodeWeight(id int) int {
+	if len(s.config.NodeWeights) > id && s.config.NodeWeights[id] > 0 {
+		return s.config.NodeWeights[id]
+	}
+	if s.config.ExactWeighted {
+		return 10
+	}
+	return 1
+}
+
+func (s *stabilitySimulation) effectivePollLimits(node *stabilityNode) (pipeline, capacity int) {
+	pipeline, capacity = s.config.Pipeline, s.config.PollCapacity
+	if s.config.ContentionSerialPipeline {
+		pLim, oLim := resolvePerHeightPollLimits(ConsensusPollParams{ExactWeighted: s.config.ExactWeighted}, len(node.known))
+		pipeline = min(pipeline, pLim)
+		capacity = min(capacity, oLim)
+	}
+	return pipeline, capacity
+}
+
+func (s *stabilitySimulation) tryStartPoll(node *stabilityNode) bool {
+	if node.crashed || node.decision.Finalized || s.clock.now < node.readyAt || len(node.known) == 0 {
+		return false
+	}
+	if s.config.ContentionSerialPipeline && s.clock.now < node.nextAttempt {
+		return false
+	}
+	pipeLim, capLim := s.effectivePollLimits(node)
+	outstanding := node.networkActive + len(node.pending)
+	switch {
+	case outstanding >= capLim:
+		s.pollCapacityBlocks++
+		return false
+	case node.networkActive < pipeLim:
+		s.startPoll(node)
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *stabilitySimulation) pollTick(nodeID int) {
 	node := s.nodes[nodeID]
-	if !node.decision.Finalized && s.clock.now >= node.readyAt && len(node.known) > 0 {
-		outstanding := node.networkActive + len(node.pending)
-		switch {
-		case outstanding >= s.config.PollCapacity:
-			s.pollCapacityBlocks++
-		case node.networkActive < s.config.Pipeline:
-			s.startPoll(node)
+	if node.crashed || node.decision.Finalized {
+		return
+	}
+	issued := s.tryStartPoll(node)
+	delay := s.config.PollInterval
+	if s.config.ContentionSerialPipeline {
+		if len(node.known) > 1 {
+			jitter := time.Duration(s.random.Int63n(int64(2*s.config.PollInterval) + 1))
+			delay += jitter
+			node.nextAttempt = s.clock.now + delay
+		} else if issued {
+			node.nextAttempt = s.clock.now + delay
 		}
 	}
 	if !node.decision.Finalized {
-		s.clock.schedule(s.clock.now+s.config.PollInterval, func() {
+		s.clock.schedule(s.clock.now+delay, func() {
 			s.pollTick(nodeID)
 		})
 	}
 }
 
 func (s *stabilitySimulation) startPoll(node *stabilityNode) {
-	peers := s.samplePollPeers(node.id, s.config.K)
-	sampleWeights := make(map[int]int, len(peers))
-	for _, peer := range peers {
-		sampleWeights[peer.Value] = peer.Weight
-	}
+	var (
+		peers       []WeightedSample[int]
+		selfWeight  int
+		sampleSeed  []byte
+		accumulator *PollAccumulator[int]
+		err         error
+	)
+	queryCandidate := node.decision.Preference
 	startCandidates := make(map[string]struct{}, len(node.known))
 	for candidate, known := range node.known {
 		if known {
 			startCandidates[candidate] = struct{}{}
 		}
 	}
-	accumulator, err := NewPollAccumulator(
-		s.config.K,
-		s.config.AlphaPreference,
-		s.config.AlphaConfidence,
-		sampleWeights,
-		startCandidates,
-	)
+	if s.config.ExactWeighted {
+		sampleSeed = make([]byte, 32)
+		_, _ = s.random.Read(sampleSeed)
+		selfWeight = s.nodeWeight(node.id)
+		peers = make([]WeightedSample[int], 0, len(s.nodes)-1)
+		sampleWeights := make(map[int]int, len(s.nodes)-1)
+		for id := range s.nodes {
+			if id == node.id {
+				continue
+			}
+			w := s.nodeWeight(id)
+			peers = append(peers, WeightedSample[int]{Value: id, Weight: w})
+			sampleWeights[id] = w
+		}
+		accumulator, err = NewPollAccumulatorWithSelf(
+			s.config.K,
+			s.config.AlphaPreference,
+			s.config.AlphaConfidence,
+			true,
+			sampleWeights,
+			queryCandidate,
+			selfWeight,
+			startCandidates,
+		)
+	} else {
+		peers = s.samplePollPeers(node.id, s.config.K)
+		sampleWeights := make(map[int]int, len(peers))
+		for _, peer := range peers {
+			sampleWeights[peer.Value] = peer.Weight
+		}
+		accumulator, err = NewPollAccumulator(
+			s.config.K,
+			s.config.AlphaPreference,
+			s.config.AlphaConfidence,
+			sampleWeights,
+			startCandidates,
+		)
+	}
 	if err != nil {
 		panic(fmt.Sprintf("validated simulator produced invalid poll: %v", err))
 	}
-	queryCandidate := node.decision.Preference
 	pushCandidate := ""
 	if proposer, exists := s.candidateProposer[queryCandidate]; exists && proposer == node.id {
 		pushCandidate = queryCandidate
@@ -948,6 +1104,9 @@ func (s *stabilitySimulation) startPoll(node *stabilityNode) {
 		requester:   node.id,
 		seq:         node.nextSeq,
 		accumulator: accumulator,
+		selfBlockID: queryCandidate,
+		selfWeight:  selfWeight,
+		sampleSeed:  sampleSeed,
 	}
 	node.nextSeq++
 	node.networkActive++
@@ -958,12 +1117,27 @@ func (s *stabilitySimulation) startPoll(node *stabilityNode) {
 
 	for _, peer := range peers {
 		peerID := peer.Value
-		outbound := s.networkLatency()
-		inbound := s.networkLatency()
-		s.oneWayLatencyTotal += outbound + inbound
-		s.oneWayLatencySamples += 2
-		s.roundTripTotal += outbound + inbound
-		s.roundTripSamples++
+		if s.nodes[peerID].crashed {
+			if s.config.CrashImmediateAbstain {
+				s.clock.schedule(s.clock.now+time.Millisecond, func() {
+					s.receivePollResponse(poll, peerID, "")
+				})
+			}
+			continue
+		}
+		outbound, okOut := s.pairNetworkLatency(node.id, peerID)
+		inbound, okIn := s.pairNetworkLatency(peerID, node.id)
+		if !okOut {
+			continue
+		}
+		s.oneWayLatencyTotal += outbound
+		s.oneWayLatencySamples++
+		if okIn {
+			s.oneWayLatencyTotal += inbound
+			s.oneWayLatencySamples++
+			s.roundTripTotal += outbound + inbound
+			s.roundTripSamples++
+		}
 		requestAt := s.clock.now + outbound
 		s.clock.schedule(requestAt, func() {
 			if pushCandidate != "" && s.deliverCandidate(peerID, pushCandidate) {
@@ -972,6 +1146,9 @@ func (s *stabilitySimulation) startPoll(node *stabilityNode) {
 					pushCandidate,
 					requestAt+s.gossipRelayLatency(),
 				)
+			}
+			if !okIn {
+				return
 			}
 			if pushCandidate != "" || queryCandidate == "" || s.nodes[peerID].known[queryCandidate] {
 				s.scheduleChitResponse(poll, peerID, node.id, requestAt+inbound)
@@ -987,8 +1164,11 @@ func (s *stabilitySimulation) startPoll(node *stabilityNode) {
 				stabilityBlockLabel(queryCandidate),
 				node.id,
 			))
-			getLatency := s.networkLatency()
-			putLatency := s.networkLatency()
+			getLatency, okGet := s.pairNetworkLatency(peerID, node.id)
+			putLatency, okPut := s.pairNetworkLatency(node.id, peerID)
+			if !okGet || !okPut {
+				return
+			}
 			s.oneWayLatencyTotal += getLatency + putLatency
 			s.oneWayLatencySamples += 2
 			s.roundTripTotal += getLatency + putLatency
@@ -1050,7 +1230,14 @@ func (s *stabilitySimulation) scheduleGossip(from int, blockID string, at time.D
 	}
 	for _, peer := range s.samplePeers(from, fanout) {
 		peerID := peer
-		arrival := at + s.networkLatency()
+		if s.nodes[peerID].crashed {
+			continue
+		}
+		delay, ok := s.pairNetworkLatency(from, peerID)
+		if !ok {
+			continue
+		}
+		arrival := at + delay
 		s.clock.schedule(arrival, func() {
 			if s.deliverCandidate(peerID, blockID) {
 				s.scheduleGossip(
@@ -1087,9 +1274,19 @@ func (s *stabilitySimulation) completePoll(poll *stabilityPoll) {
 		node.networkActive--
 	}
 	outcome := poll.accumulator.Close()
-	node.pending[poll.seq] = stabilityPollOutcome{votes: outcome.Votes}
+	node.pending[poll.seq] = stabilityPollOutcome{
+		votes:       outcome.Votes,
+		selfBlockID: poll.selfBlockID,
+		selfWeight:  poll.selfWeight,
+		sampleSeed:  poll.sampleSeed,
+	}
 	s.observePollDepth(node)
 	s.processCompletedPolls(node)
+	if s.config.ContentionSerialPipeline && !node.decision.Finalized && !node.crashed && len(node.known) <= 1 && s.clock.now >= node.nextAttempt {
+		if s.tryStartPoll(node) {
+			node.nextAttempt = s.clock.now + s.config.PollInterval
+		}
+	}
 }
 
 func (s *stabilitySimulation) observePollDepth(node *stabilityNode) {
@@ -1128,12 +1325,35 @@ func (s *stabilitySimulation) applyPreferencePoll(node *stabilityNode, outcome s
 		alphaPreference = s.config.AlphaPreference
 	}
 	previousPreference := node.decision.Preference
+	callVotes := outcome.votes
+	effAlphaC := s.config.AlphaConfidence
+	if s.config.ExactWeighted && mode == PreferenceModeSnowball {
+		filtered := make(map[string]int, len(outcome.votes))
+		for id, count := range outcome.votes {
+			if node.known[id] {
+				filtered[id] = count
+			}
+		}
+		callVotes, effAlphaC = resolveExactWeightedSettlement(
+			filtered,
+			outcome.selfBlockID,
+			outcome.selfWeight,
+			ConsensusPollParams{
+				K:               s.config.K,
+				AlphaPreference: alphaPreference,
+				AlphaConfidence: s.config.AlphaConfidence,
+				Beta:            s.config.Beta,
+				ExactWeighted:   true,
+			},
+			outcome.sampleSeed,
+		)
+	}
 	next, transition := AdvancePreferenceState(node.decision, PreferencePollInput{
 		Mode:               mode,
 		Candidates:         s.knownCandidates(node),
-		Votes:              outcome.votes,
+		Votes:              callVotes,
 		AlphaPreference:    alphaPreference,
-		AlphaConfidence:    s.config.AlphaConfidence,
+		AlphaConfidence:    effAlphaC,
 		FailureSwitchAfter: s.config.FailureSwitchAfter,
 	})
 	preCanonicalPreference := next.Preference
@@ -1300,6 +1520,13 @@ func (s *stabilitySimulation) samplePollPeers(exclude, slots int) []WeightedSamp
 	return BuildReplacementSample(population, slots, seed)
 }
 
+func (s *stabilitySimulation) pairNetworkLatency(from, to int) (time.Duration, bool) {
+	if s.config.PairLatency != nil {
+		return s.config.PairLatency(from, to, s.random)
+	}
+	return s.networkLatency(), true
+}
+
 func (s *stabilitySimulation) networkLatency() time.Duration {
 	if s.config.MaxNetworkLatency == s.config.MinNetworkLatency {
 		return s.config.MinNetworkLatency
@@ -1318,7 +1545,7 @@ func (s *stabilitySimulation) gossipRelayLatency() time.Duration {
 
 func (s *stabilitySimulation) allHonestFinalized() bool {
 	for _, node := range s.nodes {
-		if !node.byzantine && !node.decision.Finalized {
+		if !node.byzantine && !node.crashed && !node.decision.Finalized {
 			return false
 		}
 	}
@@ -1346,7 +1573,7 @@ func (s *stabilitySimulation) result() StabilityResult {
 	var totalFinalized time.Duration
 	var lastFinalized time.Duration
 	for _, node := range s.nodes {
-		if node.byzantine {
+		if node.byzantine || node.crashed {
 			continue
 		}
 		if node.decision.Finalized {
@@ -1371,7 +1598,7 @@ func (s *stabilitySimulation) result() StabilityResult {
 		}
 		initialPreferences[firstCandidate]++
 	}
-	honest := s.config.Nodes - s.config.Byzantine
+	honest := s.config.Nodes - s.config.Byzantine - s.config.CrashedNodes
 	safetyOK := len(finalized) <= 1
 	livenessOK := honestFinalized == honest && len(finalized) == 1
 	averageFinalized := time.Duration(0)

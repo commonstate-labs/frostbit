@@ -13,7 +13,6 @@ const (
 	maxAddressHistoryPageSize     = 500
 	maxAddressHistoryOffset       = 5000
 	maxAddressHistoryTypes        = 4
-	maxRecentAllTypeBlockScan     = 512
 	maxRecentTxPageSize           = 200
 	maxIndexedBlockTxs            = 5000
 )
@@ -223,76 +222,8 @@ func (idb *IndexDB) GetRecentBlockTxs(height uint64, limit int) ([]*TxRecord, er
 	return results, nil
 }
 
-                                                                                                     
+                                                                                
 func (idb *IndexDB) GetRecentTxs(txType string, limit int) ([]*TxRecord, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > maxRecentTxPageSize {
-		limit = maxRecentTxPageSize
-	}
-	if txType != "" && txType != "all" {
-		return idb.getRecentTxsByTypeIndex(txType, limit)
-	}
-	return idb.getRecentTxsByBlockScan(txType, limit)
-}
-
-func (idb *IndexDB) getRecentTxsByTypeIndex(txType string, limit int) ([]*TxRecord, error) {
-	kvs, err := idb.ScanPrefix(KeyTxTypeTxPrefix(txType), limit)
-	if err != nil {
-		return nil, err
-	}
-	results := make([]*TxRecord, 0, len(kvs))
-	for _, kv := range kvs {
-		record, err := idb.GetTxRecord(kv.Value)
-		if err != nil || record == nil {
-			continue
-		}
-		normalized := *record
-		if h, txIndex, ok := ParseTxTypeTxKey(kv.Key, txType); ok {
-			normalized.Height = h
-			normalized.TxIndex = txIndex
-		}
-		results = append(results, &normalized)
-	}
-	return results, nil
-}
-
-                                                                                           
-func (idb *IndexDB) getRecentTxsByBlockScan(txType string, limit int) ([]*TxRecord, error) {
-	syncH, err := idb.GetSyncHeight()
-	if err != nil || syncH == 0 {
-		return nil, err
-	}
-
-	filterAll := txType == "" || txType == "all"
-	var results []*TxRecord
-	baseHeight := uint64(1)
-	if metadata, metadataErr := idb.GetHistoryMetadata(); metadataErr != nil {
-		return nil, metadataErr
-	} else if metadata != nil && metadata.BaseHeight > baseHeight {
-		baseHeight = metadata.BaseHeight
-	}
-	if syncH < baseHeight {
-		return []*TxRecord{}, nil
-	}
-
-	                                                                                                
-	                                                                                  
-	for h, scanned := syncH, 0; h >= baseHeight && len(results) < limit && scanned < maxRecentAllTypeBlockScan; h-- {
-		scanned++
-		txs, err := idb.GetRecentBlockTxs(h, limit-len(results))
-		if err != nil {
-			continue
-		}
-		for _, rec := range txs {
-			if filterAll || rec.TxType == txType {
-				results = append(results, rec)
-			}
-		}
-		if h == baseHeight {
-			break
-		}
-	}
-	return results, nil
+	records, _, err := idb.GetRecentTxsWithHeight(txType, limit)
+	return records, err
 }

@@ -3,7 +3,6 @@ package vm
 import (
 	"dex/keys"
 	"dex/pb"
-	"dex/protocol"
 	"dex/witness"
 	"fmt"
 	"math/big"
@@ -48,8 +47,9 @@ func (h *WitnessChallengeTxHandler) fundChallenge(tx *pb.WitnessChallengeTx, sv 
 	if e != nil || amount.Sign() <= 0 {
 		return fail("challenge amount must be a positive integer", e)
 	}
-	if amount.Cmp(big.NewInt(protocol.MinChallengeContributionRaw)) < 0 {
-		return fail("challenge contribution must be at least 10 FB", nil)
+	minContrib := new(big.Int).SetUint64(EffectiveGovParamsAt(sv, tx.Base.ExecutedHeight).MinChallengeContribution)
+	if amount.Cmp(minContrib) < 0 {
+		return fail(fmt.Sprintf("challenge contribution must be at least %s raw units", minContrib), nil)
 	}
 	if _, exists, e := sv.Get(keys.KeyAccount(tx.Base.FromAddress)); e != nil {
 		return fail(e.Error(), e)

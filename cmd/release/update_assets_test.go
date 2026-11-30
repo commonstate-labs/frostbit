@@ -113,15 +113,14 @@ func TestStageFrontendBuildInputsCopiesOnlyRequiredPublicFiles(t *testing.T) {
 }
 
 func TestReleaseArchiveContainsRuntimeAssetsAndNotices(t *testing.T) {
-	staging, explorerDist, walletDist := t.TempDir(), t.TempDir(), t.TempDir()
+	staging, explorerDist := t.TempDir(), t.TempDir()
 	if err := stageReleaseLegalFiles(filepath.Join("..", ".."), staging); err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(staging, "explorer"), "explorer executable")
 	writeTestFile(t, filepath.Join(staging, "dex"), "node executable")
 	writeTestFile(t, filepath.Join(explorerDist, "index.html"), "frontend")
-	writeTestFile(t, filepath.Join(walletDist, "manifest.json"), "wallet")
-	if err := stageFrontendAssets(staging, explorerDist, walletDist); err != nil {
+	if err := stageFrontendAssets(staging, explorerDist); err != nil {
 		t.Fatal(err)
 	}
 	archive := filepath.Join(t.TempDir(), "release.zip")
@@ -134,15 +133,17 @@ func TestReleaseArchiveContainsRuntimeAssetsAndNotices(t *testing.T) {
 	}
 	defer reader.Close()
 	want := map[string]bool{
-		"dex/explorer": false,
+		"dex/explorer":                     false,
 		"dex/explorer_web/dist/index.html": false,
-		"dex/dex": false,
-		"dex/wallet/manifest.json": false,
-		"dex/LICENSE": false,
-		"dex/NOTICE": false,
+		"dex/dex":                          false,
+		"dex/LICENSE":                      false,
+		"dex/NOTICE":                       false,
 		"dex/shared/assets/top200-token-icons/TRUSTWALLET-LICENSE": false,
 	}
 	for _, file := range reader.File {
+		if strings.HasPrefix(file.Name, "dex/wallet/") {
+			t.Errorf("release contains retired browser extension %s", file.Name)
+		}
 		if _, ok := want[file.Name]; ok {
 			if file.FileInfo().IsDir() {
 				t.Errorf("expected file at %s", file.Name)
@@ -153,44 +154,6 @@ func TestReleaseArchiveContainsRuntimeAssetsAndNotices(t *testing.T) {
 	for name, found := range want {
 		if !found {
 			t.Errorf("archive missing %s", name)
-		}
-	}
-}
-
-func TestStandaloneWalletArchiveContainsExtensionAndNotices(t *testing.T) {
-	staging := t.TempDir()
-	wallet := filepath.Join(staging, "wallet")
-	writeTestFile(t, filepath.Join(wallet, "manifest.json"), `{"manifest_version":3}`)
-	writeTestFile(t, filepath.Join(wallet, "popup", "index.html"), "wallet popup")
-	writeTestFile(t, filepath.Join(staging, "dex"), "excluded node executable")
-	archive := filepath.Join(t.TempDir(), walletArchiveName("v1.2.3"))
-	if err := packageWalletArchive(filepath.Join("..", ".."), wallet, archive); err != nil {
-		t.Fatal(err)
-	}
-	reader, err := zip.OpenReader(archive)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	want := map[string]bool{
-		"wallet/manifest.json": false,
-		"wallet/popup/index.html": false,
-		"wallet/LICENSE": false,
-		"wallet/NOTICE": false,
-		"wallet/shared/assets/top200-token-icons/TRUSTWALLET-LICENSE": false,
-	}
-	for _, file := range reader.File {
-		if file.FileInfo().IsDir() {
-			continue
-		}
-		if _, exists := want[file.Name]; !exists {
-			t.Errorf("unexpected wallet archive file %s", file.Name)
-		}
-		want[file.Name] = true
-	}
-	for name, found := range want {
-		if !found {
-			t.Errorf("wallet archive missing %s", name)
 		}
 	}
 }
@@ -215,7 +178,7 @@ func TestReleaseSourceArchiveUsesOnlyTheSelectedCommit(t *testing.T) {
 	git("-c", "user.name=Release Test", "-c", "user.email=release@example.invalid", "-c", "commit.gpgSign=false", "commit", "-m", "initial")
 	commit := gitFullCommit(root)
 	writeTestFile(t, source, "newer source")
-	untracked := filepath.Join(root, "wallet", "private.txt")
+	untracked := filepath.Join(root, "private", "credentials.txt")
 	writeTestFile(t, untracked, "untracked file")
 	git("add", "cmd")
 	git("-c", "user.name=Release Test", "-c", "user.email=release@example.invalid", "-c", "commit.gpgSign=false", "commit", "-m", "replacement")

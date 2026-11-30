@@ -8,6 +8,11 @@
 !go.mod
 !go.sum
 
+!arbitrage/
+!arbitrage/**
+!assetid/
+!assetid/**
+
 !blocktrace/
 !blocktrace/**
 !certchain/
@@ -33,6 +38,8 @@
 !future/**
 !handlers/
 !handlers/**
+!incentive/
+!incentive/**
 !interfaces/
 !interfaces/**
 !keys/
@@ -41,18 +48,28 @@
 !lifecycle/**
 !liveness/
 !liveness/**
+!minerlifecycle/
+!minerlifecycle/**
+!minerrpc/
+!minerrpc/**
+!nodekey/
+!nodekey/**
 !logs/
 !logs/**
 !pb/
 !pb/**
 !protocol/
 !protocol/**
+!queryevents/
+!queryevents/**
 !referral/
 !referral/**
 !rent/
 !rent/**
 !sender/
 !sender/**
+!servicepeer/
+!servicepeer/**
 !stateDB/
 !stateDB/**
 !stats/
@@ -63,6 +80,8 @@
 !txverify/**
 !types/
 !types/**
+!updater/
+!updater/**
 !utils/
 !utils/**
 !vm/
@@ -73,6 +92,8 @@
 !explorer/
 !explorer/package.json
 !explorer/package-lock.json
+!explorer/patches/
+!explorer/patches/*.patch
 !explorer/index.html
 !explorer/style.css
 !explorer/tsconfig.json
@@ -81,6 +102,18 @@
 !explorer/public/**
 !explorer/src/
 !explorer/src/**
+
+!shared/
+!shared/assetMetadata.mjs
+!shared/assetMetadata.d.mts
+!shared/top200TokenIcons.mjs
+!shared/top200TokenIcons.d.mts
+!shared/top200TokenIcons.snapshot.json
+!shared/tokenMetadataUriCases.json
+!shared/assets/
+!shared/assets/top200-token-icons/
+!shared/assets/top200-token-icons/*.png
+!shared/assets/top200-token-icons/TRUSTWALLET-LICENSE
 
 !deploy/
 !deploy/container-node-entrypoint.sh
@@ -140,8 +173,6 @@ miner_keys.txt
 **/secrets/**
 explorer/node_modules
 explorer/dist
-wallet/node_modules
-wallet/dist
 solidity/artifacts
 solidity/cache
 solidity/node_modules

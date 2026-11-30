@@ -1,6 +1,7 @@
 package main
 
 import (
+	"dex/assetid"
 	"errors"
 	"math/big"
 	"os"
@@ -111,9 +112,9 @@ func TestGenerateNetworkCreatesCompleteRunnableConfig(t *testing.T) {
 		if !exists {
 			t.Fatalf("missing genesis allocation for %s", validator.Address)
 		}
-		locked, ok := new(big.Int).SetString(allocation.Balances["FB"].MinerLockedBalance, 10)
+		locked, ok := new(big.Int).SetString(allocation.Balances[assetid.FB].MinerLockedBalance, 10)
 		if !ok || locked.Cmp(vm.MinMinerStake) < 0 {
-			t.Fatalf("validator %s has invalid genesis stake %q", validator.Address, allocation.Balances["FB"].MinerLockedBalance)
+			t.Fatalf("validator %s has invalid genesis stake %q", validator.Address, allocation.Balances[assetid.FB].MinerLockedBalance)
 		}
 	}
 	if err := validateGeneratedNetworkDirectory(output, 3, 8675309); err != nil {

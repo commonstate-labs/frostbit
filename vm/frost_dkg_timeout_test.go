@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	iface "dex/interfaces"
 	"dex/keys"
 	"dex/pb"
@@ -201,7 +202,7 @@ func TestProcessFrostDkgTimeoutsMissingCommitmentStartsFreshAttempt(t *testing.T
 	if len(got.NewGroupPubkey) != 0 || len(got.ValidationMsgHash) != 0 || got.MigrationJobId != "" {
 		t.Fatalf("fresh attempt retained stale outputs: %+v", got)
 	}
-	if locked := GetBalance(sv, "c", "FB").MinerLockedBalance; locked != "700" {
+	if locked := GetBalance(sv, "c", assetid.FB).MinerLockedBalance; locked != "700" {
 		t.Fatalf("missing commitment must not slash stake, got %s", locked)
 	}
 	assertNoFrostDkgSessionTempState(t, sv, ts.Chain, ts.VaultId, ts.EpochId, ts.DkgSessionId)
@@ -441,7 +442,7 @@ func TestProcessFrostDkgTimeoutsMissingCrossShareStartsFreshAttempt(t *testing.T
 
 	got := mustLoadTransition(t, sv, transitionKey)
 	assertFreshDkgRetry(t, got, []string{"a", "b"}, 2, "btc_0_1_2", ts.DkgSharingDeadline+1)
-	if locked := GetBalance(sv, "c", "FB").MinerLockedBalance; locked != "900" {
+	if locked := GetBalance(sv, "c", assetid.FB).MinerLockedBalance; locked != "900" {
 		t.Fatalf("missing share must not slash stake, got %s", locked)
 	}
 }
@@ -514,10 +515,10 @@ func TestProcessFrostDkgTimeoutsRefundsPendingBondThenRetries(t *testing.T) {
 	if pool := GetBalance(sv, DkgComplaintBondPoolAccount, DkgComplaintBondToken).Balance; pool != "0" {
 		t.Fatalf("bond pool not debited: got %s", pool)
 	}
-	if locked := GetBalance(sv, "c", "FB").MinerLockedBalance; locked != "0" {
+	if locked := GetBalance(sv, "c", assetid.FB).MinerLockedBalance; locked != "0" {
 		t.Fatalf("no-reveal dealer stake not slashed: got %s", locked)
 	}
-	if slashPool := GetBalance(sv, DkgSlashPoolAccount, "FB").Balance; slashPool != "500000000" {
+	if slashPool := GetBalance(sv, DkgSlashPoolAccount, assetid.FB).Balance; slashPool != "500000000" {
 		t.Fatalf("slash pool balance=%s want=500000000", slashPool)
 	}
 	minerRaw, _, _ := sv.Get(keys.KeyAccount("c"))
@@ -639,10 +640,10 @@ func TestProcessFrostDkgTimeoutsRefundFailureKeepsSessionPending(t *testing.T) {
 	if err := proto.Unmarshal(raw, &stored); err != nil || stored.Status != ComplaintStatusPending {
 		t.Fatalf("complaint must remain pending, status=%s err=%v", stored.Status, err)
 	}
-	if locked := GetBalance(sv, "c", "FB").MinerLockedBalance; locked != "500000000" {
+	if locked := GetBalance(sv, "c", assetid.FB).MinerLockedBalance; locked != "500000000" {
 		t.Fatalf("refund failure must not partially slash dealer, got %s", locked)
 	}
-	if slashPool := GetBalance(sv, DkgSlashPoolAccount, "FB").Balance; slashPool != "0" {
+	if slashPool := GetBalance(sv, DkgSlashPoolAccount, assetid.FB).Balance; slashPool != "0" {
 		t.Fatalf("refund failure mutated slash pool: %s", slashPool)
 	}
 }
@@ -677,7 +678,7 @@ func TestProcessFrostDkgTimeoutsSlashPreflightFailureKeepsSessionPending(t *test
 	if got := GetBalance(sv, DkgComplaintBondPoolAccount, DkgComplaintBondToken).Balance; got != "100000000" {
 		t.Fatalf("bond pool changed after slash preflight failure: %s", got)
 	}
-	if got := GetBalance(sv, "c", "FB").MinerLockedBalance; got != "1" {
+	if got := GetBalance(sv, "c", assetid.FB).MinerLockedBalance; got != "1" {
 		t.Fatalf("dealer stake changed after slash preflight failure: %s", got)
 	}
 }
@@ -781,9 +782,9 @@ func seedAvailableBalance(t *testing.T, sv StateView, account, amount string) {
 
 func seedMinerLockedBalance(t *testing.T, sv StateView, account, amount string) {
 	t.Helper()
-	bal := GetBalance(sv, account, "FB")
+	bal := GetBalance(sv, account, assetid.FB)
 	bal.MinerLockedBalance = amount
-	SetBalance(sv, account, "FB", bal)
+	SetBalance(sv, account, assetid.FB, bal)
 }
 
 func seedDkgMinerForTimeout(t *testing.T, sv StateView, account, amount string) {

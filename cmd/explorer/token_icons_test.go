@@ -155,7 +155,7 @@ func TestTokenIconRejectsMismatchedRegistryAndMalformedPNG(t *testing.T) {
 	})}
 	                                                                         
 	                                                                       
-	badID := "br_" + strings.Repeat("a", 64)
+	badID := "0x" + strings.Repeat("a", 64)
 	rec := httptest.NewRecorder()
 	s.handleTokenIcon(rec, httptest.NewRequest(http.MethodGet, "/api/token-icon?node=node-0&addr="+badID, nil))
 	if rec.Code != http.StatusNotFound || sourceCalls.Load() != 0 {

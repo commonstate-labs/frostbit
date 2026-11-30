@@ -1,31 +1,37 @@
 <script setup lang="ts">
+import HistoryNotice from './HistoryNotice.vue'
+import { historySyncNotice } from '../historySyncUi'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { wallet } from '../walletStore'
+import { sendWalletTransaction, wallet, walletAvailable } from '../walletStore'
 import { fetchDepositAddress, fetchFrostWithdrawAvailability, fetchRechargeRewards, fetchWalletTransactionReceipt, fetchWithdrawResult, fetchTokens, fetchTxHistory, fetchWitnessRequests, fetchBTCIsolationPolicy, type DepositAddressResponse, type TokenInfo } from '../api'
 import { btcBudgetFields, type BTCIsolationPolicy } from '../btcIsolation'
 import { RECHARGE_ECONOMICS_LAUNCH_V1, type FrostWithdrawChainAvailability, type RechargeRewardAttribution, type RechargeRewardResponse, type TxRecord, type WithdrawResult, type WitnessRequest } from '../types'
 import { fmtAmt, toRawAmt } from '../utils'
-import { assetDisplayLabel, bridgeAssetLabel, enrichAsset, formatAssetAmount, resolveAssetAddress } from '../assetMetadata'
+import { assetDisplayLabel, bridgeAssetLabel, formatAssetAmount, registeredAssetMetadata, resolveAssetAddress } from '../assetMetadata'
 import AssetIcon from './AssetIcon.vue'
 import WithdrawClaimPanel from './frost/WithdrawClaimPanel.vue'
 import WithdrawAvailableBalance from './frost/WithdrawAvailableBalance.vue'
 import WithdrawTokenMetadata from './frost/WithdrawTokenMetadata.vue'
 import WithdrawAssetSelect from './frost/WithdrawAssetSelect.vue'
-import { useBridgeHoldings } from '../bridgeAssets'
+import { fetchRegisteredBridgeToken, useBridgeHoldings } from '../bridgeAssets'
 import { baseHttp } from '../explorerStore'
-import AccountDepositPanel from './frost/AccountDepositPanel.vue'
+import AccountDepositPanel, { type DepositTrackingState } from './frost/AccountDepositPanel.vue'
 import RechargeRewardSummary from './RechargeRewardSummary.vue'
+import FbExchangeOrderBox from './FbExchangeOrderBox.vue'
 import { depositRequestFields, type DepositProof } from '../deposit'
+import { formatRechargeStageProgress } from '../rechargeStageProgress'
+import { normalizeDexAccountAddress } from '../dexAccountAddress'
 import { accountChainWithdrawalFee, validateWithdrawResult } from '../withdrawClaim'
 import { externalWalletGateway, type ExternalWithdrawalExecutionState } from '../externalWalletGateway'
 
-const { t } = useI18n()
-const props = defineProps<{ node: string }>()
+const { t, locale } = useI18n()
+const props = defineProps<{ node: string; initialRechargeAsset?: string; initialWithdrawAsset?: string }>()
 const emit = defineEmits<{ (e: 'select-tx', id: string): void }>()
+let disposed = false
 
 type Mode = 'recharge' | 'withdraw' | 'history'
-const mode = ref<Mode>('recharge')
+const mode = ref<Mode>(props.initialWithdrawAsset ? 'withdraw' : 'recharge')
 const bridgeTokens = ref<TokenInfo[]>([])
 const bridgeTokenError = ref('')
 const bridgeTokenLoading = ref(false)
@@ -33,8 +39,22 @@ const bridgeNextCursor = ref('')
 const bridgePageCursors = ref([''])
 const bridgePage = ref(0)
 let bridgeTokenRequestSeq = 0
-const holdings = useBridgeHoldings(() => props.node, () => bridgeTokens.value)
+const targetAsset = computed(() => props.initialWithdrawAsset || props.initialRechargeAsset)
+const targetMode = computed(() => props.initialWithdrawAsset ? 'withdraw' : 'recharge')
+const targetStatus = ref<'waiting' | 'lookup' | 'unavailable' | 'ready'>(targetAsset.value ? 'waiting' : 'ready')
+const pendingRecharge = computed(() => targetMode.value === 'recharge' && targetStatus.value !== 'ready')
+const pendingWithdraw = computed(() => targetMode.value === 'withdraw' && targetStatus.value !== 'ready')
+const retainedRechargeToken = ref<TokenInfo>()
+let targetController: AbortController | undefined
+let withdrawController: AbortController | undefined
+function tokensWithRetained(retained?: TokenInfo) {
+  return retained && !bridgeTokens.value.some(token => token.address === retained.address)
+    ? [...bridgeTokens.value, retained]
+    : bridgeTokens.value
+}
+const rechargeTokens = computed(() => tokensWithRetained(retainedRechargeToken.value))
 const retainedWithdrawToken = ref<TokenInfo>()
+const holdings = useBridgeHoldings(() => props.node, () => tokensWithRetained(retainedWithdrawToken.value))
 const withdrawMetadata = ref<InstanceType<typeof WithdrawTokenMetadata> | null>(null)
 const withdrawMetadataReady = ref(false)
 const supportedBridgeChains = [
@@ -46,9 +66,20 @@ const supportedBridgeChains = [
   { code: 'ARB', label: 'Arbitrum' },
 ]
 const chains = supportedBridgeChains.map(chain => chain.code)
-const allWithdrawTokens = computed(() => Array.from(new Map([
-  ...bridgeTokens.value, ...holdings.tokens.value, ...(retainedWithdrawToken.value ? [retainedWithdrawToken.value] : []),
-].map(token => [token.address, enrichAsset(token)])).values()))
+const allWithdrawTokens = computed(() => {
+  const byAddress = new Map<string, TokenInfo>()
+  for (const token of bridgeTokens.value) byAddress.set(token.address, token)
+  for (const token of holdings.tokens.value) byAddress.set(token.address, token)
+  const retained = retainedWithdrawToken.value
+  if (retained) byAddress.set(retained.address, retained)
+                                                                         
+                                                                             
+                                               
+  return Array.from(byAddress.values(), token => {
+    const display = registeredAssetMetadata(token.address)
+    return display ? { ...token, ...display } : token
+  })
+})
 const withdrawTokenGroups = computed(() => {
   const owned = new Set(holdings.tokens.value.map(token => token.address))
   return [{ code: 'owned', label: t('bridge.myWithdrawAssets'), tokens: allWithdrawTokens.value.filter(token => owned.has(token.address)) }, ...supportedBridgeChains.map(chain => ({
@@ -70,6 +101,7 @@ let bridgeTokenRetryCount = 0
 let withdrawAvailabilityTimer: number | null = null
 let withdrawAvailabilityRequestSeq = 0
 const withdrawAvailabilityByChain = ref<Record<string, FrostWithdrawChainAvailability>>({})
+const withdrawCurrentHeight = ref(0)
 const withdrawAvailabilityLoading = ref(true)
 const withdrawAvailabilityError = ref('')
 const btcPolicy = ref<BTCIsolationPolicy | null>(null)
@@ -121,6 +153,7 @@ async function loadWithdrawAvailability(): Promise<boolean> {
   const seq = ++withdrawAvailabilityRequestSeq
   if (!node) {
     withdrawAvailabilityByChain.value = {}
+    withdrawCurrentHeight.value = 0
     withdrawAvailabilityError.value = t('bridge.rotationStatusUnavailable')
     withdrawAvailabilityLoading.value = false
     return false
@@ -130,6 +163,7 @@ async function loadWithdrawAvailability(): Promise<boolean> {
     const response = await fetchFrostWithdrawAvailability(node)
     if (seq !== withdrawAvailabilityRequestSeq || node !== props.node) return false
     withdrawAvailabilityByChain.value = Object.fromEntries((response.chains || []).map(item => [item.chain.toUpperCase(), item]))
+    withdrawCurrentHeight.value = Number(response.current_height || 0)
     withdrawAvailabilityError.value = ''
     return true
   } catch (error: any) {
@@ -158,11 +192,14 @@ type BridgeHistoryRecord = TxRecord & {
   bridge_withdraw?: WithdrawResult
   bridge_external_status?: ExternalWithdrawalExecutionState
   bridge_reward?: RechargeRewardAttribution
+  bridge_request?: WitnessRequest
   bridge_zero_requester_reward?: boolean
   bridge_economics_policy?: number
   bridge_gross_amount?: string
 }
 const historyTxs = ref<BridgeHistoryRecord[]>([])
+const historySync = ref<unknown>()
+const coverage = computed(() => historySyncNotice(historySync.value, locale.value))
 const historyLoading = ref(false)
 const historyError = ref('')
 const historyRewardError = ref('')
@@ -237,6 +274,7 @@ function enrichBridgeHistory(txs: TxRecord[], requests: WitnessRequest[], withdr
       const req = reqByID.get(tx.tx_id)
       item.bridge_reward = rewardByID.get(tx.tx_id)
       if (req) {
+        item.bridge_request = req
                                                                           
                                                                            
                                                                        
@@ -331,23 +369,28 @@ async function loadBridgeTokens(cursor = '') {
     if (!current()) return
     if (res.error) throw new Error(res.error)
     clearBridgeTokenRetry(true)
-    const rechargeSelection = selectedBridgeToken(rTokenAddress.value)
+    const rechargeSelection = bridgeTokens.value.find(token => token.address === rTokenAddress.value)
     bridgeTokens.value = res.tokens || []
     if (rechargeSelection && !bridgeTokens.value.some(token => token.address === rechargeSelection.address)) bridgeTokens.value.push(rechargeSelection)
     bridgeNextCursor.value = res.next_cursor || ''
-    if (bridgeTokens.value.length > 0 && !rTokenAddress.value) {
-      const token = selectedBridgeToken(rTokenAddress.value) || bridgeTokens.value[0]
+    if (bridgeTokens.value.length > 0 && !rTokenAddress.value && !pendingRecharge.value) {
+      const token = bridgeTokens.value[0]
       rTokenAddress.value = token.address
       applyRechargeToken(token)
     }
-    const withdrawTokens = withdrawTokenGroups.value.flatMap(group => group.tokens)
-    if (!withdrawTokens.some(token => token.address === wAsset.value)) wAsset.value = withdrawTokens[0]?.address || ''
+    if (!pendingWithdraw.value) {
+      const withdrawTokens = withdrawTokenGroups.value.flatMap(group => group.tokens)
+      if (!withdrawTokens.some(token => token.address === wAsset.value)) wAsset.value = withdrawTokens[0]?.address || ''
+    }
   } catch (e: any) {
     if (!current()) return
     bridgeTokenError.value = e.message || String(e)
     scheduleBridgeTokenRetry()
   } finally {
-    if (current()) bridgeTokenLoading.value = false
+    if (current()) {
+      bridgeTokenLoading.value = false
+      void resolveBridgeTarget()
+    }
   }
 }
 
@@ -366,7 +409,7 @@ function locallyVerifiedExternalExecution(withdraw: WithdrawResult): ExternalWit
 }
 
 function selectedBridgeToken(addr: string) {
-  return bridgeTokens.value.find((token) => token.address === addr)
+  return rechargeTokens.value.find(token => token.address === addr)
 }
 
 const selectedRechargeToken = computed(() => selectedBridgeToken(rTokenAddress.value))
@@ -454,13 +497,14 @@ function applyRechargeToken(token?: TokenInfo) {
   if (!token) return
 	rChain.value = (token.native_chain || token.address).toUpperCase()
 	rNativeContract.value = token.native_contract || ''
-  depositInfo.value = null
+  rResult.value = ''
 }
 
 async function loadHistory() {
   const seq = ++historyRequestSeq
   const address = wallet.address
   historyError.value = ''
+  historySync.value = undefined
   historyRewardError.value = ''
   clearHistoryExternalMonitoring()
   if (!wallet.connected || !address) {
@@ -477,6 +521,7 @@ async function loadHistory() {
     if (historyResult.status === 'rejected') throw historyResult.reason
 
     const requests = requestResult.status === 'fulfilled' ? requestResult.value : []
+    historySync.value = historyResult.value.history_sync
     historyTotal.value = historyResult.value.total_count || 0
     const rewardIDs = (historyResult.value.txs || []).filter(tx => tx.tx_type === 'WitnessRequest').map(tx => tx.tx_id)
     const rewardsPromise = rewardIDs.length ? fetchRechargeRewards(props.node, address, { requestIDs: rewardIDs }) : Promise.resolve<RechargeRewardResponse | undefined>(undefined)
@@ -502,7 +547,7 @@ async function loadHistory() {
 watch(mode, (v) => {
   if (v === 'history' && !historyLoading.value) loadHistory()
   else if (v !== 'history') clearHistoryExternalMonitoring()
-  if (v === 'withdraw') void loadBridgeTokens(bridgePageCursors.value[bridgePage.value])
+  if (v === 'withdraw' && !props.initialWithdrawAsset && !bridgeTokenLoading.value) void loadBridgeTokens(bridgePageCursors.value[bridgePage.value])
 })
 
 watch(() => wallet.address, () => {
@@ -515,8 +560,7 @@ watch(() => wallet.address, () => {
 
 watch(() => [props.node, baseHttp()], () => {
   bridgeTokens.value = []; bridgeNextCursor.value = ''; bridgePageCursors.value = ['']; bridgePage.value = 0
-  retainedWithdrawToken.value = undefined; wAsset.value = ''; withdrawMetadataReady.value = false
-  depositInfo.value = null
+  resetBridgeTarget()
   clearBridgeTokenRetry(true)
   clearAllHistoryCancelTracking()
   clearHistoryExternalMonitoring()
@@ -530,7 +574,11 @@ watch(() => [props.node, baseHttp()], () => {
 })
 
 onUnmounted(() => {
+  disposed = true
   bridgeTokenRequestSeq++
+  accountVaultCache.clear()
+  targetController?.abort()
+  withdrawController?.abort()
   clearBridgeTokenRetry()
   clearAllHistoryCancelTracking()
   clearHistoryExternalMonitoring()
@@ -608,6 +656,9 @@ function bridgeAmount(tx: BridgeHistoryRecord) {
   if (!raw) return '-'
   const asset = tx.bridge_asset || ''
   return `${formatAssetAmount(raw, asset)} ${assetDisplayLabel(asset)}`.trim()
+}
+function rechargeStageHint(tx: BridgeHistoryRecord) {
+  return formatRechargeStageProgress(tx.bridge_request, withdrawCurrentHeight.value || undefined, t)
 }
 function rechargeRewardStatus(tx: BridgeHistoryRecord) {
   const status = (tx.bridge_status || tx.status || '').toUpperCase()
@@ -691,13 +742,6 @@ function historyWithdrawalActionLabel(tx: BridgeHistoryRecord) {
   return t('withdrawClaim.continueWithdrawal')
 }
 
-function boundedOriginalRequestProof(result: WithdrawResult): string | undefined {
-  const proof = String(result.original_request_tx || '').trim()
-  if (!/^0x(?:[0-9a-fA-F]{2})+$/.test(proof)) return undefined
-  if ((proof.length - 2) / 2 > 16 * 1024) return undefined
-  return `0x${proof.slice(2).toLowerCase()}`
-}
-
 function setHistoryCancelState(requestTxID: string, state?: HistoryCancelState) {
   const next = { ...historyCancelStates.value }
   if (state) next[requestTxID] = state
@@ -758,9 +802,11 @@ async function cancelHistoryWithdrawal(tx: BridgeHistoryRecord) {
   const requestTxID = tx.tx_id
   const address = wallet.address
   const node = props.node
+  const backend = baseHttp()
+  const current = () => !disposed && sameAddress(wallet.address, address) && props.node === node && baseHttp() === backend
   if (!canCancelHistoryWithdrawal(tx) || historyCancelStates.value[requestTxID]) return
-  if (!window.frostbit) {
-    setHistoryCancelError(requestTxID, t('trading.installWallet'))
+  if (!walletAvailable()) {
+    setHistoryCancelError(requestTxID, t('trading.walletRequired'))
     return
   }
   if (!window.confirm(t('withdrawClaim.cancelConfirm'))) return
@@ -769,27 +815,25 @@ async function cancelHistoryWithdrawal(tx: BridgeHistoryRecord) {
   setHistoryCancelError(requestTxID)
   try {
                                                                                    
-                                                                                 
+                                                           
     const latest = await fetchWithdrawResult(node, { requestTxID })
-    if (!sameAddress(wallet.address, address) || props.node !== node) return
+    if (!current()) return
     const requester = latest.requester || latest.requester_address
     if (latest.status !== 'QUEUED' || !sameAddress(requester, address) || latest.withdraw_id !== tx.bridge_withdraw?.withdraw_id) {
       throw new Error(t('bridge.historyCancelUnavailable'))
     }
-    const payload: { type: 'frost_withdraw_cancel'; withdrawId: string; originalRequestTx?: string } = {
+    const payload: { type: 'frost_withdraw_cancel'; withdrawId: string } = {
       type: 'frost_withdraw_cancel',
       withdrawId: latest.withdraw_id,
     }
-    const proof = boundedOriginalRequestProof(latest)
-    if (proof) payload.originalRequestTx = proof
-    const response = await window.frostbit.sendTransaction(payload)
-    if (!sameAddress(wallet.address, address) || props.node !== node) return
+    const response = await sendWalletTransaction(node, payload)
+    if (!current()) return
     const cancelTxID = String(response?.txId || response?.tx_id || '').trim()
     if (!cancelTxID) throw new Error(t('withdrawClaim.cancelFailed'))
     setHistoryCancelState(requestTxID, 'pending')
     scheduleHistoryCancelPoll(requestTxID, cancelTxID)
   } catch (cause) {
-    if (!sameAddress(wallet.address, address) || props.node !== node) return
+    if (!current()) return
     setHistoryCancelState(requestTxID)
     setHistoryCancelError(requestTxID, cause instanceof Error ? cause.message : String(cause))
   }
@@ -814,6 +858,11 @@ const depositInfo = ref<DepositAddressResponse | null>(null)
 const depositError = ref('')
 const routedProof = ref<DepositProof | null>(null)
 const routedRequestID = ref('')
+const trackedDeposit = ref<DepositTrackingState>({ credited: false })
+const editingReceiver = ref(false)
+const ACCOUNT_VAULT_CACHE_TTL_MS = 15_000
+const ACCOUNT_VAULT_CACHE_MAX = 5
+const accountVaultCache = new Map<string, { info: DepositAddressResponse; expiresAt: number }>()
 const isBTCRecharge = computed(() => rChain.value.toUpperCase() === 'BTC')
 const rechargeCreditPreview = computed(() => {
   const decimals = selectedTokenDecimals(rTokenAddress.value) ?? (isBTCRecharge.value ? 8 : undefined)
@@ -830,7 +879,10 @@ const rechargeCreditPreview = computed(() => {
     asset: selectedRechargeToken.value ? tokenDisplay(selectedRechargeToken.value) : rChain.value,
   }
 })
-const btcDepositReceiver = computed(() => rReceiverAddress.value || wallet.address)
+const depositReceiver = computed(() => normalizeDexAccountAddress(rReceiverAddress.value || wallet.address) ?? '')
+const receiverInvalid = computed(() => Boolean(rReceiverAddress.value.trim()) && !depositReceiver.value)
+const showReceiverInput = computed(() => editingReceiver.value || !wallet.connected || Boolean(rReceiverAddress.value.trim()))
+const manualFallbackBlocked = computed(() => Boolean(trackedDeposit.value.requestID && trackedDeposit.value.status !== 'RECHARGE_REJECTED'))
 const btcWatchExpiry = computed(() => {
   const raw = depositInfo.value?.watch_expires_at
   if (!raw) return ''
@@ -838,24 +890,117 @@ const btcWatchExpiry = computed(() => {
   return Number.isNaN(parsed.getTime()) ? raw : parsed.toLocaleString()
 })
 let depositAddressSeq = 0
-const depositAddressContext = computed(() => JSON.stringify([props.node, rChain.value, rReceiverAddress.value || wallet.address, wallet.address]))
+const accountVaultContext = computed(() => JSON.stringify([baseHttp(), props.node, rChain.value.toUpperCase()]))
+const btcDepositContext = computed(() => JSON.stringify([baseHttp(), props.node, rReceiverAddress.value || wallet.address, wallet.address]))
+const depositAddressContext = computed(() => isBTCRecharge.value ? btcDepositContext.value : accountVaultContext.value)
+const canAutoPrepareAccount = computed(() => mode.value === 'recharge' && !pendingRecharge.value && !isBTCRecharge.value && wallet.connected && Boolean(props.node))
+function readAccountVaultCache(key: string): DepositAddressResponse | null {
+  const hit = accountVaultCache.get(key)
+  if (!hit) return null
+  if (hit.expiresAt <= Date.now()) { accountVaultCache.delete(key); return null }
+  return hit.info
+}
+function writeAccountVaultCache(key: string, info: DepositAddressResponse) {
+  const now = Date.now()
+  for (const [k, entry] of accountVaultCache) if (entry.expiresAt <= now) accountVaultCache.delete(k)
+  accountVaultCache.delete(key)
+  while (accountVaultCache.size >= ACCOUNT_VAULT_CACHE_MAX) {
+    const oldest = accountVaultCache.keys().next().value
+    if (oldest === undefined) break
+    accountVaultCache.delete(oldest)
+  }
+  accountVaultCache.set(key, { info, expiresAt: now + ACCOUNT_VAULT_CACHE_TTL_MS })
+}
 watch(depositAddressContext, () => {
   depositAddressSeq++
   depositInfo.value = null
   depositError.value = ''
   rFetchingAddr.value = false
-})
-watch(depositInfo, () => { routedProof.value = null; routedRequestID.value = '' })
+  trackedDeposit.value = { credited: false }
+}, { flush: 'sync' })
+watch(depositInfo, () => { routedProof.value = null; routedRequestID.value = ''; trackedDeposit.value = { credited: false } })
+watch([canAutoPrepareAccount, accountVaultContext], ([enabled]) => {
+  if (!enabled) return
+  void prepareAccountVault()
+}, { immediate: true })
 function receiveDepositProof(proof: DepositProof | null) {
   routedProof.value = proof
   if (!proof) routedRequestID.value = ''
 }
+function receiveTrackedDeposit(state: DepositTrackingState) {
+  trackedDeposit.value = state
+}
 
 watch(rTokenAddress, (addr) => applyRechargeToken(selectedBridgeToken(addr)))
+function resetBridgeTarget() {
+  targetController?.abort()
+  targetController = undefined
+  targetStatus.value = targetAsset.value ? 'waiting' : 'ready'
+  cancelWithdrawSubmission()
+  startNewWithdrawal()
+  wBTCMaxFee.value = ''; wBTCMaxParts.value = ''
+  retainedWithdrawToken.value = undefined
+  wAsset.value = ''
+  withdrawMetadataReady.value = false
+  retainedRechargeToken.value = undefined
+  rTokenAddress.value = ''
+  rChain.value = 'BTC'
+  rNativeContract.value = ''
+  depositAddressSeq++
+  depositInfo.value = null
+  depositError.value = ''
+  rFetchingAddr.value = false
+}
+
+function selectBridgeTarget(token: TokenInfo) {
+  if (targetMode.value === 'withdraw') {
+    retainedWithdrawToken.value = token
+    wAsset.value = token.address
+  } else {
+    retainedRechargeToken.value = token
+    rTokenAddress.value = token.address
+    applyRechargeToken(token)
+  }
+  targetStatus.value = 'ready'
+}
+
+async function resolveBridgeTarget() {
+  const target = targetAsset.value
+  const node = props.node
+  if (!target || !node || targetStatus.value !== 'waiting') return
+  const listed = bridgeTokens.value.find(token => token.address === target) || holdings.tokens.value.find(token => token.address === target)
+  if (listed && ['bridged', 'TOKEN_BRIDGED'].includes(listed.type) && chains.includes(listed.native_chain?.toUpperCase() || '')) {
+    selectBridgeTarget(listed)
+    return
+  }
+  if (bridgeTokenLoading.value) return
+  const controller = new AbortController()
+  targetController = controller
+  targetStatus.value = 'lookup'
+  const backend = baseHttp()
+  const current = () => !controller.signal.aborted && node === props.node && backend === baseHttp() && target === targetAsset.value
+  try {
+    const token = await fetchRegisteredBridgeToken(node, target, false, controller.signal)
+    if (!current()) return
+    selectBridgeTarget(token)
+  } catch {
+    if (current()) targetStatus.value = 'unavailable'
+  } finally {
+    if (targetController === controller) targetController = undefined
+  }
+}
+
+watch([targetAsset, targetMode], ([target, action], [, previousAction]) => {
+  resetBridgeTarget()
+  mode.value = target ? action : previousAction
+  if (target) void resolveBridgeTarget()
+  else if (mode.value === 'withdraw') wAsset.value = withdrawTokenGroups.value[0]?.tokens[0]?.address || ''
+  else if (bridgeTokens.value.length) selectBridgeTarget(bridgeTokens.value[0])
+})
+
 const isCustomRecharge = computed(() => !selectedRechargeToken.value)
 watch(rChain, (chain, previous) => {
 	if (chain === previous) return
-	depositInfo.value = null
 	if (chain.toUpperCase() === 'BTC') rNativeContract.value = ''
 })
 onMounted(() => {
@@ -863,17 +1008,47 @@ onMounted(() => {
   void loadWithdrawAvailability()
 })
 
-async function fetchAddr() {
-  const receiver = rReceiverAddress.value || wallet.address
-  if (!receiver) return alert(t('bridge.alertFillReceiver'))
+async function prepareAccountVault(force = false) {
+  if (pendingRecharge.value || isBTCRecharge.value || !props.node) return
+  const context = accountVaultContext.value
+  if (!force) {
+    const cached = readAccountVaultCache(context)
+    if (cached) {
+      depositInfo.value = cached
+      depositError.value = ''
+      rFetchingAddr.value = false
+      return
+    }
+  }
   const seq = ++depositAddressSeq
-  const context = depositAddressContext.value
-  const current = () => seq === depositAddressSeq && context === depositAddressContext.value
+  const current = () => !disposed && seq === depositAddressSeq && !isBTCRecharge.value && context === accountVaultContext.value
   rFetchingAddr.value = true
   depositInfo.value = null
   depositError.value = ''
   try {
-    if (isBTCRecharge.value && !(await loadBTCPolicy())) throw new Error('BTC protocol policy unavailable')
+    const res = await fetchDepositAddress(props.node, rChain.value, depositReceiver.value || wallet.address)
+    if (!current()) return
+    if (res.error) throw new Error(res.error)
+    writeAccountVaultCache(context, res)
+    depositInfo.value = res
+  } catch (e: any) { if (current()) depositError.value = t('bridge.alertFetchAddrFail', { err: e.message || e }) }
+  finally { if (current()) rFetchingAddr.value = false }
+}
+
+async function fetchAddr() {
+  if (pendingRecharge.value) return
+  if (!isBTCRecharge.value) return prepareAccountVault(true)
+  if (!rReceiverAddress.value && !wallet.address) return alert(t('bridge.alertFillReceiver'))
+  const receiver = depositReceiver.value
+  const seq = ++depositAddressSeq
+  const context = depositAddressContext.value
+  const current = () => !disposed && seq === depositAddressSeq && context === depositAddressContext.value
+  rFetchingAddr.value = true
+  depositInfo.value = null
+  depositError.value = ''
+  try {
+    if (!receiver) throw new Error(t('bridge.invalidReceiver'))
+    if (!(await loadBTCPolicy())) throw new Error('BTC protocol policy unavailable')
     if (!current()) return
     const res = await fetchDepositAddress(props.node, rChain.value, receiver)
     if (!current()) return
@@ -890,17 +1065,24 @@ async function copy(text: string) {
 async function submitRecharge() {
   if (!wallet.connected) return alert(t('trading.walletRequired'))
   if (!depositInfo.value) return alert(t('bridge.alertGetAddr'))
+  if (!isBTCRecharge.value && manualFallbackBlocked.value) return
 	if (isBTCRecharge.value && !rNativeTxHash.value) return alert(t('bridge.alertNativeTxHash'))
   if (!isBTCRecharge.value && !routedProof.value) return alert(t('depositFlow.needReceipt'))
   rLoading.value = true
   rResult.value = ''
+  const node = props.node
+  const context = depositAddressContext.value
+  const info = depositInfo.value
+  const proof = !isBTCRecharge.value ? routedProof.value : null
+  const current = () => !disposed && context === depositAddressContext.value && info === depositInfo.value &&
+    (isBTCRecharge.value || proof === routedProof.value)
   try {
-		const proof = !isBTCRecharge.value ? routedProof.value : null
     const amountRaw = proof?.amount || toRawAmt(rAmount.value, selectedTokenDecimals(rTokenAddress.value) ?? 8)
     const feeRaw = toRawAmt(rFee.value || '0', 8)
     if (BigInt(amountRaw) <= 0n) return alert(t('bridge.alertWithdrawFields'))
     if (isBTCRecharge.value) {
       const policy = await loadBTCPolicy()
+      if (!current()) return
       if (!policy) throw new Error('BTC protocol policy unavailable')
       if (policy.active && BigInt(amountRaw) < BigInt(policy.min_recharge_sats)) throw new Error('BTC 最少充值 0.001 BTC，每个输出独立计算 / Minimum 0.001 BTC per output')
     }
@@ -908,20 +1090,22 @@ async function submitRecharge() {
     const txDesc = {
       type: 'recharge_request',
       nativeTxHash: proof?.hash || rNativeTxHash.value,
-      nativeScript: depositInfo.value.script_pubkey,
+      nativeScript: info.script_pubkey,
       nativeVout: rNativeVout.value,
-      receiverAddress: proof?.intent.receiver || rReceiverAddress.value || wallet.address,
+      receiverAddress: proof?.intent.receiver || depositReceiver.value,
       chain: proof?.intent.chain || rChain.value,
 			amount: amountRaw,
 			rechargeFee: feeRaw,
 			nativeContract: rNativeContract.value,
       ...(proof ? depositRequestFields(proof) : {}),
 		}
-		const res = await window.frostbit.sendTransaction(txDesc)
+    if (!current()) return
+    const res = await sendWalletTransaction(node, txDesc)
+    if (!current()) return
     if (proof && proof === routedProof.value && res?.txId) routedRequestID.value = String(res.txId)
     rResult.value = t('bridge.depositBroadcast') + (res?.txId ? t('bridge.txIdSuffix', { id: res.txId }) : '')
     rNativeTxHash.value = ''
-  } catch (e: any) { rResult.value = t('bridge.errorPrefix') + ': ' + (e.message || e) }
+  } catch (e: any) { if (current()) rResult.value = t('bridge.errorPrefix') + ': ' + (e.message || e) }
   finally { rLoading.value = false }
 }
 
@@ -932,6 +1116,11 @@ const wAmount = ref('')
 const wLoading = ref(false)
 const wBTCMaxFee = ref('')
 const wBTCMaxParts = ref('')
+function cancelWithdrawSubmission() {
+  withdrawController?.abort()
+  withdrawController = undefined
+  wLoading.value = false
+}
 const withdrawAddressPlaceholder = computed(() => selectedWithdrawToken.value?.native_chain?.toUpperCase() === 'BTC' ? 'bc1…' : selectedWithdrawToken.value?.native_chain?.toUpperCase() === 'TRX' ? 'T…' : '0x…')
 const isBTCWithdraw = computed(() => selectedWithdrawToken.value?.native_chain?.toUpperCase() === 'BTC')
 const withdrawFeePreview = computed(() => {
@@ -946,10 +1135,11 @@ const withdrawFeePreview = computed(() => {
   } catch { return '' }
 })
 watch(() => [wAsset.value, wallet.address, wallet.connected], () => {
+  cancelWithdrawSubmission()
   withdrawMetadataReady.value = false
   retainedWithdrawToken.value = allWithdrawTokens.value.find(token => token.address === wAsset.value)
 }, { flush: 'sync' })
-watch(() => holdings.tokens.value[0]?.address, address => { if (!wAsset.value && address) wAsset.value = address })
+watch(() => holdings.tokens.value[0]?.address, address => { if (!pendingWithdraw.value && !wAsset.value && address) wAsset.value = address })
 const isBTCWithdrawBelowMinimum = computed(() => {
   if (!isBTCWithdraw.value || !String(wAmount.value).trim()) return false
   try {
@@ -961,7 +1151,7 @@ const isBTCWithdrawBelowMinimum = computed(() => {
 })
 
 async function submitWithdraw() {
-  if (wLoading.value || hasSelectedWithdrawal.value) return
+  if (pendingWithdraw.value || wLoading.value || hasSelectedWithdrawal.value) return
   if (!wallet.connected) return alert(t('trading.walletRequired'))
   if (bridgeTokenLoading.value || !selectedWithdrawToken.value || !wToAddress.value || !wAmount.value) return alert(t('bridge.alertWithdrawFields'))
   if (selectedWithdrawBlocked.value) return alert(withdrawAvailabilityHeadline.value || t('bridge.rotationStatusUnavailable', { chain: selectedWithdrawChain.value }))
@@ -973,7 +1163,9 @@ async function submitWithdraw() {
   const displayAmount = String(wAmount.value)
   const receiver = wToAddress.value.trim()
   const selection = JSON.stringify([context, wallet.connected, token.address, token.native_chain, token.native_contract])
-  const current = () => selection === JSON.stringify([requestStorageKey.value, wallet.connected, selectedWithdrawToken.value?.address, selectedWithdrawToken.value?.native_chain, selectedWithdrawToken.value?.native_contract])
+  const controller = new AbortController()
+  withdrawController = controller
+  const current = () => !controller.signal.aborted && !disposed && selection === JSON.stringify([requestStorageKey.value, wallet.connected, selectedWithdrawToken.value?.address, selectedWithdrawToken.value?.native_chain, selectedWithdrawToken.value?.native_contract])
   try {
     const availabilityLoaded = await loadWithdrawAvailability()
     if (!current()) return
@@ -996,24 +1188,30 @@ async function submitWithdraw() {
     const summary = { asset: tokenDisplay(token), amount: fmtAmt(amountRaw, decimals), receiver, chain: token.native_chain || '' }
     const btcFields = isBTCWithdraw.value ? btcBudgetFields(await loadBTCPolicy(), wBTCMaxFee.value.trim(), wBTCMaxParts.value.trim()) : {}
     if (!current()) return
-    const res = await window.frostbit.sendTransaction({
+    const res = await sendWalletTransaction(props.node, {
       type: 'frost_withdraw',
       asset: token.address,
       toAddress: receiver,
       amount: amountRaw,
       ...btcFields,
-    })
-    if (context !== requestStorageKey.value) return
+    }, { signal: controller.signal })
+    if (disposed || context !== requestStorageKey.value) return
+    if (res?.txId) rememberRequest(String(res.txId))
+    if (!current()) return
     wResult.value = t('withdrawClaim.requestAccepted') + (res?.txId ? t('bridge.txIdSuffix', { id: res.txId }) : '')
     if (res?.txId) {
-      rememberRequest(String(res.txId))
       submittedSummary.value = summary
       selectedResult.value = { requestTxID: String(res.txId) }
     }
     wToAddress.value = ''
     wAmount.value = ''
-  } catch (e: any) { if (context === requestStorageKey.value) wResult.value = t('bridge.errorPrefix') + ': ' + (e.message || e) }
-  finally { wLoading.value = false }
+  } catch (e: any) { if (current()) wResult.value = t('bridge.errorPrefix') + ': ' + (e.message || e) }
+  finally {
+    if (withdrawController === controller) {
+      withdrawController = undefined
+      wLoading.value = false
+    }
+  }
 }
 </script>
 
@@ -1051,155 +1249,250 @@ async function submitWithdraw() {
       {{ t('bridge.walletRequired') }}
     </div>
 
-    <div v-if="mode === 'recharge'" class="form-card">
-      <p v-if="isBTCRecharge" class="notice amber" data-testid="btc-min-recharge">{{ btcPolicy?.active ? 'BTC 最少充值 0.001 BTC（100000 sat），按每个输出计算。低于门槛的转账不能充值入账，请在转账前检查。 / Minimum 0.001 BTC per output. Check before sending BTC.' : btcPolicy ? 'BTC 充值新门槛尚未在本链激活 / The new BTC deposit threshold is not active on this chain.' : '正在读取链上 BTC 充值规则，请先等待规则确认再转账 / Waiting for finalized BTC policy before transfer.' }}</p>
-      <p v-if="isBTCRecharge && btcPolicyError" class="tx-result error">{{ btcPolicyError }}</p>
+    <div v-if="(mode === 'recharge' && pendingRecharge) || (mode === 'withdraw' && pendingWithdraw)" class="form-card">
+      <p v-if="targetStatus === 'unavailable'" role="alert">
+        {{ t(mode === 'withdraw' ? 'bridge.withdrawAssetUnavailable' : 'bridge.rechargeAssetUnavailable') }}
+        <a class="recharge-asset-recovery" href="#bridge">{{ t(mode === 'withdraw' ? 'bridge.withdrawChooseAsset' : 'bridge.rechargeChooseAsset') }}</a>
+      </p>
+      <p v-else role="status">{{ t(mode === 'withdraw' ? 'bridge.withdrawAssetLoading' : 'bridge.rechargeAssetLoading') }}</p>
+    </div>
+    <div v-else-if="mode === 'recharge'" class="form-card">
       <div class="form-title">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
         {{ t('bridge.depositTitle') }}
       </div>
 
-      <div class="field-row recharge-primary-row">
-        <div class="field-group" style="flex:2">
-          <label>{{ t('bridge.asset') }}</label>
+      <p v-if="isBTCRecharge" class="notice amber" data-testid="btc-min-recharge">{{ btcPolicy?.active ? 'BTC 最少充值 0.001 BTC（100000 sat），按每个输出计算。低于门槛的转账不能充值入账，请在转账前检查。 / Minimum 0.001 BTC per output. Check before sending BTC.' : btcPolicy ? 'BTC 充值新门槛尚未在本链激活 / The new BTC deposit threshold is not active on this chain.' : '正在读取链上 BTC 充值规则，请先等待规则确认再转账 / Waiting for finalized BTC policy before transfer.' }}</p>
+      <p v-if="isBTCRecharge && btcPolicyError" class="tx-result error">{{ btcPolicyError }}</p>
+
+      <div :class="isBTCRecharge ? 'field-group' : 'field-row recharge-primary-row'">
+        <div class="field-group" style="flex:1">
+          <label class="asset-label-row">
+            <span>{{ t('bridge.asset') }}</span>
+            <span v-if="selectedRechargeToken || rChain" class="asset-current">
+              <AssetIcon :asset="selectedRechargeToken ? tokenIconAsset(selectedRechargeToken) : rChain" :size="18" />
+              <span>{{ selectedRechargeToken ? tokenDisplay(selectedRechargeToken) : rChain }}</span>
+            </span>
+          </label>
           <div class="select-wrap">
-			<select v-if="bridgeTokens.length" v-model="rTokenAddress">
-				<option :value="CUSTOM_ASSET">{{ t('bridge.contract') }}</option>
-				<option v-for="token in bridgeTokens" :key="token.address" :value="token.address">
-					{{ tokenDisplay(token) }}
+            <select v-if="rechargeTokens.length" v-model="rTokenAddress">
+              <option :value="CUSTOM_ASSET">{{ t('bridge.contract') }}</option>
+              <option v-for="token in rechargeTokens" :key="token.address" :value="token.address">
+                {{ tokenDisplay(token) }}
               </option>
             </select>
-			<select v-else v-model="rChain" @change="depositInfo = null">
-				<option v-for="c in chains" :key="c" :value="c">{{ c }}</option>
-			</select>
-		  </div>
-		  <div v-if="bridgeTokens.length && isCustomRecharge" class="select-wrap" style="margin-top:8px">
-			<select v-model="rChain" @change="depositInfo = null">
-			  <option v-for="c in chains" :key="c" :value="c">{{ c }}</option>
-			</select>
-		  </div>
-          <div v-if="selectedRechargeToken || rChain" class="asset-current">
-            <AssetIcon :asset="selectedRechargeToken ? tokenIconAsset(selectedRechargeToken) : rChain" :size="22" />
-            <span>{{ selectedRechargeToken ? tokenDisplay(selectedRechargeToken) : rChain }}</span>
+            <select v-else v-model="rChain">
+              <option v-for="c in chains" :key="c" :value="c">{{ c }}</option>
+            </select>
+          </div>
+          <div v-if="rechargeTokens.length && isCustomRecharge" class="select-wrap" style="margin-top:8px">
+            <select v-model="rChain">
+              <option v-for="c in chains" :key="c" :value="c">{{ c }}</option>
+            </select>
           </div>
           <span v-if="bridgeTokenError" class="hint">{{ bridgeTokenError }}</span>
         </div>
-        <div class="field-group" style="flex:3">
-          <label>{{ t('bridge.receiver') }} <span class="hint">{{ t('bridge.receiverHint') }}</span></label>
-          <input v-model="rReceiverAddress" class="field-input mono" :placeholder="wallet.address || t('bridge.receiverPh')" @input="depositInfo = null" />
+
+        <div v-if="!isBTCRecharge" class="field-group" style="flex:1">
+          <label for="bridge-recharge-amount">{{ t('bridge.amount') }}</label>
+          <input id="bridge-recharge-amount" v-model="rAmount" class="field-input" placeholder="0.001" inputmode="decimal" type="text" />
         </div>
       </div>
 
-	  <div v-if="isCustomRecharge && rChain !== 'BTC'" class="field-row">
-		<div class="field-group" style="flex:1">
-		  <label>{{ t('bridge.contract') }} <span class="hint">{{ t('bridge.contractHint') }}</span></label>
-		  <input v-model="rNativeContract" class="field-input mono" :placeholder="t('bridge.contractPh')" />
-		</div>
-	  </div>
+      <div v-if="isCustomRecharge && rChain !== 'BTC'" class="field-group">
+        <label>{{ t('bridge.contract') }} <span class="hint">{{ t('bridge.contractHint') }}</span></label>
+        <input v-model="rNativeContract" class="field-input mono" :placeholder="t('bridge.contractPh')" />
+      </div>
 
-      <button class="submit-btn fetch-btn" @click="fetchAddr" :disabled="rFetchingAddr">
-        <svg v-if="rFetchingAddr" class="spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-        <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-        {{ rFetchingAddr ? t('bridge.fetching') : isBTCRecharge ? t('bridge.fetchAddr') : t('depositFlow.prepare') }}
-      </button>
-      <p v-if="depositError" class="notice amber" role="alert">{{ depositError }}</p>
+      <div class="receiver-row">
+        <div v-if="!showReceiverInput" class="receiver-compact">
+          <span class="receiver-compact-label">{{ t('bridge.receiver') }}</span>
+          <code class="mono receiver-compact-val" :title="wallet.address">{{ shortHash(wallet.address, 8) }}</code>
+          <button type="button" class="link-btn" data-testid="edit-receiver-btn" @click="editingReceiver = true">{{ t('bridge.receiverEdit') }}</button>
+        </div>
+        <div v-else class="field-group" style="margin-bottom:0">
+          <label class="asset-label-row">
+            <span>{{ t('bridge.receiver') }} <span class="hint">{{ t('bridge.receiverHint') }}</span></span>
+            <button v-if="wallet.connected && !receiverInvalid" type="button" class="link-btn" @click="editingReceiver = false">{{ t('bridge.receiverDone') }}</button>
+          </label>
+          <input v-model="rReceiverAddress" class="field-input mono" data-testid="recharge-receiver-input" :placeholder="wallet.address || t('bridge.receiverPh')" />
+          <p v-if="receiverInvalid" class="field-note error" role="alert">{{ t('bridge.invalidReceiver') }}</p>
+        </div>
+      </div>
 
-      <div v-if="depositInfo" class="vault-card">
-        <div class="vault-header">
-          <span class="vault-badge">Vault #{{ depositInfo.vault_id }}</span>
-          <span class="vault-label">{{ t('bridge.vaultAllocated') }}</span>
-        </div>
-        <div v-if="isBTCRecharge" class="vault-row">
-          <span class="vault-key">{{ t('bridge.vaultPubkey') }}</span>
-          <span class="vault-val mono">{{ depositInfo.vault_pubkey.slice(0, 20) }}…</span>
-          <button class="copy-btn" @click="copy(depositInfo!.vault_pubkey)">{{ t('bridge.copyFull') }}</button>
-        </div>
-        <div v-if="isBTCRecharge" class="vault-row">
-          <span class="vault-key">{{ t('bridge.receiver') }}</span>
-          <span class="vault-val mono addr">{{ btcDepositReceiver }}</span>
-          <button class="copy-btn" @click="copy(btcDepositReceiver)">{{ t('bridge.copy') }}</button>
-        </div>
-        <div v-if="isBTCRecharge" class="vault-row">
-          <span class="vault-key">{{ t('bridge.tweak') }}</span>
-          <span class="vault-val mono">{{ depositInfo.tweak }}</span>
-          <button class="copy-btn" @click="copy(depositInfo!.tweak || '')">{{ t('bridge.copyFull') }}</button>
-        </div>
-        <div v-if="isBTCRecharge" class="vault-row">
-          <span class="vault-key">{{ t('bridge.scriptPubkey') }}</span>
-          <span class="vault-val mono">{{ depositInfo.script_pubkey }}</span>
-          <button class="copy-btn" @click="copy(depositInfo!.script_pubkey)">{{ t('bridge.copyFull') }}</button>
-        </div>
-        <div v-if="isBTCRecharge" class="vault-row">
-          <span class="vault-key">{{ t('bridge.depositAddr') }}</span>
-          <span class="vault-val mono addr">{{ depositInfo.deposit_address }}</span>
-          <button class="copy-btn green" @click="copy(depositInfo!.deposit_address)">{{ t('bridge.copy') }}</button>
-        </div>
-        <template v-if="!isBTCRecharge">
-          <div class="vault-row"><span class="vault-key">{{ t('depositFlow.vault') }}</span><span class="vault-val mono addr">{{ depositInfo.vault_address }}</span></div>
-        </template>
-        <div v-if="isBTCRecharge" class="derivation-proof">
-          <strong>{{ t('bridge.derivationTitle') }}</strong>
-          <code>t = H<sub>TapTweak</sub>(P<sub>x</sub> || receiver)</code>
-          <code>P′ = P + t·G → scriptPubKey → {{ depositInfo.deposit_address }}</code>
-          <p>{{ t('bridge.derivationHint') }}</p>
-        </div>
-        <p v-if="isBTCRecharge && depositInfo.watch_registered" class="watch-status success">
-          {{ t('bridge.watchRegistered', { expires: btcWatchExpiry }) }}
+      <template v-if="!isBTCRecharge">
+        <p class="recharge-auto-summary" data-testid="recharge-auto-summary">
+          {{ rechargeCreditPreview ? t('bridge.autoFeeSummary', rechargeCreditPreview) : t('bridge.autoFeeSummarySimple') }}
         </p>
-        <p v-else-if="isBTCRecharge" class="watch-status warning">{{ t('bridge.watchUnavailable') }}</p>
-        <p class="vault-hint">{{ isBTCRecharge ? (depositInfo.watch_registered ? t('bridge.vaultTransferAutoHint', { chain: rChain }) : t('bridge.vaultTransferHint', { chain: rChain })) : t('depositFlow.noDirectTransfer') }}</p>
-      </div>
 
-      <template v-if="depositInfo">
-        <div v-if="isBTCRecharge && !depositInfo.watch_registered" class="field-row" style="margin-top:8px">
-          <div class="field-group" style="flex:3">
-            <label>{{ t('bridge.nativeTxHash') }}</label>
-            <input v-model="rNativeTxHash" class="field-input mono" :placeholder="t('bridge.nativeTxHashPh')" />
-          </div>
-          <div class="field-group" style="flex:1">
-            <label>Vout <span class="hint">{{ t('bridge.voutHint') }}</span></label>
-            <input v-model.number="rNativeVout" class="field-input" type="number" min="0" placeholder="0" />
-          </div>
+        <p v-if="rFetchingAddr" class="vault-preparing" role="status">
+          <svg class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+          <span>{{ t('bridge.vaultPreparing') }}</span>
+        </p>
+        <div v-else-if="depositError" class="notice amber vault-error-row" role="alert">
+          <span>{{ depositError }}</span>
+          <button type="button" class="refresh-btn" data-testid="retry-prepare-btn" @click="prepareAccountVault(true)">{{ t('bridge.retryPrepare') }}</button>
         </div>
 
-        <div v-if="!isBTCRecharge || !depositInfo.watch_registered" class="field-row">
-          <div class="field-group half">
-            <label>{{ t('bridge.amount') }}</label>
-            <input v-model="rAmount" class="field-input" placeholder="0.001" type="number" min="0" step="any" />
-          </div>
-          <div class="field-group half">
-            <label>{{ t('bridge.witnessFee') }}</label>
-            <input v-model="rFee" class="field-input" placeholder="0.01" type="number" min="0.01" step="0.00000001" />
-          </div>
-        </div>
+        <AccountDepositPanel v-if="depositInfo" :info="depositInfo" :chain="rChain" :receiver="depositReceiver" :token="rNativeContract" :amount="rAmount" :node="node" :submitted-id="routedRequestID" :current-height="withdrawCurrentHeight" @proof="receiveDepositProof" @tracked="receiveTrackedDeposit" />
 
-        <div class="recharge-economics" role="note">
-          <p>{{ t('bridge.depositEconomics') }}</p>
-          <p>{{ t('bridge.requesterBond') }}</p>
-          <p v-if="isBTCRecharge && depositInfo.watch_registered">{{ t('bridge.autoRequester') }}</p>
-          <p v-else>{{ t('bridge.manualRequester') }}</p>
-          <p v-if="rechargeCreditPreview">
-            {{ t('bridge.creditPreview', rechargeCreditPreview) }}
-          </p>
-        </div>
+        <FbExchangeOrderBox :chain="rChain" :contract="rNativeContract" :receiver="depositReceiver || rReceiverAddress || wallet.address" />
 
-        <AccountDepositPanel v-if="!isBTCRecharge" :info="depositInfo" :chain="rChain" :receiver="rReceiverAddress || wallet.address" :token="rNativeContract" :amount="rAmount" :node="node" :submitted-id="routedRequestID" @proof="receiveDepositProof" />
-        <button v-if="!isBTCRecharge || !depositInfo.watch_registered" class="submit-btn green" @click="submitRecharge" :disabled="rLoading || !wallet.connected || (!isBTCRecharge && (!routedProof || !!routedRequestID))">
-          <svg v-if="rLoading" class="spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-          {{ rLoading ? t('bridge.submitting') : t('bridge.submitDeposit') }}
+        <details v-if="depositInfo" class="recharge-advanced" data-testid="recharge-advanced">
+          <summary>{{ t('bridge.advancedFallbackTitle') }}</summary>
+          <div class="recharge-advanced-body">
+            <div class="vault-card compact">
+              <div class="vault-header">
+                <span class="vault-badge">Vault #{{ depositInfo.vault_id }}</span>
+                <span class="vault-label">{{ t('depositFlow.vault') }}</span>
+              </div>
+              <div class="vault-row">
+                <span class="vault-val mono addr">{{ depositInfo.vault_address }}</span>
+                <button type="button" class="copy-btn" @click="copy(depositInfo!.vault_address || '')">{{ t('bridge.copy') }}</button>
+              </div>
+              <p class="vault-hint">{{ t('depositFlow.noDirectTransfer') }}</p>
+            </div>
+
+            <p v-if="manualFallbackBlocked" class="watch-status success" data-testid="manual-already-submitted">
+              {{ t('bridge.manualAlreadySubmitted', { id: trackedDeposit.requestID }) }}
+            </p>
+
+            <div class="field-row">
+              <div class="field-group half">
+                <label>{{ t('bridge.witnessFee') }}</label>
+                <input v-model="rFee" class="field-input" placeholder="0.01" type="number" min="0.01" step="0.00000001" />
+              </div>
+            </div>
+
+            <div class="recharge-economics" role="note">
+              <p>{{ t('bridge.depositEconomics') }}</p>
+              <p>{{ t('bridge.requesterBond') }}</p>
+              <p>{{ t('bridge.autoAccountRequester') }}</p>
+              <p>{{ t('bridge.manualRequester') }}</p>
+              <p v-if="rechargeCreditPreview">{{ t('bridge.creditPreview', rechargeCreditPreview) }}</p>
+            </div>
+
+            <button class="submit-btn green" @click="submitRecharge" :disabled="rLoading || !wallet.connected || !routedProof || !!routedRequestID || manualFallbackBlocked">
+              <svg v-if="rLoading" class="spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+              {{ rLoading ? t('bridge.submitting') : t('bridge.submitDeposit') }}
+            </button>
+            <div v-if="rResult" class="tx-result" :class="{ error: rResult.startsWith(t('bridge.errorPrefix')) }">{{ rResult }}</div>
+          </div>
+        </details>
+      </template>
+
+      <template v-else>
+        <button class="submit-btn fetch-btn" @click="fetchAddr" :disabled="rFetchingAddr">
+          <svg v-if="rFetchingAddr" class="spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+          <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+          {{ rFetchingAddr ? t('bridge.fetching') : t('bridge.fetchAddr') }}
         </button>
-        <div v-if="rResult" class="tx-result" :class="{ error: rResult.startsWith(t('bridge.errorPrefix')) }">{{ rResult }}</div>
+        <p v-if="depositError" class="notice amber" role="alert">{{ depositError }}</p>
+
+        <div v-if="depositInfo" class="vault-card">
+          <div class="vault-header">
+            <span class="vault-badge">Vault #{{ depositInfo.vault_id }}</span>
+            <span class="vault-label">{{ t('bridge.vaultAllocated') }}</span>
+          </div>
+          <div class="vault-row">
+            <span class="vault-key">{{ t('bridge.depositAddr') }}</span>
+            <span class="vault-val mono addr">{{ depositInfo.deposit_address }}</span>
+            <button type="button" class="copy-btn green" @click="copy(depositInfo!.deposit_address)">{{ t('bridge.copy') }}</button>
+          </div>
+          <div class="vault-row">
+            <span class="vault-key">{{ t('bridge.receiver') }}</span>
+            <span class="vault-val mono addr">{{ depositReceiver }}</span>
+            <button type="button" class="copy-btn" @click="copy(depositReceiver)">{{ t('bridge.copy') }}</button>
+          </div>
+          <p v-if="depositInfo.watch_registered" class="watch-status success">
+            {{ t('bridge.watchRegistered', { expires: btcWatchExpiry }) }}
+          </p>
+          <p v-else class="watch-status warning">{{ t('bridge.watchUnavailable') }}</p>
+          <p class="vault-hint">
+            {{ depositInfo.watch_registered ? `${t('bridge.vaultTransferAutoHint', { chain: rChain })} ${t('bridge.btcAutoSummary')}` : t('bridge.vaultTransferHint', { chain: rChain }) }}
+          </p>
+
+          <details class="recharge-advanced nested" data-testid="btc-verify-advanced">
+            <summary>{{ t('bridge.btcVerifyAdvancedTitle') }}</summary>
+            <div class="recharge-advanced-body">
+              <div class="vault-row">
+                <span class="vault-key">{{ t('bridge.vaultPubkey') }}</span>
+                <span class="vault-val mono">{{ depositInfo.vault_pubkey.slice(0, 20) }}…</span>
+                <button type="button" class="copy-btn" @click="copy(depositInfo!.vault_pubkey)">{{ t('bridge.copyFull') }}</button>
+              </div>
+              <div class="vault-row">
+                <span class="vault-key">{{ t('bridge.tweak') }}</span>
+                <span class="vault-val mono">{{ depositInfo.tweak }}</span>
+                <button type="button" class="copy-btn" @click="copy(depositInfo!.tweak || '')">{{ t('bridge.copyFull') }}</button>
+              </div>
+              <div class="vault-row">
+                <span class="vault-key">{{ t('bridge.scriptPubkey') }}</span>
+                <span class="vault-val mono">{{ depositInfo.script_pubkey }}</span>
+                <button type="button" class="copy-btn" @click="copy(depositInfo!.script_pubkey)">{{ t('bridge.copyFull') }}</button>
+              </div>
+              <div class="derivation-proof">
+                <strong>{{ t('bridge.derivationTitle') }}</strong>
+                <code>t = H<sub>TapTweak</sub>(P<sub>x</sub> || receiver)</code>
+                <code>P′ = P + t·G → scriptPubKey → {{ depositInfo.deposit_address }}</code>
+                <p>{{ t('bridge.derivationHint') }}</p>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <FbExchangeOrderBox :chain="rChain" :contract="rNativeContract" :receiver="depositReceiver || rReceiverAddress || wallet.address" />
+
+        <details v-if="depositInfo" class="recharge-advanced" data-testid="btc-manual-fallback" :open="!depositInfo.watch_registered">
+          <summary>{{ t('bridge.advancedFallbackTitle') }}</summary>
+          <div class="recharge-advanced-body">
+            <div class="field-row">
+              <div class="field-group" style="flex:3">
+                <label>{{ t('bridge.nativeTxHash') }}</label>
+                <input v-model="rNativeTxHash" class="field-input mono" :placeholder="t('bridge.nativeTxHashPh')" />
+              </div>
+              <div class="field-group" style="flex:1">
+                <label>Vout <span class="hint">{{ t('bridge.voutHint') }}</span></label>
+                <input v-model.number="rNativeVout" class="field-input" type="number" min="0" placeholder="0" />
+              </div>
+            </div>
+
+            <div class="field-row">
+              <div class="field-group half">
+                <label for="bridge-recharge-amount">{{ t('bridge.amount') }}</label>
+                <input id="bridge-recharge-amount" v-model="rAmount" class="field-input" placeholder="0.001" inputmode="decimal" type="text" />
+              </div>
+              <div class="field-group half">
+                <label>{{ t('bridge.witnessFee') }}</label>
+                <input v-model="rFee" class="field-input" placeholder="0.01" type="number" min="0.01" step="0.00000001" />
+              </div>
+            </div>
+
+            <div class="recharge-economics" role="note">
+              <p>{{ t('bridge.depositEconomics') }}</p>
+              <p>{{ t('bridge.requesterBond') }}</p>
+              <p v-if="depositInfo.watch_registered">{{ t('bridge.autoRequester') }}</p>
+              <p v-else>{{ t('bridge.manualRequester') }}</p>
+              <p v-if="rechargeCreditPreview">{{ t('bridge.creditPreview', rechargeCreditPreview) }}</p>
+            </div>
+
+            <button class="submit-btn green" @click="submitRecharge" :disabled="rLoading || !wallet.connected">
+              <svg v-if="rLoading" class="spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+              {{ rLoading ? t('bridge.submitting') : t('bridge.submitDeposit') }}
+            </button>
+            <div v-if="rResult" class="tx-result" :class="{ error: rResult.startsWith(t('bridge.errorPrefix')) }">{{ rResult }}</div>
+          </div>
+        </details>
       </template>
     </div>
 
 
-    <div v-if="mode === 'withdraw'" class="withdraw-flow">
+    <div v-if="mode === 'withdraw' && !pendingWithdraw" class="withdraw-flow">
       <div class="withdraw-flow-heading">
         <div><h3>{{ t('bridge.withdrawTitle') }}</h3><p>{{ t('withdrawClaim.flowHint') }}</p></div>
         <button v-if="hasSelectedWithdrawal" type="button" class="refresh-btn" @click="startNewWithdrawal">{{ t('withdrawClaim.newRequest') }}</button>
       </div>
 
-      <WithdrawClaimPanel :node="node" :withdraw-id="selectedResult.withdrawID" :request-tx-id="selectedResult.requestTxID" :draft-chain="selectedWithdrawToken?.native_chain">
+      <WithdrawClaimPanel :node="node" :withdraw-id="selectedResult.withdrawID" :request-tx-id="selectedResult.requestTxID" :draft-chain="selectedWithdrawToken?.native_chain" :current-height="withdrawCurrentHeight">
       <template #request>
       <fieldset class="withdraw-fields" :disabled="wLoading">
       <div class="field-group">
@@ -1222,7 +1515,7 @@ async function submitWithdraw() {
         </div>
         </template>
         </WithdrawAssetSelect>
-        <p v-if="selectedWithdrawToken?.native_contract" class="field-note token-contract">{{ t('bridge.contract') }}: <code>{{ selectedWithdrawToken.native_contract }}</code></p>
+        <p v-if="selectedWithdrawToken?.native_contract" class="field-note token-contract">{{ t('bridge.contract') }}: <code>{{ selectedWithdrawToken.native_contract }}</code> <button type="button" class="copy-btn" @click="copy(selectedWithdrawToken.native_contract)">{{ t('bridge.copy') }}</button></p>
         <WithdrawTokenMetadata v-if="selectedWithdrawToken?.native_contract" ref="withdrawMetadata" :node="node" :token="selectedWithdrawToken" :disabled="wLoading" @ready="withdrawMetadataReady = $event" />
         <div v-if="showWithdrawAvailability" data-testid="withdraw-rotation-status" class="withdraw-rotation-status" :class="withdrawAvailabilityClass">
           <strong>{{ withdrawAvailabilityHeadline }}</strong>
@@ -1255,6 +1548,7 @@ async function submitWithdraw() {
         <p class="field-note">{{ t('bridge.withdrawBroadcastFeeHint') }}</p>
       </div>
 
+      <p v-if="!(isBTCWithdraw && btcPolicy?.active)" class="field-note" data-testid="withdraw-batch-rule-hint">{{ t('bridge.withdrawBatchRuleHint', { size: isBTCWithdraw ? 256 : 64, blocks: 100 }) }}</p>
       <p class="field-note amber withdrawal-warning">{{ t('withdrawClaim.requestRisk') }}<template v-if="selectedWithdrawToken?.native_chain?.toUpperCase() !== 'BTC'"> {{ t('withdrawClaim.expiryShort') }}</template></p>
       <button type="button" class="submit-btn amber" @click="submitWithdraw" :disabled="wLoading || !wallet.connected || bridgeTokenLoading || !selectedWithdrawToken || selectedWithdrawBlocked || (Boolean(selectedWithdrawToken?.native_contract) && !withdrawMetadataReady) || !wToAddress.trim() || !wAmount">
         <svg v-if="wLoading" class="spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
@@ -1288,7 +1582,7 @@ async function submitWithdraw() {
       <div class="form-title history-title">
         <div class="ht-left">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#818cf8" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-          {{ t('bridge.historyTitle') }}
+          {{ t('bridge.historyTitle') }} <HistoryNotice :notice="coverage" />
         </div>
         <button class="refresh-btn" @click="loadHistory" :disabled="historyLoading || !wallet.connected" :title="wallet.connected ? t('bridge.refresh') : t('trading.walletRequired')">
           <svg :class="{ spin: historyLoading }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/></svg>
@@ -1298,7 +1592,7 @@ async function submitWithdraw() {
 
       <div v-if="!wallet.connected" class="history-empty">{{ t('bridge.historyWalletRequired') }}</div>
       <div v-else-if="historyError" class="tx-result error">{{ t('bridge.errorPrefix') }}: {{ historyError }}</div>
-      <div v-else-if="!historyLoading && historyTxs.length === 0" class="history-empty">{{ t('bridge.historyEmpty') }}</div>
+      <div v-else-if="!historyLoading && historyTxs.length === 0" class="history-empty">{{ coverage ? (locale === 'zh' ? '可查记录中暂无充值或提现。' : 'No deposits or withdrawals in the available records.') : t('bridge.historyEmpty') }}</div>
       <div v-else class="history-list">
         <div
           v-for="tx in historyTxs"
@@ -1317,6 +1611,7 @@ async function submitWithdraw() {
           <span :class="['status-chip', bridgeStatusClass(bridgeDisplayStatus(tx))]">{{ bridgeStatusLabel(bridgeDisplayStatus(tx)) }}</span>
           <div v-if="tx.tx_type === 'WitnessRequest'" class="history-recharge-reward" @click.stop>
             <p v-if="tx.bridge_gross_amount">{{ t('bridge.rewardGross') }}: {{ formatAssetAmount(tx.bridge_gross_amount, tx.bridge_asset || '') }} {{ assetDisplayLabel(tx.bridge_asset) }}</p>
+            <p v-if="rechargeStageHint(tx)" class="history-recharge-stage" data-testid="history-recharge-stage">{{ rechargeStageHint(tx) }}</p>
             <RechargeRewardSummary v-if="tx.bridge_reward" :reward="tx.bridge_reward" />
             <p v-else>{{ rechargeRewardStatus(tx) }}</p>
           </div>
@@ -1380,6 +1675,7 @@ async function submitWithdraw() {
 .notice.amber { background: rgba(245,158,11,0.08); border: 1px solid rgba(245,158,11,0.2); color: #fbbf24; }
 
 .form-card { background: rgba(15,23,42,0.5); border: 1px solid rgba(255,255,255,0.06); border-radius: 20px; padding: 32px; }
+.recharge-asset-recovery { margin-inline-start: 6px; color: #93c5fd; text-decoration: underline; }
 .form-title { display: flex; align-items: center; gap: 10px; font-size: 0.9rem; font-weight: 700; color: #94a3b8; margin-bottom: 28px; }
 
 .field-group { display: flex; flex-direction: column; gap: 8px; margin-bottom: 22px; min-width: 0; }
@@ -1389,10 +1685,26 @@ async function submitWithdraw() {
 .field-note.amber { color: #fbbf24; }
 .field-note.error { color: #f87171; }
 .field-row { display: flex; gap: 20px; }
-.recharge-primary-row { display: grid; grid-template-columns: minmax(200px, 0.75fr) minmax(320px, 1.65fr); }
+.recharge-primary-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .field-group.half { flex: 1; }
-.asset-current { display: inline-flex; align-items: center; gap: 8px; min-width: 0; margin-top: 8px; color: #cbd5e1; font-size: 0.78rem; font-weight: 700; }
+.asset-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.asset-current { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: #cbd5e1; font-size: 0.74rem; font-weight: 700; text-transform: none; letter-spacing: 0; }
 .asset-current span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.receiver-row { margin-bottom: 14px; }
+.receiver-compact { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px; background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.06); font-size: 0.8rem; }
+.receiver-compact-label { font-size: 0.72rem; font-weight: 700; color: #64748b; }
+.receiver-compact-val { flex: 1; color: #cbd5e1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-btn { border: 0; background: transparent; color: #818cf8; font-size: 0.74rem; font-weight: 600; cursor: pointer; padding: 0; text-transform: none; }
+.link-btn:hover { text-decoration: underline; }
+.recharge-auto-summary { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.22); color: #a7f3d0; font-size: 0.8rem; line-height: 1.5; }
+.vault-preparing { display: flex; align-items: center; gap: 8px; margin: 10px 0; font-size: 0.8rem; color: #94a3b8; }
+.vault-error-row { justify-content: space-between; }
+.recharge-advanced { margin-top: 14px; padding: 10px 14px; border-radius: 12px; border: 1px solid rgba(148,163,184,0.16); background: rgba(0,0,0,0.2); }
+.recharge-advanced.nested { margin-top: 12px; background: rgba(15,23,42,0.45); }
+.recharge-advanced > summary { cursor: pointer; font-size: 0.78rem; font-weight: 600; color: #94a3b8; user-select: none; }
+.recharge-advanced > summary:hover { color: #cbd5e1; }
+.recharge-advanced-body { display: grid; gap: 10px; margin-top: 12px; }
+.vault-card.compact { margin-bottom: 0; padding: 12px 14px; }
 .field-input {
   background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px;
   color: #e2e8f0; padding: 10px 14px; font-size: 0.9rem; outline: none; transition: border-color 0.2s;
@@ -1458,6 +1770,7 @@ async function submitWithdraw() {
 .history-row { display: grid; grid-template-columns: 78px 1fr 72px 1fr 1fr 72px; align-items: center; gap: 10px; padding: 10px 12px; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.05); border-radius: 10px; cursor: pointer; transition: all 0.15s; }
 .history-row:hover { background: rgba(99,102,241,0.08); border-color: rgba(99,102,241,0.25); }
 .history-recharge-reward{grid-column:1/-1;color:#cbd5e1;font-size:12px}.history-recharge-reward p{margin:2px 0}
+.history-recharge-stage{color:#fbbf24;font-weight:500}
 .history-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; }
 .history-cancel-btn { border-color: rgba(248,113,113,.4); background: rgba(127,29,29,.12); color: #fecaca; }
 .history-cancel-btn:hover:not(:disabled) { background: rgba(127,29,29,.24); }

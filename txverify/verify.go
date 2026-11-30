@@ -11,6 +11,7 @@ package txverify
 import (
 	"crypto/sha256"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 	"fmt"
 	"strconv"
@@ -20,7 +21,7 @@ import (
 const verifiedSignatureCacheLimit = 131072
 
 var verifiedSignatureCache = struct {
-	sync.Mutex
+	sync.RWMutex
 	seen map[string]struct{}
 	keys []string
 	next int
@@ -33,8 +34,8 @@ func verifiedSignatureCacheKey(base *pb.BaseMessage, expectedChainID uint64, pub
 }
 
 func verifiedSignatureCached(key string) bool {
-	verifiedSignatureCache.Lock()
-	defer verifiedSignatureCache.Unlock()
+	verifiedSignatureCache.RLock()
+	defer verifiedSignatureCache.RUnlock()
 	_, ok := verifiedSignatureCache.seen[key]
 	return ok
 }
@@ -59,6 +60,19 @@ func rememberVerifiedSignature(key string) {
                                                                                    
                                                                                  
 func Verify(tx *pb.AnyTx, expectedChainID uint64) error {
+	return verify(tx, expectedChainID, false, false)
+}
+
+                                                                               
+                                                                            
+func VerifyAtHeight(tx *pb.AnyTx, expectedChainID, blockHeight uint64) error {
+	historicalFees := protocol.UseHistoricalLocal20EVMFee(expectedChainID, blockHeight)
+	metaHeight := protocol.TokenMetadataActivationHeight(expectedChainID)
+	legacyMetadata := metaHeight > 0 && blockHeight < metaHeight
+	return verify(tx, expectedChainID, historicalFees, legacyMetadata)
+}
+
+func verify(tx *pb.AnyTx, expectedChainID uint64, historicalFees, legacyMetadata bool) error {
 	if tx == nil {
 		return fmt.Errorf("nil transaction")
 	}
@@ -75,6 +89,37 @@ func Verify(tx *pb.AnyTx, expectedChainID uint64) error {
 	if base.ChainId != expectedChainID {
 		return fmt.Errorf("InvalidChainID: got %d, want %d", base.ChainId, expectedChainID)
 	}
+	if err := validateAccountDestination(tx); err != nil {
+		return err
+	}
+	if issue := tx.GetIssueTokenTx(); issue != nil {
+		if err := validateIssuanceID(base.TxId); err != nil {
+			return err
+		}
+		if protocol.TokenMetadataActivationHeight(expectedChainID) == 0 || legacyMetadata {
+			if issue.Metadata != nil {
+				return fmt.Errorf("token metadata is not active for this chain or block height")
+			}
+		} else if err := pb.ValidateIssueTokenMetadata(issue.Metadata); err != nil {
+			return err
+		}
+	}
+	if base.WalletValidUntilHeight != 0 {
+		return verifyLocal20WalletAction(tx, expectedChainID, legacyMetadata)
+	}
+	if err := validateAssetReferences(tx); err != nil {
+		return err
+	}
+	if guardianTx := tx.GetFrostGuardianSignatureTx(); guardianTx != nil {
+		return verifyFrostGuardianSignatureTx(tx, base, guardianTx)
+	}
+	if raw := tx.GetTransaction().GetEvmRawTx(); len(raw) != 0 {
+		return verifyLocal20EVMTransfer(tx, raw, expectedChainID, historicalFees)
+	}
+	if stake := tx.GetWitnessStakeTx(); len(stake.GetWalletSignature()) != 0 || stake.GetValidUntilHeight() != 0 {
+		return verifyLocal20WitnessStake(tx, stake, expectedChainID)
+	}
+
 	                                                                            
 	if canonical := tx.GenerateTxID(); canonical != base.TxId {
 		return fmt.Errorf("tx_id mismatch: got %s, canonical %s", base.TxId, canonical)
@@ -93,14 +138,38 @@ func Verify(tx *pb.AnyTx, expectedChainID uint64) error {
 	if verifiedSignatureCached(cacheKey) {
 		return nil
 	}
-	derivedAddr, err := utils.AddressFromSecp256k1PubKey(pubBytes)
-	if err != nil || derivedAddr != base.FromAddress {
-		return fmt.Errorf("public key does not match from_address")
-	}
 	digest := sha256.Sum256([]byte(base.TxId))
-	if !utils.VerifyECDSASignature(pubBytes, digest[:], base.Signature) {
-		return fmt.Errorf("invalid ECDSA signature")
+	if err := utils.VerifyDexAccountSignature(pubBytes, digest[:], base.Signature, base.FromAddress); err != nil {
+		return err
 	}
 	rememberVerifiedSignature(cacheKey)
+	return nil
+}
+
+func verifyFrostGuardianSignatureTx(tx *pb.AnyTx, base *pb.BaseMessage, g *pb.FrostGuardianSignatureTx) error {
+	if base.FromAddress != "" || base.Fee != "0" || base.Nonce != 0 || len(base.Signature) != 0 ||
+		(base.PublicKeys != nil && len(base.PublicKeys.Keys) != 0) ||
+		base.TargetHeight != 0 || base.OnlyProposer != "" || base.WalletValidUntilHeight != 0 {
+		return fmt.Errorf("invalid guardian signature tx base message")
+	}
+	if canonical := tx.GenerateTxID(); canonical != base.TxId {
+		return fmt.Errorf("tx_id mismatch: got %s, canonical %s", base.TxId, canonical)
+	}
+	sigSize := 96
+	switch g.Chain {
+	case "btc":
+		sigSize = 64
+	case "eth", "bnb", "base", "arb", "trx":
+	default:
+		return fmt.Errorf("invalid guardian signature chain: %q", g.Chain)
+	}
+	if g.KeyEpoch == 0 || g.JobId == "" || len(g.JobId) > 256 || len(g.TemplateHash) != 32 || len(g.Signatures) == 0 || len(g.Signatures) > 500 {
+		return fmt.Errorf("invalid guardian signature payload")
+	}
+	for i, sig := range g.Signatures {
+		if len(sig) != sigSize {
+			return fmt.Errorf("invalid guardian signature[%d] length %d, want %d", i, len(sig), sigSize)
+		}
+	}
 	return nil
 }

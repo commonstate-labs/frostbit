@@ -14,7 +14,7 @@ type TestIdentity struct {
 	PrivateKey    *secp256k1.PrivateKey
 	PrivateKeyHex string                 
 	PublicKey     []byte                         
-	Address       string                                
+	Address       string                                    
 }
 
                                                                                                                      

@@ -109,7 +109,7 @@ func TestValidateArbitrageRuntimeSecret(t *testing.T) {
 	if err := validateArbitrageRuntimeSecret(false, testRuntimeKey(t, "01"), ""); err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("disabled with key error = %v", err)
 	}
-	if err := validateArbitrageRuntimeSecret(false, nil, "fbc1qexpected"); err == nil || !strings.Contains(err.Error(), "disabled") {
+	if err := validateArbitrageRuntimeSecret(false, nil, "0xf1b000000000000000000000000000000000002d"); err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("disabled with expected address error = %v", err)
 	}
 	if err := validateArbitrageRuntimeSecret(true, testRuntimeKey(t, "01"), ""); err != nil {

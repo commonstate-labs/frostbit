@@ -1,6 +1,7 @@
 package vm_test
 
 import (
+	"dex/assetid"
 	"dex/db"
 	"dex/keys"
 	"dex/logs"
@@ -30,8 +31,8 @@ func TestOrderBalance_TakerAtomic(t *testing.T) {
 	bobAddr := "bob"
 
 	                                                                                                                 
-	createE2ETestAccount(t, dbMgr, aliceAddr, map[string]string{"BTC": "1000000000", "USDT": "0", "FB": "100000"})            
-	createE2ETestAccount(t, dbMgr, bobAddr, map[string]string{"BTC": "0", "USDT": "10000000000000", "FB": "100000"})               
+	createE2ETestAccount(t, dbMgr, aliceAddr, map[string]string{"BTC": "1000000000", "USDT": "0", assetid.FB: "100000"})            
+	createE2ETestAccount(t, dbMgr, bobAddr, map[string]string{"BTC": "0", "USDT": "10000000000000", assetid.FB: "100000"})               
 	require.NoError(t, dbMgr.ForceFlush())
 
 	                                            
@@ -43,12 +44,12 @@ func TestOrderBalance_TakerAtomic(t *testing.T) {
 	require.NoError(t, executor.CommitFinalizedBlock(block1))
 	require.NoError(t, dbMgr.ForceFlush())
 
-	                                                                                  
-	                                                                                        
+	                                                                                                   
+	                                                                                                                        
 	buyOrder := createBuyOrder("b1", bobAddr, "BTC", "USDT", "5000000000000", "100000000")
 	block2 := &pb.Block{
 		BlockHash: "b2",
-		Header:    &pb.BlockHeader{Height: 2, PrevBlockHash: "b1", StateRoot: dbMgr.GetStateFingerprint()},
+		Header:    &pb.BlockHeader{Height: 2, PrevBlockHash: "b1", Miner: "proposer", StateRoot: dbMgr.GetStateFingerprint()},
 		Body:      []*pb.AnyTx{buyOrder},
 	}
 	require.NoError(t, executor.CommitFinalizedBlock(block2))
@@ -58,7 +59,8 @@ func TestOrderBalance_TakerAtomic(t *testing.T) {
 	bobBTC := getE2EBalance(t, dbMgr, bobAddr, "BTC")
 	assert.Equal(t, "5000000000000", bobUSDT.Balance)              
 	assert.Equal(t, "0", bobUSDT.OrderFrozenBalance)
-	assert.Equal(t, "100000000", bobBTC.Balance)         
+	assert.Equal(t, "99950000", bobBTC.Balance)                           
+	assert.Equal(t, "10000", getE2EBalance(t, dbMgr, "proposer", "BTC").Balance)
 }
 
                                                                            
@@ -77,8 +79,8 @@ func TestOrderBalance_BuyRefund(t *testing.T) {
 	bobAddr := "bob"
 
 	                                                                                          
-	createE2ETestAccount(t, dbMgr, aliceAddr, map[string]string{"BTC": "1000000000", "USDT": "0", "FB": "100000"})            
-	createE2ETestAccount(t, dbMgr, bobAddr, map[string]string{"BTC": "0", "USDT": "10000000000000", "FB": "100000"})               
+	createE2ETestAccount(t, dbMgr, aliceAddr, map[string]string{"BTC": "1000000000", "USDT": "0", assetid.FB: "100000"})            
+	createE2ETestAccount(t, dbMgr, bobAddr, map[string]string{"BTC": "0", "USDT": "10000000000000", assetid.FB: "100000"})               
 	require.NoError(t, dbMgr.ForceFlush())
 
 	block1 := &pb.Block{
@@ -90,11 +92,11 @@ func TestOrderBalance_BuyRefund(t *testing.T) {
 	require.NoError(t, dbMgr.ForceFlush())
 
 	                                                                                               
-	                                                                               
+	                                                                                            
 	buyOrder := createBuyOrder("b1", bobAddr, "BTC", "USDT", "6000000000000", "100000000")
 	block2 := &pb.Block{
 		BlockHash: "b2",
-		Header:    &pb.BlockHeader{Height: 2, PrevBlockHash: "b1", StateRoot: dbMgr.GetStateFingerprint()},
+		Header:    &pb.BlockHeader{Height: 2, PrevBlockHash: "b1", Miner: "proposer", StateRoot: dbMgr.GetStateFingerprint()},
 		Body:      []*pb.AnyTx{buyOrder},
 	}
 	require.NoError(t, executor.CommitFinalizedBlock(block2))
@@ -105,7 +107,8 @@ func TestOrderBalance_BuyRefund(t *testing.T) {
 	t.Logf("Bob USDT Balance: %s, Frozen: %s", bobUSDT.Balance, bobUSDT.OrderFrozenBalance)
 	assert.Equal(t, "6000000000000", bobUSDT.Balance, "Bob should get 20000 USDT refund for price improvement")
 	assert.Equal(t, "0", bobUSDT.OrderFrozenBalance)
-	assert.Equal(t, "100000000", bobBTC.Balance)
+	assert.Equal(t, "99950000", bobBTC.Balance)
+	assert.Equal(t, "10000", getE2EBalance(t, dbMgr, "proposer", "BTC").Balance)
 }
 
                                                                     
@@ -121,7 +124,7 @@ func TestOrderBalance_RemoveOrder(t *testing.T) {
 	executor := vm.NewExecutor(dbMgr, registry, nil)
 
 	aliceAddr := "alice"
-	createE2ETestAccount(t, dbMgr, aliceAddr, map[string]string{"BTC": "0", "USDT": "10000000000000", "FB": "100000"})               
+	createE2ETestAccount(t, dbMgr, aliceAddr, map[string]string{"BTC": "0", "USDT": "10000000000000", assetid.FB: "100000"})               
 	require.NoError(t, dbMgr.ForceFlush())
 
 	                                                                                   
@@ -174,7 +177,7 @@ func TestOrderBalance_RemoveOrderRejectsAlreadyCancelled(t *testing.T) {
 	executor := vm.NewExecutor(dbMgr, registry, nil)
 
 	aliceAddr := "alice"
-	createE2ETestAccount(t, dbMgr, aliceAddr, map[string]string{"BTC": "0", "USDT": "20000000000000", "FB": "100000"})
+	createE2ETestAccount(t, dbMgr, aliceAddr, map[string]string{"BTC": "0", "USDT": "20000000000000", assetid.FB: "100000"})
 	require.NoError(t, dbMgr.ForceFlush())
 
 	commit := func(hash, prev string, height uint64, tx *pb.AnyTx) {
@@ -224,7 +227,7 @@ func createE2ETestAccount(t *testing.T, dbMgr *db.Manager, address string, balan
 	dbMgr.EnqueueSet(keys.KeyAccount(address), string(accountData))
 
 	for token, amount := range balances {
-		tokenData, err := proto.Marshal(&pb.Token{Address: token})
+		tokenData, err := proto.Marshal(&pb.Token{Address: token, TotalSupply: "0"})
 		require.NoError(t, err)
 		dbMgr.EnqueueSet(keys.KeyToken(token), string(tokenData))
 

@@ -204,6 +204,20 @@ func loadRechargeRequestAtKey(sv StateView, requestKey string) *pb.RechargeReque
 	return req
 }
 
+                                                                          
+                                                                             
+func readRechargeForUpdate(sv StateView, requestID string) (*pb.RechargeRequest, error) {
+	data, exists, err := sv.Get(keys.KeyRechargeRequest(requestID))
+	if err != nil || !exists {
+		return nil, err
+	}
+	req, ok := rechargeRequestFromData(requestID, data)
+	if !ok || req.RequestId != requestID {
+		return nil, fmt.Errorf("invalid canonical recharge request %s", requestID)
+	}
+	return req, nil
+}
+
 func loadChallengeRecordAtKey(sv StateView, challengeKey string) *pb.ChallengeRecord {
 	challengeID, ok := challengeIDFromStateKey(challengeKey)
 	if !ok {
@@ -342,7 +356,10 @@ func setRechargeRequestWithIndexes(sv StateView, req *pb.RechargeRequest, mix ui
 		return err
 	}
 	requestKey := keys.KeyRechargeRequest(req.RequestId)
-	oldReq := loadRechargeRequestAtKey(sv, requestKey)
+	oldReq, err := readRechargeForUpdate(sv, req.RequestId)
+	if err != nil {
+		return abort(err)
+	}
 	if oldReq != nil && rechargeRequestTerminal(oldReq.Status) {
 		if err := validateRechargeEconomicsPolicy(sv, oldReq); err != nil {
 			return abort(err)
@@ -447,13 +464,19 @@ func applyWriteOpWithRechargeIndexes(sv StateView, op WriteOp, mix, maxShelveWai
 		return nil
 	}
 	if requestID, ok := rechargeRequestIDFromStateKey(op.Key); ok {
-		oldReq := loadRechargeRequestAtKey(sv, op.Key)
 		if op.Del {
+			oldReq, err := readRechargeForUpdate(sv, requestID)
+			if err != nil {
+				return err
+			}
 			sv.Del(op.Key)
 			syncRechargeRequestIndexes(sv, oldReq, nil, mix)
 			return nil
 		}
 		if newReq, ok := rechargeRequestFromData(requestID, op.Value); ok {
+			if newReq.RequestId != requestID {
+				return fmt.Errorf("recharge request key mismatch: %s", requestID)
+			}
 			if newReq.Status == pb.RechargeRequestStatus_RECHARGE_FINALIZED {
 				return applyRechargeFinalized(sv, newReq, minTimeoutHeight, mix)
 			}

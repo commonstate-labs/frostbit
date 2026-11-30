@@ -51,3 +51,44 @@ func TestBoundedCacheCanceledCallerDoesNotWaitForSharedFill(t *testing.T) {
 		t.Fatalf("shared fill result = %q, %v; want ready, nil", got.value, got.err)
 	}
 }
+
+func TestBoundedCacheStaleInflightDoesNotWriteBack(t *testing.T) {
+	cache := newBoundedTTLCache[string](4, 1024, 2)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	calls := 0
+	loader := func(context.Context) (string, int64, time.Duration, error) {
+		calls++
+		if calls == 1 {
+			close(started)
+			<-release
+			return "stale-v1", 8, time.Minute, nil
+		}
+		return "fresh-v2", 8, time.Minute, nil
+	}
+
+	firstDone := make(chan string, 1)
+	go func() {
+		v, err := cache.GetOrLoadWithTTL(context.Background(), "node-1", loader)
+		if err != nil {
+			t.Errorf("first load failed: %v", err)
+		}
+		firstDone <- v
+	}()
+	<-started
+	cache.DeleteMatching(nil, func(key string) bool { return key == "node-1" })
+	close(release)
+	if got := <-firstDone; got != "stale-v1" {
+		t.Fatalf("first caller got %q want stale-v1", got)
+	}
+	if _, ok := cache.Get("node-1"); ok {
+		t.Fatal("stale inflight load unexpectedly populated cache")
+	}
+	v2, err := cache.GetOrLoadWithTTL(context.Background(), "node-1", loader)
+	if err != nil || v2 != "fresh-v2" {
+		t.Fatalf("second load = %q, %v; want fresh-v2, nil", v2, err)
+	}
+	if calls != 2 {
+		t.Fatalf("loader calls = %d want 2", calls)
+	}
+}

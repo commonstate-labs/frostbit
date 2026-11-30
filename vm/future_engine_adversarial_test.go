@@ -57,6 +57,7 @@ func runFutureRoleSwapTrade(t *testing.T, loserIsMaker bool) futureRoleSwapOutco
 	initialBalance := big.NewInt(1_000_000_000_000_000)
 
 	sv.Set(keys.KeySpotLastPrice(pair), tradePrice.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 	giveBalance(t, sv, "loser", "USDT", initialBalance)
 	giveBalance(t, sv, "winner", "USDT", initialBalance)
 	writeFuturePosition(t, sv, &pb.FuturePositionState{
@@ -108,6 +109,7 @@ func TestFutureOpenOrderSplitFillsUseAggregateCeilMargin(t *testing.T) {
 			const leverage uint64 = 100
 
 			sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+			seedFutureOrderSpotMarketForTest(t, sv, pair)
 			for _, owner := range []string{"maker1", "maker2", "taker"} {
 				giveBalance(t, sv, owner, "USDT", big.NewInt(1_000_000))
 			}
@@ -137,6 +139,7 @@ func TestFutureMakerUnsafePartialSkipsWithoutBlockingFullFill(t *testing.T) {
 	const leverage uint64 = 100
 
 	sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 	for _, owner := range []string{"maker", "fallback_maker", "taker1", "taker2"} {
 		giveBalance(t, sv, owner, "USDT", big.NewInt(1_000_000))
 	}
@@ -186,6 +189,7 @@ func TestFutureMakerMarkerLargerThanFrozenBucketIsSkipped(t *testing.T) {
 	safePrice := big.NewInt(102)
 	const leverage uint64 = 100
 	sv.Set(keys.KeySpotLastPrice(pair), badPrice.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 
 	bad := &pb.FutureOrderState{
 		OrderId: "bad_bucket_order", Owner: "bad_maker", OwnerAddress: "bad_maker", Pair: pair,
@@ -262,6 +266,7 @@ func TestFutureMakerDifferentLeverageOrdersDoNotReleverageExistingPosition(t *te
 		secondLeverage uint64 = 10
 	)
 	sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 	for _, owner := range []string{"maker", "taker"} {
 		giveBalance(t, sv, owner, "USDT", big.NewInt(1_000_000))
 	}
@@ -293,6 +298,7 @@ func TestFutureMakerSecondOrderPreflightDoesNotReuseOppositePosition(t *testing.
 	price := big.NewInt(101)
 	const leverage uint64 = 100
 	sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 	for _, owner := range []string{"maker", "taker"} {
 		giveBalance(t, sv, owner, "USDT", big.NewInt(1_000_000))
 	}
@@ -393,7 +399,7 @@ func TestFutureMakerReservedMarginRejectsUnsafeFragment(t *testing.T) {
 }
 
 func TestFutureReservedMarginMalformedEncodingFailsClosed(t *testing.T) {
-	sv := newMemStateView()
+	sv := newFutureMarketTestView(t, "BAD_USDT")
 	reserveFutureOrderMarginForTest(t, sv, "maker", "USDT", "bad_order", big.NewInt(2))
 	bad := append(append([]byte{}, futureReservedMarginAllocationMagic...), []byte("bad")...)
 	sv.Set(keys.KeyFutureOrderReservedMargin("bad_order"), bad)
@@ -427,7 +433,7 @@ func TestFutureReservedMarginMalformedEncodingFailsClosed(t *testing.T) {
 }
 
 func TestFutureMakerSelfTradePreflightIgnoresDisposablePositionMargin(t *testing.T) {
-	sv := newMemStateView()
+	sv := newFutureMarketTestView(t, "SELF_PREFLIGHT_USDT")
 	pair := "SELF_PREFLIGHT_USDT"
 	unit := new(big.Int).Set(future.PriceScale)
 	totalQty := new(big.Int).Mul(big.NewInt(2), unit)
@@ -514,6 +520,7 @@ func TestFutureTakerReverseSplitEqualsMerged(t *testing.T) {
 		price := big.NewInt(49)
 		const leverage uint64 = 100
 		sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+		seedFutureOrderSpotMarketForTest(t, sv, pair)
 		giveBalance(t, sv, "reverser", "USDT", big.NewInt(1_000_000))
 		writeFuturePosition(t, sv, reverseBoundaryPosition("reverser_old", "reverser", pair, future.Long, unit, price))
 
@@ -554,6 +561,7 @@ func TestFutureMakerReverseSplitEqualsMerged(t *testing.T) {
 		price := big.NewInt(49)
 		const leverage uint64 = 100
 		sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+		seedFutureOrderSpotMarketForTest(t, sv, pair)
 		giveBalance(t, sv, "reverser", "USDT", big.NewInt(1_000_000))
 		writeFuturePosition(t, sv, reverseBoundaryPosition("reverser_old", "reverser", pair, future.Long, unit, price))
 		totalQty := new(big.Int).Mul(big.NewInt(4), unit)
@@ -591,6 +599,7 @@ func TestFutureMakerReverseAllocationTracksInterveningPositionChange(t *testing.
 	price := big.NewInt(49)
 	const leverage uint64 = 100
 	sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 	sv.Set(keys.KeyFutureMarkPrice(pair), price.Bytes())
 	for _, owner := range []string{"reverser", "taker_1", "taker_2", "taker_3", "taker_4"} {
 		giveBalance(t, sv, owner, "USDT", big.NewInt(1_000_000))
@@ -649,6 +658,7 @@ func TestFuturePartialTakerReservesRestingRemainderIndependently(t *testing.T) {
 	price := big.NewInt(49)
 	const leverage uint64 = 100
 	sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 	for _, owner := range []string{"first_maker", "resting", "next_taker"} {
 		giveBalance(t, sv, owner, "USDT", big.NewInt(1_000_000))
 	}
@@ -697,6 +707,7 @@ func TestFutureRestingRemainderSurvivesFilledPositionClose(t *testing.T) {
 	const leverage uint64 = 100
 
 	sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 	sv.Set(keys.KeyFutureMarkPrice(pair), price.Bytes())
 	for _, owner := range []string{"first_maker", "resting", "next_taker"} {
 		giveBalance(t, sv, owner, "USDT", big.NewInt(1_000_000))
@@ -760,6 +771,7 @@ func TestFutureFullyRestingMakerRemainderSurvivesRepeatedPositionLifecycles(t *t
 	initialBalance := big.NewInt(1_000_000)
 
 	sv.Set(keys.KeySpotLastPrice(pair), price.Bytes())
+	seedFutureOrderSpotMarketForTest(t, sv, pair)
 	sv.Set(keys.KeyFutureMarkPrice(pair), price.Bytes())
 	for _, owner := range []string{"maker", "taker_1", "taker_2", "taker_3"} {
 		giveBalance(t, sv, owner, "USDT", initialBalance)

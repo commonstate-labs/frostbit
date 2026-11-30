@@ -4,6 +4,7 @@ import (
 	"dex/db"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 	"math/big"
 	"testing"
@@ -33,8 +34,8 @@ func TestSpotOrderAutoExpiresNeverMatchedAfterTTL(t *testing.T) {
 	}
 	giveSpotAccount(t, sv, "maker")
 	giveBalance(t, sv, "maker", "USDT", initialBalance)
-	sv.Set(keys.KeyToken("BTC"), []byte{1})
-	sv.Set(keys.KeyToken("USDT"), []byte{1})
+	putTestToken(t, sv, &pb.Token{Address: "BTC"})
+	putTestToken(t, sv, &pb.Token{Address: "USDT"})
 
 	tx := &pb.AnyTx{Content: &pb.AnyTx_OrderTx{OrderTx: &pb.OrderTx{
 		Base: &pb.BaseMessage{TxId: "spot_expire", FromAddress: "maker", ExecutedHeight: createHeight},
@@ -161,5 +162,139 @@ func TestSpotOrderSnapshotDeletesFilledStateAndKeepsHistory(t *testing.T) {
 	}
 	if _, exists, _ := sv.Get(keys.KeySpotAccountOrder("maker", pair, pb.OrderStateStatus_ORDER_FILLED, createHeight, order.OrderId)); !exists {
 		t.Fatal("filled spot order should remain in filled account history")
+	}
+}
+
+func TestSpotOrderExpiryMainnetActivationAndCrossBoundary(t *testing.T) {
+	act := protocol.ProductionNoFillOrderTTLActivationHeight
+	sv := newMemStateView()
+	sv.(*overlayStateView).BindNetworkChainID(protocol.ProductionChainID)
+	qty := big.NewInt(1e8)
+	price := big.NewInt(50_000 * 1e8)
+	initBal := big.NewInt(1_000_000_000_000_000)
+	giveSpotAccount(t, sv, "maker")
+	giveBalance(t, sv, "maker", "BTC", initBal)
+	putTestToken(t, sv, &pb.Token{Address: "BTC"})
+	putTestToken(t, sv, &pb.Token{Address: "USDT"})
+	h := &OrderTxHandler{}
+
+	placeSell := func(id string, createHeight, txChainID uint64) {
+		t.Helper()
+		tx := &pb.AnyTx{Content: &pb.AnyTx_OrderTx{OrderTx: &pb.OrderTx{
+			Base: &pb.BaseMessage{TxId: id, FromAddress: "maker", ExecutedHeight: createHeight, ChainId: txChainID},
+			Op:   pb.OrderOp_ADD, BaseToken: "BTC", QuoteToken: "USDT",
+			Side: pb.OrderSide_SELL, Amount: qty.String(), Price: price.String(),
+		}}}
+		if _, rc, err := h.DryRun(tx, sv); err != nil || rc == nil || rc.Status != "SUCCEED" {
+			t.Fatalf("place %s failed rc=%+v err=%v", id, rc, err)
+		}
+	}
+
+	                                                      
+	placeSell("hist_4946", 4946, protocol.ProductionChainID)
+	histDue := 4946 + protocol.DefaultNoFillOrderTTLBlocks
+	if _, exists, _ := sv.Get(keys.KeyOrderExpiry(histDue, "hist_4946")); !exists {
+		t.Fatal("historical order should use 1000 TTL")
+	}
+	processSpotBlockHooks(sv, histDue)
+	if _, exists, _ := sv.Get(keys.KeyOrderState("hist_4946")); exists {
+		t.Fatal("historical order should expire at 5946")
+	}
+
+	                                                                                                       
+	placeSell("cross_expire", 7500, protocol.ProductionChainID)
+	placeSell("cross_cancel", 7500, protocol.ProductionChainID)
+	placeSell("cross_fill", 7500, protocol.ProductionChainID)
+	placeSell("edge_before", act-1, protocol.ProductionChainID)
+	placeSell("edge_active", act, protocol.Local20ChainID)
+
+	oldDue := 7500 + protocol.DefaultNoFillOrderTTLBlocks
+	newDue := act + protocol.ProductionNoFillOrderTTLBlocks
+	if _, exists, _ := sv.Get(keys.KeyOrderExpiry(act-1+protocol.DefaultNoFillOrderTTLBlocks, "edge_before")); !exists {
+		t.Fatal("H_activate-1 order should use 1000 TTL")
+	}
+	if _, exists, _ := sv.Get(keys.KeyOrderExpiry(newDue, "edge_active")); !exists {
+		t.Fatal("H_activate order should use 518400 TTL regardless of tx.Base.ChainId")
+	}
+	if _, exists, _ := sv.Get(keys.KeyOrderExpiry(act+protocol.DefaultNoFillOrderTTLBlocks, "edge_active")); exists {
+		t.Fatal("H_activate order must not write legacy 1000 TTL key")
+	}
+
+	                                                                    
+	cancelTx := &pb.AnyTx{Content: &pb.AnyTx_OrderTx{OrderTx: &pb.OrderTx{
+		Base: &pb.BaseMessage{TxId: "cancel_cross", FromAddress: "maker", ExecutedHeight: act + 50, ChainId: protocol.ProductionChainID},
+		Op:   pb.OrderOp_REMOVE, OpTargetId: "cross_cancel",
+	}}}
+	if _, rc, err := h.DryRun(cancelTx, sv); err != nil || rc == nil || rc.Status != "SUCCEED" {
+		t.Fatalf("cancel cross order failed rc=%+v err=%v", rc, err)
+	}
+	if _, exists, _ := sv.Get(keys.KeyOrderExpiry(oldDue, "cross_cancel")); exists {
+		t.Fatal("cancelled cross-boundary spot order leaked expiry key")
+	}
+
+	                                                                  
+	rawFill, exists, _ := sv.Get(keys.KeyOrderState("cross_fill"))
+	if !exists {
+		t.Fatal("cross_fill missing")
+	}
+	var stFill pb.OrderState
+	_ = proto.Unmarshal(rawFill, &stFill)
+	oldFill := proto.Clone(&stFill).(*pb.OrderState)
+	stFill.FilledBase = "1"
+	if err := writeSpotOrderSnapshot(sv, &stFill, oldFill); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists, _ := sv.Get(keys.KeyOrderExpiry(oldDue, "cross_fill")); exists {
+		t.Fatal("partially matched cross-boundary spot order leaked expiry key")
+	}
+
+	                                                                        
+	processSpotBlockHooks(sv, oldDue)
+	if _, exists, _ := sv.Get(keys.KeyOrderState("cross_expire")); exists {
+		t.Fatal("cross-boundary never-matched spot order must expire at 8500")
+	}
+	if _, exists, _ := sv.Get(keys.KeyOrderExpiry(oldDue, "cross_expire")); exists {
+		t.Fatal("expired cross-boundary spot order expiry key must be deleted")
+	}
+	if _, exists, _ := sv.Get(keys.KeyOrderExpiry(7500+protocol.ProductionNoFillOrderTTLBlocks, "cross_expire")); exists {
+		t.Fatal("cross-boundary spot order must not be rescheduled to 518400 TTL")
+	}
+
+	                                                                   
+	processSpotBlockHooks(sv, act+protocol.DefaultNoFillOrderTTLBlocks)
+	if _, exists, _ := sv.Get(keys.KeyOrderState("edge_active")); !exists {
+		t.Fatal("upgraded mainnet spot order must not expire at +1000")
+	}
+	processSpotBlockHooks(sv, newDue)
+	if _, exists, _ := sv.Get(keys.KeyOrderState("edge_active")); exists {
+		t.Fatal("upgraded mainnet spot order should expire at +518400")
+	}
+	if _, exists, _ := sv.Get(keys.KeyOrderExpiry(newDue, "edge_active")); exists {
+		t.Fatal("upgraded mainnet spot order expiry key should be deleted")
+	}
+}
+
+func TestSpotOrderExpiryLocal20IsolatedAndIgnoresTxChainID(t *testing.T) {
+	act := protocol.ProductionNoFillOrderTTLActivationHeight
+	sv := newMemStateView()
+	sv.(*overlayStateView).BindNetworkChainID(protocol.Local20ChainID)
+	giveSpotAccount(t, sv, "maker")
+	giveBalance(t, sv, "maker", "BTC", big.NewInt(1_000_000_000_000))
+	putTestToken(t, sv, &pb.Token{Address: "BTC"})
+	putTestToken(t, sv, &pb.Token{Address: "USDT"})
+
+	tx := &pb.AnyTx{Content: &pb.AnyTx_OrderTx{OrderTx: &pb.OrderTx{
+		Base: &pb.BaseMessage{TxId: "l20_spoof", FromAddress: "maker", ExecutedHeight: act, ChainId: protocol.ProductionChainID},
+		Op:   pb.OrderOp_ADD, BaseToken: "BTC", QuoteToken: "USDT",
+		Side: pb.OrderSide_SELL, Amount: "100000000", Price: "100000000",
+	}}}
+	if _, rc, err := (&OrderTxHandler{}).DryRun(tx, sv); err != nil || rc == nil || rc.Status != "SUCCEED" {
+		t.Fatalf("local20 order failed rc=%+v err=%v", rc, err)
+	}
+	if _, exists, _ := sv.Get(keys.KeyOrderExpiry(act+protocol.DefaultNoFillOrderTTLBlocks, "l20_spoof")); !exists {
+		t.Fatal("local20 must keep 1000 TTL")
+	}
+	if _, exists, _ := sv.Get(keys.KeyOrderExpiry(act+protocol.ProductionNoFillOrderTTLBlocks, "l20_spoof")); exists {
+		t.Fatal("local20 must not use mainnet 518400 TTL")
 	}
 }

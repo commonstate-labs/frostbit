@@ -61,7 +61,7 @@ func TestOnlineReportsProposerUsesAtomicThreeListReporter(t *testing.T) {
 		pool: pool, dbManager: database, vrfProvider: utils.NewVRFProvider(), windowConfig: cfg.Window,
 		livenessTracker: reporter, livenessReporter: reporter, keyMgr: keyManager, selfAddress: keyManager.GetAddress(),
 	}
-	block, err := proposer.ProposeBlock("parent-online", 1, types.NodeID(keyManager.GetAddress()), 0)
+	block, err := proposer.ProposeBlock("parent-online", 1, types.NodeID(keyManager.GetAddress()), len(cfg.Window.Stages)-1)
 	if err != nil {
 		t.Fatal(err)
 	}

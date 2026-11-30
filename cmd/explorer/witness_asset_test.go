@@ -7,7 +7,7 @@ import (
 )
 
 func TestWitnessRequestAssetRepairsMissingCanonicalAssetID(t *testing.T) {
-	const baseUSDC = "br_718d932d6adfb5e61bfbbbb7b266e13884b6604908067bbe8d5bad1a7159159c"
+	const baseUSDC = "0x000000000000000000002105833589fcd6edb6e08f4c7c32d4f71b54bda02913"
 
 	tests := []struct {
 		name string

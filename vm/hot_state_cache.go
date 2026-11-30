@@ -266,6 +266,121 @@ func (c *HotStateCache) VisitFutureOrderbookSnapshots(prefix, startAfter string,
 	return true, nil
 }
 
+                                                                                 
+                                                                                              
+func (c *HotStateCache) OpenFutureOrderbookCursor(prefix, startAfter string, reverse bool, load hotStateScanLoader) (futureOrderbookCursor, bool, error) {
+	if c == nil || !isFutureOrderbookPriceIndexPrefix(prefix) {
+		return nil, false, nil
+	}
+	for {
+		c.mu.RLock()
+		if idx := c.futureBooks[prefix]; idx != nil {
+			return newHotFutureBookCursor(idx, startAfter, reverse, &c.mu), true, nil
+		}
+		c.mu.RUnlock()
+
+		c.mu.Lock()
+		if c.futureBooks[prefix] == nil {
+			kvs, err := load(prefix)
+			if err != nil {
+				c.mu.Unlock()
+				return nil, true, err
+			}
+			c.rememberFutureBookLocked(prefix, newHotFutureOrderbookIndex(prefix, kvs))
+		}
+		c.mu.Unlock()
+	}
+}
+
+type hotPrefixKeyCursor struct {
+	keys    []string
+	pos     int
+	reverse bool
+	mu      *sync.RWMutex
+	closed  bool
+}
+
+func newHotPrefixKeyCursor(keys []string, startAfter string, reverse bool, mu *sync.RWMutex) *hotPrefixKeyCursor {
+	c := &hotPrefixKeyCursor{keys: keys, pos: -1, reverse: reverse, mu: mu}
+	if len(keys) == 0 {
+		return c
+	}
+	if reverse {
+		c.pos = len(keys) - 1
+		if startAfter != "" {
+			c.pos = sort.SearchStrings(keys, startAfter) - 1
+		}
+		return c
+	}
+	c.pos = 0
+	if startAfter != "" {
+		c.pos = sort.Search(len(keys), func(i int) bool { return keys[i] > startAfter })
+	}
+	return c
+}
+
+func (c *hotPrefixKeyCursor) Current() (string, bool) {
+	if c == nil || c.pos < 0 || c.pos >= len(c.keys) {
+		return "", false
+	}
+	return c.keys[c.pos], true
+}
+
+func (c *hotPrefixKeyCursor) Next() (bool, error) {
+	if c == nil || c.pos < 0 || c.pos >= len(c.keys) {
+		return false, nil
+	}
+	if c.reverse {
+		c.pos--
+	} else {
+		c.pos++
+	}
+	return c.pos >= 0 && c.pos < len(c.keys), nil
+}
+
+func (c *hotPrefixKeyCursor) Close() {
+	if c == nil || c.closed {
+		return
+	}
+	c.closed = true
+	if c.mu != nil {
+		c.mu.RUnlock()
+	}
+}
+
+                                                                                  
+                                                                                              
+func (c *HotStateCache) OpenKeysCursor(prefix, startAfter string, reverse bool, load hotStateScanLoader) (orderedKeyCursor, bool, error) {
+	if c == nil || !isHotStatePrefix(prefix) {
+		return nil, false, nil
+	}
+	if isFutureOrderbookPriceIndexPrefix(prefix) {
+		cur, ok, err := c.OpenFutureOrderbookCursor(prefix, startAfter, reverse, load)
+		if err != nil || !ok {
+			return nil, ok, err
+		}
+		return &hotFutureBookKeyCursor{prefix: prefix, inner: cur.(*hotFutureBookCursor)}, true, nil
+	}
+	for {
+		c.mu.RLock()
+		if idx := c.prefixes[prefix]; idx != nil {
+			return newHotPrefixKeyCursor(idx.keys, startAfter, reverse, &c.mu), true, nil
+		}
+		c.mu.RUnlock()
+
+		c.mu.Lock()
+		if c.prefixes[prefix] == nil {
+			kvs, err := load(prefix)
+			if err != nil {
+				c.mu.Unlock()
+				return nil, true, err
+			}
+			c.rememberPrefixLocked(prefix, newHotPrefixKeyIndex(kvs))
+		}
+		c.mu.Unlock()
+	}
+}
+
 func (c *HotStateCache) ScanKeysOrderedAfter(prefix, startAfter string, limit int, reverse bool, load hotStateScanLoader) ([]string, bool, error) {
 	if c == nil || !isHotStatePrefix(prefix) {
 		return nil, false, nil

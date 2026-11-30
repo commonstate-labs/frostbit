@@ -1,6 +1,7 @@
 package db
 
 import (
+	"dex/assetid"
 	"dex/config"
 	"dex/keys"
 	"dex/logs"
@@ -50,7 +51,7 @@ func TestBuildStateSyncKVsParallelMatchesSerial(t *testing.T) {
 		case 0:
 			updates = append(updates, syncTestOp{key: keys.KeyAccount(fmt.Sprintf("sync_%05d", i)), val: []byte(fmt.Sprintf("account-%05d", i))})
 		case 1:
-			updates = append(updates, syncTestOp{key: keys.KeyBalance(fmt.Sprintf("sync_%05d", i), "FB"), val: []byte(fmt.Sprintf("balance-%05d", i)), oldKnown: true, oldExists: true, oldVal: []byte("old")})
+			updates = append(updates, syncTestOp{key: keys.KeyBalance(fmt.Sprintf("sync_%05d", i), assetid.FB), val: []byte(fmt.Sprintf("balance-%05d", i)), oldKnown: true, oldExists: true, oldVal: []byte("old")})
 		case 2:
 			updates = append(updates, syncTestOp{key: keys.KeyRentState(fmt.Sprintf("sync_%05d", i)), del: true, oldKnown: true, oldExists: false})
 		case 3:
@@ -76,13 +77,9 @@ func requireManagerStateRootMatchesStore(t *testing.T, mgr *Manager) {
 	fps, err := mgr.stateDB.ComputeShardFingerprints(0)
 	require.NoError(t, err)
 	var acc statedb.StateRootAccumulator
-	for _, fp := range fps {
-		acc.KeyCount += fp.KeyCount
-		acc.TotalKeyBytes += fp.TotalKeyBytes
-		acc.TotalValueBytes += fp.TotalValueBytes
-		for i := range acc.XorDigest {
-			acc.XorDigest[i] ^= fp.XorDigest[i]
-		}
+	for i := range fps {
+		fp := &fps[i]
+		require.NoError(t, acc.AddShard(fp.KeyCount, fp.TotalKeyBytes, fp.TotalValueBytes, &fp.LtHash))
 	}
 	require.Equal(t, acc.RootBytes(), live)
 }

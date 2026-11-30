@@ -63,7 +63,7 @@ func TestPeerGateAcceptsMaximumPushQueryWithoutWeakeningSignatureChecks(t *testi
 	}
 	consensus.RegisterNodePublicKey("alice", key.PublicKeyBytes())
 	pg := newTestPeerGate(t)
-	pg.promote("1.2.3.4", "alice")
+	pg.promote("198.51.100.1", "alice")
 	hm := &HandlerManager{peerGate: pg, cfg: config.DefaultConfig()}
 	msg := &pb.PushQuery{Address: "alice", Responder: "bob", ChainId: pb.GetDefaultChainID(),
 		RequestId: 1, ContainerIsBlock: true, Container: make([]byte, pb.MaxTotalSize),
@@ -93,7 +93,7 @@ func TestPeerGateAcceptsMaximumPushQueryWithoutWeakeningSignatureChecks(t *testi
 			t.Fatal(err)
 		}
 		r := httptest.NewRequest(http.MethodPost, "/pushquery", bytes.NewReader(wire))
-		r.RemoteAddr = "1.2.3.4:12345"
+		r.RemoteAddr = "198.51.100.1:12345"
 		rr := httptest.NewRecorder()
 		handler(rr, r)
 		want := http.StatusOK

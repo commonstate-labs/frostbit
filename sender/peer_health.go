@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -96,6 +97,23 @@ func peerHealthProbeDelay(failures int) time.Duration {
 		return peerHealthMaxProbeDelay
 	}
 	return delay
+}
+
+                                                                         
+                                                                              
+                                                                          
+func IsRemoteUnreachableSendError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrPeerHealthSkipped) {
+		return true
+	}
+	var statusErr *httpStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.statusCode >= http.StatusInternalServerError
+	}
+	return isPeerUnavailableSendError(err)
 }
 
 func isPeerUnavailableSendError(err error) bool {

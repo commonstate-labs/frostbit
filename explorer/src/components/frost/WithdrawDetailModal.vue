@@ -17,6 +17,7 @@ const props = defineProps<{
   item?: FrostWithdrawQueueItem | null
   withdrawId?: string
   node?: string
+  currentHeight?: number
   presentation?: 'page' | 'modal'
 }>()
 
@@ -40,11 +41,36 @@ const displayItem = computed(() => {
     amount: item.amount || result.amount, to: item.to || result.receiver,
   } : item
 })
-function onClaimResult(result: WithdrawResult) {
-  if (result.withdraw_id === summaryItem.value?.withdraw_id) claimResult.value = result
+const batchTargetText = computed(() => {
+  const req = Number(displayItem.value?.request_height || 0)
+  if (!req) return ''
+  const target = req + 100
+  if (props.currentHeight && props.currentHeight > 0) {
+    const remaining = Math.max(0, target - props.currentHeight)
+    return remaining > 0 ? t('withdrawDetail.batchProgress', { request: req, target, remaining }) : t('withdrawDetail.batchDue', { target })
+  }
+  return t('withdrawDetail.batchTargetOnly', { request: req, target })
+})
+function isTerminalWithdrawStatus(status?: string): boolean {
+  const s = (status || '').toUpperCase()
+  return s === 'SIGNED' || s === 'CANCELLED' || s === 'PARTIALLY_CANCELLED'
 }
+function onClaimResult(result: WithdrawResult) {
+  if (result.withdraw_id !== summaryItem.value?.withdraw_id) return
+  const prevStatus = claimResult.value?.status || detailResponse.value?.status || ''
+  claimResult.value = result
+  if (result.status && result.status !== prevStatus && !detailController) {
+    void loadWithdrawDetail(true)
+  }
+}
+const DETAIL_REFRESH_INTERVAL_MS = 10_000
 let detailRequestSeq = 0
 let detailController: AbortController | null = null
+let detailPollTimer: number | null = null
+function clearDetailPollTimer() {
+  if (detailPollTimer !== null) window.clearTimeout(detailPollTimer)
+  detailPollTimer = null
+}
 
 function mergeWithdrawDetail(item: FrostWithdrawQueueItem, detail: FrostWithdrawDetailResponse): FrostWithdrawQueueItem {
   return {
@@ -57,20 +83,21 @@ function mergeWithdrawDetail(item: FrostWithdrawQueueItem, detail: FrostWithdraw
     to: detail.receiver || item.to,
     request_height: detail.height || item.request_height,
     job_id: detail.job_id || item.job_id,
-    planning_logs: detail.planning_logs || [],
-    derived_status: undefined,
-    derived_reason: undefined,
+    derived_status: detail.derived_status,
   }
 }
 
-async function loadWithdrawDetail() {
+async function loadWithdrawDetail(silent = false) {
   const seq = ++detailRequestSeq
+  clearDetailPollTimer()
   detailController?.abort()
   detailController = null
-  hydratedItem.value = null
-  detailResponse.value = null
-  detailError.value = ''
-  claimResult.value = null
+  if (!silent) {
+    hydratedItem.value = null
+    detailResponse.value = null
+    detailError.value = ''
+    claimResult.value = null
+  }
   const summary = summaryItem.value
   if (!props.show || !summary?.withdraw_id || !props.node) {
     detailLoading.value = false
@@ -79,11 +106,12 @@ async function loadWithdrawDetail() {
 
   const controller = new AbortController()
   detailController = controller
-  detailLoading.value = true
+  if (!silent) detailLoading.value = true
   try {
     const detail = await fetchFrostWithdrawDetail(props.node, summary.withdraw_id, controller.signal)
     if (controller.signal.aborted || seq !== detailRequestSeq || !props.show || summaryItem.value?.withdraw_id !== summary.withdraw_id) return
     detailResponse.value = detail
+    detailError.value = ''
     hydratedItem.value = mergeWithdrawDetail(summary, detail)
   } catch (err: unknown) {
     if (!controller.signal.aborted && seq === detailRequestSeq) {
@@ -91,7 +119,13 @@ async function loadWithdrawDetail() {
     }
   } finally {
     if (detailController === controller) detailController = null
-    if (seq === detailRequestSeq) detailLoading.value = false
+    if (seq === detailRequestSeq) {
+      detailLoading.value = false
+      const activeStatus = claimResult.value?.status || detailResponse.value?.status || summaryItem.value?.status
+      if (props.show && summaryItem.value?.withdraw_id && props.node && !isTerminalWithdrawStatus(activeStatus)) {
+        detailPollTimer = window.setTimeout(() => { detailPollTimer = null; void loadWithdrawDetail(true) }, DETAIL_REFRESH_INTERVAL_MS)
+      }
+    }
   }
 }
 
@@ -120,28 +154,9 @@ const initMermaid = () => {
 function deriveRuntimeStatus(item: FrostWithdrawQueueItem): string {
   if (!item) return 'QUEUED'
   const chainStatus = item.status?.toUpperCase()
-  if (chainStatus === 'CANCELLED') return 'CANCELLED'
-  if (chainStatus === 'SIGNED') return 'SIGNED'
+  if (chainStatus === 'CANCELLED' || chainStatus === 'SIGNED') return chainStatus
   if (item.derived_status) return item.derived_status.toUpperCase()
-  const logs = item.planning_logs || []
-  if (logs.length === 0) return chainStatus === 'SIGNING' ? 'SIGNING' : 'QUEUED'
-  const last = logs[logs.length - 1]
-  const step = (last?.step || '').toLowerCase()
-  const status = (last?.status || '').toLowerCase()
-  const msg = (last?.message || '').toLowerCase()
-  if (step === 'signing' && status === 'failed') return 'SIGN_FAILED'
-  if (step === 'signing' && status === 'ok') return 'SIGN_DONE'
-  if ((step === 'signing' && status === 'waiting') || (step === 'startsigning' && status === 'ok')) return 'SIGNING'
-  if (step === 'planbtcjob' && status === 'failed' && msg.includes('utxo')) return 'WAIT_UTXO'
-  if (step === 'planbtcjob' && status === 'failed' && (msg.includes('balance') || msg.includes('insufficient') || msg.includes('available'))) return 'WAIT_VAULT_BALANCE'
-  if (step === 'selectvault' && status === 'failed' && (msg.includes('balance') || msg.includes('insufficient') || msg.includes('available'))) return 'WAIT_VAULT_BALANCE'
-  if (step === 'selectvault' && status === 'failed' && msg.includes('active vault')) return 'WAIT_ACTIVE_VAULT'
-  if (step === 'selectvault' && status === 'failed') return 'WAIT_SELECT_VAULT'
-  if (status === 'failed') return 'PLANNING_FAILED'
-  if (status === 'waiting') return 'PLANNING_WAITING'
-  if (chainStatus === 'SIGNING') return 'SIGNING'
-  if (step === 'finishplanning' && status === 'ok') return 'PLANNED'
-  return 'QUEUED'
+  return chainStatus === 'SIGNING' ? 'SIGNING' : 'QUEUED'
 }
 
 const renderChart = async () => {
@@ -154,20 +169,23 @@ const renderChart = async () => {
   flow += `  A[${t('withdrawDetail.flowQueued')}] --> B[${t('withdrawDetail.flowSelectVault')}]\n`
   flow += `  B --> C[${t('withdrawDetail.flowBuildTemplate')}]\n`
   flow += `  C --> D[${t('withdrawDetail.flowClaim')}]\n`
-  flow += `  D --> E[${t('withdrawDetail.flowFrostSign')}]\n`
-  flow += `  E --> F((${t('withdrawDetail.flowSigned')}))\n`
+  flow += `  D --> E1[${t('withdrawDetail.flowOperatorSign')}]\n`
+  flow += `  E1 --> E2[${t('withdrawDetail.flowGuardianSign')}]\n`
+  flow += `  E2 --> F((${t('withdrawDetail.flowSigned')}))\n`
   flow += `  A -.-> L[${t('withdrawQueue.status.CANCELLED')}]\n`
   flow += `  C -.-> H[${t('withdrawDetail.flowWaitUtxo')}]\n`
   flow += `  B -.-> I[${t('withdrawDetail.flowWaitActiveVault')}]\n`
   flow += `  B -.-> J[${t('withdrawDetail.flowWaitVaultBalance')}]\n`
-  flow += `  E -.-> K[${t('withdrawDetail.flowSignFailed')}]\n`
+  flow += `  E1 -.-> K[${t('withdrawDetail.flowSignFailed')}]\n`
+  flow += `  E2 -.-> M[${t('withdrawDetail.flowWaitGuardian')}]\n`
 
   const activeNodeByStatus: Record<string, string> = {
     QUEUED: 'A',
     CANCELLED: 'L',
     PLANNED: 'C',
     CLAIMED: 'D',
-    SIGNING: 'E',
+    SIGNING: 'E1',
+    WAIT_GUARDIAN: 'M',
     SIGN_DONE: 'F',
     SIGNED: 'F',
     WAIT_SUBMIT: 'F',
@@ -179,7 +197,16 @@ const renderChart = async () => {
     PLANNING_WAITING: 'B',
   }
   const activeNode = activeNodeByStatus[status] || 'A'
-  flow += `  style ${activeNode} fill:#3b82f6,stroke:#fff,stroke-width:2px,color:#fff\n`
+  if (status === 'WAIT_GUARDIAN') {
+    flow += `  style E1 fill:#059669,stroke:#6ee7b7,stroke-width:2px,color:#fff\n`
+    flow += `  style M fill:#d97706,stroke:#fde68a,stroke-width:2px,color:#fff\n`
+  } else {
+    if (status === 'SIGNED' || status === 'SIGN_DONE') {
+      flow += `  style E1 fill:#059669,stroke:#6ee7b7,stroke-width:1px,color:#fff\n`
+      flow += `  style E2 fill:#059669,stroke:#6ee7b7,stroke-width:1px,color:#fff\n`
+    }
+    flow += `  style ${activeNode} fill:#3b82f6,stroke:#fff,stroke-width:2px,color:#fff\n`
+  }
 
   isRendering.value = true
   renderError.value = ''
@@ -229,15 +256,10 @@ watch(() => [props.node, displayItem.value?.asset] as const, async ([node, asset
 onMounted(initMermaid)
 onUnmounted(() => {
   detailRequestSeq++
+  clearDetailPollTimer()
   detailController?.abort()
   document.body.style.overflow = ''
 })
-
-function formatTime(ts: number): string {
-  if (!ts) return '-'
-  const date = new Date(ts)
-  return date.toLocaleTimeString() + '.' + String(ts % 1000).padStart(3, '0')
-}
 
 function formatAmount(amount: string, asset: string): string {
   return formatAssetAmount(amount, asset)
@@ -257,6 +279,7 @@ function runtimeStatusLabel(status: string): string {
   if (s === 'CLAIMED') return t('withdrawQueue.status.CLAIMED')
   if (s === 'CANCELLED') return t('withdrawQueue.status.CANCELLED')
   if (s === 'SIGNED') return t('withdrawQueue.status.SIGNED')
+  if (s === 'WAIT_GUARDIAN') return t('withdrawQueue.status.WAIT_GUARDIAN')
   if (s === 'SIGNING') return t('withdrawQueue.status.SIGNING')
   if (s === 'QUEUED') return t('withdrawQueue.status.QUEUED')
   return s || t('withdrawQueue.status.QUEUED')
@@ -266,18 +289,11 @@ function runtimeStatusClass(status: string): string {
   const s = (status || '').toUpperCase()
   if (s === 'SIGNED' || s === 'SIGN_DONE' || s === 'WAIT_SUBMIT') return 'signed'
   if (s === 'CANCELLED') return 'cancelled'
+  if (s === 'WAIT_GUARDIAN') return 'waiting'
   if (s === 'CLAIMED' || s === 'SIGNING' || s === 'PLANNED') return 'signing'
   if (s === 'WAIT_ACTIVE_VAULT' || s === 'WAIT_VAULT_BALANCE' || s === 'WAIT_UTXO' || s === 'PLANNING_WAITING') return 'queued'
   if (s === 'SIGN_FAILED' || s === 'PLANNING_FAILED') return 'failed'
   return 'queued'
-}
-
-function getLogStatusClass(status: string) {
-  const s = status.toUpperCase()
-  if (s === 'OK') return 'log-ok'
-  if (s === 'FAILED') return 'log-failed'
-  if (s === 'WAITING') return 'log-waiting'
-  return ''
 }
 </script>
 
@@ -304,7 +320,18 @@ function getLogStatusClass(status: string) {
 
                           
           <div class="modal-body custom-scrollbar">
-            <WithdrawClaimPanel v-if="show" :node="node" :withdraw-id="displayItem.withdraw_id" @result="onClaimResult" />
+            <WithdrawClaimPanel
+              v-if="show"
+              :node="node"
+              :withdraw-id="displayItem.withdraw_id"
+              :request-height="displayItem.request_height"
+              :current-height="currentHeight"
+              :detail-managed="true"
+              :detail="detailResponse"
+              :detail-loading="detailLoading"
+              :detail-error="detailError"
+              @result="onClaimResult"
+            />
 
                                              
             <section v-if="displayItem.status && claimResult?.btc_protocol_version !== 3" class="visual-section">
@@ -331,6 +358,10 @@ function getLogStatusClass(status: string) {
                 <span class="info-label">{{ t('withdrawDetail.ledgerStatus') }}</span>
                 <span class="info-val font-bold text-white">{{ displayItem.status }}</span>
               </div>
+              <div v-if="displayItem.status === 'QUEUED' && displayItem.request_height && claimResult?.btc_protocol_version !== 3" class="info-card" data-testid="withdraw-batch-target">
+                <span class="info-label">{{ t('withdrawDetail.batchTargetHeight') }}</span>
+                <span class="info-val mono text-amber-400 font-bold">{{ batchTargetText }}</span>
+              </div>
               <div class="info-card">
                 <span class="info-label">{{ t('withdrawDetail.targetChain') }}</span>
                 <span class="info-val font-bold text-white">{{ displayItem.chain.toUpperCase() }}</span>
@@ -346,41 +377,6 @@ function getLogStatusClass(status: string) {
               <div class="info-card">
                 <span class="info-label">{{ t('withdrawQueue.jobVaultId') }}</span>
                 <span class="info-val text-amber-500 font-bold">{{ displayItem.vault_id ?? (isPage ? ui('未知', 'Unknown') : t('withdrawDetail.vaultAuto')) }}</span>
-              </div>
-            </section>
-
-                                                  
-            <section class="logs-section">
-              <div class="section-header">
-                <div class="section-label">{{ t('withdrawDetail.traceTitle') }}</div>
-                <div class="log-count">{{ t('withdrawDetail.traceCount', { n: displayItem.planning_logs?.length ?? 0 }) }}</div>
-              </div>
-
-              <div v-if="detailLoading" class="detail-fetch-state">{{ ui('正在汇总节点执行日志...', 'Loading execution logs from nodes...') }}</div>
-              <div v-else-if="detailError" class="detail-fetch-state error">{{ detailError }}</div>
-              <div v-else-if="detailResponse" :class="['detail-fetch-state', { partial: detailResponse.partial }]">
-                {{ ui(`日志来源 ${detailResponse.log_source_count}/${detailResponse.queried_nodes} 个节点${detailResponse.partial ? '（部分节点未响应）' : ''}`, `Logs from ${detailResponse.log_source_count}/${detailResponse.queried_nodes} nodes${detailResponse.partial ? ' (partial)' : ''}`) }}
-              </div>
-
-              <div v-if="displayItem.planning_logs && displayItem.planning_logs.length > 0" class="log-timeline">
-                <div v-for="(log, idx) in displayItem.planning_logs" :key="idx" class="log-entry">
-                  <div class="log-time mono">{{ formatTime(log.timestamp) }}</div>
-                  <div class="log-marker">
-                    <div :class="['marker-dot', getLogStatusClass(log.status)]"></div>
-                    <div v-if="idx < displayItem.planning_logs.length - 1" class="marker-line"></div>
-                  </div>
-                  <div class="log-content">
-                    <div class="log-step">
-                      <span class="step-name">{{ log.step }}</span>
-                      <span :class="['step-status', getLogStatusClass(log.status)]">{{ log.status }}</span>
-                    </div>
-                    <div class="log-message">{{ log.message }}</div>
-                  </div>
-                </div>
-              </div>
-              <div v-else-if="!detailLoading" class="empty-logs">
-                <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="text-gray-700 mb-4"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>
-                <p>{{ t('withdrawDetail.emptyLogs') }}</p>
               </div>
             </section>
           </div>
@@ -698,6 +694,7 @@ function getLogStatusClass(status: string) {
 }
 
 .status-val.queued { color: #3b82f6; }
+.status-val.waiting { color: #f59e0b; }
 .status-val.signing { color: #8b5cf6; }
 .status-val.signed { color: #10b981; }
 .status-val.cancelled { color: #94a3b8; }
@@ -709,139 +706,6 @@ function getLogStatusClass(status: string) {
   border-radius: 50%;
   background: currentColor;
   box-shadow: 0 0 10px currentColor;
-}
-
-                  
-.logs-section {
-  display: flex;
-  flex-direction: column;
-}
-
-.section-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 20px;
-}
-
-.log-count {
-  font-size: 0.75rem;
-  color: #475569;
-  background: rgba(255, 255, 255, 0.05);
-  padding: 2px 10px;
-  border-radius: 99px;
-}
-
-.detail-fetch-state {
-  margin: -10px 0 16px;
-  padding: 8px 10px;
-  border: 1px solid rgba(59, 130, 246, 0.18);
-  border-radius: 8px;
-  background: rgba(59, 130, 246, 0.06);
-  color: #93c5fd;
-  font-size: 0.72rem;
-}
-
-.detail-fetch-state.partial {
-  border-color: rgba(245, 158, 11, 0.22);
-  background: rgba(245, 158, 11, 0.07);
-  color: #fbbf24;
-}
-
-.detail-fetch-state.error {
-  border-color: rgba(239, 68, 68, 0.22);
-  background: rgba(239, 68, 68, 0.07);
-  color: #fca5a5;
-}
-
-.log-timeline {
-  display: flex;
-  flex-direction: column;
-}
-
-.log-entry {
-  display: flex;
-  gap: 20px;
-  min-height: 64px;
-}
-
-.log-time {
-  font-size: 0.7rem;
-  color: #475569;
-  width: 100px;
-  text-align: right;
-  padding-top: 2px;
-}
-
-.log-marker {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding-top: 6px;
-}
-
-.marker-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: #334155;
-  z-index: 2;
-}
-
-.marker-dot.log-ok { background: #10b981; box-shadow: 0 0 10px rgba(16, 185, 129, 0.4); }
-.marker-dot.log-failed { background: #ef4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.4); }
-.marker-dot.log-waiting { background: #f59e0b; box-shadow: 0 0 10px rgba(245, 158, 11, 0.4); }
-
-.marker-line {
-  flex: 1;
-  width: 2px;
-  background: rgba(255, 255, 255, 0.05);
-  margin: 4px 0;
-}
-
-.log-content {
-  flex: 1;
-  padding-bottom: 20px;
-}
-
-.log-step {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 4px;
-}
-
-.step-name {
-  font-weight: 700;
-  font-size: 0.9rem;
-  color: #f1f5f9;
-}
-
-.step-status {
-  font-size: 0.6rem;
-  font-weight: 800;
-  padding: 1px 6px;
-  border-radius: 4px;
-  text-transform: uppercase;
-}
-
-.step-status.log-ok { background: rgba(16, 185, 129, 0.1); color: #10b981; }
-.step-status.log-failed { background: rgba(239, 68, 68, 0.1); color: #ef4444; }
-.step-status.log-waiting { background: rgba(245, 158, 11, 0.1); color: #f59e0b; }
-
-.log-message {
-  font-size: 0.8rem;
-  color: #94a3b8;
-  line-height: 1.5;
-}
-
-.empty-logs {
-  padding: 40px;
-  text-align: center;
-  background: rgba(255, 255, 255, 0.01);
-  border-radius: 20px;
-  color: #475569;
-  font-size: 0.85rem;
 }
 
             

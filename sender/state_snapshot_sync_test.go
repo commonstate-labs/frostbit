@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestNextCheckpointChunkLimit(t *testing.T) {
@@ -295,4 +296,86 @@ func TestFetchCertChainFallsBackToPerHeight(t *testing.T) {
 	if bulkRequests.Load() != 1 || getRequests.Load() != 2 {
 		t.Fatalf("bulk=%d get=%d want 1,2", bulkRequests.Load(), getRequests.Load())
 	}
+}
+
+func TestFetchCertChainBulkRetries429AndAvoidsPerHeightStorm(t *testing.T) {
+	prevBackoff := certChainRateLimitBackoff
+	certChainRateLimitBackoff = time.Millisecond
+	t.Cleanup(func() { certChainRateLimitBackoff = prevBackoff })
+
+	t.Run("recovers after transient 429", func(t *testing.T) {
+		var bulkCalls, getCalls atomic.Int32
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/cert/get" {
+				getCalls.Add(1)
+				http.Error(w, "unexpected fallback", http.StatusInternalServerError)
+				return
+			}
+			if r.URL.Query().Get("limit") != "100" {
+				t.Errorf("limit=%s want 100", r.URL.Query().Get("limit"))
+			}
+			if bulkCalls.Add(1) <= 2 {
+				http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(certChainResponse{
+				Certs: []certChainEntry{{Height: 100, Data: []byte("cert-100")}}, Count: 1,
+			})
+		}))
+		defer server.Close()
+		sm := &SenderManager{httpClient: server.Client()}
+		certs, err := sm.FetchCertChain(strings.TrimPrefix(server.URL, "https://"), 0, 100, 100)
+		if err != nil || len(certs) != 1 || !bytes.Equal(certs[0], []byte("cert-100")) {
+			t.Fatalf("certs=%q err=%v want [cert-100], nil", certs, err)
+		}
+		if bulkCalls.Load() != 3 || getCalls.Load() != 0 {
+			t.Fatalf("bulk=%d get=%d want 3,0", bulkCalls.Load(), getCalls.Load())
+		}
+	})
+
+	t.Run("exhausted 429 does not fall back to /cert/get", func(t *testing.T) {
+		var bulkCalls, getCalls atomic.Int32
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/cert/get" {
+				getCalls.Add(1)
+			} else {
+				bulkCalls.Add(1)
+			}
+			http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
+		}))
+		defer server.Close()
+		sm := &SenderManager{httpClient: server.Client()}
+		if _, err := sm.FetchCertChain(strings.TrimPrefix(server.URL, "https://"), 0, 1000, 100); err == nil {
+			t.Fatal("expected 429 error")
+		}
+		if bulkCalls.Load() != certChainRateLimitMaxRetries+1 || getCalls.Load() != 0 {
+			t.Fatalf("bulk=%d get=%d want %d,0", bulkCalls.Load(), getCalls.Load(), certChainRateLimitMaxRetries+1)
+		}
+	})
+
+	t.Run("shrinks limit down to minimum budget on oversized response", func(t *testing.T) {
+		var limits []string
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			lim := r.URL.Query().Get("limit")
+			limits = append(limits, lim)
+			if lim != strconv.Itoa(certChainMinPageLimit) {
+				w.Header().Set("Content-Length", strconv.FormatInt(maxMetadataResponseBytes+1024*1024, 10))
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(certChainResponse{
+				Certs: []certChainEntry{{Height: 100, Data: []byte("cert-100")}}, Count: 1,
+			})
+		}))
+		defer server.Close()
+		sm := &SenderManager{httpClient: server.Client()}
+		certs, err := sm.FetchCertChain(strings.TrimPrefix(server.URL, "https://"), 0, 100, 100)
+		if err != nil || len(certs) != 1 {
+			t.Fatalf("certs=%d err=%v want 1, nil", len(certs), err)
+		}
+		want := []string{"100", "50", "25", "12", "6", "4"}
+		if strings.Join(limits, ",") != strings.Join(want, ",") {
+			t.Fatalf("limits=%v want %v", limits, want)
+		}
+	})
 }

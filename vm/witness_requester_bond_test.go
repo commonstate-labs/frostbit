@@ -479,7 +479,7 @@ func TestRequesterBondStateViewIOScalesWithRequests(t *testing.T) {
 			}
 			base[keys.KeyToken(FeeToken)] = marshal(&pb.Token{Address: FeeToken, TotalSupply: fmt.Sprint(int64(n) * 2 * protocol.RequesterBondRaw)})
 			for i := 0; i < n; i++ {
-				owner, id := fmt.Sprintf("fbc1bondperf%05d", i), fmt.Sprintf("request-%05d", i)
+				owner, id := fmt.Sprintf("0x%040x", i), fmt.Sprintf("request-%05d", i)
 				base[keys.KeyBalance(owner, FeeToken)] = marshal(&pb.TokenBalanceRecord{Balance: &pb.TokenBalance{Balance: "2000000000"}})
 				base[keys.KeyRechargeRequest(id)] = marshal(&pb.RechargeRequest{RequestId: id, RequesterAddress: owner, Status: pb.RechargeRequestStatus_RECHARGE_PENDING_SELECTION, EconomicsPolicy: protocol.RechargeEconomicsLaunchV1})
 				base[keys.KeyRechargeRequest("obsolete-"+id)] = []byte("old")

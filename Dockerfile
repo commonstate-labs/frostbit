@@ -3,6 +3,8 @@ FROM golang:1.24 AS go-build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
+COPY arbitrage ./arbitrage
+COPY assetid ./assetid
 COPY blocktrace ./blocktrace
 COPY certchain ./certchain
 COPY cmd/main ./cmd/main
@@ -15,16 +17,22 @@ COPY db ./db
 COPY frost ./frost
 COPY future ./future
 COPY handlers ./handlers
+COPY incentive ./incentive
 COPY interfaces ./interfaces
 COPY keys ./keys
 COPY lifecycle ./lifecycle
 COPY liveness ./liveness
+COPY minerlifecycle ./minerlifecycle
+COPY minerrpc ./minerrpc
+COPY nodekey ./nodekey
 COPY logs ./logs
 COPY pb ./pb
 COPY protocol ./protocol
+COPY queryevents ./queryevents
 COPY referral ./referral
 COPY rent ./rent
 COPY sender ./sender
+COPY servicepeer ./servicepeer
 COPY stateDB ./stateDB
 COPY stats ./stats
 COPY txpool ./txpool
@@ -46,10 +54,13 @@ FROM node:22-bookworm-slim AS explorer-build
 
 WORKDIR /src/explorer
 COPY explorer/package.json explorer/package-lock.json ./
+COPY explorer/patches ./patches
 RUN npm ci --no-audit --no-fund
 COPY explorer/index.html explorer/style.css explorer/tsconfig.json explorer/vite.config.ts ./
 COPY explorer/public ./public
 COPY explorer/src ./src
+COPY shared/assetMetadata.mjs shared/assetMetadata.d.mts shared/top200TokenIcons.mjs shared/top200TokenIcons.d.mts shared/top200TokenIcons.snapshot.json shared/tokenMetadataUriCases.json /src/shared/
+COPY shared/assets/top200-token-icons/*.png shared/assets/top200-token-icons/TRUSTWALLET-LICENSE /src/shared/assets/top200-token-icons/
 RUN npm run build
 
 FROM debian:bookworm-slim

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"dex/assetid"
 	"dex/frost/chain"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -60,7 +61,7 @@ func TestBTCAdapterBuildTemplateAlignsScriptPubKeysAfterInputSort(t *testing.T) 
 	scriptB := append([]byte{0x51, 0x20}, bytes.Repeat([]byte{0xbb}, 32)...)
 	params := chain.WithdrawTemplateParams{
 		Chain:       "btc",
-		Asset:       "BTC",
+		Asset:       assetid.BTC,
 		VaultID:     1,
 		KeyEpoch:    1,
 		WithdrawIDs: []string{"wd"},

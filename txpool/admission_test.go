@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/sha256"
+	"dex/assetid"
 	"dex/config"
 	"dex/db"
 	"dex/keys"
@@ -54,8 +55,8 @@ func newAdmissionPool(t *testing.T, configure func(*config.Config), localAddress
 func setAdmissionAccount(t *testing.T, pool *TxPool, owner string, nonce uint64, balance string) {
 	t.Helper()
 	for key, record := range map[string]proto.Message{
-		keys.KeyAccount(owner):       &pb.Account{Nonce: nonce},
-		keys.KeyBalance(owner, "FB"): &pb.TokenBalanceRecord{Balance: &pb.TokenBalance{Balance: balance}},
+		keys.KeyAccount(owner):             &pb.Account{Nonce: nonce},
+		keys.KeyBalance(owner, assetid.FB): &pb.TokenBalanceRecord{Balance: &pb.TokenBalance{Balance: balance}},
 	} {
 		data, err := proto.Marshal(record)
 		if err != nil {
@@ -113,7 +114,7 @@ func signAdmissionTx(t *testing.T, tx *pb.AnyTx, identity *utils.TestIdentity) *
 func admissionTransfer(t *testing.T, identity *utils.TestIdentity, nonce uint64, amount string) *pb.AnyTx {
 	t.Helper()
 	return signAdmissionTx(t, &pb.AnyTx{Content: &pb.AnyTx_Transaction{Transaction: &pb.Transaction{
-		Base: &pb.BaseMessage{Nonce: nonce, Fee: "1000"}, To: utils.GenerateTestIdentity(41999).Address, TokenAddress: "FB", Amount: amount,
+		Base: &pb.BaseMessage{Nonce: nonce, Fee: "1000"}, To: utils.GenerateTestIdentity(41999).Address, TokenAddress: assetid.FB, Amount: amount,
 	}}}, identity)
 }
 

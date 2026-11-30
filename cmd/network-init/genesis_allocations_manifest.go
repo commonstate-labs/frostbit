@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 
+	"dex/assetid"
 	"dex/config"
 	"dex/utils"
 )
@@ -109,11 +110,81 @@ func mergePublicGenesisAllocations(genesis *config.GenesisConfig, excludedIdenti
 	return nil
 }
 
+func applyValidatorFundingSource(allocations map[string]config.GenesisAlloc, excluded map[string]struct{}, fundingSource string, validatorTotalFB *big.Int) (map[string]config.GenesisAlloc, error) {
+	if fundingSource == "" {
+		return allocations, nil
+	}
+	if strings.TrimSpace(fundingSource) != fundingSource || !utils.IsDexAddress(fundingSource) {
+		return nil, fmt.Errorf("--genesis-validator-funding-source %q must be a canonical 0x account", fundingSource)
+	}
+	if len(allocations) == 0 {
+		return nil, fmt.Errorf("--genesis-validator-funding-source requires --genesis-allocations-file")
+	}
+	if _, reserved := excluded[fundingSource]; reserved {
+		return nil, fmt.Errorf("--genesis-validator-funding-source %s duplicates a node identity", fundingSource)
+	}
+	if validatorTotalFB == nil || validatorTotalFB.Sign() <= 0 {
+		return nil, fmt.Errorf("--genesis-validator-funding-source requires positive total validator FB allocation")
+	}
+	alloc, exists := allocations[fundingSource]
+	if !exists {
+		return nil, fmt.Errorf("--genesis-validator-funding-source %s is not present in --genesis-allocations-file", fundingSource)
+	}
+	fb, exists := alloc.Balances[assetid.FB]
+	if !exists || !isCanonicalPositiveDecimal(fb.Balance) {
+		return nil, fmt.Errorf("--genesis-validator-funding-source %s has no canonical positive FB balance", fundingSource)
+	}
+	if strings.TrimSpace(fb.MinerLockedBalance) != "" {
+		return nil, fmt.Errorf("--genesis-validator-funding-source %s must not contain miner_locked_balance", fundingSource)
+	}
+	bal, _ := new(big.Int).SetString(fb.Balance, 10)
+	if bal.Cmp(validatorTotalFB) <= 0 {
+		return nil, fmt.Errorf("--genesis-validator-funding-source %s FB balance %s must strictly exceed validator total FB %s", fundingSource, bal, validatorTotalFB)
+	}
+	adjusted := make(map[string]config.GenesisAlloc, len(allocations))
+	for addr, item := range allocations {
+		adjusted[addr] = cloneGenesisAllocation(item)
+	}
+	srcAlloc := adjusted[fundingSource]
+	srcAlloc.Balances[assetid.FB] = config.GenesisBalance{Balance: new(big.Int).Sub(bal, validatorTotalFB).String()}
+	adjusted[fundingSource] = srcAlloc
+	return adjusted, nil
+}
+
+func sumGenesisValidatorFB(alloc map[string]config.GenesisAlloc, validatorSet map[string]struct{}) (*big.Int, error) {
+	total := new(big.Int)
+	for addr := range validatorSet {
+		item, exists := alloc[addr]
+		if !exists {
+			return nil, fmt.Errorf("genesis validator %s is missing from genesis.alloc", addr)
+		}
+		fb, exists := item.Balances[assetid.FB]
+		if !exists {
+			return nil, fmt.Errorf("genesis validator %s is missing FB balance", addr)
+		}
+		for bucket, raw := range map[string]string{"available": fb.Balance, "miner_locked": fb.MinerLockedBalance} {
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			amt, ok := new(big.Int).SetString(strings.TrimSpace(raw), 10)
+			if !ok || amt.Sign() < 0 {
+				return nil, fmt.Errorf("genesis validator %s has invalid FB %s balance", addr, bucket)
+			}
+			total.Add(total, amt)
+		}
+	}
+	return total, nil
+}
+
 func validatePublicGenesisAllocationsMatch(networkDir string, expected map[string]config.GenesisAlloc, requireFullTokenRegistry bool) error {
-	return validatePublicGenesisAllocationsMatchWithTailArbitrageFunding(networkDir, expected, requireFullTokenRegistry, false)
+	return validatePublicGenesisAllocationsMatchWithOptions(networkDir, expected, requireFullTokenRegistry, false, "")
 }
 
 func validatePublicGenesisAllocationsMatchWithTailArbitrageFunding(networkDir string, expected map[string]config.GenesisAlloc, requireFullTokenRegistry, fundTailArbitrageAccounts bool) error {
+	return validatePublicGenesisAllocationsMatchWithOptions(networkDir, expected, requireFullTokenRegistry, fundTailArbitrageAccounts, "")
+}
+
+func validatePublicGenesisAllocationsMatchWithOptions(networkDir string, expected map[string]config.GenesisAlloc, requireFullTokenRegistry, fundTailArbitrageAccounts bool, validatorFundingSource string) error {
 	genesis, err := config.LoadGenesisConfig(config.ConfigPath(networkDir, "genesis.json"))
 	if err != nil {
 		return fmt.Errorf("load genesis while matching public allocations: %w", err)
@@ -156,6 +227,17 @@ func validatePublicGenesisAllocationsMatchWithTailArbitrageFunding(networkDir st
 	if err := validateOrdinaryGenesisAllocations(expected, genesis.Tokens, excludedIdentities, requireFullTokenRegistry); err != nil {
 		return fmt.Errorf("validate expected public genesis allocations: %w", err)
 	}
+	adjustedExpected := expected
+	if validatorFundingSource != "" {
+		validatorTotalFB, err := sumGenesisValidatorFB(genesis.Alloc, validatorSet)
+		if err != nil {
+			return fmt.Errorf("sum genesis validator FB: %w", err)
+		}
+		adjustedExpected, err = applyValidatorFundingSource(expected, excludedIdentities, validatorFundingSource, validatorTotalFB)
+		if err != nil {
+			return err
+		}
+	}
 	actual := make(map[string]config.GenesisAlloc)
 	for address, allocation := range genesis.Alloc {
 		if _, validator := validatorSet[address]; validator {
@@ -166,7 +248,7 @@ func validatePublicGenesisAllocationsMatchWithTailArbitrageFunding(networkDir st
 		}
 		actual[address] = allocation
 	}
-	if !reflect.DeepEqual(actual, expected) {
+	if !reflect.DeepEqual(actual, adjustedExpected) {
 		return fmt.Errorf("generated ordinary genesis allocations do not exactly match --genesis-allocations-file")
 	}
 	return nil
@@ -179,7 +261,7 @@ func validateOrdinaryGenesisAllocations(allocations map[string]config.GenesisAll
 	}
 	for address, allocation := range allocations {
 		if address == "default" || !utils.IsDexAddress(address) {
-			return fmt.Errorf("ordinary genesis allocation address %q is not a canonical fbc account", address)
+			return fmt.Errorf("ordinary genesis allocation address %q is not a canonical 0x account", address)
 		}
 		if _, reserved := excluded[address]; reserved {
 			return fmt.Errorf("ordinary genesis allocation duplicates node identity %s", address)

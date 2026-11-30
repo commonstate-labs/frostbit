@@ -1,15 +1,19 @@
 package handlers
 
 import (
+	"dex/assetid"
+	"dex/interfaces"
 	"dex/keys"
 	"dex/protocol"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 )
 
-const spotMarketDirectoryLimit = 4096
+const marketDirectoryLimit = 4096
 
 type marketDirectoryEntry struct {
 	Pair       string `json:"pair"`
@@ -17,107 +21,128 @@ type marketDirectoryEntry struct {
 	QuoteToken string `json:"quote_token"`
 }
 
-                                                                             
-                                                                            
-                                                       
-func (hm *HandlerManager) HandleSpotMarkets(w http.ResponseWriter, _ *http.Request) {
-	handleSpotMarketsWithScan(w, hm.dbManager.ScanKVWithLimitOrdered)
+                                                     
+func (hm *HandlerManager) HandleSpotMarkets(w http.ResponseWriter, r *http.Request) {
+	hm.handleRegisteredMarkets(w, r, "spot", keys.KeySpotMarketConfigPrefix())
 }
 
-func handleSpotMarketsWithScan(w http.ResponseWriter, scan futureOrderedScanFunc) {
-	pairs := make(map[string]struct{})
-	markets := make(map[string]marketDirectoryEntry)
-	sources := []struct {
-		prefix         string
-		explicitConfig bool
-	}{
-		{prefix: keys.KeySpotMarketConfigPrefix(), explicitConfig: true},
-		{prefix: keys.KeySpotLastPricePrefix()},
+func (hm *HandlerManager) handleRegisteredMarkets(w http.ResponseWriter, r *http.Request, kind, prefix string) {
+	q := r.URL.Query()
+	if q.Has("limit") || q.Has("cursor") {
+		handleMarketPage(w, r, prefix, hm.dbManager.ScanKVWithLimitOrderedAfter, hm.dbManager.GetKVs)
+		return
 	}
-	for _, source := range sources {
-		rows, err := scan(source.prefix, spotMarketDirectoryLimit+1, false)
+	writeMarketDirectory(w, hm.dbManager.ScanKVWithLimitOrdered, kind, prefix)
+}
+
+type registeredMarketPage struct {
+	Markets    []marketDirectoryEntry `json:"markets"`
+	NextCursor string                 `json:"next_cursor,omitempty"`
+	Tokens     *[]tokenSummary        `json:"tokens,omitempty"`
+}
+
+func handleMarketPage(w http.ResponseWriter, r *http.Request, prefix string, scan tokenOrderedScanAfterFunc, getMany func([]string) (map[string][]byte, error)) {
+	const maxCursorBytes = 12 << 10
+	q := r.URL.Query()
+	limit := 256
+	if q.Has("limit") {
+		n, err := strconv.Atoi(q.Get("limit"))
+		if err != nil || n < 1 || n > marketDirectoryLimit {
+			writeJSONStatusError(w, http.StatusBadRequest, "invalid market page limit")
+			return
+		}
+		limit = n
+	}
+	includeTokens := q.Get("include_tokens") == "1"
+	if q.Has("include_tokens") && (!includeTokens || limit > 512) {
+		writeJSONStatusError(w, http.StatusBadRequest, "include_tokens=1 requires a page limit of at most 512")
+		return
+	}
+	startAfter := ""
+	if cursor := q.Get("cursor"); cursor != "" {
+		if len(cursor) > maxCursorBytes {
+			writeJSONStatusError(w, http.StatusBadRequest, "invalid market cursor")
+			return
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(cursor)
+		if err != nil || !strings.HasPrefix(string(raw), prefix) {
+			writeJSONStatusError(w, http.StatusBadRequest, "invalid market cursor")
+			return
+		}
+		startAfter = string(raw)
+	}
+	rows, err := scan(prefix, startAfter, limit+1, false)
+	if err != nil {
+		writeJSONStatusError(w, http.StatusInternalServerError, "scan registered markets: "+err.Error())
+		return
+	}
+	page := registeredMarketPage{}
+	if len(rows) > limit {
+		rows = rows[:limit]
+		                                                                     
+		page.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(rows[limit-1].Key))
+	}
+	page.Markets = make([]marketDirectoryEntry, 0, len(rows))
+	for _, row := range rows {
+		if market, ok := decodeMarketDirectoryEntry(prefix, row); ok {
+			page.Markets = append(page.Markets, market)
+		}
+	}
+	if includeTokens {
+		ids := make([]string, 0, 2*len(page.Markets))
+		for _, m := range page.Markets {
+			ids = append(ids, m.BaseToken, m.QuoteToken)
+		}
+		tokens, err := readSpotTokenSummaries(ids, getMany)
 		if err != nil {
-			writeJSONError(w, "scan spot markets error: "+err.Error())
+			writeJSONStatusError(w, http.StatusInternalServerError, "cannot read page asset identities")
 			return
 		}
-		if len(rows) > spotMarketDirectoryLimit {
-			writeJSONStatusError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("spot market directory exceeds hard limit %d", spotMarketDirectoryLimit))
-			return
-		}
-		for _, row := range rows {
-			pair := strings.TrimPrefix(row.Key, source.prefix)
-			if pair == "" || row.Key != source.prefix+pair {
-				continue
-			}
-			pairs[pair] = struct{}{}
-			if _, exists := markets[pair]; exists {
-				continue
-			}
-			var (
-				entry marketDirectoryEntry
-				ok    bool
-			)
-			if source.explicitConfig {
-				entry, ok = marketDirectoryEntryFromConfig(pair, row.Value)
-			} else {
-				entry, ok = legacyMarketDirectoryEntry(pair)
-			}
-			if ok {
-				markets[pair] = entry
-			}
-		}
-		if len(pairs) > spotMarketDirectoryLimit {
-			writeJSONStatusError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("spot market directory exceeds hard limit %d", spotMarketDirectoryLimit))
-			return
-		}
+		page.Tokens = &tokens
 	}
-	ordered := make([]string, 0, len(pairs))
-	for pair := range pairs {
-		ordered = append(ordered, pair)
-	}
-	sort.Strings(ordered)
-	structured := make([]marketDirectoryEntry, 0, len(markets))
-	for _, pair := range ordered {
-		if entry, ok := markets[pair]; ok {
-			structured = append(structured, entry)
-		}
-	}
-	writeJSONData(w, futureMarketsResponse{Pairs: ordered, Markets: structured})
+	writeJSONData(w, page)
 }
 
-func marketDirectoryEntryFromConfig(pair string, encoded []byte) (marketDirectoryEntry, bool) {
-	identity, err := protocol.DecodeMarketIdentity(pair, encoded)
-	if err == nil {
-		return marketDirectoryEntry{
-			Pair:       identity.Pair,
-			BaseToken:  identity.BaseToken,
-			QuoteToken: identity.QuoteToken,
-		}, true
-	}
-	                                                                         
-	                                                                        
-	                                                        
-	if len(encoded) != 0 && string(encoded) != pair {
-		return marketDirectoryEntry{}, false
-	}
-	return legacyMarketDirectoryEntry(pair)
-}
-
-func legacyMarketDirectoryEntry(pair string) (marketDirectoryEntry, bool) {
-	if strings.Count(pair, "_") != 1 {
-		return marketDirectoryEntry{}, false
-	}
-	baseToken, quoteToken, ok := strings.Cut(pair, "_")
+func decodeMarketDirectoryEntry(prefix string, row interfaces.KVPair) (marketDirectoryEntry, bool) {
+	pair, ok := strings.CutPrefix(row.Key, prefix)
 	if !ok {
 		return marketDirectoryEntry{}, false
 	}
-	identity, err := protocol.NewMarketIdentity(baseToken, quoteToken)
-	if err != nil || identity.Pair != pair {
+	identity, err := protocol.DecodeMarketIdentity(pair, row.Value)
+	if err != nil || !assetid.Valid(identity.BaseToken) || !assetid.Valid(identity.QuoteToken) {
 		return marketDirectoryEntry{}, false
 	}
-	return marketDirectoryEntry{
-		Pair:       identity.Pair,
-		BaseToken:  identity.BaseToken,
-		QuoteToken: identity.QuoteToken,
-	}, true
+	return marketDirectoryEntry{Pair: pair, BaseToken: identity.BaseToken, QuoteToken: identity.QuoteToken}, true
+}
+
+func writeMarketDirectory(w http.ResponseWriter, scan futureOrderedScanFunc, kind, prefix string) {
+	rows, err := scan(prefix, marketDirectoryLimit+1, false)
+	if err != nil {
+		writeJSONError(w, "scan "+kind+" markets error: "+err.Error())
+		return
+	}
+	if len(rows) > marketDirectoryLimit {
+		writeJSONStatusError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("%s market directory exceeds hard limit %d", kind, marketDirectoryLimit))
+		return
+	}
+
+	byPair := make(map[string]marketDirectoryEntry, len(rows))
+	pairs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		market, ok := decodeMarketDirectoryEntry(prefix, row)
+		if !ok {
+			continue
+		}
+		if _, exists := byPair[market.Pair]; exists {
+			continue
+		}
+		byPair[market.Pair] = market
+		pairs = append(pairs, market.Pair)
+	}
+	sort.Strings(pairs)
+	markets := make([]marketDirectoryEntry, 0, len(pairs))
+	for _, pair := range pairs {
+		markets = append(markets, byPair[pair])
+	}
+	writeJSONData(w, futureMarketsResponse{Pairs: pairs, Markets: markets})
 }

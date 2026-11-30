@@ -11,10 +11,18 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-$commit = (& git rev-parse --short HEAD 2>$null)
-if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($commit)) { $commit = "unknown" } else { $commit = $commit.Trim() }
-$time = (& git show -s --format=%cI HEAD 2>$null)
-if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($time)) { $time = "unknown" } else { $time = $time.Trim() }
+$commit = "unknown"
+$time = "unknown"
+$prevErrorAction = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    $rawCommit = (& git rev-parse --short HEAD 2>$null)
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($rawCommit)) { $commit = ($rawCommit | Out-String).Trim() }
+    $rawTime = (& git show -s --format=%cI HEAD 2>$null)
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($rawTime)) { $time = ($rawTime | Out-String).Trim() }
+} finally {
+    $ErrorActionPreference = $prevErrorAction
+}
 
 $ldflags = "-X main.BuildCommit=$commit -X main.BuildTime=$time -X main.BuildTag=$Tag"
 

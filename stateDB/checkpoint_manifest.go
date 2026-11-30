@@ -8,15 +8,14 @@ import (
 	"sort"
 )
 
-const checkpointManifestVersion = 1
+const checkpointManifestVersion = 2
 
 type checkpointShardManifest struct {
 	Shard           string `json:"shard"`
 	KeyCount        int64  `json:"key_count"`
 	TotalKeyBytes   int64  `json:"total_key_bytes"`
 	TotalValueBytes int64  `json:"total_value_bytes"`
-	XorHash         uint64 `json:"xor_hash"`
-	XorDigest       []byte `json:"xor_digest"`
+	LtHash          []byte `json:"lt_hash"`
 }
 
 type checkpointManifest struct {
@@ -35,10 +34,18 @@ func (s *DB) checkpointManifestPath(height uint64) string {
 }
 
 func (s *DB) buildCheckpointManifestLocked(height uint64, createdUnixNano int64) checkpointManifest {
-	return buildCheckpointManifestFromFingerprints(height, createdUnixNano, s.liveFingerprints)
+	fps := make([]ShardFingerprint, 0, len(s.shards))
+	for _, sh := range s.shards {
+		if fp := s.liveFingerprints[sh]; fp != nil {
+			fps = append(fps, *fp)
+		} else {
+			fps = append(fps, ShardFingerprint{Shard: sh})
+		}
+	}
+	return buildCheckpointManifestFromSlice(height, createdUnixNano, fps)
 }
 
-func buildCheckpointManifestFromFingerprints(height uint64, createdUnixNano int64, fingerprints map[string]*ShardFingerprint) checkpointManifest {
+func buildCheckpointManifestFromSlice(height uint64, createdUnixNano int64, fingerprints []ShardFingerprint) checkpointManifest {
 	var acc StateRootAccumulator
 	m := checkpointManifest{
 		Version:         checkpointManifestVersion,
@@ -46,21 +53,18 @@ func buildCheckpointManifestFromFingerprints(height uint64, createdUnixNano int6
 		CreatedUnixNano: createdUnixNano,
 		Shards:          make([]checkpointShardManifest, 0, len(fingerprints)),
 	}
-	for _, fp := range fingerprints {
-		if fp == nil {
-			continue
-		}
+	for i := range fingerprints {
+		fp := &fingerprints[i]
 		acc.KeyCount += fp.KeyCount
 		acc.TotalKeyBytes += fp.TotalKeyBytes
 		acc.TotalValueBytes += fp.TotalValueBytes
-		xorStateDigest(&acc.XorDigest, fp.XorDigest)
+		acc.Digest.Add(&fp.LtHash)
 		m.Shards = append(m.Shards, checkpointShardManifest{
 			Shard:           fp.Shard,
 			KeyCount:        fp.KeyCount,
 			TotalKeyBytes:   fp.TotalKeyBytes,
 			TotalValueBytes: fp.TotalValueBytes,
-			XorHash:         fp.XorHash,
-			XorDigest:       append([]byte(nil), fp.XorDigest[:]...),
+			LtHash:          fp.LtHash.BytesSlice(),
 		})
 	}
 	m.StateRoot = acc.RootBytes()
@@ -72,33 +76,11 @@ func buildCheckpointManifestFromFingerprints(height uint64, createdUnixNano int6
 }
 
 func (s *DB) buildCheckpointManifestFromStore(height uint64, createdUnixNano int64, store kvStore) (checkpointManifest, error) {
-	fingerprints := make(map[string]*ShardFingerprint, len(s.shards))
-	for _, shard := range s.shards {
-		fp := &ShardFingerprint{Shard: shard}
-		fingerprints[shard] = fp
-		prefix := kStatePrefix(shard)
-		prefixStr := string(prefix)
-		err := store.View(func(tx kvReader) error {
-			return tx.IteratePrefix(prefix, nil, func(key []byte, value []byte) error {
-				k := string(key)
-				bizKey := k
-				if len(k) > len(prefixStr) {
-					bizKey = k[len(prefixStr):]
-				}
-				leaf := HashStateKVLeaf(bizKey, value)
-				fp.KeyCount++
-				fp.TotalKeyBytes += int64(len(bizKey))
-				fp.TotalValueBytes += int64(len(value))
-				fp.XorHash ^= digestLogID(leaf[:])
-				xorStateDigest(&fp.XorDigest, leaf)
-				return nil
-			})
-		})
-		if err != nil {
-			return checkpointManifest{}, err
-		}
+	fps, err := s.computeShardFingerprintsFromStore(store)
+	if err != nil {
+		return checkpointManifest{}, err
 	}
-	return buildCheckpointManifestFromFingerprints(height, createdUnixNano, fingerprints), nil
+	return buildCheckpointManifestFromSlice(height, createdUnixNano, fps), nil
 }
 
 func (s *DB) writeCheckpointManifestLocked(height uint64, createdUnixNano int64) error {
@@ -135,13 +117,9 @@ func readCheckpointManifestFile(path string) (checkpointManifest, error) {
 	return got, nil
 }
 
-func (s *DB) LoadCheckpointShardMetadata(height uint64) ([]ShardInfo, []ShardFingerprint, error) {
+func (s *DB) validateAndExtractManifest(height uint64, got checkpointManifest) ([]ShardInfo, []ShardFingerprint, error) {
 	if height == 0 {
 		return nil, nil, fmt.Errorf("checkpoint manifest height must be > 0")
-	}
-	got, err := s.readCheckpointManifest(height)
-	if err != nil {
-		return nil, nil, err
 	}
 	if got.Version != checkpointManifestVersion {
 		return nil, nil, fmt.Errorf("manifest version mismatch: got=%d want=%d", got.Version, checkpointManifestVersion)
@@ -152,7 +130,17 @@ func (s *DB) LoadCheckpointShardMetadata(height uint64) ([]ShardInfo, []ShardFin
 	if len(got.StateRoot) != StateRootSize {
 		return nil, nil, fmt.Errorf("manifest state root length mismatch: got=%d want=%d", len(got.StateRoot), StateRootSize)
 	}
+	if IsZeroFingerprintBytes(got.StateRoot) {
+		return nil, nil, fmt.Errorf("manifest state root is zero")
+	}
+	if len(got.Shards) != len(s.shards) {
+		return nil, nil, fmt.Errorf("manifest shard count mismatch: got=%d want=%d", len(got.Shards), len(s.shards))
+	}
 
+	expectedShards := make(map[string]struct{}, len(s.shards))
+	for _, sh := range s.shards {
+		expectedShards[sh] = struct{}{}
+	}
 	shards := make([]ShardInfo, 0, len(got.Shards))
 	fingerprints := make([]ShardFingerprint, 0, len(got.Shards))
 	seen := make(map[string]struct{}, len(got.Shards))
@@ -161,30 +149,27 @@ func (s *DB) LoadCheckpointShardMetadata(height uint64) ([]ShardInfo, []ShardFin
 		if sh.Shard == "" {
 			return nil, nil, fmt.Errorf("manifest contains empty shard")
 		}
+		if _, ok := expectedShards[sh.Shard]; !ok {
+			return nil, nil, fmt.Errorf("manifest contains unexpected shard %q", sh.Shard)
+		}
 		if _, ok := seen[sh.Shard]; ok {
 			return nil, nil, fmt.Errorf("manifest contains duplicate shard %q", sh.Shard)
 		}
 		seen[sh.Shard] = struct{}{}
-		if sh.KeyCount < 0 || sh.TotalKeyBytes < 0 || sh.TotalValueBytes < 0 {
-			return nil, nil, fmt.Errorf("manifest shard %q has negative metadata", sh.Shard)
+		digest, err := UnmarshalLtHash(sh.LtHash)
+		if err != nil {
+			return nil, nil, fmt.Errorf("manifest shard %q: %w", sh.Shard, err)
 		}
-		if len(sh.XorDigest) != StateRootSize {
-			return nil, nil, fmt.Errorf("manifest shard %q xor digest length mismatch: got=%d want=%d", sh.Shard, len(sh.XorDigest), StateRootSize)
+		if err := acc.AddShard(sh.KeyCount, sh.TotalKeyBytes, sh.TotalValueBytes, &digest); err != nil {
+			return nil, nil, fmt.Errorf("manifest shard %q: %w", sh.Shard, err)
 		}
-		var digest [StateRootSize]byte
-		copy(digest[:], sh.XorDigest)
-		acc.KeyCount += sh.KeyCount
-		acc.TotalKeyBytes += sh.TotalKeyBytes
-		acc.TotalValueBytes += sh.TotalValueBytes
-		xorStateDigest(&acc.XorDigest, digest)
 		shards = append(shards, ShardInfo{Shard: sh.Shard, Count: sh.KeyCount})
 		fingerprints = append(fingerprints, ShardFingerprint{
 			Shard:           sh.Shard,
 			KeyCount:        sh.KeyCount,
 			TotalKeyBytes:   sh.TotalKeyBytes,
 			TotalValueBytes: sh.TotalValueBytes,
-			XorHash:         sh.XorHash,
-			XorDigest:       digest,
+			LtHash:          digest,
 		})
 	}
 	if got.KeyCount != acc.KeyCount || got.TotalKeyBytes != acc.TotalKeyBytes || got.TotalValueBytes != acc.TotalValueBytes {
@@ -198,6 +183,17 @@ func (s *DB) LoadCheckpointShardMetadata(height uint64) ([]ShardInfo, []ShardFin
 	return shards, fingerprints, nil
 }
 
+func (s *DB) LoadCheckpointShardMetadata(height uint64) ([]ShardInfo, []ShardFingerprint, error) {
+	if height == 0 {
+		return nil, nil, fmt.Errorf("checkpoint manifest height must be > 0")
+	}
+	got, err := s.readCheckpointManifest(height)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.validateAndExtractManifest(height, got)
+}
+
 func compareCheckpointManifest(got, want checkpointManifest) error {
 	if got.Version != want.Version {
 		return fmt.Errorf("manifest version mismatch: got=%d want=%d", got.Version, want.Version)
@@ -205,7 +201,7 @@ func compareCheckpointManifest(got, want checkpointManifest) error {
 	if got.Height != want.Height {
 		return fmt.Errorf("manifest height mismatch: got=%d want=%d", got.Height, want.Height)
 	}
-	if !bytes.Equal(got.StateRoot, want.StateRoot) {
+	if len(got.StateRoot) != StateRootSize || len(want.StateRoot) != StateRootSize || !bytes.Equal(got.StateRoot, want.StateRoot) {
 		return fmt.Errorf("manifest state root mismatch")
 	}
 	if got.KeyCount != want.KeyCount || got.TotalKeyBytes != want.TotalKeyBytes || got.TotalValueBytes != want.TotalValueBytes {
@@ -217,7 +213,7 @@ func compareCheckpointManifest(got, want checkpointManifest) error {
 	sort.Slice(got.Shards, func(i, j int) bool { return got.Shards[i].Shard < got.Shards[j].Shard })
 	for i := range want.Shards {
 		g, w := got.Shards[i], want.Shards[i]
-		if g.Shard != w.Shard || g.KeyCount != w.KeyCount || g.TotalKeyBytes != w.TotalKeyBytes || g.TotalValueBytes != w.TotalValueBytes || g.XorHash != w.XorHash || !bytes.Equal(g.XorDigest, w.XorDigest) {
+		if g.Shard != w.Shard || g.KeyCount != w.KeyCount || g.TotalKeyBytes != w.TotalKeyBytes || g.TotalValueBytes != w.TotalValueBytes || !bytes.Equal(g.LtHash, w.LtHash) {
 			return fmt.Errorf("manifest shard %q mismatch", w.Shard)
 		}
 	}
@@ -229,14 +225,8 @@ func (s *DB) validateCheckpointManifestFastLocked(height uint64, compareLive boo
 	if err != nil {
 		return err
 	}
-	if got.Version != checkpointManifestVersion {
-		return fmt.Errorf("manifest version mismatch: got=%d want=%d", got.Version, checkpointManifestVersion)
-	}
-	if got.Height != height {
-		return fmt.Errorf("manifest height mismatch: got=%d want=%d", got.Height, height)
-	}
-	if len(got.StateRoot) != StateRootSize {
-		return fmt.Errorf("manifest state root length mismatch: got=%d want=%d", len(got.StateRoot), StateRootSize)
+	if _, _, err := s.validateAndExtractManifest(height, got); err != nil {
+		return err
 	}
 	if !compareLive {
 		return nil
@@ -247,6 +237,9 @@ func (s *DB) validateCheckpointManifestFastLocked(height uint64, compareLive boo
 func (s *DB) validateCheckpointManifestLocked(height uint64) error {
 	got, err := s.readCheckpointManifest(height)
 	if err != nil {
+		return err
+	}
+	if _, _, err := s.validateAndExtractManifest(height, got); err != nil {
 		return err
 	}
 	store, err := s.openCheckpointStore(height)

@@ -30,7 +30,7 @@ func minerSnapshots(t *testing.T, miners []minerKey) []MinerSnapshot {
 			Index:           miner.idx,
 			Address:         miner.addr,
 			PubKey:          pub,
-			EffectiveWeight: 100,
+			EffectiveWeight: 5,
 		})
 	}
 	return out

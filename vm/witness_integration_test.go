@@ -2,6 +2,7 @@ package vm_test
 
 import (
 	"bytes"
+	"dex/assetid"
 	"fmt"
 	"strings"
 	"testing"
@@ -57,7 +58,7 @@ func TestWitnessStakeTxHandler(t *testing.T) {
 		},
 	}
 	balData, _ := proto.Marshal(bal)
-	db.data[keys.KeyBalance(address, "FB")] = balData
+	db.data[keys.KeyBalance(address, assetid.FB)] = balData
 
 	                     
 	stakeTx := &pb.AnyTx{
@@ -175,7 +176,7 @@ func TestWitnessRequestTxHandler(t *testing.T) {
 	db.data[keys.KeyAccount("0xRequester001")] = requesterAccountData
 	requesterBal := &pb.TokenBalanceRecord{Balance: &pb.TokenBalance{Balance: "2001000000"}}
 	requesterBalData, _ := proto.Marshal(requesterBal)
-	db.data[keys.KeyBalance("0xRequester001", "FB")] = requesterBalData
+	db.data[keys.KeyBalance("0xRequester001", assetid.FB)] = requesterBalData
 
 	                           
 	requestTx := &pb.AnyTx{
@@ -236,7 +237,7 @@ func TestWitnessVoteTxHandler(t *testing.T) {
 	                                                                
 	request := &pb.RechargeRequest{
 		RequestId:         "request_001",
-		NativeChain:       "ETH",
+		NativeChain:       "eth",
 		NativeTxHash:      "0xNativeTxHash001",
 		TokenAddress:      "0xUSDT",
 		Amount:            "1000000000000000000",
@@ -259,7 +260,7 @@ func TestWitnessVoteTxHandler(t *testing.T) {
 	db.data[keys.KeyAccount("0xWitness001")] = voterAccountData
 	voterBal := &pb.TokenBalanceRecord{Balance: &pb.TokenBalance{Balance: "100000"}}
 	voterBalData, _ := proto.Marshal(voterBal)
-	db.data[keys.KeyBalance("0xWitness001", "FB")] = voterBalData
+	db.data[keys.KeyBalance("0xWitness001", assetid.FB)] = voterBalData
 
 	                     
 	voteTx := &pb.AnyTx{
@@ -271,11 +272,11 @@ func TestWitnessVoteTxHandler(t *testing.T) {
 					ExecutedHeight: 101,
 					Fee:            "1000",
 				},
-				Vote: &pb.WitnessVote{
+				Vote: vm.WithPassEvidenceForTest(&pb.WitnessVote{
 					RequestId:      "request_001",
 					WitnessAddress: "0xWitness001",
 					VoteType:       pb.WitnessVoteType_VOTE_PASS,
-				},
+				}, "eth"),
 			},
 		},
 	}
@@ -388,7 +389,7 @@ func TestWitnessChallengeTxHandler(t *testing.T) {
 		Balance: &pb.TokenBalance{Balance: "1000000000000"},            
 	}
 	challengerBalData, _ := proto.Marshal(challengerBal)
-	db.data[keys.KeyBalance("0xChallenger001", "FB")] = challengerBalData
+	db.data[keys.KeyBalance("0xChallenger001", assetid.FB)] = challengerBalData
 
 	                     
 	challengeTx := &pb.AnyTx{
@@ -490,7 +491,7 @@ func executeWitnessChallengeContribution(t *testing.T, status pb.Status, execute
 	db.data[keys.KeyAccount(challenger.Address)] = challengerData
 	challengerBal := &pb.TokenBalanceRecord{Balance: &pb.TokenBalance{Balance: "1000000000000"}}
 	challengerBalData, _ := proto.Marshal(challengerBal)
-	db.data[keys.KeyBalance(challenger.Address, "FB")] = challengerBalData
+	db.data[keys.KeyBalance(challenger.Address, assetid.FB)] = challengerBalData
 
 	challengeTx := &pb.AnyTx{
 		Content: &pb.AnyTx_WitnessChallengeTx{
@@ -578,8 +579,8 @@ func TestArbitrationVoteTxHandler(t *testing.T) {
 	}
 	requestData, _ := proto.Marshal(request)
 	db.data[keys.KeyRechargeRequest(request.RequestId)] = requestData
-	fbTokenData, _ := proto.Marshal(&pb.Token{Address: "FB", TotalSupply: "10000000000"})
-	db.data[keys.KeyToken("FB")] = fbTokenData
+	fbTokenData, _ := proto.Marshal(&pb.Token{Address: assetid.FB, TotalSupply: "10000000000"})
+	db.data[keys.KeyToken(assetid.FB)] = fbTokenData
 
 	                           
 	executor.GetWitnessService().LoadChallenge(challenge)
@@ -590,7 +591,7 @@ func TestArbitrationVoteTxHandler(t *testing.T) {
 	db.data[keys.KeyAccount("0xArbiter001")] = arbiterAccountData
 	arbiterBal := &pb.TokenBalanceRecord{Balance: &pb.TokenBalance{Balance: "100000"}}
 	arbiterBalData, _ := proto.Marshal(arbiterBal)
-	db.data[keys.KeyBalance("0xArbiter001", "FB")] = arbiterBalData
+	db.data[keys.KeyBalance("0xArbiter001", assetid.FB)] = arbiterBalData
 
 	                                                          
 	arbVoteTx := &pb.AnyTx{
@@ -658,9 +659,9 @@ func TestWitnessClaimRewardTxHandler(t *testing.T) {
 		Balance: &pb.TokenBalance{Balance: "100000000000"},           
 	}
 	witnessBalData, _ := proto.Marshal(witnessBal)
-	db.data[keys.KeyBalance(witnessAddr, "FB")] = witnessBalData
-	fbTokenData, _ := proto.Marshal(&pb.Token{Address: "FB", TotalSupply: "0"})
-	db.data[keys.KeyToken("FB")] = fbTokenData
+	db.data[keys.KeyBalance(witnessAddr, assetid.FB)] = witnessBalData
+	fbTokenData, _ := proto.Marshal(&pb.Token{Address: assetid.FB, TotalSupply: "0"})
+	db.data[keys.KeyToken(assetid.FB)] = fbTokenData
 
 	                                                
 	witnessInfo := &pb.WitnessInfo{
@@ -711,7 +712,7 @@ func TestWitnessClaimRewardTxHandler(t *testing.T) {
 		t.Fatalf("unbacked legacy reward must be rejected: %+v", result.Receipts[0])
 	}
 	for _, op := range result.Diff {
-		if op.Key == keys.KeyToken("FB") || op.Key == keys.KeyWitnessInfo(witnessAddr) {
+		if op.Key == keys.KeyToken(assetid.FB) || op.Key == keys.KeyWitnessInfo(witnessAddr) {
 			t.Fatalf("rejected legacy claim must not mint or consume PendingReward: %s", op.Key)
 		}
 	}
@@ -740,7 +741,7 @@ func TestWitnessUnstakeTxHandler(t *testing.T) {
 		},
 	}
 	balData, _ := proto.Marshal(bal)
-	db.data[keys.KeyBalance(address, "FB")] = balData
+	db.data[keys.KeyBalance(address, assetid.FB)] = balData
 
 	                        
 	witnessInfo := &pb.WitnessInfo{
@@ -893,7 +894,7 @@ func TestArbitrationVoteTxHandler_ConsensusFinalizesOnChain(t *testing.T) {
 	reg := vm.NewHandlerRegistry()
 	vm.RegisterDefaultHandlers(reg)
 	executor := vm.NewExecutorWithWitness(db, reg, nil, nil)
-	integrationWrite(t, db, keys.KeyToken("FB"), &pb.Token{Address: "FB", TotalSupply: "1000000000000"})
+	integrationWrite(t, db, keys.KeyToken(assetid.FB), &pb.Token{Address: assetid.FB, TotalSupply: "1000000000000"})
 	integrationAccount(t, db, "payer", "1000000", "0")
 	integrationAccount(t, db, "challenger", "3000000000", "0")
 	integrationWrite(t, db, keys.KeyFrostVaultConfig("eth", 0), &pb.FrostVaultConfig{
@@ -1019,7 +1020,7 @@ func TestArbitrationVoteTxHandler_ConsensusFinalizesOnChain(t *testing.T) {
 		t.Fatal("terminal contribution was not archived")
 	}
 	var token pb.Token
-	if err := proto.Unmarshal(db.data[keys.KeyToken("FB")], &token); err != nil {
+	if err := proto.Unmarshal(db.data[keys.KeyToken(assetid.FB)], &token); err != nil {
 		t.Fatal(err)
 	}
 	if token.TotalSupply != "999700000000" {
@@ -1034,7 +1035,7 @@ func TestArbitrationVoteTxHandler_ConsensusFinalizesOnChain(t *testing.T) {
 	if got := integrationBalance(t, db, "challenger").Balance; got != "4349999000" {
 		t.Fatalf("replay paid twice: %s", got)
 	}
-	if err := proto.Unmarshal(db.data[keys.KeyToken("FB")], &token); err != nil {
+	if err := proto.Unmarshal(db.data[keys.KeyToken(assetid.FB)], &token); err != nil {
 		t.Fatal(err)
 	}
 	if token.TotalSupply != "999700000000" || readWitnessInfo(t, db, originals[0]).SlashedCount != 1 {
@@ -1067,13 +1068,13 @@ func integrationWrite(t *testing.T, db *MockDB, key string, value proto.Message)
 func integrationAccount(t *testing.T, db *MockDB, address, available, locked string) {
 	t.Helper()
 	integrationWrite(t, db, keys.KeyAccount(address), &pb.Account{Address: address})
-	integrationWrite(t, db, keys.KeyBalance(address, "FB"), &pb.TokenBalanceRecord{Balance: &pb.TokenBalance{Balance: available, WitnessLockedBalance: locked}})
+	integrationWrite(t, db, keys.KeyBalance(address, assetid.FB), &pb.TokenBalanceRecord{Balance: &pb.TokenBalance{Balance: available, WitnessLockedBalance: locked}})
 }
 
 func integrationBalance(t *testing.T, db *MockDB, address string) *pb.TokenBalance {
 	t.Helper()
 	var balance pb.TokenBalanceRecord
-	if err := proto.Unmarshal(db.data[keys.KeyBalance(address, "FB")], &balance); err != nil {
+	if err := proto.Unmarshal(db.data[keys.KeyBalance(address, assetid.FB)], &balance); err != nil {
 		t.Fatal(err)
 	}
 	if balance.Balance == nil {

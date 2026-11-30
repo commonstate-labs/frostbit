@@ -8,14 +8,17 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "type-check": "vue-tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "postinstall": "patch-package --error-on-fail"
   },
   "dependencies": {
+    "@klinecharts/pro": "0.1.1",
     "ethers": "^6.17.0",
-    "lightweight-charts": "^5.2.0",
+    "klinecharts": "9.8.12",
     "lucide-vue-next": "^0.562.0",
     "md-editor-v3": "^6.5.3",
     "mermaid": "^11.12.2",
+    "patch-package": "8.0.1",
     "vue": "^3.5.26",
     "vue-i18n": "^11.3.1"
   },

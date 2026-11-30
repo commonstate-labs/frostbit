@@ -1,6 +1,7 @@
 package rent
 
 import (
+	"dex/assetid"
 	"dex/keys"
 	"dex/pb"
 	"encoding/json"
@@ -13,7 +14,7 @@ import (
 )
 
 const (
-	FeeToken         = "FB"
+	FeeToken         = assetid.FB
 	DefaultScanLimit = 10000
 )
 
@@ -327,20 +328,25 @@ func (s *Service) indexedClaimTotal(owner, token string) (*big.Int, error) {
 }
 
 func (s *Service) rentState(owner string) (*RentState, error) {
+	st, _, err := s.rentStateWithExists(owner)
+	return st, err
+}
+
+func (s *Service) rentStateWithExists(owner string) (*RentState, bool, error) {
 	if s.rentStateRead != nil {
 		if cached, ok := s.rentStateRead[owner]; ok {
-			return cloneRentState(cached.state), nil
+			return cloneRentState(cached.state), cached.exists, nil
 		}
 	}
 	data, exists, err := s.store.Get(keys.KeyRentState(owner))
 	if err != nil || !exists || len(data) == 0 {
-		return nil, err
+		return nil, exists, err
 	}
 	var st RentState
 	if err := json.Unmarshal(data, &st); err != nil {
-		return nil, fmt.Errorf("rent: parse state %s: %w", owner, err)
+		return nil, true, fmt.Errorf("rent: parse state %s: %w", owner, err)
 	}
-	return &st, nil
+	return &st, true, nil
 }
 
 func TokenBalanceTotal(bal *pb.TokenBalance) *big.Int {

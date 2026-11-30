@@ -70,6 +70,8 @@ func extractTxType(tx *pb.AnyTx) string {
 		return "FrostWithdrawClaim"
 	case *pb.AnyTx_FrostWithdrawSignedTx:
 		return "FrostWithdrawSigned"
+	case *pb.AnyTx_FrostGuardianSignatureTx:
+		return "FrostGuardianSignature"
 	case *pb.AnyTx_FrostVaultDkgCommitTx:
 		return "FrostVaultDkgCommit"
 	case *pb.AnyTx_FrostVaultDkgShareTx:

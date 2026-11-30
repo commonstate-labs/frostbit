@@ -159,8 +159,8 @@ func TestConsensusParamsProviderBindsCountToFinalizedAnchor(t *testing.T) {
 	provider.SetLivenessTracker(tracker)
 
 	params, count, ok := provider.ParamsForAnchor(5)
-	if !ok || count != 5 || params.K != 4 || params.AlphaPreference != 3 || params.AlphaConfidence != 3 {
-		t.Fatalf("anchor 5 params = %+v count=%d ok=%t, want 4/3/3 count=5", params, count, ok)
+	if !ok || count != 5 || !params.ExactWeighted || params.K != 5 || params.AlphaPreference != 3 || params.AlphaConfidence != 4 {
+		t.Fatalf("anchor 5 params = %+v count=%d ok=%t, want exact 5/3/4 count=5", params, count, ok)
 	}
 
 	                                                                          
@@ -170,8 +170,15 @@ func TestConsensusParamsProviderBindsCountToFinalizedAnchor(t *testing.T) {
 		t.Fatal("provider accepted voter state from height 6 for anchor 5")
 	}
 	params, count, ok = provider.ParamsForAnchor(6)
-	if !ok || count != 9 || params.K != 7 || params.AlphaPreference != 4 || params.AlphaConfidence != 6 {
-		t.Fatalf("anchor 6 params = %+v count=%d ok=%t, want 7/4/6 count=9", params, count, ok)
+	if !ok || count != 9 || !params.ExactWeighted || params.K != 9 || params.AlphaPreference != 5 || params.AlphaConfidence != 7 {
+		t.Fatalf("anchor 6 params = %+v count=%d ok=%t, want exact 9/5/7 count=9", params, count, ok)
+	}
+
+	                                                                               
+	tracker.set(7, 20)
+	params, count, ok = provider.ParamsForAnchor(7)
+	if !ok || count != 20 || params.ExactWeighted || params.K != 15 || params.AlphaPreference != 8 || params.AlphaConfidence != 12 {
+		t.Fatalf("anchor 7 params = %+v count=%d ok=%t, want large-net 15/8/12 count=20", params, count, ok)
 	}
 }
 
