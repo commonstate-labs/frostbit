@@ -50,9 +50,10 @@ Include:
   `node_modules` and built `dist` directories.
 - Audited Solidity contracts, scripts, tests, and lockfile; omit every `.env`,
   Hardhat cache, artifact, deployment-output, and local account file.
-- The strict public config profiles, Docker/release files, public deployment
-  templates, reviewed build/verification scripts, the public CI workflow, and
-  the root public documentation.
+- The strict public config profiles (including the frozen public mainnet `51025`
+  profile under `config/env/prod/` with no private secrets), Docker/release files,
+  public deployment templates, reviewed build/verification scripts, the public CI
+  workflow, and the root public documentation.
 - The root `LICENSE` containing GPLv3, the root `NOTICE`, and the MIT license
   retained by the explicitly MIT-licensed Solidity sources.
 

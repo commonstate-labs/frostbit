@@ -66,7 +66,8 @@ func TestCheckedInGenesisUsesCanonicalBuiltInAssets(t *testing.T) {
 		}
 	}
 
-	prodPath := filepath.Join("env", "prod", "genesis.json")
+	prodDir := filepath.Join("env", "prod")
+	prodPath := filepath.Join(prodDir, "genesis.json")
 	prod, err := LoadGenesisConfig(prodPath)
 	if err != nil {
 		t.Fatalf("load %s: %v", prodPath, err)
@@ -80,20 +81,42 @@ func TestCheckedInGenesisUsesCanonicalBuiltInAssets(t *testing.T) {
 	if err := ValidateGenesisConfig(prod); err != nil {
 		t.Fatalf("validate prod genesis: %v", err)
 	}
-	if len(prod.Alloc) != 18 {
-		t.Fatalf("prod alloc count=%d want 18", len(prod.Alloc))
+	prodPeers, err := LoadPeerManifest(filepath.Join(prodDir, "peers.json"))
+	if err != nil {
+		t.Fatalf("load prod peers.json: %v", err)
+	}
+	if prodPeers.ChainID != protocol.ProductionChainID || len(prodPeers.GenesisValidators) != 4 {
+		t.Fatalf("prod peers chain_id=%d validators=%d want %d/4", prodPeers.ChainID, len(prodPeers.GenesisValidators), protocol.ProductionChainID)
+	}
+	validatorSet := make(map[string]struct{}, len(prodPeers.GenesisValidators))
+	for _, v := range prodPeers.GenesisValidators {
+		validatorSet[v.Address] = struct{}{}
+	}
+	if len(prod.Alloc) != 18+len(validatorSet) {
+		t.Fatalf("prod alloc count=%d want %d", len(prod.Alloc), 18+len(validatorSet))
 	}
 	if _, hasDefault := prod.Alloc["default"]; hasDefault {
 		t.Fatal("prod genesis must not contain default allocation")
 	}
-	totalFB := new(big.Int)
+	totalFB, validatorTotalFB := new(big.Int), new(big.Int)
 	for addr, alloc := range prod.Alloc {
 		if len(alloc.Balances) != 1 {
 			t.Fatalf("prod alloc %s asset count=%d want 1 (FB only)", addr, len(alloc.Balances))
 		}
 		fb, ok := alloc.Balances[assetid.FB]
-		if !ok || fb.MinerLockedBalance != "" {
-			t.Fatalf("prod alloc %s invalid FB balance: %+v", addr, fb)
+		if !ok {
+			t.Fatalf("prod alloc %s missing FB balance: %+v", addr, alloc)
+		}
+		if _, isValidator := validatorSet[addr]; isValidator {
+			if fb.Balance != "3200000000" || fb.MinerLockedBalance != "3200000000" {
+				t.Fatalf("prod validator %s invalid FB balance: %+v", addr, fb)
+			}
+			validatorTotalFB.Add(validatorTotalFB, big.NewInt(6_400_000_000))
+			totalFB.Add(totalFB, big.NewInt(6_400_000_000))
+			continue
+		}
+		if fb.MinerLockedBalance != "" {
+			t.Fatalf("prod ordinary alloc %s invalid FB balance: %+v", addr, fb)
 		}
 		amt, ok := new(big.Int).SetString(fb.Balance, 10)
 		if !ok || amt.Sign() <= 0 {
@@ -106,7 +129,8 @@ func TestCheckedInGenesisUsesCanonicalBuiltInAssets(t *testing.T) {
 		t.Fatalf("prod genesis FB sum=%s want=%s", totalFB, wantTotal)
 	}
 
-	                                                                                                                                                                
+	                                                                                                                   
+	                                                                           
 	if _, err := os.Stat(filepath.Join("..", "deploy", "mainnet51025")); err != nil {
 		if os.IsNotExist(err) {
 			return
@@ -128,8 +152,24 @@ func TestCheckedInGenesisUsesCanonicalBuiltInAssets(t *testing.T) {
 	if manifest.SchemaVersion != 1 || manifest.Kind != "public-genesis-allocations" {
 		t.Fatalf("unexpected manifest header: schema=%d kind=%q", manifest.SchemaVersion, manifest.Kind)
 	}
-	if !reflect.DeepEqual(manifest.Alloc, prod.Alloc) {
-		t.Fatal("deploy/mainnet51025/genesis-allocations.mainnet51025.json alloc differs from config/env/prod/genesis.json")
+	const incentivePool = "0x661420f2dda9d1da7377e25f943b56507d00a754"
+	reconstructed := make(map[string]GenesisAlloc, len(prod.Alloc)-len(validatorSet))
+	for addr, alloc := range prod.Alloc {
+		if _, isValidator := validatorSet[addr]; isValidator {
+			if _, overlaps := manifest.Alloc[addr]; overlaps {
+				t.Fatalf("validator %s overlaps ordinary genesis manifest", addr)
+			}
+			continue
+		}
+		fb := alloc.Balances[assetid.FB]
+		if addr == incentivePool {
+			bal, _ := new(big.Int).SetString(fb.Balance, 10)
+			fb.Balance = new(big.Int).Add(bal, validatorTotalFB).String()
+		}
+		reconstructed[addr] = GenesisAlloc{Balances: map[string]GenesisBalance{assetid.FB: fb}}
+	}
+	if !reflect.DeepEqual(manifest.Alloc, reconstructed) {
+		t.Fatal("deploy/mainnet51025/genesis-allocations.mainnet51025.json differs from reconstructed pre-funding config/env/prod/genesis.json")
 	}
 }
 

@@ -188,26 +188,87 @@ func quarterSupplyAllocation(t *testing.T, tokens []config.GenesisToken) config.
 	return config.GenesisAlloc{Balances: balances}
 }
 
+                                                                            
+                                                                                   
+                                                                              
+                                              
+func reconstructPreFundingMainnet51025OrdinaryAllocations(t *testing.T, prodDir string) map[string]config.GenesisAlloc {
+	t.Helper()
+	const incentivePool = "0x661420f2dda9d1da7377e25f943b56507d00a754"
+	prodGenesis, err := config.LoadGenesisConfig(filepath.Join(prodDir, "genesis.json"))
+	if err != nil {
+		t.Fatalf("load checked-in prod genesis: %v", err)
+	}
+	manifest, err := config.LoadPeerManifest(filepath.Join(prodDir, "peers.json"))
+	if err != nil {
+		t.Fatalf("load checked-in prod peers: %v", err)
+	}
+	if manifest.ChainID != protocol.ProductionChainID || len(manifest.GenesisValidators) != 4 {
+		t.Fatalf("prod peers chain_id=%d validators=%d want %d/4", manifest.ChainID, len(manifest.GenesisValidators), protocol.ProductionChainID)
+	}
+	validatorSet := make(map[string]struct{}, len(manifest.GenesisValidators))
+	for _, v := range manifest.GenesisValidators {
+		validatorSet[v.Address] = struct{}{}
+	}
+	if len(prodGenesis.Alloc) != 18+len(validatorSet) {
+		t.Fatalf("prod genesis account count=%d want %d", len(prodGenesis.Alloc), 18+len(validatorSet))
+	}
+	validatorTotal := new(big.Int)
+	ordinary := make(map[string]config.GenesisAlloc, 18)
+	for addr, item := range prodGenesis.Alloc {
+		if len(item.Balances) != 1 {
+			t.Fatalf("prod genesis %s asset count=%d want 1", addr, len(item.Balances))
+		}
+		fb, ok := item.Balances[assetid.FB]
+		if !ok {
+			t.Fatalf("prod genesis %s missing FB balance", addr)
+		}
+		if _, isVal := validatorSet[addr]; isVal {
+			if fb.Balance != "3200000000" || fb.MinerLockedBalance != "3200000000" {
+				t.Fatalf("prod validator %s unexpected FB=%+v", addr, fb)
+			}
+			validatorTotal.Add(validatorTotal, big.NewInt(6_400_000_000))
+			continue
+		}
+		if fb.MinerLockedBalance != "" {
+			t.Fatalf("prod ordinary %s has miner_locked_balance", addr)
+		}
+		ordinary[addr] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{assetid.FB: fb}}
+	}
+	poolFB, ok := ordinary[incentivePool].Balances[assetid.FB]
+	if !ok {
+		t.Fatalf("prod genesis missing incentive pool %s", incentivePool)
+	}
+	poolBal, ok := new(big.Int).SetString(poolFB.Balance, 10)
+	if !ok {
+		t.Fatalf("invalid incentive pool balance %q", poolFB.Balance)
+	}
+	ordinary[incentivePool] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{
+		assetid.FB: {Balance: new(big.Int).Add(poolBal, validatorTotal).String()},
+	}}
+	return ordinary
+}
+
 func TestMainnet51025ProductionGenesisAllocationsWithValidatorFundingSource(t *testing.T) {
 	const (
 		launchAddr    = "0x2432fbbc486c7f01f3960bbe3155f595d147ad07"
 		incentivePool = "0x661420f2dda9d1da7377e25f943b56507d00a754"
 	)
-	prodGenesis, err := config.LoadGenesisConfig(filepath.Join("..", "..", "config", "env", "prod", "genesis.json"))
-	if err != nil {
-		t.Fatalf("load checked-in prod genesis: %v", err)
-	}
-	allocations := prodGenesis.Alloc
+	prodDir := filepath.Join("..", "..", "config", "env", "prod")
+	allocations := reconstructPreFundingMainnet51025OrdinaryAllocations(t, prodDir)
 	if len(allocations) != 18 {
-		t.Fatalf("prod genesis account count=%d want 18", len(allocations))
+		t.Fatalf("reconstructed prod ordinary account count=%d want 18", len(allocations))
 	}
 	if _, err := os.Stat(filepath.Join("..", "..", "deploy", "mainnet51025")); err == nil {
 		manifestAllocs, err := loadPublicGenesisAllocations(filepath.Join("..", "..", "deploy", "mainnet51025", "genesis-allocations.mainnet51025.json"))
 		if err != nil {
 			t.Fatalf("load mainnet 51025 allocations manifest: %v", err)
 		}
-		if !reflect.DeepEqual(prodGenesis.Alloc, manifestAllocs) {
-			t.Fatal("checked-in config/env/prod/genesis.json alloc does not match deploy/mainnet51025/genesis-allocations.mainnet51025.json")
+		if !reflect.DeepEqual(allocations, manifestAllocs) {
+			t.Fatal("reconstructed config/env/prod/genesis.json ordinary alloc does not match deploy/mainnet51025/genesis-allocations.mainnet51025.json")
+		}
+		if err := validatePublicGenesisAllocationsMatchWithOptions(prodDir, manifestAllocs, false, false, incentivePool); err != nil {
+			t.Fatalf("checked-in config/env/prod failed validatePublicGenesisAllocationsMatchWithOptions: %v", err)
 		}
 	} else if !os.IsNotExist(err) {
 		t.Fatalf("stat deploy/mainnet51025: %v", err)
@@ -215,7 +276,7 @@ func TestMainnet51025ProductionGenesisAllocationsWithValidatorFundingSource(t *t
 
 	                                                                                                                                             
 	overAllocDir := filepath.Join(t.TempDir(), "over-alloc")
-	err = generateNetworkTopologyWithValidatorFundingSource(
+	err := generateNetworkTopologyWithValidatorFundingSource(
 		overAllocDir, 4, 4, protocol.ProductionChainID, "127.0.0.1", 6000, "",
 		runtimeProfileGeneric, allocations, false, "", testNetworkGuardian(),
 	)

@@ -1,8 +1,54 @@
 {
   "schema_version": 1,
   "kind": "public-peer-manifest",
-  "_notice": "PUBLIC TEMPLATE ONLY — NO SECRETS. Insert a newly audited genesis trust set and bootstrap routes before production; private keys must remain in the operator secret store.",
+  "_notice": "PUBLIC NETWORK MANIFEST — NO SECRETS. Generated node keys are stored separately under secrets/ and must never be committed or reused for valuable networks.",
   "chain_id": 51025,
-  "genesis_validators": [],
-  "bootstrap_endpoints": []
+  "genesis_validators": [
+    {
+      "address": "0xb2bbd3470ef187b9e0ba6ffeaead1ea346cc37c6",
+      "reward_address": "0xb2bbd3470ef187b9e0ba6ffeaead1ea346cc37c6",
+      "secp_public_key": "0253f6bbd3d7ad0c946d3b8c8ae399b682659bf801f4168d79cb8fcd35ad468577",
+      "bls_public_key": "0379b293a4a6b6010fcf11addfa197f639f1395666045085c7e3f27de1773eaa44ac014313d6fba4e843349062961752d9e1197b073e5d6176e310569b3103162e35e7ba6ce6cf4f54750251ea7587091e9e119ed6e3b728ea8b1b1ac47e4dba3029b666794f6905639e75eeaf30cbf9f38a09667eed1877ed63356295610dee",
+      "is_miner": true
+    },
+    {
+      "address": "0xbdd445c3ed71ca4bc071becb12a76547eae00615",
+      "reward_address": "0xbdd445c3ed71ca4bc071becb12a76547eae00615",
+      "secp_public_key": "035045a8686a393852f411ce5fa5e749e8e5815e718847aa6cef024cd3eb2dadf2",
+      "bls_public_key": "24073fd6eb4d3b38151f6c5a4f25cbee1ddb54cd2c629a93eb9d403254fd111d8275370b127ed4576f3ad85413a9be3f711521a7f283e556a2e136e36e1160237969c4825d3493c30624632d7df9a12c19aa3923d7c670ea686bc74796747478886a13025cebf506c76c219bed21056db62649382e31ae44cb55236e63ac334c",
+      "is_miner": true
+    },
+    {
+      "address": "0xd5dbdfe0bcff524e263a98c63540f594a5f65293",
+      "reward_address": "0xd5dbdfe0bcff524e263a98c63540f594a5f65293",
+      "secp_public_key": "033ca9d4d80c022f001e2a769cc7996e2d89f7a1e225b13564b48a04600d3d4603",
+      "bls_public_key": "5eac64775a9b93bbeb1da257201425d347ca207da27158e80efe7e9b9a18a568250b0b498ce9f1cc3a9e7480dab7e01ab052f5532b687611474d2d4a87afb18122ce1a1a1d66433fd4012db1b22a156804f7cbd1aaf03155397693a8e9f564a14e2b47b1300cfcd19d73147f5591a910c3d0957f7805fb27a0967138dbc39c9f",
+      "is_miner": true
+    },
+    {
+      "address": "0xe29ab28476fb55f08834e71307f36043b9c43027",
+      "reward_address": "0xe29ab28476fb55f08834e71307f36043b9c43027",
+      "secp_public_key": "033b5db18c5e1ec9f33830b77cb21213e4bb58f2b5d124454686619ae24390d217",
+      "bls_public_key": "15b3c9ffde156c8a761c44bafb8f3070ca3fa7c6151250a078e8f30a2caa8ee62e2d86c2913ee2625de10fc7e5c39e2dba34c6155af40900803f7f6d94c71f8a72af0e1271ce3445330f9650bc3d86149da3d11f3df20897072ae0ea1c42fa64055cb74c58a579cac62a8abec9ecc6de400664a34307e3316d1a2589ce07a33b",
+      "is_miner": true
+    }
+  ],
+  "bootstrap_endpoints": [
+    {
+      "address": "0xb2bbd3470ef187b9e0ba6ffeaead1ea346cc37c6",
+      "endpoint": "167.17.32.88:19000"
+    },
+    {
+      "address": "0xbdd445c3ed71ca4bc071becb12a76547eae00615",
+      "endpoint": "52.128.238.74:19000"
+    },
+    {
+      "address": "0xd5dbdfe0bcff524e263a98c63540f594a5f65293",
+      "endpoint": "84.32.49.226:19000"
+    },
+    {
+      "address": "0xe29ab28476fb55f08834e71307f36043b9c43027",
+      "endpoint": "52.128.238.102:19000"
+    }
+  ]
 }

@@ -22,12 +22,14 @@ cd dex
 chmod +x dex explorer frost-ceremony miner-register node-key start-dex-node frostbit-node
 ```
 
-2. **放入目标网络公开配置并做离线预检**
+2. **放入主网公开配置并做离线预检**
 
-包内带有 `CONFIGURATION_REQUIRED` 时，用目标网络的完整 5 件套公开配置（`config.json`、`genesis.json`、`frost_default.json`、`witness_default.json`、`peers.json`）替换 `config/runtime/` 下的模板文件，删除 `CONFIGURATION_REQUIRED` 并执行预检：
+本仓库 [`config/env/prod/`](config/env/prod/) 目录已直接包含冻结后的 FrostBit 主网（`Chain ID 51025`）公开 5 件套配置（`config.json`、`genesis.json`、`frost_default.json`、`witness_default.json`、`peers.json`）。
+
+若解压的发布包内带有 `CONFIGURATION_REQUIRED`，将 `config/env/prod/` 下的 5 个文件复制到 `./config/runtime/`，删除 `CONFIGURATION_REQUIRED` 并执行预检：
 
 ```bash
-cp /path/to/network-config/{config.json,genesis.json,frost_default.json,witness_default.json,peers.json} ./config/runtime/
+cp /path/to/frostbit/config/env/prod/{config.json,genesis.json,frost_default.json,witness_default.json,peers.json} ./config/runtime/
 rm -f ./CONFIGURATION_REQUIRED
 ./dex --check-config --config-dir ./config/runtime
 ./dex --upgrade-info --config-dir ./config/runtime
@@ -102,7 +104,7 @@ DEX_LOG_FILE=./logs/node.log \
 
 ### Docker 快速部署
 
-在 Linux 上准备 Docker、发布包里的 `frostbit-node`、目标网络发布的 `镜像:版本@sha256:摘要` 和五个配套配置文件（`config.json`、`genesis.json`、`frost_default.json`、`witness_default.json`、`peers.json`）。单独保管含 64 位十六进制私钥的文件，并准备一个独立、固定的 `0x` 奖励地址。镜像与配置齐备后，在解压目录里按实际值填写以下变量，一条命令启动同步。
+在 Linux 上准备 Docker、发布包里的 `frostbit-node`、目标网络发布的 `镜像:版本@sha256:摘要` 和主网五个配套公开配置文件（已包含在本仓库 [`config/env/prod/`](config/env/prod/)：`config.json`、`genesis.json`、`frost_default.json`、`witness_default.json`、`peers.json`）。单独保管含 64 位十六进制私钥的文件，并准备一个独立、固定的 `0x` 奖励地址。镜像与配置齐备后，在解压目录里按实际值填写以下变量，一条命令启动同步。
 
 ```bash
 sudo ./frostbit-node up \

@@ -25,9 +25,8 @@ const (
                                                                                             
                                                                                                     
 func TestFormalMainnet51025GenesisCheckedInArtifactsConservation(t *testing.T) {
-	prodPath := filepath.Join("..", "..", "config", "env", "prod", "genesis.json")
-
-	prodGenesis, err := config.LoadGenesisConfig(prodPath)
+	prodDir := filepath.Join("..", "..", "config", "env", "prod")
+	prodGenesis, err := config.LoadGenesisConfig(filepath.Join(prodDir, "genesis.json"))
 	if err != nil {
 		t.Fatalf("load prod genesis.json: %v", err)
 	}
@@ -62,28 +61,27 @@ func TestFormalMainnet51025GenesisCheckedInArtifactsConservation(t *testing.T) {
 		t.Fatalf("token breakdown fb=%d bridged=%d want 1/15", fbCount, bridgedCount)
 	}
 
-	manifestAllocs := prodGenesis.Alloc
-	if len(manifestAllocs) != 18 {
-		t.Fatalf("prod alloc address count=%d want 18", len(manifestAllocs))
+	prodPeers, err := config.LoadPeerManifest(filepath.Join(prodDir, "peers.json"))
+	if err != nil {
+		t.Fatalf("load prod peers.json: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join("..", "..", "deploy", "mainnet51025")); err == nil {
-		checkedManifest, err := loadPublicGenesisAllocations(filepath.Join("..", "..", "deploy", "mainnet51025", "genesis-allocations.mainnet51025.json"))
-		if err != nil {
-			t.Fatalf("load mainnet51025 allocations manifest: %v", err)
-		}
-		if !reflect.DeepEqual(prodGenesis.Alloc, checkedManifest) {
-			t.Fatal("prod genesis.json alloc differs from deploy/mainnet51025/genesis-allocations.mainnet51025.json")
-		}
-	} else if !os.IsNotExist(err) {
-		t.Fatalf("stat deploy/mainnet51025: %v", err)
+	if prodPeers.ChainID != protocol.ProductionChainID || len(prodPeers.GenesisValidators) != 4 {
+		t.Fatalf("prod peers chain_id=%d validators=%d want %d/4", prodPeers.ChainID, len(prodPeers.GenesisValidators), protocol.ProductionChainID)
+	}
+	validatorSet := make(map[string]struct{}, len(prodPeers.GenesisValidators))
+	for _, v := range prodPeers.GenesisValidators {
+		validatorSet[v.Address] = struct{}{}
+	}
+	if len(prodGenesis.Alloc) != 22 {
+		t.Fatalf("prod alloc address count=%d want 22 (18 ordinary + 4 validators)", len(prodGenesis.Alloc))
 	}
 
-	                                                                                                      
+	                                                                                         
 	sumFB := new(big.Int)
-	var count129M, count5M, count1M int
-	for addr, alloc := range manifestAllocs {
+	var count129M, countIncentive, count1M, countVal int
+	for addr, alloc := range prodGenesis.Alloc {
 		if addr == "default" || !utils.IsDexAddress(addr) {
-			t.Fatalf("non-canonical address %q in manifest", addr)
+			t.Fatalf("non-canonical address %q in prod genesis", addr)
 		}
 		if len(alloc.Balances) != 1 {
 			t.Fatalf("address %s has %d tokens, want 1 (FB only)", addr, len(alloc.Balances))
@@ -91,6 +89,14 @@ func TestFormalMainnet51025GenesisCheckedInArtifactsConservation(t *testing.T) {
 		fb, ok := alloc.Balances[assetid.FB]
 		if !ok {
 			t.Fatalf("address %s missing FB", addr)
+		}
+		if _, isVal := validatorSet[addr]; isVal {
+			if fb.Balance != "3200000000" || fb.MinerLockedBalance != "3200000000" {
+				t.Fatalf("validator %s unexpected FB balance=%+v", addr, fb)
+			}
+			countVal++
+			sumFB.Add(sumFB, big.NewInt(formalValidatorTotalFBRaw))
+			continue
 		}
 		if strings.TrimSpace(fb.MinerLockedBalance) != "" {
 			t.Fatalf("ordinary address %s must not carry miner_locked_balance", addr)
@@ -105,11 +111,11 @@ func TestFormalMainnet51025GenesisCheckedInArtifactsConservation(t *testing.T) {
 				t.Fatalf("unexpected 129M address %s", addr)
 			}
 			count129M++
-		case "500000000000000":
+		case "499974400000000":
 			if addr != formalMainnetIncentivePool {
-				t.Fatalf("unexpected 5M address %s", addr)
+				t.Fatalf("unexpected post-funding incentive pool address %s", addr)
 			}
-			count5M++
+			countIncentive++
 		case "100000000000000":
 			count1M++
 		default:
@@ -117,15 +123,29 @@ func TestFormalMainnet51025GenesisCheckedInArtifactsConservation(t *testing.T) {
 		}
 		sumFB.Add(sumFB, amt)
 	}
-	if count129M != 1 || count5M != 1 || count1M != 16 {
-		t.Fatalf("distribution 129M=%d 5M=%d 1M=%d want 1/1/16", count129M, count5M, count1M)
+	if count129M != 1 || countIncentive != 1 || count1M != 16 || countVal != 4 {
+		t.Fatalf("distribution 129M=%d incentive=%d 1M=%d validators=%d want 1/1/16/4", count129M, countIncentive, count1M, countVal)
 	}
 	wantSupply := new(big.Int).SetUint64(protocol.ProductionGenesisFBSupplyRaw)
 	if sumFB.Cmp(wantSupply) != 0 {
-		t.Fatalf("I1 sum(18 addresses)=%s != FB.total_supply=%s", sumFB, wantSupply)
+		t.Fatalf("I1 sum(22 addresses)=%s != FB.total_supply=%s", sumFB, wantSupply)
 	}
 	if err := validateGenesisAllocationsWithinSupply(prodGenesis); err != nil {
 		t.Fatalf("validateGenesisAllocationsWithinSupply(prod): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join("..", "..", "deploy", "mainnet51025")); err == nil {
+		checkedManifest, err := loadPublicGenesisAllocations(filepath.Join("..", "..", "deploy", "mainnet51025", "genesis-allocations.mainnet51025.json"))
+		if err != nil {
+			t.Fatalf("load mainnet51025 allocations manifest: %v", err)
+		}
+		if err := validatePublicGenesisAllocationsMatchWithOptions(prodDir, checkedManifest, false, false, formalMainnetIncentivePool); err != nil {
+			t.Fatalf("prod genesis failed exact manifest match with funding source: %v", err)
+		}
+		if err := validatePublicGenesisAllocationsMatchWithOptions(prodDir, checkedManifest, false, false, ""); err == nil {
+			t.Fatal("prod genesis unexpectedly matched pre-funding manifest without funding source")
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("stat deploy/mainnet51025: %v", err)
 	}
 
 	                                                                                            
@@ -182,11 +202,7 @@ func TestFormalMainnet51025GenesisDefaultTokensChainIsolation(t *testing.T) {
                                                                                            
                                                                                                    
 func TestFormalMainnet51025GenesisValidatorFundingSourceBoundary(t *testing.T) {
-	prodGenesis, err := config.LoadGenesisConfig(filepath.Join("..", "..", "config", "env", "prod", "genesis.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	baseAllocs := prodGenesis.Alloc
+	baseAllocs := reconstructPreFundingMainnet51025OrdinaryAllocations(t, filepath.Join("..", "..", "config", "env", "prod"))
 	origIncentive := baseAllocs[formalMainnetIncentivePool].Balances[assetid.FB].Balance
 	const exactDrainN int64 = 78_125                                                           
 
@@ -266,11 +282,7 @@ func TestFormalMainnet51025GenesisValidatorFundingSourceBoundary(t *testing.T) {
                                                                                                   
                                                                         
 func TestFormalMainnet51025GenesisGenerateAndValidateDirDifferential(t *testing.T) {
-	prodGenesis, err := config.LoadGenesisConfig(filepath.Join("..", "..", "config", "env", "prod", "genesis.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	allocations := prodGenesis.Alloc
+	allocations := reconstructPreFundingMainnet51025OrdinaryAllocations(t, filepath.Join("..", "..", "config", "env", "prod"))
 
 	                                                                                       
 	noFundDir := filepath.Join(t.TempDir(), "no-fund")

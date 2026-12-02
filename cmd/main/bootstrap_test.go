@@ -6,6 +6,7 @@ import (
 	"dex/config"
 	"dex/db"
 	bridgeasset "dex/frost/asset"
+	"dex/frost/ceremony"
 	"dex/frost/core/curve"
 	"dex/keys"
 	"dex/liveness"
@@ -724,43 +725,24 @@ func TestInitialDkgTriggerHeightPreservesFullCommitWindow(t *testing.T) {
 }
 
 func TestMainnet51025ProductionGenesisBootstrapAndLateJoinParity(t *testing.T) {
-	prodGenesis, err := config.LoadGenesisConfig(filepath.Join("..", "..", "config", "env", "prod", "genesis.json"))
+	prodDir := filepath.Join("..", "..", "config", "env", "prod")
+	genesisCfg, err := config.LoadGenesisConfig(filepath.Join(prodDir, "genesis.json"))
 	if err != nil {
 		t.Fatalf("load prod genesis: %v", err)
 	}
-	peers := make([]PeerInfo, 4)
-	for i := range peers {
-		peers[i] = testPeerWithIdentity(t, i, true)
-		peers[i].Port = fmt.Sprintf("%d", 6000+i)
-		peers[i].AdvertiseAddr = fmt.Sprintf("validator-%d.invalid:%d", i, 6000+i)
+	manifest, peers, err := loadPeerManifestInfo(filepath.Join(prodDir, "peers.json"))
+	if err != nil {
+		t.Fatalf("load prod peers: %v", err)
+	}
+	peerManifestDigest, err := ceremony.ComputePeerManifestDigest(manifest)
+	if err != nil {
+		t.Fatalf("compute prod peer manifest digest: %v", err)
+	}
+	frostCfg, err := config.LoadFrostConfig(filepath.Join(prodDir, "frost_default.json"))
+	if err != nil {
+		t.Fatalf("load prod frost config: %v", err)
 	}
 	observer := testPeerWithIdentity(t, 99, false).Address
-
-	const incentivePool = "0x661420f2dda9d1da7377e25f943b56507d00a754"
-	alloc := make(map[string]config.GenesisAlloc, len(prodGenesis.Alloc)+len(peers))
-	for addr, item := range prodGenesis.Alloc {
-		balances := make(map[string]config.GenesisBalance, len(item.Balances))
-		for token, bal := range item.Balances {
-			balances[token] = bal
-		}
-		alloc[addr] = config.GenesisAlloc{Balances: balances}
-	}
-	validatorTotal := new(big.Int).Mul(big.NewInt(int64(len(peers))*2), vm.MinMinerStake)
-	poolBal, _ := new(big.Int).SetString(alloc[incentivePool].Balances[assetid.FB].Balance, 10)
-	alloc[incentivePool].Balances[assetid.FB] = config.GenesisBalance{Balance: new(big.Int).Sub(poolBal, validatorTotal).String()}
-	for _, peer := range peers {
-		alloc[peer.Address] = config.GenesisAlloc{Balances: map[string]config.GenesisBalance{
-			assetid.FB: {Balance: vm.MinMinerStake.String(), MinerLockedBalance: vm.MinMinerStake.String()},
-		}}
-	}
-	genesisCfg := &config.GenesisConfig{
-		ChainID: protocol.ProductionChainID,
-		Tokens:  prodGenesis.Tokens,
-		Alloc:   alloc,
-	}
-	frostCfg := testDualCustodyFrostConfig()
-	frostCfg.Enabled = false
-	frostCfg.Chains = map[string]config.ChainFrostConfig{}
 
 	newNode := func(name, address string) *NodeInstance {
 		t.Helper()
@@ -771,11 +753,12 @@ func TestMainnet51025ProductionGenesisBootstrapAndLateJoinParity(t *testing.T) {
 		manager.InitWriteQueue(128, time.Hour)
 		t.Cleanup(manager.Close)
 		return &NodeInstance{
-			Address:        address,
-			Port:           "7000",
-			AdvertiseAddr:  "observer.invalid:7000",
-			DBManager:      manager,
-			NetworkChainID: protocol.ProductionChainID,
+			Address:                 address,
+			Port:                    "19000",
+			AdvertiseAddr:           "observer.invalid:19000",
+			DBManager:               manager,
+			NetworkChainID:          protocol.ProductionChainID,
+			FrostPeerManifestDigest: peerManifestDigest,
 		}
 	}
 	genesisNode := newNode("mainnet51025-genesis", peers[0].Address)
@@ -802,7 +785,7 @@ func TestMainnet51025ProductionGenesisBootstrapAndLateJoinParity(t *testing.T) {
 	if fbToken.TotalSupply != wantSupply.String() {
 		t.Fatalf("FB total_supply=%s want %s", fbToken.TotalSupply, wantSupply)
 	}
-	for _, tok := range prodGenesis.Tokens {
+	for _, tok := range genesisCfg.Tokens {
 		if tok.Address == assetid.FB {
 			continue
 		}
@@ -820,7 +803,7 @@ func TestMainnet51025ProductionGenesisBootstrapAndLateJoinParity(t *testing.T) {
 	}
 
 	sumFB := new(big.Int)
-	for addr := range alloc {
+	for addr := range genesisCfg.Alloc {
 		rawRec, err := genesisNode.DBManager.Get(keys.KeyBalance(addr, assetid.FB))
 		if err != nil {
 			t.Fatalf("read FB balance for %s: %v", addr, err)

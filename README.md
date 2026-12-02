@@ -22,12 +22,14 @@ cd dex
 chmod +x dex explorer frost-ceremony miner-register node-key start-dex-node frostbit-node
 ```
 
-2. **Install and validate the target network configuration**
+2. **Install and validate the mainnet configuration**
 
-If the bundle contains `CONFIGURATION_REQUIRED`, replace the five template files under `config/runtime/` (`config.json`, `genesis.json`, `frost_default.json`, `witness_default.json`, and `peers.json`) with the target network's complete public configuration, then remove `CONFIGURATION_REQUIRED` and run the offline preflight checks:
+This repository includes the frozen public FrostBit mainnet (`Chain ID 51025`) five-file configuration set under [`config/env/prod/`](config/env/prod/) (`config.json`, `genesis.json`, `frost_default.json`, `witness_default.json`, and `peers.json`).
+
+If your extracted release bundle contains `CONFIGURATION_REQUIRED`, copy those five files from `config/env/prod/` into `./config/runtime/`, remove `CONFIGURATION_REQUIRED`, and run the offline preflight checks:
 
 ```bash
-cp /path/to/network-config/{config.json,genesis.json,frost_default.json,witness_default.json,peers.json} ./config/runtime/
+cp /path/to/frostbit/config/env/prod/{config.json,genesis.json,frost_default.json,witness_default.json,peers.json} ./config/runtime/
 rm -f ./CONFIGURATION_REQUIRED
 ./dex --check-config --config-dir ./config/runtime
 ./dex --upgrade-info --config-dir ./config/runtime
@@ -102,7 +104,7 @@ DEX_LOG_FILE=./logs/node.log \
 
 ### Docker quick start
 
-On Linux, prepare Docker, the release bundle's `frostbit-node` script, and the target network's published `image:version@sha256:digest` with its five matching configuration files (`config.json`, `genesis.json`, `frost_default.json`, `witness_default.json`, and `peers.json`). Store the 64-character hex miner key in a separate file and choose a separate, fixed `0x` reward address. Once the image and configuration are available, set the variables below and run one command from the extracted release directory to start syncing.
+On Linux, prepare Docker, the release bundle's `frostbit-node` script, the published `image:version@sha256:digest`, and the five public mainnet configuration files (included in this repository under [`config/env/prod/`](config/env/prod/): `config.json`, `genesis.json`, `frost_default.json`, `witness_default.json`, and `peers.json`). Store the 64-character hex miner key in a separate file and choose a separate, fixed `0x` reward address. Once the image and configuration are available, set the variables below and run one command from the extracted release directory to start syncing.
 
 ```bash
 sudo ./frostbit-node up \

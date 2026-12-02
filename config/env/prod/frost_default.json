@@ -1,62 +1,345 @@
 {
-    "enabled": false,
-    "committee": {
-        "topN": 175,
-        "thresholdRatio": 1.0,
-        "epochBlocks": 100
+  "guardian": {
+    "btcPublicKey": "a234af65fdc1d9a69875e04cdd5195b945c15d5f58db27c252ed881be924ce9c",
+    "accountPublicKey": "0381eda4b380e2206ac9ee3f52f7d62014d541e474261797a5dcd8d2ab4424760446b7e2f497fe52d3016fc0221892cb2400e713b10c523d39567f8ddc0bc485",
+    "endpoint": ""
+  },
+  "enabled": true,
+  "committee": {
+    "topN": 175,
+    "thresholdRatio": 1,
+    "epochBlocks": 100
+  },
+  "vault": {
+    "defaultK": 4,
+    "minK": 4,
+    "count": 1,
+    "maxK": 100,
+    "thresholdRatio": 0.75,
+    "maturityBlocks": 864000,
+    "scaleMinerMultiplier": 100,
+    "committeeTermBlocks": 120960
+  },
+  "timeouts": {
+    "nonceCommitBlocks": 2,
+    "sigShareBlocks": 3,
+    "aggregatorRotateBlocks": 5,
+    "sessionMaxBlocks": 60
+  },
+  "withdraw": {
+    "maxInFlightPerChainAsset": 1
+  },
+  "transition": {
+    "triggerChangeRatio": 0.2,
+    "pauseWithdrawDuringSwitch": true,
+    "confirmBlocks": 200,
+    "dkgCommitWindowBlocks": 20,
+    "dkgSharingWindowBlocks": 20,
+    "dkgDisputeWindowBlocks": 20
+  },
+  "chains": {
+    "arb": {
+      "signAlgo": "SCHNORR_ALT_BN128",
+      "frostVariant": "frost-bn128",
+      "vaultsPerChain": 1,
+      "vaultRefs": [
+        "0xf90b28c97A71f32d7aE9A831160b8C59F4Db060E"
+      ],
+      "initialGroupPubkeys": [
+        "1f35f9566aaf000521b71137c71d976f060aca75dead3f4b6bce90a4e15bdafe2f346735db8262bf85b2c42cda8d645c8b6a880d4b3617a84468ed63f868cad5"
+      ],
+      "chainId": 42161,
+      "depositDexChainId": 51025,
+      "depositProtocol": 2,
+      "authorityProtocol": 3,
+      "gasPriceGwei": 1,
+      "gasLimit": 180000
     },
-    "vault": {
-        "defaultK": 4,
-        "minK": 4,
-        "count": 1,
-        "maxK": 100,
-        "thresholdRatio": 0.75,
-        "maturityBlocks": 864000,
-        "scaleMinerMultiplier": 100,
-        "committeeTermBlocks": 120960
+    "base": {
+      "signAlgo": "SCHNORR_ALT_BN128",
+      "frostVariant": "frost-bn128",
+      "vaultsPerChain": 1,
+      "vaultRefs": [
+        "0xeD19fe4D206aa8815F1A455Fb81CcDA072d02b3B"
+      ],
+      "initialGroupPubkeys": [
+        "2dc8abd6d33b78efd6c503b433b0c66aeac65e103233338b7bc8a6287688f1c929f1bcaacaa27ba3b3095e59270ce58555b83f61a32270c5616f50ceef08f985"
+      ],
+      "chainId": 8453,
+      "depositDexChainId": 51025,
+      "depositProtocol": 2,
+      "authorityProtocol": 3,
+      "gasPriceGwei": 1,
+      "gasLimit": 180000
     },
-    "transition": {
-        "triggerChangeRatio": 0.2,
-        "pauseWithdrawDuringSwitch": true,
-        "confirmBlocks": 200,
-        "dkgCommitWindowBlocks": 20,
-        "dkgSharingWindowBlocks": 20,
-        "dkgDisputeWindowBlocks": 20
+    "bnb": {
+      "signAlgo": "SCHNORR_ALT_BN128",
+      "frostVariant": "frost-bn128",
+      "vaultsPerChain": 1,
+      "vaultRefs": [
+        "0x85296B581f004358EaeEaE3D78196259a683caA2"
+      ],
+      "initialGroupPubkeys": [
+        "04c3b2d53d47df04622417e803cbdd3bcaeb0ca64c037bf14bef50a1309443e704566ca4cf57bafc3891e22e4030108c43d731d3ee66a595e20f355a7c3d7c90"
+      ],
+      "chainId": 56,
+      "depositDexChainId": 51025,
+      "depositProtocol": 2,
+      "authorityProtocol": 3,
+      "gasPriceGwei": 3,
+      "gasLimit": 180000
     },
-    "chains": {
-        "btc": {
-            "vaultsPerChain": 1,
-            "btcNetwork": "mainnet",
-            "feeSatsPerVByte": 25
-        },
-        "eth": {
-            "vaultsPerChain": 1,
-            "chainId": 1,
-            "authorityProtocol": 3
-        },
-        "bnb": {
-            "vaultsPerChain": 1,
-            "chainId": 56,
-            "authorityProtocol": 3
-        },
-        "base": {
-            "vaultsPerChain": 1,
-            "chainId": 8453,
-            "authorityProtocol": 3
-        },
-        "arb": {
-            "vaultsPerChain": 1,
-            "chainId": 42161,
-            "authorityProtocol": 3
-        },
-        "trx": {
-            "vaultsPerChain": 1,
-            "authorityProtocol": 3
-        }
+    "btc": {
+      "signAlgo": "SCHNORR_SECP256K1_BIP340",
+      "frostVariant": "frost-secp256k1",
+      "vaultsPerChain": 1,
+      "initialGroupPubkeys": [
+        "03285eb129c0654898c543b0bc4c9359d34418c6764ab768f1b8417ae93432719e"
+      ],
+      "btcNetwork": "mainnet",
+      "feeSatsPerVByte": 25
     },
-    "guardian": {
-        "btcPublicKey": "",
-        "accountPublicKey": "",
-        "endpoint": ""
+    "eth": {
+      "signAlgo": "SCHNORR_ALT_BN128",
+      "frostVariant": "frost-bn128",
+      "vaultsPerChain": 1,
+      "vaultRefs": [
+        "0x6f55d4FC8888F4919F1eC41Dd09FC278DD743B91"
+      ],
+      "initialGroupPubkeys": [
+        "2ce6804bbbe64aa9e180ee043f6958edcecbe69c152786ad86c3e4eb6fcc39ec18e32f9c9af7cf52bac0b34f1e68efccdb1024425ba14ec75dee54c2da600567"
+      ],
+      "chainId": 1,
+      "depositDexChainId": 51025,
+      "depositProtocol": 2,
+      "authorityProtocol": 3,
+      "gasPriceGwei": 30,
+      "gasLimit": 180000
+    },
+    "trx": {
+      "signAlgo": "SCHNORR_ALT_BN128",
+      "frostVariant": "frost-bn128",
+      "vaultsPerChain": 1,
+      "vaultRefs": [
+        "0x050eCe26c3bbf405473c1C48f510b3A22A3f6198"
+      ],
+      "initialGroupPubkeys": [
+        "11b200609a08801d955fdaae1a31954818a97a71aa3b9f345533c39d38599ef200cd72d050811dead26ce83ee76df46342d29c7705f024e07788d9a1a905c55b"
+      ],
+      "chainId": 728126428,
+      "depositDexChainId": 51025,
+      "depositProtocol": 2,
+      "authorityProtocol": 3,
+      "feeLimitSun": 30000000
     }
+  },
+  "genesisDeploymentManifest": {
+    "version": 1,
+    "statement": {
+      "version": 1,
+      "ceremony_manifest_digest": "pcKDuoYiICxhSZikcUAEsLALpZHVVytkKHOL+3HGGZ4=",
+      "plan_digest": "how1bm+3YizU78d/+L+gF8tu9tzznGcBoxTBRAq9inI=",
+      "network_chain_id": 51025,
+      "peer_manifest_digest": "DxG8XMwCFOGinoSR24HsdegQzAbYeMmoa/PwLXaRMKY=",
+      "epoch": 1,
+      "configured_frost_digest": "UgCN7+03tOSR90R6diqcig+8Bz511jqjEOKoxX1ukPw=",
+      "participants": [
+        "0xb2bbd3470ef187b9e0ba6ffeaead1ea346cc37c6",
+        "0xbdd445c3ed71ca4bc071becb12a76547eae00615",
+        "0xd5dbdfe0bcff524e263a98c63540f594a5f65293",
+        "0xe29ab28476fb55f08834e71307f36043b9c43027"
+      ],
+      "vaults": [
+        {
+          "chain": "arb",
+          "vault_id": 0,
+          "epoch": 1,
+          "sign_algo": 4,
+          "committee_digest": "0cUxvOp4vJganKX9yo8wo4iIlriH2VNg4OfiP/PiN98=",
+          "raw_group_pubkey": "HzX5VmqvAAUhtxE3xx2XbwYKynXerT9La86QpOFb2v4vNGc124Jiv4WyxCzajWRci2qIDUs2F6hEaO1j+GjK1Q==",
+          "guardian_pubkey": "A4HtpLOA4iBqye4/UvfWIBTVQeR0JheXpdzY0qtEJHYERrfi9Jf+UtMBb8AiGJLLJADnE7EMUj05Vn+N3AvEhQ==",
+          "canonical_authority": "HzX5VmqvAAUhtxE3xx2XbwYKynXerT9La86QpOFb2v4BL+c9Ba89ajKdgYmm8/QBDBbihB07suT3t56y4BQycg==",
+          "kind": "contract",
+          "external_chain_id": 42161,
+          "vault_ref": "0xf90b28c97A71f32d7aE9A831160b8C59F4Db060E",
+          "contract": "SchnorrExampleV3",
+          "protocol": "DEX_VAULT_MIXED_WITHDRAW_BATCH_V1",
+          "authority_protocol": 3,
+          "deposit_protocol": "DEX_VAULT_DEPOSIT_V1",
+          "dex_chain_id": 51025,
+          "deployer": "0xE58f097eC2De11525FE326E6d585dAa91F4D66B5",
+          "transaction_hash": "O53yr3uuNJod4cSNv77jnJvT5fEaWKuGDTGFnMX5QZc=",
+          "deployment_block_number": 528195189,
+          "deployment_block_hash": "k3XSHeghdATa6A6xbW6axeT1t3RrMX1IApShYdxoZF0=",
+          "creation_code_hash": "qBrP82bHSMnXOSLFnG4T9ys26y81cr7QAw7FqIr4OXM=",
+          "runtime_code_hash": "R5gk0e6iqSV6RNGbh01D5E+4hKqbgriA7xGgEIiDsXE=",
+          "artifact_digest": "3uFLvo6damAG00/ILRP6VKXyfaTGX7h1eLR2COq4sRM=",
+          "compiler_provenance_digest": "tcGdrYdekcgkA5kR7mzPBvdCVd0aLmGtbCQuhjpbODg=",
+          "finality_policy": "rpc-finalized",
+          "finality_block_number": 528195189,
+          "finality_block_hash": "k3XSHeghdATa6A6xbW6axeT1t3RrMX1IApShYdxoZF0=",
+          "minimum_confirmations": 1
+        },
+        {
+          "chain": "base",
+          "vault_id": 0,
+          "epoch": 1,
+          "sign_algo": 4,
+          "committee_digest": "y2O2id8OixgjQsVnn2h+jw39eTky78ZUqZrGLM2Hdx8=",
+          "raw_group_pubkey": "Lcir1tM7eO/WxQO0M7DGaurGXhAyMzOLe8imKHaI8ckp8byqyqJ7o7MJXlknDOWFVbg/YaMicMVhb1DO7wj5hQ==",
+          "guardian_pubkey": "A4HtpLOA4iBqye4/UvfWIBTVQeR0JheXpdzY0qtEJHYERrfi9Jf+UtMBb8AiGJLLJADnE7EMUj05Vn+N3AvEhQ==",
+          "canonical_authority": "Lcir1tM7eO/WxQO0M7DGaurGXhAyMzOLe8imKHaI8ckGcpHIFo8khgVG511adHLYQckrL8VPWcfasTtH6XQDwg==",
+          "kind": "contract",
+          "external_chain_id": 8453,
+          "vault_ref": "0xeD19fe4D206aa8815F1A455Fb81CcDA072d02b3B",
+          "contract": "SchnorrExampleV3",
+          "protocol": "DEX_VAULT_MIXED_WITHDRAW_BATCH_V1",
+          "authority_protocol": 3,
+          "deposit_protocol": "DEX_VAULT_DEPOSIT_V1",
+          "dex_chain_id": 51025,
+          "deployer": "0x6dF50803c89656c784A263D9f7aF8F628a6470F3",
+          "transaction_hash": "blbiixXcAI5IKpx2tTcMNP0D1EvofkvBJqEIqBvREWY=",
+          "deployment_block_number": 63254397,
+          "deployment_block_hash": "RrnjMjF7isJp0Mf724EMBMXGmv4WVWlltsUEE3otxvk=",
+          "creation_code_hash": "qBrP82bHSMnXOSLFnG4T9ys26y81cr7QAw7FqIr4OXM=",
+          "runtime_code_hash": "R5gk0e6iqSV6RNGbh01D5E+4hKqbgriA7xGgEIiDsXE=",
+          "artifact_digest": "3uFLvo6damAG00/ILRP6VKXyfaTGX7h1eLR2COq4sRM=",
+          "compiler_provenance_digest": "tcGdrYdekcgkA5kR7mzPBvdCVd0aLmGtbCQuhjpbODg=",
+          "finality_policy": "rpc-finalized",
+          "finality_block_number": 63254397,
+          "finality_block_hash": "RrnjMjF7isJp0Mf724EMBMXGmv4WVWlltsUEE3otxvk=",
+          "minimum_confirmations": 1
+        },
+        {
+          "chain": "bnb",
+          "vault_id": 0,
+          "epoch": 1,
+          "sign_algo": 4,
+          "committee_digest": "RkOCcDo5ZpowtPvpIy3w7WPmTzqh/5SSyqnSfbjvvUU=",
+          "raw_group_pubkey": "BMOy1T1H3wRiJBfoA8vdO8rrDKZMA3vxS+9QoTCUQ+cEVmykz1e6/DiR4i5AMBCMQ9cx0+5mpZXiDzVafD18kA==",
+          "guardian_pubkey": "A4HtpLOA4iBqye4/UvfWIBTVQeR0JheXpdzY0qtEJHYERrfi9Jf+UtMBb8AiGJLLJADnE7EMUj05Vn+N3AvEhQ==",
+          "canonical_authority": "BMOy1T1H3wRiJBfoA8vdO8rrDKZMA3vxS+9QoTCUQ+cEVmykz1e6/DiR4i5AMBCMQ9cx0+5mpZXiDzVafD18kA==",
+          "kind": "contract",
+          "external_chain_id": 56,
+          "vault_ref": "0x85296B581f004358EaeEaE3D78196259a683caA2",
+          "contract": "SchnorrExampleV3",
+          "protocol": "DEX_VAULT_MIXED_WITHDRAW_BATCH_V1",
+          "authority_protocol": 3,
+          "deposit_protocol": "DEX_VAULT_DEPOSIT_V1",
+          "dex_chain_id": 51025,
+          "deployer": "0x3292dF4ed32D62Cc24Fa9Cd2A43531751257814F",
+          "transaction_hash": "wbtm55fZDgd8m1wrWAJ+f9eUWS3RVSchSp6AA6ieYLE=",
+          "deployment_block_number": 136174587,
+          "deployment_block_hash": "gTlj80gasNpyytIbfOAyYvVo3iStfu7B1QphRK3rzrk=",
+          "creation_code_hash": "qBrP82bHSMnXOSLFnG4T9ys26y81cr7QAw7FqIr4OXM=",
+          "runtime_code_hash": "R5gk0e6iqSV6RNGbh01D5E+4hKqbgriA7xGgEIiDsXE=",
+          "artifact_digest": "3uFLvo6damAG00/ILRP6VKXyfaTGX7h1eLR2COq4sRM=",
+          "compiler_provenance_digest": "tcGdrYdekcgkA5kR7mzPBvdCVd0aLmGtbCQuhjpbODg=",
+          "finality_policy": "rpc-finalized",
+          "finality_block_number": 136174587,
+          "finality_block_hash": "gTlj80gasNpyytIbfOAyYvVo3iStfu7B1QphRK3rzrk=",
+          "minimum_confirmations": 1
+        },
+        {
+          "chain": "btc",
+          "vault_id": 0,
+          "epoch": 1,
+          "sign_algo": 3,
+          "committee_digest": "/G/p4wPEczaO77YuH78P8Dap4uPjSibRI7bT4nMGgEI=",
+          "raw_group_pubkey": "AyhesSnAZUiYxUOwvEyTWdNEGMZ2Srdo8bhBeuk0MnGe",
+          "guardian_pubkey": "ojSvZf3B2aaYdeBM3VGVuUXBXV9Y2yfCUu2IG+kkzpw=",
+          "kind": "derived",
+          "external_chain_id": 0
+        },
+        {
+          "chain": "eth",
+          "vault_id": 0,
+          "epoch": 1,
+          "sign_algo": 4,
+          "committee_digest": "TfMmucfcqOb3JagFZr1ed593UG2gLAzII7ckEbEE/WQ=",
+          "raw_group_pubkey": "LOaAS7vmSqnhgO4EP2lY7c7L5pwVJ4athsPk62/MOewY4y+cmvfPUrrAs08eaO/M2xAkQluhTsdd7lTC2mAFZw==",
+          "guardian_pubkey": "A4HtpLOA4iBqye4/UvfWIBTVQeR0JheXpdzY0qtEJHYERrfi9Jf+UtMBb8AiGJLLJADnE7EMUj05Vn+N3AvEhQ==",
+          "canonical_authority": "LOaAS7vmSqnhgO4EP2lY7c7L5pwVJ4athsPk62/MOewXgR7WRjnQ1v2PkmdjGGiQvHFGTwzQe8XeMjdT/hz34A==",
+          "kind": "contract",
+          "external_chain_id": 1,
+          "vault_ref": "0x6f55d4FC8888F4919F1eC41Dd09FC278DD743B91",
+          "contract": "SchnorrExampleV3",
+          "protocol": "DEX_VAULT_MIXED_WITHDRAW_BATCH_V1",
+          "authority_protocol": 3,
+          "deposit_protocol": "DEX_VAULT_DEPOSIT_V1",
+          "dex_chain_id": 51025,
+          "deployer": "0x481B82d334Ac14cab3bDD809b7634D5A9aEFFDBf",
+          "transaction_hash": "TbGWMQdJOOhDhmyGbKgdHJCY81RBT0IIbuMKVERdOVM=",
+          "deployment_block_number": 26511633,
+          "deployment_block_hash": "Bc3XL7rW3mU/XhotgejO4ImYrcqEtcCPuV8ciuPTHI4=",
+          "creation_code_hash": "qBrP82bHSMnXOSLFnG4T9ys26y81cr7QAw7FqIr4OXM=",
+          "runtime_code_hash": "R5gk0e6iqSV6RNGbh01D5E+4hKqbgriA7xGgEIiDsXE=",
+          "artifact_digest": "3uFLvo6damAG00/ILRP6VKXyfaTGX7h1eLR2COq4sRM=",
+          "compiler_provenance_digest": "tcGdrYdekcgkA5kR7mzPBvdCVd0aLmGtbCQuhjpbODg=",
+          "finality_policy": "rpc-finalized",
+          "finality_block_number": 26511633,
+          "finality_block_hash": "Bc3XL7rW3mU/XhotgejO4ImYrcqEtcCPuV8ciuPTHI4=",
+          "minimum_confirmations": 1
+        },
+        {
+          "chain": "trx",
+          "vault_id": 0,
+          "epoch": 1,
+          "sign_algo": 4,
+          "committee_digest": "DzgpUylYagJJS9HkHxvK0yd+MLsbuRfQLrY7O4D7q+Y=",
+          "raw_group_pubkey": "EbIAYJoIgB2VX9quGjGVSBipenGqO580VTPDnThZnvIAzXLQUIEd6tJs6D7nbfRjQtKcdwXwJOB3iNmhqQXFWw==",
+          "guardian_pubkey": "A4HtpLOA4iBqye4/UvfWIBTVQeR0JheXpdzY0qtEJHYERrfi9Jf+UtMBb8AiGJLLJADnE7EMUj05Vn+N3AvEhQ==",
+          "canonical_authority": "EbIAYJoIgB2VX9quGjGVSBipenGqO580VTPDnThZnvIAzXLQUIEd6tJs6D7nbfRjQtKcdwXwJOB3iNmhqQXFWw==",
+          "kind": "contract",
+          "external_chain_id": 728126428,
+          "vault_ref": "0x050eCe26c3bbf405473c1C48f510b3A22A3f6198",
+          "contract": "SchnorrExampleTronV3",
+          "protocol": "DEX_VAULT_MIXED_WITHDRAW_BATCH_V1",
+          "authority_protocol": 3,
+          "deposit_protocol": "DEX_VAULT_DEPOSIT_V1",
+          "dex_chain_id": 51025,
+          "deployer": "0x9b02542e999D265DcE93D00893503F5df8b638B5",
+          "transaction_hash": "CMIfz3dRJdtaZlkQuPQOQG35bea92G+lje5ljDgxie8=",
+          "deployment_block_number": 88389863,
+          "deployment_block_hash": "AAAAAAVEuOfqPzU4whSufDs+3+IkVXZ/ME7XH56zfYY=",
+          "creation_code_hash": "WWFT7HeaXdfD37ApjFf1126m47Oy6UhoDzozZ1mVEDw=",
+          "runtime_code_hash": "hZFHYA5GslhGyP7xoWfJl2LcADvVRaMj25/qhbGhq70=",
+          "artifact_digest": "qDI+s0xzt2qdXfsaqeaHS7Sb/uQclyXYbBTOWnG2uUQ=",
+          "compiler_provenance_digest": "tcGdrYdekcgkA5kR7mzPBvdCVd0aLmGtbCQuhjpbODg=",
+          "nonstandard_token": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+          "finality_policy": "tron-solidity",
+          "finality_block_number": 88389863,
+          "finality_block_hash": "AAAAAAVEuOfqPzU4whSufDs+3+IkVXZ/ME7XH56zfYY=",
+          "minimum_confirmations": 1
+        }
+      ]
+    },
+    "statement_digest": "JVXHxgFrjAti2yZRbxhLqz9jnMZUFnClUHK3opFEt1k=",
+    "approvals": [
+      {
+        "version": 1,
+        "statement_digest": "JVXHxgFrjAti2yZRbxhLqz9jnMZUFnClUHK3opFEt1k=",
+        "participant_id": "0xb2bbd3470ef187b9e0ba6ffeaead1ea346cc37c6",
+        "signature": "Vmaj8wkZM0zZY2/XxXl6e+ncQwiQi6VL1SpePmPfjg9K8eBDqtV1n6hLDIC8vOfAxOp2T4AwmlV4Mfk16kmQTQ=="
+      },
+      {
+        "version": 1,
+        "statement_digest": "JVXHxgFrjAti2yZRbxhLqz9jnMZUFnClUHK3opFEt1k=",
+        "participant_id": "0xbdd445c3ed71ca4bc071becb12a76547eae00615",
+        "signature": "pyGkG8K5gJK5x2IdMdVvhH/m1JNbJ1qVCL0KaTHSUaFvg+LbDdb2LlyuVqnMkV43hUT/iQd9Iwe+nFNyqMf08Q=="
+      },
+      {
+        "version": 1,
+        "statement_digest": "JVXHxgFrjAti2yZRbxhLqz9jnMZUFnClUHK3opFEt1k=",
+        "participant_id": "0xd5dbdfe0bcff524e263a98c63540f594a5f65293",
+        "signature": "0KYQD3NPZB2WIu1CMjbfdtx2wg0HyvvKqzq7Kqctkv0OW56CsF4NSDupTVsMQTVUGHvU37aavWERCygMsuhwfg=="
+      },
+      {
+        "version": 1,
+        "statement_digest": "JVXHxgFrjAti2yZRbxhLqz9jnMZUFnClUHK3opFEt1k=",
+        "participant_id": "0xe29ab28476fb55f08834e71307f36043b9c43027",
+        "signature": "4awmtkZgT1hbsQ2axwdEpdVgvTMuJBST63Mq7LMLyBpw0tIB2DuIH/L0UMyvcdDkqLqXkTpyP5Pjal4GekMuBg=="
+      }
+    ]
+  }
 }
