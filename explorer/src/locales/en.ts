@@ -116,6 +116,7 @@ export default {
     community: 'Telegram',
     blog: 'Blog',
     whitepaper: 'Whitepaper',
+    whitepaperVideo: 'Whitepaper Video',
     github: 'GitHub',
     telegramEn: 'English Official',
     telegramCn: 'Chinese Official',
@@ -128,7 +129,7 @@ export default {
   },
   hero: {
     title: 'FrostBit',
-    pro: 'TEST',
+    pro: 'MAINNET',
     tagline: 'Fully Decentralized Trading Network',
     networkOperational: 'NETWORK OPERATIONAL'
   },
@@ -1003,6 +1004,7 @@ export default {
   },
   fbExchange: {
     checkboxLabel: 'Also buy FB (for on-chain fees, 1 USD = 1 FB)',
+    autoCheckedNoFB: 'No available FB detected for this receiver (needed for on-chain fees). Pre-selected 1 FB—uncheck anytime.',
     separateNotice: 'This is a separate external transfer to the FB exchange receive address (distinct from your main Vault deposit). After external finality, FB is automatically credited to the DEX address below.',
     amountLabel: 'FB amount to buy',
     amountHint: 'Min. {min} FB, no upper limit (1 USD = 1 FB)',

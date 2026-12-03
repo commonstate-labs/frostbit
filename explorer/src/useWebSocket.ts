@@ -123,6 +123,10 @@ function send(msg: object) {
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg))
 }
 
+export function preconnect() {
+  connect()
+}
+
 export function subscribe(topic: string, params: object, callback: Callback) {
   updateSubscription(topic, params, callback, false)
 }

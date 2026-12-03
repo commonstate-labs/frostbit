@@ -1192,7 +1192,7 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
       {
         heading: '参与条件',
         bullets: [
-          '按“推荐配置与容量规划”准备专用主机；必须使用 SSD，分配给节点的数据盘容量至少 1.5 TB。',
+          '按“推荐配置与容量规划”准备专用主机：最低入门 4 核 CPU、8 GB 内存、200 GB SSD（必须使用 SSD 硬盘，严禁机械硬盘），高负载长期运行推荐 10 核、64 GB 内存、≥ 1.5 TB NVMe SSD。',
           '节点 hot 地址直接持有并锁定矿工质押；另准备长期可控的固定奖励地址，奖励和退出后的剩余本金都汇入该地址。',
           '确保节点密钥、链 ID、网络环境和对外地址配置正确。',
           '先完成同步并验证节点健康，再加入挖矿。',
@@ -1207,18 +1207,19 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
   {
     id: 'node-mining-hardware',
     title: '推荐配置与容量规划',
-    summary: '推荐按 10 核 20 线程、64 GB 内存的专用 Linux 主机部署单个 DEX 矿工节点。数据盘必须使用 SSD，分配容量至少 1.5 TB，优先 NVMe；公网带宽至少 100 Mbps。',
+    summary: '单个 DEX 矿工节点最低入门配置为 4 核 CPU、8 GB 内存、200 GB SSD（必须使用 SSD 硬盘，严禁机械硬盘）；高负载长期运行推荐 10 核 20 线程、64 GB 内存、≥ 1.5 TB NVMe SSD 及 ≥ 100 Mbps 公网带宽。',
     params: [
+      { name: '最低入门配置', value: '4 核 CPU、8 GB RAM、200 GB SSD（必须使用 SSD，严禁机械硬盘 HDD）' },
       { name: 'CPU 推荐', value: '10 个物理核心 / 20 线程，Intel Xeon Gold 5115 @ 2.40 GHz 或同等及更高性能' },
       { name: '内存推荐', value: '64 GB RAM' },
-      { name: '磁盘硬要求', value: 'SSD，节点数据盘容量 ≥ 1.5 TB；优先 NVMe，不使用机械硬盘承载节点数据' },
+      { name: '磁盘硬要求', value: '必须使用 SSD（严禁机械硬盘 HDD）；最低 200 GB，高负载长期运行推荐节点数据盘 ≥ 1.5 TB（优先 NVMe）' },
       { name: '系统推荐', value: 'Ubuntu 24.04 LTS，x86_64' },
       { name: '网络要求', value: '公网带宽 ≥ 100 Mbps（约 12.5 MB/s）、稳定公网地址；主网默认端口 19000/TCP 与 19000/UDP，实际以网络配置为准' },
     ],
     sections: [
       {
         heading: '配置适用范围',
-        body: '这是单个 DEX 节点的推荐部署基准，不是最低可运行配置，也不构成特定 TPS、同步时间或收益承诺。CPU 型号、核心数和内存需一起评估；共享 vCPU 的持续性能不能只按线程数等同换算。额外运行 Explorer 索引、压测流量或外链节点时应独立增加资源。',
+        body: '4 核 / 8 GB / 200 GB SSD 为早期入门可运行门槛（仍强制要求 SSD，机械硬盘无法承受 StateDB 随机读写）；10 核 / 64 GB / 1.5 TB SSD 为高负载长期运行的推荐部署基准，均不构成特定 TPS、同步时间或收益承诺。CPU 型号、核心数和内存需一起评估；共享 vCPU 的持续性能不能只按线程数等同换算。额外运行 Explorer 索引、压测流量或外链节点时应独立增加资源。',
       },
       {
         heading: '容量与余量',

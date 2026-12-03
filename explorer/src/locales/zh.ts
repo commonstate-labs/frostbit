@@ -116,6 +116,7 @@ export default {
     community: 'Telegram 社区',
     blog: '官方博客',
     whitepaper: '技术白皮书',
+    whitepaperVideo: '白皮书解读视频',
     github: 'GitHub 仓库',
     telegramEn: '英文官方群',
     telegramCn: '中文官方群',
@@ -128,7 +129,7 @@ export default {
   },
   hero: {
     title: 'FrostBit',
-    pro: '测试版',
+    pro: '主网',
     tagline: '完全去中心化交易网络',
     networkOperational: '网络主干运行中'
   },
@@ -1003,6 +1004,7 @@ export default {
   },
   fbExchange: {
     checkboxLabel: '顺带购买 FB（用于链上手续费，1 USD = 1 FB）',
+    autoCheckedNoFB: '检测到该接收地址暂无可用 FB（用于链上手续费），已默认勾选顺带买 1 FB，可随时取消。',
     separateNotice: '这是单独一笔外链转账至 FB 兑换收款地址，与主充值进 Vault 分离；外链确认终局后，后端将自动向下方 DEX 地址发放 FB。',
     amountLabel: '购买 FB 数量',
     amountHint: '最低 {min} FB，不设上限（1 USD = 1 FB）',

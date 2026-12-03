@@ -157,10 +157,12 @@ type wsHub struct {
 	latestHeight    atomic.Uint64
 
 	                                                                                      
-	                                                                                
+	                                                                                                 
 	trigger             chan struct{}
 	topicTrigger        chan string
 	recentBlocksTrigger chan struct{}
+	summaryTrigger      chan struct{}
+	lastSummaryHeight   atomic.Uint64
 	stopCh              chan struct{}
 	startedCh           chan struct{}
 	doneCh              chan struct{}
@@ -247,6 +249,7 @@ func newWSHub(srv *server, maxClients, maxSubs, maxGroups, workers int) *wsHub {
 		trigger:             make(chan struct{}, 1),
 		topicTrigger:        make(chan string, 1),
 		recentBlocksTrigger: make(chan struct{}, 1),
+		summaryTrigger:      make(chan struct{}, 1),
 		stopCh:              make(chan struct{}),
 		startedCh:           make(chan struct{}),
 		doneCh:              make(chan struct{}),
@@ -382,6 +385,9 @@ func (h *wsHub) OnBlockDirty(dirty indexdb.BlockDirtySet) {
 		h.InvalidateRecentBlocksCache()
 		h.TriggerRecentBlocks()
 	}
+	if dirty.Height > 0 {
+		h.OnSummaryBlockHeight(dirty.Height)
+	}
 }
 
 func (h *wsHub) takePendingDirty() (indexdb.BlockDirtySet, bool) {
@@ -430,10 +436,49 @@ func (h *wsHub) InvalidateRecentBlocksCache() {
 	})
 }
 
+                                                                                
+func (h *wsHub) TriggerSummary() {
+	if h == nil || h.summaryTrigger == nil {
+		return
+	}
+	select {
+	case h.summaryTrigger <- struct{}{}:
+	default:
+	}
+}
+
+                                                                               
+                                                                            
+func (h *wsHub) OnSummaryBlockHeight(height uint64) {
+	if h == nil || height == 0 {
+		return
+	}
+	for {
+		cur := h.lastSummaryHeight.Load()
+		if height <= cur {
+			return
+		}
+		if h.lastSummaryHeight.CompareAndSwap(cur, height) {
+			break
+		}
+	}
+	if h.srv != nil {
+		h.srv.invalidateMinerNetworkStatusCache()
+		if h.srv.summaryCache != nil {
+			h.srv.summaryCache.advanceGeneration()
+		}
+	}
+	h.TriggerSummary()
+}
+
                                                   
 func (h *wsHub) TriggerTopic(topic string) {
 	if topic == wsRecentBlocksTopic {
 		h.TriggerRecentBlocks()
+		return
+	}
+	if topic == wsSummaryTopic {
+		h.TriggerSummary()
 		return
 	}
 	if topic == "" {
@@ -691,8 +736,22 @@ func (h *wsHub) enqueueSingleSub(c *wsClient, key subKey, reqID string, force bo
 	if h == nil || h.singleSubCh == nil {
 		return
 	}
-	                                                                                                                         
+	                                                                                                                   
 	                                                                                                    
+	if !force && key.topic == wsSummaryTopic && h.srv != nil && h.srv.summaryCache != nil {
+		var p summarySubParams
+		_ = json.Unmarshal([]byte(key.params), &p)
+		if !p.IncludeBlock {
+			nodes := h.resolveSummaryNodes(p.Nodes)
+			if results, errs, ok, needsRefresh := h.srv.tryCachedSummary(nodes, false); ok {
+				h.pushGroup(key, []*wsClient{c}, buildSummaryPayload(nodes, results, errs, 0, true))
+				if needsRefresh {
+					h.TriggerSummary()
+				}
+				return
+			}
+		}
+	}
 	if !force && h.topicCache != nil {
 		if payload, ok := h.topicCache.Get(key.cacheKey()); ok {
 			h.pushGroup(key, []*wsClient{c}, payload)
@@ -934,6 +993,16 @@ func (h *wsHub) run() {
 	defer recentTicker.Stop()
 	recentTick := recentTicker.C
 
+	summaryCh := h.summaryTrigger
+	hasSummaryWarm := h.srv != nil && h.srv.summaryCache != nil
+	var summaryTicker *time.Ticker
+	var summaryTick <-chan time.Time
+	if hasSummaryWarm {
+		summaryTicker = time.NewTicker(wsSummaryRefreshInterval)
+		defer summaryTicker.Stop()
+		summaryTick = summaryTicker.C
+	}
+
 	var auxWG sync.WaitGroup
 	if h.workers > 1 {
 		auxWG.Add(1)
@@ -951,6 +1020,28 @@ func (h *wsHub) run() {
 		}()
 		recent = nil
 		recentTick = nil
+		if hasSummaryWarm {
+			auxWG.Add(1)
+			go func() {
+				defer auxWG.Done()
+				h.refreshAndBroadcastSummary()
+				summaryTicker.Reset(wsSummaryRefreshInterval)
+				for {
+					select {
+					case <-h.stopCh:
+						return
+					case <-h.summaryTrigger:
+					case <-summaryTicker.C:
+					}
+					h.refreshAndBroadcastSummary()
+					summaryTicker.Reset(wsSummaryRefreshInterval)
+				}
+			}()
+			summaryCh = nil
+			summaryTick = nil
+		}
+	} else if hasSummaryWarm {
+		h.TriggerSummary()
 	}
 
 	if h.singleSubCh != nil {
@@ -993,6 +1084,16 @@ func (h *wsHub) run() {
 			h.broadcastTopic(wsRecentBlocksTopic)
 		case <-recentTick:
 			h.broadcastTopic(wsRecentBlocksTopic)
+		case <-summaryCh:
+			if hasSummaryWarm {
+				h.refreshAndBroadcastSummary()
+				summaryTicker.Reset(wsSummaryRefreshInterval)
+			} else {
+				h.broadcastTopic(wsSummaryTopic)
+			}
+		case <-summaryTick:
+			h.refreshAndBroadcastSummary()
+			summaryTicker.Reset(wsSummaryRefreshInterval)
 		case topic := <-h.topicTrigger:
 			h.broadcastTopic(topic)
 		case <-fallback.C:
@@ -1031,7 +1132,7 @@ func subKeyMatchesDirty(key subKey, dirty *indexdb.BlockDirtySet) bool {
 		return true
 	}
 	switch key.topic {
-	case "summary", "recent_txs":
+	case "recent_txs":
 		return true
 	case "orderbook":
 		p := parseSimpleParams([]byte(key.params))
@@ -1076,7 +1177,7 @@ func (h *wsHub) broadcastSelected(onlyTopic string, dirty *indexdb.BlockDirtySet
 			if key.topic != onlyTopic {
 				continue
 			}
-		} else if key.topic == wsRecentBlocksTopic {
+		} else if key.topic == wsRecentBlocksTopic || key.topic == wsSummaryTopic {
 			continue
 		}
 		if !subKeyMatchesDirty(key, dirty) {
@@ -1595,30 +1696,128 @@ type summarySubParams struct {
 	IncludeFrost bool     `json:"include_frost"`
 }
 
+func (h *wsHub) resolveSummaryNodes(raw []string) []string {
+	if h == nil || h.srv == nil {
+		return nil
+	}
+	nodes := h.srv.selectSummaryNodes(raw)
+	if len(nodes) == 0 {
+		nodes = h.srv.selectSummaryNodes(h.srv.publicNodes())
+	}
+	return nodes
+}
+
+func (h *wsHub) hasActiveSummaryNode(node string) bool {
+	if h == nil || h.srv == nil || node == "" {
+		return false
+	}
+	h.subMu.Lock()
+	defer h.subMu.Unlock()
+	for key, refs := range h.subRefs {
+		if refs <= 0 || key.topic != wsSummaryTopic {
+			continue
+		}
+		var p summarySubParams
+		_ = json.Unmarshal([]byte(key.params), &p)
+		for _, n := range h.resolveSummaryNodes(p.Nodes) {
+			if n == node {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (h *wsHub) refreshAndBroadcastSummary() {
+	if h == nil || h.srv == nil || h.srv.summaryCache == nil {
+		return
+	}
+	hubCtx := h.ctx
+	if hubCtx == nil {
+		hubCtx = context.Background()
+	}
+	if hubCtx.Err() != nil {
+		return
+	}
+
+	                                                                                  
+	recipients := make(map[subKey][]*wsClient)
+	h.mu.RLock()
+	if len(h.clients) > 0 {
+		h.subMu.Lock()
+		for key := range h.subRefs {
+			if key.topic == wsSummaryTopic {
+				recipients[key] = nil
+			}
+		}
+		h.subMu.Unlock()
+		if len(recipients) > 0 {
+			for c := range h.clients {
+				c.mu.Lock()
+				if raw, ok := c.subs[wsSummaryTopic]; ok {
+					key := subKey{wsSummaryTopic, string(raw)}
+					if _, match := recipients[key]; match {
+						recipients[key] = append(recipients[key], c)
+					}
+				}
+				c.mu.Unlock()
+			}
+		}
+	}
+	h.mu.RUnlock()
+
+	                                                                                                             
+	seen := make(map[string]struct{}, wsSummaryWarmMaxNodes+len(recipients))
+	targets := make([]string, 0, wsSummaryWarmMaxNodes)
+	addTarget := func(node string) {
+		if _, dup := seen[node]; !dup {
+			seen[node] = struct{}{}
+			targets = append(targets, node)
+		}
+	}
+	pubNodes := h.srv.publicNodes()
+	for i := 0; i < min(wsSummaryWarmMaxNodes, len(pubNodes)); i++ {
+		if n := h.srv.pickNode(pubNodes[i]); n != "" {
+			addTarget(n)
+		}
+	}
+	type subSpec struct {
+		key     subKey
+		clients []*wsClient
+		nodes   []string
+		incBlk  bool
+	}
+	specs := make([]subSpec, 0, len(recipients))
+	for key, clients := range recipients {
+		if len(clients) == 0 {
+			continue
+		}
+		var p summarySubParams
+		_ = json.Unmarshal([]byte(key.params), &p)
+		nodes := h.resolveSummaryNodes(p.Nodes)
+		for _, n := range nodes {
+			addTarget(n)
+		}
+		specs = append(specs, subSpec{key: key, clients: clients, nodes: nodes, incBlk: p.IncludeBlock})
+	}
+
+	h.srv.refreshNodeSummaries(hubCtx, targets, h.srv.summaryCache.currentGeneration())
+	for _, spec := range specs {
+		if hubCtx.Err() != nil {
+			return
+		}
+		results, errs := h.srv.getSummary(hubCtx, spec.nodes, spec.incBlk, false)
+		h.pushGroup(spec.key, spec.clients, buildSummaryPayload(spec.nodes, results, errs, 0, true))
+	}
+}
+
 func (h *wsHub) fetchSummaryData(ctx context.Context, params []byte) topicPayload {
 	var p summarySubParams
-	json.Unmarshal(params, &p)
-	nodes := h.srv.selectSummaryNodes(p.Nodes)
-	if len(nodes) == 0 {
-		nodes = h.srv.selectSummaryNodes(h.srv.defaultNodes)
-	}
+	_ = json.Unmarshal(params, &p)
+	nodes := h.resolveSummaryNodes(p.Nodes)
 	start := time.Now()
-	results, errs := h.srv.collectSummary(ctx, nodes, p.IncludeBlock)
-	stableNodes := make([]nodeSummary, len(results))
-	for i, n := range results {
-		n.LatencyMs = 0
-		stableNodes[i] = n
-	}
-	stable, _ := json.Marshal(summaryResponse{Nodes: stableNodes, Errors: errs, Selected: nodes})
-	resp := summaryResponse{
-		GeneratedAt: time.Now().Format(time.RFC3339),
-		Nodes:       results,
-		Errors:      errs,
-		Selected:    nodes,
-		ElapsedMs:   time.Since(start).Milliseconds(),
-	}
-	data, _ := json.Marshal(resp)
-	return topicPayload{data: data, stable: stable}
+	results, errs := h.srv.getSummary(ctx, nodes, p.IncludeBlock, true)
+	return buildSummaryPayload(nodes, results, errs, time.Since(start).Milliseconds(), h.srv != nil && h.srv.summaryCache != nil)
 }
 
                     

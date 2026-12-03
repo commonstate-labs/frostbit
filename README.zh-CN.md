@@ -4,17 +4,24 @@
 
 FrostBit 是一个完全去中心化的区块链与链上交易系统，特点是撮合系统的去中心化和托管资金的去中心化，以及大规模节点和高性能tps设计。系统提供现货、永续合约、FROST 跨链金库、Explorer 及 MetaMask、OKX 钱包接入。
 
-[打开 Explorer](https://frostbit.io/) · [文档中心](https://frostbit.io/#docs_center/docs-home) · [下载正式发布](https://github.com/commonstate-labs/frostbit/releases/latest)
+[打开 Explorer](https://frostbit.io/) · [文档中心](https://frostbit.io/#docs_center/docs-home) · [白皮书解读视频](https://www.youtube.com/watch?v=N6YDcq_SE0Y) · [下载正式发布](https://github.com/commonstate-labs/frostbit/releases/latest)
 
-## 启动节点
+## 启动节点与挖矿
 
-[v1.0.0](https://github.com/commonstate-labs/frostbit/releases/tag/v1.0.0) 提供 Linux `amd64` 原生发布包（`dex-v1.0.0-linux-amd64.zip`）。Docker 快速部署需另外取得目标网络的镜像摘要和运行配置。
+[v1.0.0](https://github.com/commonstate-labs/frostbit/releases/tag/v1.0.0) 提供 Linux `amd64` 原生发布包（`dex-v1.0.0-linux-amd64.zip`）。Docker 快速部署需另外取得目标网络的镜像摘要。
+
+### 硬件与质押要求
+
+- **最低配置**：4 核 CPU、8 GB 内存、**200 GB SSD（必须使用 SSD 硬盘，严禁使用机械硬盘 HDD）**，Linux `x86_64`（推荐 Ubuntu 24.04 LTS），具备公网可达 IPv4 并开放 `19000/TCP` 与 `19000/UDP`。
+- **高负载 / 长期推荐配置**：10 核、64 GB 内存、≥ 1.5 TB NVMe SSD、≥ 100 Mbps 公网带宽（详见[推荐配置与容量规划](https://frostbit.io/#docs_center/node-mining-hardware)）。
+- **挖矿质押门槛**：最低 **32 FB**，另预留少量可用 FB 付手续费（建议节点热地址至少备齐 `32.1 FB`）。可在 [frostbit.io](https://frostbit.io/) 连接 MetaMask / OKX 钱包，通过跨链充值（支持顺手自动购入 FB）或在现货盘口买入 FB 后转入节点热地址。
 
 ### Linux 原生节点（实测流程）
 
 1. **下载并解压发布包**
 
 ```bash
+curl -fLO https://github.com/commonstate-labs/frostbit/releases/download/v1.0.0/dex-v1.0.0-linux-amd64.zip
 unzip dex-v1.0.0-linux-amd64.zip
 # 若系统未安装 unzip，可直接用 python3 解压：
 # python3 -m zipfile -e dex-v1.0.0-linux-amd64.zip .
@@ -22,14 +29,15 @@ cd dex
 chmod +x dex explorer frost-ceremony miner-register node-key start-dex-node frostbit-node
 ```
 
-2. **放入主网公开配置并做离线预检**
+2. **拉取主网公开配置（`Chain ID 51025`）并做离线预检**
 
-本仓库 [`config/env/prod/`](config/env/prod/) 目录已直接包含冻结后的 FrostBit 主网（`Chain ID 51025`）公开 5 件套配置（`config.json`、`genesis.json`、`frost_default.json`、`witness_default.json`、`peers.json`）。
-
-若解压的发布包内带有 `CONFIGURATION_REQUIRED`，将 `config/env/prod/` 下的 5 个文件复制到 `./config/runtime/`，删除 `CONFIGURATION_REQUIRED` 并执行预检：
+本仓库 [`config/env/prod/`](config/env/prod/) 目录已直接包含冻结后的 FrostBit 主网（`Chain ID 51025`）公开 5 件套配置（`config.json`、`genesis.json`、`frost_default.json`、`witness_default.json`、`peers.json`）。直接拉取即可（无需 `git clone` 源码库），删除 `CONFIGURATION_REQUIRED` 并执行预检：
 
 ```bash
-cp /path/to/frostbit/config/env/prod/{config.json,genesis.json,frost_default.json,witness_default.json,peers.json} ./config/runtime/
+mkdir -p ./config/runtime ./logs
+for f in config.json genesis.json frost_default.json witness_default.json peers.json; do
+  curl -fsSL "https://raw.githubusercontent.com/commonstate-labs/frostbit/main/config/env/prod/$f" -o "./config/runtime/$f"
+done
 rm -f ./CONFIGURATION_REQUIRED
 ./dex --check-config --config-dir ./config/runtime
 ./dex --upgrade-info --config-dir ./config/runtime
@@ -37,7 +45,7 @@ rm -f ./CONFIGURATION_REQUIRED
 
 3. **生成或导入加密节点 Keystore**
 
-准备一个权限为 `0600`、仅含 64 位十六进制私钥的文件（或新生成一把），用 `./node-key import` 生成加密 Geth V3 keystore（口令至少 12 字节），并核对派生的 `0x` 节点地址：
+准备一个权限为 `0600`、仅含 64 位十六进制私钥的文件（或新生成一把），用 `./node-key import` 生成加密 Geth V3 keystore（口令至少 12 字节），并记录派生的 `0x` 节点热地址：
 
 ```bash
 # 可选：生成权限为 0600 的新 64 位十六进制私钥文件
@@ -72,7 +80,27 @@ DEX_LOG_FILE=./logs/node.log \
 - 非交互解锁 keystore 可追加 `--keystore-password-fd=3 3< passphrase.txt`（或将 `--keystore` 替换为 `--private-key-fd=3 3< miner.key`）。
 - 用 `curl -sk https://127.0.0.1:19000/status` 检查监听存活；在 `./logs/node.log` 中确认出现 `StateDB checkpoint sync complete` 且 `LastAccepted` 高度追平并随全网持续递增。
 
-5. **停机后热重启续跑**
+5. **质押 32 FB 并注册成为矿工（同步完成后执行）**
+
+向第 3 步输出的节点热地址转入至少 **32.1 FB**（32 FB 质押 + 手续费余量）。保持 `./dex` 处于运行且同步完成状态，新开一个终端进入 `./dex` 目录——运行中的节点已自动在 `./data/miner-cli.json` 写好本地 RPC、链 ID、Keystore 路径与公网端点：
+
+```bash
+# 提交 32 FB 矿工注册交易（终端会提示输入 keystore 解锁密码）
+# 建议为 --reward-address 指定长期可控的独立 0x 收款地址（省略则发放到热地址）
+./miner-register register \
+  --config ./data/miner-cli.json \
+  --reward-address <固定0x收款地址>
+
+# 查询最终化回执与链上矿工状态（只读，无需私钥）
+./miner-register status --config ./data/miner-cli.json --tx-id <TX_ID>
+./miner-register status --config ./data/miner-cli.json --watch
+```
+
+- 默认锁仓 `--amount 3200000000`（即 `32 FB`）；若使用明文私钥 FD 启动而非 keystore，注册时追加 `--private-key-fd=3 3< miner.key`。
+- 首次注册成功后进入 **Probation（考察期）**，保持同步与 `19000/TCP+UDP` 公网可达，满足协议条件后自动转正为 **Active** 开始参与共识与出块奖励。
+- 已登记节点重启无需再次注册；后续如需主动退出，执行 `./miner-register exit --config ./data/miner-cli.json`。
+
+6. **停机后热重启续跑**
 
 通过 `SIGTERM` 优雅停机后，保持原 `--data-dir` 与 `--keystore` 不变，将 `--resume` 改为 `true` 即可从本地已最终化状态继续同步：
 

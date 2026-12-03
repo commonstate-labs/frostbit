@@ -1027,23 +1027,24 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
       { name: 'Main risk', value: 'Downtime reduces earnings; equivocation or key compromise can cause removal or slashing' },
     ],
     sections: [
-      { heading: 'Participation requirements', bullets: ['Use the Recommended Hardware and Capacity baseline: SSD storage is mandatory, with at least 1.5 TB allocated for node data.', 'The node hot address owns and locks miner stake. Choose a long-lived fixed reward address; both rewards and remaining exit principal go there.', 'Use the correct node keys, chain ID, environment, and advertised address.', 'Finish synchronization and validate node health before joining mining.'] },
+      { heading: 'Participation requirements', bullets: ['Prepare a dedicated host meeting the Hardware and Capacity guide: minimum entry is 4 vCPU, 8 GB RAM, and 200 GB SSD (SSD is mandatory — do not use HDD); for high load and long-term operation, 10 cores, 64 GB RAM, and ≥ 1.5 TB NVMe SSD are recommended.', 'The node hot address owns and locks miner stake. Choose a long-lived fixed reward address; both rewards and remaining exit principal go there.', 'Use the correct node keys, chain ID, environment, and advertised address.', 'Finish synchronization and validate node health before joining mining.'] },
       { heading: 'Not the same as a witness', body: 'Node mining maintains DEX consensus and block production; witness mining verifies external deposits. A node can register separately as a witness, but the duties and risks remain distinct.' },
     ],
   },
   {
     id: 'node-mining-hardware',
     title: 'Recommended Hardware and Capacity',
-    summary: 'For one DEX miner node, use a dedicated Linux host with 10 physical cores / 20 threads and 64 GB RAM. SSD storage is mandatory with at least 1.5 TB allocated for node data; prefer NVMe. Public bandwidth must be at least 100 Mbps.',
+    summary: 'Minimum entry for one DEX miner node is 4 vCPU, 8 GB RAM, and 200 GB SSD (SSD is mandatory — do not use HDD). For high load and long-term operation, use a dedicated Linux host with 10 physical cores / 20 threads, 64 GB RAM, ≥ 1.5 TB NVMe SSD, and ≥ 100 Mbps public bandwidth.',
     params: [
+      { name: 'Minimum entry', value: '4 vCPU, 8 GB RAM, 200 GB SSD (SSD is mandatory — do not use HDD)' },
       { name: 'Recommended CPU', value: '10 physical cores / 20 threads; Intel Xeon Gold 5115 @ 2.40 GHz or equivalent or better performance' },
       { name: 'Recommended memory', value: '64 GB RAM' },
-      { name: 'Required storage', value: 'SSD with node data capacity ≥ 1.5 TB; prefer NVMe and do not use HDD for node data' },
+      { name: 'Required storage', value: 'SSD is mandatory (no HDD); minimum 200 GB SSD, recommended ≥ 1.5 TB NVMe SSD for long-term high-load operation' },
       { name: 'Recommended OS', value: 'Ubuntu 24.04 LTS, x86_64' },
       { name: 'Networking', value: 'Public bandwidth ≥ 100 Mbps (about 12.5 MB/s), stable public endpoint; mainnet default port 19000/TCP and 19000/UDP, subject to network configuration' },
     ],
     sections: [
-      { heading: 'What this baseline covers', body: 'This is a recommended deployment baseline for one DEX node, not a measured minimum or a promise of TPS, sync time, or returns. Consider CPU model, physical cores, and memory together; shared vCPU counts do not guarantee equivalent sustained performance. Allocate additional resources for Explorer indexing, load generators, or external-chain nodes.' },
+      { heading: 'What this baseline covers', body: '4 vCPU / 8 GB RAM / 200 GB SSD is the minimum entry baseline (SSD remains strictly required because HDD cannot sustain StateDB random I/O). 10 physical cores / 64 GB RAM / 1.5 TB SSD is the recommended baseline for sustained high load and long-term retention. Neither is a promise of TPS, sync time, or returns. Consider CPU model, physical cores, and memory together; shared vCPU counts do not guarantee equivalent sustained performance. Allocate additional resources for Explorer indexing, load generators, or external-chain nodes.' },
       { heading: 'Capacity and headroom', bullets: [
         '1.5 TB means allocated node data capacity, not 1.5 TB permanently free. Account separately for the OS and other services.',
         'Databases, checkpoints, query history, temporary sync files, and logs all require space. Initial database size is not a capacity forecast.',

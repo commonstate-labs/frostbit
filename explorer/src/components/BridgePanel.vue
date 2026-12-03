@@ -1336,7 +1336,7 @@ async function submitWithdraw() {
 
         <AccountDepositPanel v-if="depositInfo" :info="depositInfo" :chain="rChain" :receiver="depositReceiver" :token="rNativeContract" :amount="rAmount" :node="node" :submitted-id="routedRequestID" :current-height="withdrawCurrentHeight" @proof="receiveDepositProof" @tracked="receiveTrackedDeposit" />
 
-        <FbExchangeOrderBox :chain="rChain" :contract="rNativeContract" :receiver="depositReceiver || rReceiverAddress || wallet.address" />
+        <FbExchangeOrderBox :chain="rChain" :contract="rNativeContract" :receiver="depositReceiver || rReceiverAddress || wallet.address" :node="node" />
 
         <details v-if="depositInfo" class="recharge-advanced" data-testid="recharge-advanced">
           <summary>{{ t('bridge.advancedFallbackTitle') }}</summary>
@@ -1440,7 +1440,7 @@ async function submitWithdraw() {
           </details>
         </div>
 
-        <FbExchangeOrderBox :chain="rChain" :contract="rNativeContract" :receiver="depositReceiver || rReceiverAddress || wallet.address" />
+        <FbExchangeOrderBox :chain="rChain" :contract="rNativeContract" :receiver="depositReceiver || rReceiverAddress || wallet.address" :node="node" />
 
         <details v-if="depositInfo" class="recharge-advanced" data-testid="btc-manual-fallback" :open="!depositInfo.watch_registered">
           <summary>{{ t('bridge.advancedFallbackTitle') }}</summary>

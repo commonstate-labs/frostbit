@@ -126,3 +126,90 @@ func TestMinerListProxyCacheAndGovernance(t *testing.T) {
 		t.Fatalf("offline node code=%d want 503", wFail.Code)
 	}
 }
+
+func TestMinerLifecycleNetworkOnlyShortCacheAndInvalidation(t *testing.T) {
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	var body atomic.Value
+	body.Store(`{"schema_version":1,"observed_height":"100","consistent":true,"network":{"active_count":4,"probation_count":0,"exiting_count":0,"processed_height":"100"}}`)
+	srv := &server{
+		timeout:      time.Second,
+		defaultNodes: []string{"node.example:19000"},
+		allowedNodes: map[string]struct{}{"node.example:19000": {}},
+		client: &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			select {
+			case <-gate:
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body.Load().(string))), Request: req}, nil
+		})},
+	}
+
+	                                                                                                    
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w := httptest.NewRecorder()
+			srv.handleMinerLifecycle(w, httptest.NewRequest(http.MethodGet, "/api/miner/status?node=node.example:19000&address=", nil))
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"observed_height":"100"`) {
+				t.Errorf("unexpected response: %d %s", w.Code, w.Body.String())
+			}
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	wHit := httptest.NewRecorder()
+	srv.handleMinerLifecycle(wHit, httptest.NewRequest(http.MethodGet, "/api/miner/status?node=node.example:19000&address=", nil))
+	if wHit.Code != http.StatusOK || calls.Load() != 1 {
+		t.Fatalf("expected 1 coalesced+cached upstream call, got calls=%d code=%d", calls.Load(), wHit.Code)
+	}
+
+	                                       
+	body.Store(`{"schema_version":1,"observed_height":"101","consistent":true,"network":{"active_count":4,"probation_count":0,"exiting_count":0,"processed_height":"101"}}`)
+	srv.invalidateMinerNetworkStatusCache()
+	wNext := httptest.NewRecorder()
+	srv.handleMinerLifecycle(wNext, httptest.NewRequest(http.MethodGet, "/api/miner/status?node=node.example:19000&address=", nil))
+	if wNext.Code != http.StatusOK || !strings.Contains(wNext.Body.String(), `"observed_height":"101"`) || calls.Load() != 2 {
+		t.Fatalf("expected refresh after invalidation: calls=%d body=%s", calls.Load(), wNext.Body.String())
+	}
+
+	                                                   
+	addr := "0x" + strings.Repeat("2", 40)
+	for i := 0; i < 2; i++ {
+		w := httptest.NewRecorder()
+		srv.handleMinerLifecycle(w, httptest.NewRequest(http.MethodGet, "/api/miner/status?node=node.example:19000&address="+addr, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("personal status code=%d", w.Code)
+		}
+	}
+	if calls.Load() != 4 {
+		t.Fatalf("personal address status must bypass cache: calls=%d want 4", calls.Load())
+	}
+
+	                                                        
+	srv.invalidateMinerNetworkStatusCache()
+	body.Store(`{"schema_version":1,"observed_height":"102","consistent":true,"network":{"active_count":4,"processed_height":"101"}}`)
+	for i := 0; i < 2; i++ {
+		w := httptest.NewRecorder()
+		srv.handleMinerLifecycle(w, httptest.NewRequest(http.MethodGet, "/api/miner/status?node=node.example:19000&address=", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("mismatched height code=%d", w.Code)
+		}
+	}
+	if calls.Load() != 6 {
+		t.Fatalf("mismatched processed_height must not be cached: calls=%d want 6", calls.Load())
+	}
+
+	                                                        
+	srv.client.Transport = explorerRoundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("offline") })
+	wErr := httptest.NewRecorder()
+	srv.handleMinerLifecycle(wErr, httptest.NewRequest(http.MethodGet, "/api/miner/status?node=node.example:19000&address=", nil))
+	if wErr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("offline network status must fail closed with 503, got %d", wErr.Code)
+	}
+}

@@ -31,6 +31,7 @@ describe('public network status', () => {
     await mount(count)
     expect(mocks.subscribe).toHaveBeenCalledTimes(1)
     expect(mocks.subscribe.mock.calls[0][1].nodes).toHaveLength(Math.min(6, count))
+    expect(mocks.subscribe.mock.calls[0][1].include_block).toBe(false)
     expect(root.querySelectorAll('[data-testid="network-node-row"]')).toHaveLength(Math.min(6, count))
     if (count === 7) {
       ;(root.querySelector('[data-testid="network-next"]') as HTMLButtonElement).click(); await flush()
@@ -88,22 +89,32 @@ describe('public network status', () => {
     expect(root.querySelector('[data-testid="network-exiting"]')?.textContent).toBe('—')
     expect(root.textContent).toContain('waiting for a consistent observation')
   })
-  it('releases subscriptions and stops status polling while hidden', async () => {
+  it('releases subscriptions and stops status polling while hidden without flashing empty', async () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     await mount(22)
+    const callback = mocks.subscribe.mock.calls[0][2]
+    callback({ nodes: [{ address: 'node-0:6000', current_height: 100, last_accepted_height: 98, is_miner: true, liveness_state: 1 }] })
+    await flush()
+    expect(root.querySelector('[data-testid="network-active"]')?.textContent).toBe('18')
+    expect(root.querySelector('tbody a')?.getAttribute('href')).toContain('#block/98?')
     const signal = mocks.status.mock.calls[0][2].signal as AbortSignal
     visibility.mockReturnValue('hidden')
     document.dispatchEvent(new Event('visibilitychange')); await flush()
     expect(signal.aborted).toBe(true)
     expect(mocks.unsubscribe).toHaveBeenLastCalledWith('summary', expect.any(Function))
+    expect(root.querySelector('[data-testid="network-active"]')?.textContent).toBe('18')
+    expect(root.querySelector('tbody a')?.getAttribute('href')).toContain('#block/98?')
     await vi.advanceTimersByTimeAsync(30_000)
     expect(mocks.status).toHaveBeenCalledTimes(1)
     expect(mocks.subscribe).toHaveBeenCalledTimes(1)
     visibility.mockReturnValue('visible')
     document.dispatchEvent(new Event('visibilitychange')); await flush()
+    expect(root.querySelector('[data-testid="network-active"]')?.textContent).toBe('18')
+    expect(root.querySelector('tbody a')?.getAttribute('href')).toContain('#block/98?')
     expect(mocks.status).toHaveBeenCalledTimes(2)
     expect(mocks.subscribe).toHaveBeenCalledTimes(2)
     expect(mocks.subscribe.mock.calls[1][1].nodes).toHaveLength(6)
+    expect(mocks.subscribe.mock.calls[1][1].include_block).toBe(false)
   })
   it('filters previous-page summary rows and links only finalized heights', async () => {
     await mount(7)

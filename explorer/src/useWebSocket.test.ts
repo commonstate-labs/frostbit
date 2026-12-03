@@ -232,6 +232,16 @@ describe('WebSocket subscription refresh', () => {
     expect(callback).toHaveBeenLastCalledWith({ request_id: 'req-1', error: 'UPSTREAM_ERR', code: 'UPSTREAM_ERR' })
   })
 
+  it('preconnects idempotently without creating duplicate sockets', async () => {
+    const { preconnect, subscribe } = await import('./useWebSocket')
+    preconnect()
+    preconnect()
+    expect(MockWebSocket.instances).toHaveLength(1)
+    subscribe('summary', { nodes: ['node-0:6000'], include_block: false }, vi.fn())
+    expect(MockWebSocket.instances).toHaveLength(1)
+    expect(MockWebSocket.instances[0].sent).toHaveLength(1)
+  })
+
   it('uses jittered exponential backoff capped at 15s and resets on open', async () => {
     vi.useFakeTimers()
     const random = vi.spyOn(Math, 'random').mockReturnValue(0)                

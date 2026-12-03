@@ -5,10 +5,10 @@ import { createI18n } from 'vue-i18n'
 import ExplorerApp from './App.vue'
 import en from './locales/en'
 
-const mocks = vi.hoisted(() => ({ nodes: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), status: vi.fn(), list: vi.fn(), unexpectedFetch: vi.fn() }))
+const mocks = vi.hoisted(() => ({ nodes: vi.fn(), preconnect: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), status: vi.fn(), list: vi.fn(), unexpectedFetch: vi.fn() }))
 vi.mock('./api', async original => ({ ...(await original<object>()), fetchNodes: mocks.nodes }))
 vi.mock('./minerLifecycle', async original => ({ ...(await original<object>()), fetchMinerLifecycle: mocks.status, fetchMinerList: mocks.list }))
-vi.mock('./useWebSocket', () => ({ subscribe: mocks.subscribe, unsubscribe: mocks.unsubscribe }))
+vi.mock('./useWebSocket', () => ({ preconnect: mocks.preconnect, subscribe: mocks.subscribe, unsubscribe: mocks.unsubscribe }))
 vi.mock('./components/Local20WalletConnector.vue', () => ({ __esModule: true, default: { template: '<span />' } }))
 
 let app: App | undefined
@@ -36,8 +36,10 @@ describe('public network and miner navigation', () => {
     await vi.waitFor(() => expect(root.querySelector('[data-testid="network-status"]')).not.toBeNull())
     await flush()
     const calls = mocks.subscribe.mock.calls.filter(call => call[0] === 'summary')
+    expect(mocks.preconnect).toHaveBeenCalledTimes(1)
     expect(calls).toHaveLength(1)
     expect(calls[0][1].nodes).toHaveLength(6)
+    expect(calls[0][1].include_block).toBe(false)
     expect(root.textContent).toContain('View miners')
     const minerNav = root.querySelector('.nav-btn[aria-label="Miners & validator status"]')
     expect(minerNav?.textContent?.trim()).toBe('Miners')
@@ -51,6 +53,7 @@ describe('public network and miner navigation', () => {
     await vi.waitFor(() => expect(root.querySelector('[data-testid="miner-status"]')).not.toBeNull())
     await flush()
     expect(mocks.list).toHaveBeenCalledTimes(1)
+    expect(mocks.preconnect).not.toHaveBeenCalled()
     expect(mocks.subscribe).not.toHaveBeenCalled()
     expect(mocks.unexpectedFetch).not.toHaveBeenCalled()
     expect(root.querySelector('[data-testid="become-miner-link"]')?.getAttribute('href')).toBe('#docs_center/node-mining-deploy-join')

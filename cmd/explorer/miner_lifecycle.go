@@ -9,17 +9,19 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"dex/minerlifecycle"
 )
 
 const (
-	minerListCacheTTL       = 4 * time.Second
-	minerListMaxBodyBytes   = 2 << 20
-	minerListCacheEntries   = 64
-	minerListCacheMaxBytes  = 2 << 20
-	minerListCacheMaxFlight = 8
+	minerListCacheTTL          = 4 * time.Second
+	minerNetworkStatusCacheTTL = 2 * time.Second
+	minerListMaxBodyBytes      = 2 << 20
+	minerListCacheEntries      = 64
+	minerListCacheMaxBytes     = 2 << 20
+	minerListCacheMaxFlight    = 8
 )
 
 func (s *server) minerListCacheInstance() *boundedTTLCache[[]byte] {
@@ -31,8 +33,18 @@ func (s *server) minerListCacheInstance() *boundedTTLCache[[]byte] {
 	return s.minerListCache
 }
 
+func (s *server) invalidateMinerNetworkStatusCache() {
+	if s == nil || s.minerListCache == nil {
+		return
+	}
+	s.minerListCache.DeleteFunc(func(key string) bool { return strings.HasPrefix(key, "status|") })
+}
+
                                                                               
                                                                            
+                                                                                    
+                                                                                     
+                                          
 func (s *server) handleMinerLifecycle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
@@ -58,8 +70,70 @@ func (s *server) handleMinerLifecycle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	endpoint := &url.URL{Scheme: "https", Host: node, Path: "/miner/status", RawQuery: url.Values{"address": {address}, "tx_id": {txID}}.Encode()}
-	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
+	ctx, cancel := context.WithTimeout(r.Context(), s.timeoutOrDefault())
 	defer cancel()
+	if address == "" && txID == "" {
+		body, err := s.minerListCacheInstance().GetOrLoadWithTTL(ctx, "status|"+node, func(_ context.Context) ([]byte, int64, time.Duration, error) {
+			fillCtx, fillCancel := context.WithTimeout(s.summaryFillBaseCtx(), s.timeoutOrDefault())
+			defer fillCancel()
+			req, err := http.NewRequestWithContext(fillCtx, http.MethodGet, endpoint.String(), nil)
+			if err != nil {
+				return nil, 0, 0, &minerListFetchError{status: http.StatusBadGateway, msg: "failed to build node request"}
+			}
+			resp, err := s.nodeDo(req)
+			if err != nil {
+				return nil, 0, 0, &minerListFetchError{status: http.StatusServiceUnavailable, msg: "configured node unavailable"}
+			}
+			defer resp.Body.Close()
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, minerListMaxBodyBytes+1))
+			if err != nil {
+				return nil, 0, 0, &minerListFetchError{status: http.StatusBadGateway, msg: "failed to read node response"}
+			}
+			if len(raw) > minerListMaxBodyBytes {
+				return nil, 0, 0, &minerListFetchError{status: http.StatusBadGateway, msg: "node response exceeds limit"}
+			}
+			if resp.StatusCode != http.StatusOK {
+				return nil, 0, 0, &minerListFetchError{status: resp.StatusCode, rawBody: raw}
+			}
+			var parsed struct {
+				ObservedHeight string `json:"observed_height"`
+				Consistent     bool   `json:"consistent"`
+				Error          string `json:"error"`
+				Network        *struct {
+					ProcessedHeight string `json:"processed_height"`
+				} `json:"network"`
+			}
+			ttl := time.Duration(0)
+			if json.Unmarshal(raw, &parsed) == nil && parsed.Consistent && parsed.Error == "" &&
+				parsed.ObservedHeight != "" && parsed.Network != nil && parsed.Network.ProcessedHeight == parsed.ObservedHeight {
+				ttl = minerNetworkStatusCacheTTL
+			}
+			return raw, int64(len(raw)), ttl, nil
+		})
+		if err != nil {
+			var fe *minerListFetchError
+			if errors.As(err, &fe) {
+				if fe.rawBody != nil {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(fe.status)
+					_, _ = w.Write(fe.rawBody)
+					return
+				}
+				writeJSONStatus(w, fe.status, map[string]string{"error": fe.msg})
+				return
+			}
+			if errors.Is(err, errExplorerCacheBusy) {
+				writeJSONStatus(w, http.StatusServiceUnavailable, map[string]string{"error": "miner status query busy, retry shortly"})
+				return
+			}
+			writeJSONStatus(w, http.StatusServiceUnavailable, map[string]string{"error": "configured node unavailable"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
+		return
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		writeJSONStatus(w, http.StatusBadGateway, map[string]string{"error": "failed to build node request"})
@@ -74,8 +148,9 @@ func (s *server) handleMinerLifecycle(w http.ResponseWriter, r *http.Request) {
 }
 
 type minerListFetchError struct {
-	status int
-	msg    string
+	status  int
+	msg     string
+	rawBody []byte
 }
 
 func (e *minerListFetchError) Error() string { return e.msg }
@@ -121,7 +196,7 @@ func (s *server) handleMinerList(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "configured node is required"})
 		return
 	}
-	cacheKey := fmt.Sprintf("%s|%s|%d|%s", node, state, limit, cursor)
+	cacheKey := fmt.Sprintf("list|%s|%s|%d|%s", node, state, limit, cursor)
 	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 	defer cancel()
 	body, err := s.minerListCacheInstance().GetOrLoadWithTTL(ctx, cacheKey, func(loadCtx context.Context) ([]byte, int64, time.Duration, error) {

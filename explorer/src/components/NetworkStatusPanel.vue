@@ -35,11 +35,13 @@ function onSummary(data: { nodes?: PublicNodeSummary[] } | undefined) {
   summaries.value = next
   receivedAt.value = new Date().toLocaleTimeString()
 }
-function connectPage() {
+function connectPage(reset = true) {
   unsubscribe('summary', onSummary)
-  summaries.value = {}
-  receivedAt.value = ''
-  if (visible.value && visibleNodes.value.length) subscribe('summary', { nodes: visibleNodes.value, include_block: true, include_frost: false }, onSummary)
+  if (reset) {
+    summaries.value = {}
+    receivedAt.value = ''
+  }
+  if (visible.value && visibleNodes.value.length) subscribe('summary', { nodes: visibleNodes.value, include_block: false, include_frost: false }, onSummary)
 }
 function cancelStatus() {
   generation++
@@ -88,15 +90,15 @@ function short(value?: string) { return value ? `${value.slice(0, 10)}…${value
 watch(() => [explorerStore.current, props.nodes.join('|')], () => {
   page.value = 0
   status.value = null
-  connectPage()
+  connectPage(true)
   void refreshStatus()
 }, { immediate: true })
-watch(page, connectPage)
+watch(page, () => connectPage(true))
 function onVisibilityChange() {
   visible.value = document.visibilityState !== 'hidden'
-  status.value = null
-  connectPage()
-  void refreshStatus()
+  connectPage(false)
+  if (visible.value) void refreshStatus()
+  else cancelStatus()
 }
 onMounted(() => document.addEventListener('visibilitychange', onVisibilityChange))
 onUnmounted(() => { disposed = true; cancelStatus(); unsubscribe('summary', onSummary); document.removeEventListener('visibilitychange', onVisibilityChange) })

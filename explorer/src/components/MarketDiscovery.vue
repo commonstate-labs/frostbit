@@ -4,8 +4,20 @@ import { useI18n } from 'vue-i18n'
 import { fetchMarketDepth, fetchMarketSearch, type MarketKind, type MarketDepthPage, type MarketListedAsset, type MarketSearchPage, type TokenInfo, type MarketIdentity } from '../api'
 import { marketAssetIdentity } from '../marketAssetIdentity'
 import { fmtAmt } from '../utils'
-import { isAssetID } from '../../../shared/assetMetadata.mjs'
+import { FB_ASSET_ID, GENESIS_ASSET_METADATA, isAssetID } from '../../../shared/assetMetadata.mjs'
 import { shortAssetID } from '../assetMetadata'
+
+const pinnedBase = GENESIS_ASSET_METADATA.find(a => a.address === FB_ASSET_ID)!
+const pinnedQuote = GENESIS_ASSET_METADATA.find(a => a.metadata.icon_asset === 'ETH.DAI')!
+const PINNED_HOT_MARKET: MarketIdentity = {
+  pair: `${pinnedBase.address}_${pinnedQuote.address}`,
+  base_token: pinnedBase.address,
+  quote_token: pinnedQuote.address,
+}
+const PINNED_HOT_TOKENS: TokenInfo[] = [pinnedBase, pinnedQuote].map(a => ({
+  address: a.address, type: a.native_chain ? 'bridged' : 'system',
+  native_chain: a.native_chain, native_contract: a.native_contract, ...a.metadata,
+}))
 
 const props = withDefaults(defineProps<{ kind?: MarketKind, node: string, selectedPair: string, selectedTokens?: TokenInfo[], autoSelect?: boolean }>(), { kind: 'spot', autoSelect: true })
 const mode = defineModel<'hot' | 'search' | 'custom'>({ required: true })
@@ -63,7 +75,9 @@ async function loadHot() {
 
 function selectFirstHotMarket() {
   const page = hot.value
-  if (props.autoSelect && !props.selectedPair && mode.value === 'hot' && page?.pairs.length) emit('select', page.pairs[0], page.tokens)
+  if (props.autoSelect && !props.selectedPair && mode.value === 'hot' && page) {
+    emit('select', page.pairs[0] || PINNED_HOT_MARKET, hotTokens.value)
+  }
 }
 watch(() => props.autoSelect, selectFirstHotMarket)
 
@@ -139,10 +153,26 @@ onMounted(() => {
 })
 onBeforeUnmount(() => { hotRequest?.abort(); window.clearInterval(refreshTimer) })
 
-const page = computed(() => mode.value === 'hot' ? hot.value : results.value)
+const hotPairs = computed<MarketIdentity[]>(() => {
+  const raw = hot.value?.pairs ?? []
+  const existing = raw.find(row => row.pair === PINNED_HOT_MARKET.pair)
+  return existing ? [existing, ...raw.filter(row => row.pair !== PINNED_HOT_MARKET.pair)] : [PINNED_HOT_MARKET, ...raw]
+})
+const hotTokens = computed<TokenInfo[]>(() => {
+  const raw = hot.value?.tokens ?? []
+  const seen = new Set(raw.map(t => t.address))
+  return [...raw, ...PINNED_HOT_TOKENS.filter(t => !seen.has(t.address))]
+})
 const loadingPage = computed(() => mode.value === 'hot' ? hotLoading.value && !hot.value : searchLoading.value)
 const pageError = computed(() => mode.value === 'hot' ? hotError.value : searchError.value)
-const tokenMap = computed(() => new Map(page.value?.tokens.map(t => [t.address, t])))
+const displayPairs = computed<MarketIdentity[]>(() => mode.value === 'hot'
+  ? (!loadingPage.value && (hot.value || hotError.value) ? hotPairs.value : [])
+  : (!searchError.value && !searchLoading.value ? (results.value?.pairs ?? []) : []))
+const displayTokens = computed<TokenInfo[]>(() => mode.value === 'hot' ? hotTokens.value : (results.value?.tokens ?? []))
+const showEmptyStatus = computed(() => !pageError.value && !loadingPage.value && (mode.value === 'hot'
+  ? Boolean(hot.value && !hot.value.pairs.length)
+  : !results.value?.pairs.length))
+const tokenMap = computed(() => new Map(displayTokens.value.map(t => [t.address, t])))
 const identity = (id: string) => marketAssetIdentity(id, tokenMap.value.get(id), listed.value, locale.value !== 'zh')
 const depthRows = computed(() => new Map(hot.value?.pairs.map(row => [row.pair, row])))
 function depthAmount(pair: string) {
@@ -150,6 +180,10 @@ function depthAmount(pair: string) {
   const asset = groupAsset.value
   if (!asset || raw == null) return '—'
   return (asset.decimals == null ? raw + ' raw' : fmtAmt(raw, asset.decimals)) + ' ' + asset.label
+}
+function sampleMinutes(pair: string) {
+  const minutes = depthRows.value.get(pair)?.sample_minutes
+  return minutes != null && minutes < 1440 ? minutes : null
 }
 </script>
 
@@ -194,10 +228,11 @@ function depthAmount(pair: string) {
         {{ pageError }}
         <button type="button" @click="mode === 'hot' ? loadHot() : retryKey++">{{ ui('重试', 'Retry') }}</button>
       </div>
-      <div v-else-if="loadingPage" class="market-status" role="status">{{ ui('加载中…', 'Loading…') }}</div>
-      <div v-else-if="page?.pairs.length" class="market-list">
-        <button v-for="row in page.pairs" :key="row.pair" class="market-row" type="button" :data-pair="row.pair"
-          :aria-current="row.pair === selectedPair ? 'true' : undefined" @click="emit('select', row, page.tokens)">
+      <div v-if="!pageError && loadingPage" class="market-status" role="status">{{ ui('加载中…', 'Loading…') }}</div>
+      <div v-if="displayPairs.length" class="market-list">
+        <button v-for="row in displayPairs" :key="row.pair" class="market-row" type="button" :data-pair="row.pair"
+          :data-pinned="mode === 'hot' && row.pair === PINNED_HOT_MARKET.pair ? 'true' : undefined"
+          :aria-current="row.pair === selectedPair ? 'true' : undefined" @click="emit('select', row, displayTokens)">
           <span class="market-pair">
             <span class="market-leg" :title="row.base_token"><strong>{{ identity(row.base_token).name }}</strong><small>{{ identity(row.base_token).source }}</small></span>
             <span aria-hidden="true" class="separator">/</span>
@@ -205,11 +240,12 @@ function depthAmount(pair: string) {
           </span>
           <span v-if="mode === 'hot'" class="depth-number">
             {{ depthAmount(row.pair) }}
-            <small v-if="(depthRows.get(row.pair)?.sample_minutes ?? 0) < 1440">{{ ui('样本', 'Observed') }} {{ depthRows.get(row.pair)?.sample_minutes }} min</small>
+            <small v-if="sampleMinutes(row.pair) != null">{{ ui('样本', 'Observed') }} {{ sampleMinutes(row.pair) }} min</small>
+            <small v-else-if="row.pair === PINNED_HOT_MARKET.pair && !depthRows.has(row.pair)">{{ ui('热门置顶', 'Pinned') }}</small>
           </span>
         </button>
       </div>
-      <p v-else class="market-status pair-empty" role="status">{{ mode === 'search' ? (results?.next_cursor ? ui('本页没有匹配的市场，可点下一页继续查找。', 'No matches on this page. Continue with Next page.') : ui('没有匹配的已登记市场', 'No matching registered markets'))
+      <p v-if="showEmptyStatus" class="market-status pair-empty" role="status">{{ mode === 'search' ? (results?.next_cursor ? ui('本页没有匹配的市场，可点下一页继续查找。', 'No matches on this page. Continue with Next page.') : ui('没有匹配的已登记市场', 'No matching registered markets'))
         : hot?.coverage === 'unavailable' ? ui('尚无可用深度记录，可搜索全部市场或自由组合。', 'Depth history is unavailable. Search all markets or select a custom pair.')
         : ui('本组暂无可排名的市场，可搜索全部市场或自由组合。', 'No ranked markets in this group. Search all markets or select a custom pair.') }}</p>
       <div v-if="mode === 'search' && (cursor || results?.next_cursor)" class="pages">

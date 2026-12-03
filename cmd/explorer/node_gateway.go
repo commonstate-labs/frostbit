@@ -751,6 +751,17 @@ func (g *nodeGateway) recordRequestFailure(node, reason string) {
 	g.healthMu.Unlock()
 }
 
+func (g *nodeGateway) IsNodeDegraded(node string) bool {
+	if g == nil {
+		return false
+	}
+	g.healthMu.RLock()
+	st := g.health[node]
+	degraded := st != nil && st.consecutiveFails > 0
+	g.healthMu.RUnlock()
+	return degraded
+}
+
 func (g *nodeGateway) recordRequestSuccess(node string) {
 	g.healthMu.Lock()
 	if st := g.health[node]; st != nil && st.consecutiveFails > 0 {

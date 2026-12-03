@@ -4,17 +4,24 @@
 
 FrostBit is a fully decentralized blockchain and on-chain trading system. It features decentralized order matching and custody of funds, with a design that supports large node networks and high transaction throughput. It includes spot and perpetual trading, FROST cross-chain vaults, an Explorer, and integration with MetaMask and OKX Wallet.
 
-[Open Explorer](https://frostbit.io/) · [Docs Center](https://frostbit.io/#docs_center/docs-home) · [Download a release](https://github.com/commonstate-labs/frostbit/releases/latest)
+[Open Explorer](https://frostbit.io/) · [Docs Center](https://frostbit.io/#docs_center/docs-home) · [Whitepaper Video](https://www.youtube.com/watch?v=mDWFXoIRVmU) · [Download a release](https://github.com/commonstate-labs/frostbit/releases/latest)
 
-## Run a node
+## Run a node & mine
 
-[v1.0.0](https://github.com/commonstate-labs/frostbit/releases/tag/v1.0.0) provides a native Linux `amd64` bundle (`dex-v1.0.0-linux-amd64.zip`). For Docker quick start, obtain the image digest and runtime configuration separately from the target network.
+[v1.0.0](https://github.com/commonstate-labs/frostbit/releases/tag/v1.0.0) provides a native Linux `amd64` bundle (`dex-v1.0.0-linux-amd64.zip`). For Docker quick start, obtain the image digest separately from the target network.
+
+### Requirements
+
+- **Minimum host**: 4 vCPU, 8 GB RAM, **200 GB SSD (SSD is mandatory — do not use HDD)**, Linux `x86_64` (Ubuntu 24.04 LTS recommended), and a reachable public IPv4 with `19000/TCP` and `19000/UDP` open.
+- **Recommended (high load / long-term)**: 10 cores, 64 GB RAM, ≥ 1.5 TB NVMe SSD, ≥ 100 Mbps public bandwidth ([Hardware & Capacity guide](https://frostbit.io/#docs_center/node-mining-hardware)).
+- **Stake to mine**: **32 FB minimum** plus a small fee buffer (e.g., ≥ 32.1 FB) on your node hot address. You can acquire FB on [frostbit.io](https://frostbit.io/) by connecting MetaMask or OKX Wallet, bridging assets (with optional auto-buy FB on deposit) or buying FB on the spot orderbook, and transferring it to your node address.
 
 ### Native Linux node (verified workflow)
 
 1. **Download and extract the release archive**
 
 ```bash
+curl -fLO https://github.com/commonstate-labs/frostbit/releases/download/v1.0.0/dex-v1.0.0-linux-amd64.zip
 unzip dex-v1.0.0-linux-amd64.zip
 # Or without unzip installed:
 # python3 -m zipfile -e dex-v1.0.0-linux-amd64.zip .
@@ -22,14 +29,15 @@ cd dex
 chmod +x dex explorer frost-ceremony miner-register node-key start-dex-node frostbit-node
 ```
 
-2. **Install and validate the mainnet configuration**
+2. **Install and validate the mainnet configuration (`Chain ID 51025`)**
 
-This repository includes the frozen public FrostBit mainnet (`Chain ID 51025`) five-file configuration set under [`config/env/prod/`](config/env/prod/) (`config.json`, `genesis.json`, `frost_default.json`, `witness_default.json`, and `peers.json`).
-
-If your extracted release bundle contains `CONFIGURATION_REQUIRED`, copy those five files from `config/env/prod/` into `./config/runtime/`, remove `CONFIGURATION_REQUIRED`, and run the offline preflight checks:
+This repository includes the frozen public FrostBit mainnet (`Chain ID 51025`) five-file configuration set under [`config/env/prod/`](config/env/prod/) (`config.json`, `genesis.json`, `frost_default.json`, `witness_default.json`, and `peers.json`). Fetch all five files directly (no `git clone` needed), remove `CONFIGURATION_REQUIRED`, and run the offline preflight checks:
 
 ```bash
-cp /path/to/frostbit/config/env/prod/{config.json,genesis.json,frost_default.json,witness_default.json,peers.json} ./config/runtime/
+mkdir -p ./config/runtime ./logs
+for f in config.json genesis.json frost_default.json witness_default.json peers.json; do
+  curl -fsSL "https://raw.githubusercontent.com/commonstate-labs/frostbit/main/config/env/prod/$f" -o "./config/runtime/$f"
+done
 rm -f ./CONFIGURATION_REQUIRED
 ./dex --check-config --config-dir ./config/runtime
 ./dex --upgrade-info --config-dir ./config/runtime
@@ -37,7 +45,7 @@ rm -f ./CONFIGURATION_REQUIRED
 
 3. **Prepare an encrypted node keystore**
 
-Prepare a `0600` file containing a single 64-character hex private key (or generate a fresh one), import it into an encrypted Geth V3 keystore (minimum 12-byte passphrase), and verify the derived `0x` address:
+Prepare a `0600` file containing a single 64-character hex private key (or generate a fresh one), import it into an encrypted Geth V3 keystore (minimum 12-byte passphrase), and record the derived `0x` node address:
 
 ```bash
 # Optional: generate a fresh 64-hex key file with 0600 permissions
@@ -72,7 +80,27 @@ DEX_LOG_FILE=./logs/node.log \
 - For non-interactive keystore unlock, append `--keystore-password-fd=3 3< passphrase.txt` (or replace `--keystore` with `--private-key-fd=3 3< miner.key`).
 - Confirm local health with `curl -sk https://127.0.0.1:19000/status`, and check `./logs/node.log` for `StateDB checkpoint sync complete` followed by `LastAccepted` advancing in lockstep with the network tip.
 
-5. **Restart an existing synced node**
+5. **Stake 32 FB and register as a validator (once synced)**
+
+Send at least **32.1 FB** (32 FB stake + fee buffer) to your node hot address printed in Step 3. While `./dex` is running and synced, open a second terminal in `./dex` — the running node automatically creates `./data/miner-cli.json` with your local RPC endpoint, chain ID, keystore path, and advertised endpoint:
+
+```bash
+# Submit the 32 FB miner registration tx (prompts for your keystore passphrase)
+# Use an independent long-lived 0x address for --reward-address (or omit to pay the hot address)
+./miner-register register \
+  --config ./data/miner-cli.json \
+  --reward-address <FIXED_0X_REWARD_ADDRESS>
+
+# Verify the finalized receipt and live mining status (read-only, no key needed)
+./miner-register status --config ./data/miner-cli.json --tx-id <TX_ID>
+./miner-register status --config ./data/miner-cli.json --watch
+```
+
+- Default stake is `--amount 3200000000` (`32 FB`). If your node uses a raw key FD instead of `--keystore`, pass `--private-key-fd=3 3< miner.key`.
+- A newly registered validator starts in **Probation** and transitions to **Active** automatically once protocol conditions are met — keep the node synced and `19000/TCP+UDP` publicly reachable.
+- Already registered nodes never need to register again after restart. To exit voluntarily later, run `./miner-register exit --config ./data/miner-cli.json`.
+
+6. **Restart an existing synced node**
 
 After stopping cleanly (`SIGTERM`), restart with `--resume=true` while keeping the same `--data-dir` and `--keystore`:
 

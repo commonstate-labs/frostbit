@@ -16,6 +16,7 @@ import zh from './locales/zh'
 
 const node = '127.0.0.1:16003'
 const ethUsdt = GENESIS_ASSET_METADATA.find(asset => asset.metadata.icon_asset === 'ETH.USDT')!
+const ethDai = GENESIS_ASSET_METADATA.find(asset => asset.metadata.icon_asset === 'ETH.DAI')!
 const bnbUsdt = GENESIS_ASSET_METADATA.find(asset => asset.metadata.icon_asset === 'BNB.USDT')!
 const mocks = vi.hoisted(() => ({
   address: '0x1111111111111111111111111111111111111111', connected: true, send: vi.fn(),
@@ -551,4 +552,50 @@ it('renders spot estimate only for valid inputs and keeps disconnected fee discl
   fees.dispatchEvent(new Event('toggle'))
   await flush()
   expect(fees.querySelectorAll('.fee-detail-row').length).toBeGreaterThan(0)
+})
+
+it.each([
+  ['spot', TradingPanel, 'Estimated receive before fees', { type: 'order' }],
+  ['future', FuturesPanel, 'Notional', { type: 'future_order', leverage: '10' }],
+] as const)('auto-selects pinned FB/ETH.DAI in %s hot markets with bridge identity and 8/18 precision when depth ranking is empty', async (kind, panel, label, extra) => {
+  const original = globalThis.fetch
+  const pair = `${FB_ASSET_ID}_${ethDai.address}`
+  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+    const path = new URL(input, 'http://localhost').pathname
+    if (path === `/api/${kind}/markets/hot`) {
+      return new Response(JSON.stringify({
+        assets: [
+          { asset_id: FB_ASSET_ID, label: 'FB', source: 'Frostbit', decimals: 8 },
+          { asset_id: ethDai.address, label: 'ETH.DAI', source: 'Ethereum', decimals: 18 },
+        ],
+        group: FB_ASSET_ID, pairs: [], tokens: [],
+        window_minutes: 1440, band_percent: 5, coverage: 'unavailable', sample_minutes: 0,
+      }), { headers: { 'Content-Type': 'application/json' } })
+    }
+    return original(input, init)
+  })
+  const element = await mount(panel)
+  const pinnedRow = element.querySelector<HTMLButtonElement>('.market-row[data-pinned="true"]')!
+  expect(pinnedRow?.dataset.pair).toBe(pair)
+  expect(element.querySelector('.pair-current')?.getAttribute('title')).toBe(pair)
+  const identities = element.querySelector('.order-identities')!
+  expect(identities.textContent).toContain('Ethereum bridge · Listed')
+  expect(identities.textContent).toContain(ethDai.native_contract!)
+  await enterOrder(element, 'sell')
+  expect(summary(element, label)).toBe('2 ETH.DAI')
+  if (kind === 'future') {
+    const account = vi.mocked(subscribe).mock.calls.find(([topic]) => topic === 'account')!
+    account[2]({ account: { address: mocks.address, balances: { ...balances, [ethDai.address]: { balance: '2000000000000000000' } } } })
+    await flush()
+  }
+  const submit = element.querySelector<HTMLButtonElement>('.submit-order-btn')!
+  expect(submit.disabled).toBe(false)
+  submit.click()
+  await flush()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(node, {
+    ...extra, pair, side: 'SELL', baseToken: FB_ASSET_ID, quoteToken: ethDai.address,
+    price: '2000000000000000000', amount: '100000000',
+  })
+  expect(requests.filter(url => url.pathname === '/api/tokens')).toHaveLength(0)
+  expect(requests.filter(url => url.pathname === '/api/market/orientation')).toHaveLength(0)
 })

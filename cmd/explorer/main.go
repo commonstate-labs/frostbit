@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -72,6 +73,7 @@ type server struct {
 	withdrawCacheOnce       sync.Once
 	minerListCache          *boundedTTLCache[[]byte]
 	minerListCacheOnce      sync.Once
+	summaryCache            *summaryCache
 	withdrawMonitorHeight   atomic.Uint64
 	withdrawRefreshEpoch    atomic.Uint64
 	timeout                 time.Duration
@@ -1044,6 +1046,7 @@ func main() {
 		tokenIconDir:         filepath.Join(*dataDir, "token-icons"),
 		withdrawMonitorCache: newBoundedTTLCache[*frostWithdrawMonitorSnapshot](128, 32<<20, 4),
 		withdrawDetailCache:  newBoundedTTLCache[[]byte](128, 16<<20, 4),
+		summaryCache:         newSummaryCache(len(defaultNodes)),
 		timeout:              *timeout,
 		submitTimeout:        *submitTimeout,
 		defaultNodes:         defaultNodes,
@@ -1136,21 +1139,22 @@ func main() {
 		for range nodeEvents.Signal() {
 			if blockSyncer == nil {
 				hub.Trigger()
-			} else {
-				                                                                                       
-				                                                                             
-				hub.TriggerTopic("summary")
 			}
 		}
 	}()
 	go func() {
 		for msg := range nodeEvents.Events() {
+			if msg.Type == "sync.complete" {
+				hub.TriggerSummary()
+				continue
+			}
 			if msg.Type != "block.finalized" || msg.Height == 0 {
 				continue
 			}
 			srv.noteRecentBlockFinalized(msg.Height, msg.BlockID)
 			hub.InvalidateRecentBlocksCache()
 			hub.TriggerRecentBlocks()
+			hub.OnSummaryBlockHeight(msg.Height)
 			srv.markFrostWithdrawMonitorHeight(msg.Height)
 			if blockSyncer != nil {
 				blockSyncer.Trigger(msg.Height)
@@ -1568,16 +1572,57 @@ func (s *server) isOriginAllowed(r *http.Request) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
-func (s *server) handleNodes(w http.ResponseWriter, r *http.Request) {
-	resp := nodesResponse{
-		BasePort: s.basePort,
-		Count:    s.count,
-		Nodes:    s.defaultNodes,
+                                                                             
+                                                                            
+                       
+func isLoopbackExplorerNode(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
 	}
-	writeJSON(w, resp)
+	host := s
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		return addr.IsLoopback() || addr.IsUnspecified()
+	}
+	return false
+}
+
+                                                                      
+                                                                  
+func (s *server) publicNodes() []string {
+	if s == nil || len(s.defaultNodes) == 0 {
+		if s == nil {
+			return nil
+		}
+		return s.defaultNodes
+	}
+	out := make([]string, 0, len(s.defaultNodes))
+	for _, n := range s.defaultNodes {
+		if !isLoopbackExplorerNode(n) {
+			out = append(out, n)
+		}
+	}
+	if len(out) == 0 {
+		return s.defaultNodes
+	}
+	return out
+}
+
+func (s *server) handleNodes(w http.ResponseWriter, r *http.Request) {
+	nodes := s.publicNodes()
+	writeJSON(w, nodesResponse{BasePort: s.basePort, Count: len(nodes), Nodes: nodes})
 }
 
 func (s *server) handleSummary(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	req := summaryRequest{}
 	if r.Method == http.MethodPost {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
@@ -1592,13 +1637,13 @@ func (s *server) handleSummary(w http.ResponseWriter, r *http.Request) {
 
 	nodes := s.selectSummaryNodes(req.Nodes)
 	if len(nodes) == 0 {
-		nodes = s.selectSummaryNodes(s.defaultNodes)
+		nodes = s.selectSummaryNodes(s.publicNodes())
 	}
 
 	start := time.Now()
 	                                                                          
 	                                                           
-	results, errs := s.collectSummary(r.Context(), nodes, req.IncludeBlock)
+	results, errs := s.getSummary(r.Context(), nodes, req.IncludeBlock, true)
 	resp := summaryResponse{
 		GeneratedAt: time.Now().Format(time.RFC3339),
 		Nodes:       results,
@@ -3099,103 +3144,8 @@ func addHexBytesFields(msg protoreflect.Message, out map[string]interface{}) {
 		}
 	}
 }
-func (s *server) collectSummary(ctx context.Context, nodes []string, includeBlock bool) ([]nodeSummary, []string) {
-	if len(nodes) > explorerMaxSummaryNodes {
-		nodes = nodes[:explorerMaxSummaryNodes]
-	}
-	results := make([]nodeSummary, len(nodes))
-	errs := make([]string, 0)
-	var errsMu sync.Mutex
-	var wg sync.WaitGroup
-	if len(nodes) == 0 {
-		return results, errs
-	}
-	workerCount := 8
-	if workerCount > len(nodes) {
-		workerCount = len(nodes)
-	}
-	jobs := make(chan int)
-	for worker := 0; worker < workerCount; worker++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range jobs {
-				node := nodes[i]
-
-				summary := nodeSummary{Address: node}
-				start := time.Now()
-
-				status, err := s.fetchStatus(ctx, node)
-				if err != nil {
-					summary.Error = err.Error()
-					errsMu.Lock()
-					errs = append(errs, fmt.Sprintf("%s status: %v", node, err))
-					errsMu.Unlock()
-				} else {
-					summary.Status = status.Status
-					summary.Info = status.Info
-					summary.IsMiner = status.IsMiner
-					summary.LivenessState = int(status.LivenessState)
-				}
-
-				height, err := s.fetchHeight(ctx, node)
-				if err != nil {
-					if summary.Error != "" {
-						summary.Error += "; "
-					}
-					summary.Error += err.Error()
-					errsMu.Lock()
-					errs = append(errs, fmt.Sprintf("%s height: %v", node, err))
-					errsMu.Unlock()
-				} else {
-					summary.CurrentHeight = height.CurrentHeight
-					summary.LastAcceptedHeight = height.LastAcceptedHeight
-					summary.PendingBlocksCount = height.PendingBlocksCount
-					summary.PendingTxCount = height.PendingTxCount
-					               
-					summary.IsSyncing = height.IsSyncing
-					summary.SyncTargetHeight = height.SyncTargetHeight
-					summary.IsSnapshotSync = height.IsSnapshotSync
-					if height.Address != "" {
-						summary.MinerAddress = height.Address
-					}
-				}
-
-				if includeBlock && height != nil {
-					block, err := s.fetchBlock(ctx, node, height.LastAcceptedHeight)
-					if err == nil && block != nil {
-						summary.Block = buildBlockSummary(block)
-					}
-				}
-
-				                                                               
-				if height != nil && height.PendingBlocksCount > 0 {
-					headers, _ := s.fetchPendingHeaders(ctx, node)
-					summary.PendingHeaders = headers
-				}
-
-				summary.LatencyMs = time.Since(start).Milliseconds()
-				results[i] = summary
-			}
-		}()
-	}
-	for i := range nodes {
-		select {
-		case jobs <- i:
-		case <-ctx.Done():
-			close(jobs)
-			wg.Wait()
-			return results, errs
-		}
-	}
-	close(jobs)
-
-	wg.Wait()
-	return results, errs
-}
-
 func (s *server) fetchStatus(ctx context.Context, node string) (*pb.StatusResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	ctx, cancel := context.WithTimeout(ctx, s.timeoutOrDefault())
 	defer cancel()
 	var resp pb.StatusResponse
 	if err := s.fetchProto(ctx, node, "/status", nil, &resp); err != nil {
@@ -3238,7 +3188,7 @@ func (s *server) fetchSystemResources(ctx context.Context, node string) (*system
 }
 
 func (s *server) fetchHeight(ctx context.Context, node string) (*pb.HeightResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	ctx, cancel := context.WithTimeout(ctx, s.timeoutOrDefault())
 	defer cancel()
 	var resp pb.HeightResponse
 	if err := s.fetchProto(ctx, node, "/heightquery", nil, &resp); err != nil {

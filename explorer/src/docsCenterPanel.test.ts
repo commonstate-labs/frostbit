@@ -66,11 +66,17 @@ describe('documentation navigation', () => {
   it('opens a shared article and keeps it selected when changing language', async () => {
     history.replaceState(null, '', '/#docs_center/node-mining-hardware')
     const i18n = mount()
+    expect(article().textContent).toContain('4 核')
+    expect(article().textContent).toContain('8 GB')
+    expect(article().textContent).toContain('200 GB SSD')
     expect(article().textContent).toContain('1.5')
     expect(article().textContent).toContain('SSD')
     expect(article().getAttribute('aria-label')).toBe('推荐配置与容量规划')
     i18n.global.locale.value = 'en'
     await flush()
+    expect(article().textContent).toContain('4 vCPU')
+    expect(article().textContent).toContain('8 GB RAM')
+    expect(article().textContent).toContain('200 GB SSD')
     expect(article().textContent).toContain('1.5')
     expect(article().getAttribute('aria-label')).toBe('Recommended Hardware and Capacity')
     expect(location.hash).toBe('#docs_center/node-mining-hardware')

@@ -1,15 +1,17 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, type App } from 'vue'
+import { createApp, h, nextTick, reactive, type App } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { ZeroAddress } from 'ethers'
+import { FB_ASSET_ID } from '../../shared/assetMetadata.mjs'
 import en from './locales/en'
 import zh from './locales/zh'
-import type { FBExchangeAssetConfig, FBExchangeChainConfig, FBExchangeConfig } from './types'
+import type { AddressResponse, FBExchangeAssetConfig, FBExchangeChainConfig, FBExchangeConfig } from './types'
 import {
   buildBTCExchangeOrder,
   buildEVMNativeExchangeTx,
   buildTRONExchangeIntent,
+  classifyAvailableFB,
   encodeFBExchangeMemo,
   estimateFBRawFromExternal,
   FB_EXCHANGE_MIN_RAW,
@@ -25,6 +27,7 @@ import FbExchangeOrderBox from './components/FbExchangeOrderBox.vue'
 
 const mocks = vi.hoisted(() => ({
   fetchConfig: vi.fn(),
+  fetchAddress: vi.fn(),
   connect: vi.fn(),
   sendEVM: vi.fn(),
   sendTRON: vi.fn(),
@@ -32,7 +35,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('./api', async importOriginal => {
   const original = await importOriginal<typeof import('./api')>()
-  return { ...original, fetchFBExchangeConfig: mocks.fetchConfig }
+  return { ...original, fetchFBExchangeConfig: mocks.fetchConfig, fetchAddress: mocks.fetchAddress }
 })
 
 vi.mock('./explorerStore', () => ({ baseHttp: () => 'http://test' }))
@@ -248,12 +251,15 @@ describe('FbExchangeOrderBox.vue interactions', () => {
 
   beforeEach(() => {
     mocks.fetchConfig.mockReset()
+    mocks.fetchAddress.mockReset()
+    mocks.fetchAddress.mockResolvedValue({ account: { address: RECEIVER, exists: true, nonce: 0, is_miner: false, balances: { [FB_ASSET_ID]: { balance: '100000000' } } } })
     mocks.connect.mockReset()
     mocks.sendEVM.mockReset()
     mocks.sendTRON.mockReset()
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     app?.unmount()
     root?.remove()
     app = undefined
@@ -384,5 +390,166 @@ describe('FbExchangeOrderBox.vue interactions', () => {
     expect(el2.querySelector('[data-testid="fb-exchange-fallback"]')).not.toBeNull()
     expect(el2.querySelector('[data-testid="fb-exchange-native-hint"]')).toBeNull()
     expect(el2.querySelector<HTMLSelectElement>('[data-testid="fb-exchange-asset"]')?.value).toBe('btc')
+  })
+
+  it('classifyAvailableFB handles all fail-safe, zero, positive, and truncated balance cases', () => {
+    const addr = RECEIVER
+    const mk = (account: Partial<NonNullable<AddressResponse['account']>>): AddressResponse => ({
+      account: { address: addr, nonce: 0, is_miner: false, ...account },
+    })
+    expect(classifyAvailableFB(null, addr)).toBe('unknown')
+    expect(classifyAvailableFB({ error: 'boom' }, addr)).toBe('unknown')
+    expect(classifyAvailableFB(mk({ address: '0x000000000000000000000000000000000000dead' }), addr)).toBe('unknown')
+    expect(classifyAvailableFB(mk({ exists: false }), addr)).toBe('zero')
+    expect(classifyAvailableFB(mk({ exists: true, balances: {} }), addr)).toBe('zero')
+    expect(classifyAvailableFB(mk({ exists: true, balances: { [FB_ASSET_ID]: { balance: '0' } } }), addr)).toBe('zero')
+    expect(classifyAvailableFB(mk({ exists: true, balances: { [FB_ASSET_ID]: { balance: '' } } }), addr)).toBe('zero')
+    expect(classifyAvailableFB(mk({ exists: true, balances: { [FB_ASSET_ID]: { balance: '1' } } }), addr)).toBe('positive')
+    expect(classifyAvailableFB(mk({ exists: true, balances: { [FB_ASSET_ID]: { balance: '1' } } }), addr, 'FB')).toBe('positive')
+    expect(classifyAvailableFB(mk({ exists: true, balances: { [FB_ASSET_ID]: { balance: 'not-a-num' } } }), addr)).toBe('unknown')
+    expect(classifyAvailableFB(mk({ exists: true, balances_complete: false, balances: {} }), addr)).toBe('unknown')
+    expect(classifyAvailableFB(mk({ exists: true, balances_complete: false, balances: {}, rent_status: { available_fb: '0' } as any }), addr)).toBe('zero')
+    expect(classifyAvailableFB(mk({ exists: true, balances_complete: false, balances: {}, rent_status: { available_fb: '50' } as any }), addr)).toBe('positive')
+  })
+
+  it('auto-checks 1 FB when receiver has 0 available FB, respects manual uncheck and fails safe on errors', async () => {
+    vi.useFakeTimers()
+    const RECEIVER_B = '0x2222222222222222222222222222222222222222'
+    const RECEIVER_C = '0x3333333333333333333333333333333333333333'
+    const cfg: FBExchangeConfig = { ...SAMPLE_CONFIG, fb_asset_id: FB_ASSET_ID }
+    mocks.fetchConfig.mockResolvedValue(cfg)
+    mocks.fetchAddress.mockImplementation(async ({ address }: { address: string }) => {
+      if (address === RECEIVER) return { account: { address, exists: false, nonce: 0, is_miner: false } }
+      if (address === RECEIVER_B) return { account: { address, exists: true, nonce: 1, is_miner: false, balances: { [FB_ASSET_ID]: { balance: '0' } } } }
+      return { account: { address, exists: true, nonce: 2, is_miner: false, balances: { [FB_ASSET_ID]: { balance: '100000000' } } } }
+    })
+
+    const state = reactive({ chain: 'ETH', contract: USDT_ETH_CONTRACT, receiver: RECEIVER, node: 'node-1' })
+    root = document.createElement('div')
+    document.body.appendChild(root)
+    app = createApp({ render: () => h(FbExchangeOrderBox, state) })
+    app.use(createI18n({ legacy: false, locale: 'zh', messages: { en, zh } }))
+    app.mount(root)
+    await flush()
+
+                                                                        
+    await vi.advanceTimersByTimeAsync(200)
+    await flush()
+    expect(mocks.fetchAddress).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchAddress.mock.calls[0]![0]).toEqual({ node: 'node-1', address: RECEIVER })
+    const toggle = root.querySelector<HTMLInputElement>('[data-testid="fb-exchange-toggle"]')!
+    expect(toggle.checked).toBe(true)
+    expect(root.querySelector('[data-testid="fb-exchange-auto-checked-hint"]')).not.toBeNull()
+
+                                                                  
+    state.chain = 'TRX'
+    state.contract = TRON_USDT_B58
+    await vi.advanceTimersByTimeAsync(250)
+    await flush()
+    expect(mocks.fetchAddress).toHaveBeenCalledTimes(1)
+
+                                                                                       
+    toggle.checked = false
+    toggle.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush()
+    expect(toggle.checked).toBe(false)
+    expect(root.querySelector('[data-testid="fb-exchange-auto-checked-hint"]')).toBeNull()
+
+    state.node = 'node-2'
+    await vi.advanceTimersByTimeAsync(250)
+    await flush()
+    expect(toggle.checked).toBe(false)
+    expect(mocks.fetchAddress).toHaveBeenCalledTimes(1)
+
+    state.receiver = ''
+    await vi.advanceTimersByTimeAsync(250)
+    await flush()
+    state.receiver = RECEIVER
+    await vi.advanceTimersByTimeAsync(250)
+    await flush()
+    expect(toggle.checked).toBe(false)
+
+                                                                    
+    state.receiver = RECEIVER_B
+    await vi.advanceTimersByTimeAsync(250)
+    await flush()
+    expect(mocks.fetchAddress).toHaveBeenCalledTimes(2)
+    expect(toggle.checked).toBe(true)
+    expect(root.querySelector('[data-testid="fb-exchange-auto-checked-hint"]')).not.toBeNull()
+
+                                                                        
+    state.receiver = RECEIVER_C
+    await vi.advanceTimersByTimeAsync(250)
+    await flush()
+    expect(toggle.checked).toBe(false)
+
+                                                                                                              
+    state.receiver = RECEIVER_B
+    await vi.advanceTimersByTimeAsync(250)
+    await flush()
+    expect(toggle.checked).toBe(true)
+    const input = root.querySelector<HTMLInputElement>('[data-testid="fb-exchange-receiver"]')!
+    input.value = RECEIVER_C
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(250)
+    await flush()
+    expect(toggle.checked).toBe(true)
+    expect(root.querySelector('[data-testid="fb-exchange-auto-checked-hint"]')).toBeNull()
+  })
+
+  it('ignores stale/out-of-order responses, late responses after manual toggle, disabled config, and fetch errors', async () => {
+    vi.useFakeTimers()
+    const RECEIVER_B = '0x4444444444444444444444444444444444444444'
+
+                                                 
+    mocks.fetchConfig.mockResolvedValue({ enabled: false })
+    mountBox({ chain: 'ETH', contract: '', receiver: RECEIVER })
+    await vi.advanceTimersByTimeAsync(300)
+    await flush()
+    expect(mocks.fetchAddress).not.toHaveBeenCalled()
+    app?.unmount(); root?.remove()
+
+                                               
+    mocks.fetchConfig.mockResolvedValue({ ...SAMPLE_CONFIG, fb_asset_id: FB_ASSET_ID })
+    mocks.fetchAddress.mockRejectedValueOnce(new Error('network down'))
+    const elErr = mountBox({ chain: 'ETH', contract: '', receiver: RECEIVER })
+    await vi.advanceTimersByTimeAsync(250)
+    await flush()
+    expect(elErr.querySelector<HTMLInputElement>('[data-testid="fb-exchange-toggle"]')!.checked).toBe(false)
+    app?.unmount(); root?.remove()
+
+                                                                                                         
+    let resolveSlow!: (v: AddressResponse) => void
+    mocks.fetchAddress.mockReset()
+    mocks.fetchAddress.mockImplementationOnce(() => new Promise<AddressResponse>(r => { resolveSlow = r }))
+    mocks.fetchAddress.mockResolvedValueOnce({ account: { address: RECEIVER_B, exists: true, nonce: 1, is_miner: false, balances: { [FB_ASSET_ID]: { balance: '500' } } } })
+    const state = reactive({ chain: 'ETH', contract: '', receiver: RECEIVER })
+    root = document.createElement('div')
+    document.body.appendChild(root)
+    app = createApp({ render: () => h(FbExchangeOrderBox, state) })
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en, zh } }))
+    app.mount(root)
+    await vi.advanceTimersByTimeAsync(200)
+    await flush()
+    state.receiver = RECEIVER_B
+    await vi.advanceTimersByTimeAsync(200)
+    await flush()
+    resolveSlow({ account: { address: RECEIVER, exists: false, nonce: 0, is_miner: false } })
+    await flush()
+    expect(root.querySelector<HTMLInputElement>('[data-testid="fb-exchange-toggle"]')!.checked).toBe(false)
+
+                                                                                                      
+    let resolveLate!: (v: AddressResponse) => void
+    mocks.fetchAddress.mockImplementationOnce(() => new Promise<AddressResponse>(r => { resolveLate = r }))
+    state.receiver = RECEIVER
+    await vi.advanceTimersByTimeAsync(200)
+    await flush()
+    const toggle = root.querySelector<HTMLInputElement>('[data-testid="fb-exchange-toggle"]')!
+    toggle.checked = false
+    toggle.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush()
+    resolveLate({ account: { address: RECEIVER, exists: false, nonce: 0, is_miner: false } })
+    await flush()
+    expect(toggle.checked).toBe(false)
   })
 })

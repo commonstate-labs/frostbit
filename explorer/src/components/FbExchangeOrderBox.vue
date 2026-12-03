@@ -2,13 +2,14 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ZeroAddress } from 'ethers'
-import { fetchFBExchangeConfig, type FBExchangeAssetConfig, type FBExchangeConfig } from '../api'
+import { fetchAddress, fetchFBExchangeConfig, type FBExchangeAssetConfig, type FBExchangeConfig } from '../api'
 import { baseHttp } from '../explorerStore'
 import { normalizeDexAccountAddress } from '../dexAccountAddress'
 import {
   buildBTCExchangeOrder,
   buildEVMNativeExchangeTx,
   buildTRONExchangeIntent,
+  classifyAvailableFB,
   encodeFBExchangeMemo,
   estimateFBRawFromExternal,
   FB_EXCHANGE_DECIMALS,
@@ -33,11 +34,14 @@ const props = defineProps<{
   chain: string
   contract: string
   receiver: string
+  node?: string
 }>()
 
 const { t } = useI18n()
 const config = ref<FBExchangeConfig | null>(null)
 const enabledOrder = ref(false)
+const userToggled = ref(false)
+const autoChecked = ref(false)
 const fbAmountInput = ref('1')
 const selectedAssetKey = ref('')
 const receiverInput = ref('')
@@ -48,6 +52,8 @@ const submittedTxHash = ref('')
 const submittedReceiver = ref('')
 const copiedKey = ref('')
 let copyTimer: ReturnType<typeof setTimeout> | undefined
+let lastTargetReceiver = ''
+let checkSeq = 0
 let disposed = false
 
 onUnmounted(() => {
@@ -108,6 +114,32 @@ const canonicalReceiver = computed(() => {
   return normalized && normalized !== ZeroAddress ? normalized : ''
 })
 
+const checkEnabled = computed(() => Boolean(config.value?.enabled && supportedAssets.value.length))
+watch([checkEnabled, canonicalReceiver, () => props.node || '', baseHttp], ([enabled, addr, node], _prev, onCleanup) => {
+  const seq = ++checkSeq
+  if (!enabled || !addr) return
+  if (addr !== lastTargetReceiver) {
+    lastTargetReceiver = addr
+    userToggled.value = false
+  }
+  if (userToggled.value) return
+  const controller = new AbortController()
+  const timer = setTimeout(async () => {
+    try {
+      const resp = await fetchAddress({ node, address: addr }, controller.signal)
+      if (disposed || controller.signal.aborted || seq !== checkSeq || addr !== canonicalReceiver.value || userToggled.value) return
+      const result = classifyAvailableFB(resp, addr, config.value?.fb_asset_id)
+      if (result === 'zero') {
+        if (!enabledOrder.value) { enabledOrder.value = true; autoChecked.value = true }
+      } else if (result === 'positive') {
+        if (autoChecked.value && !receiverTouched.value) enabledOrder.value = false
+        autoChecked.value = false
+      }
+    } catch {                                                }
+  }, 200)
+  onCleanup(() => { clearTimeout(timer); controller.abort() })
+}, { immediate: true })
+
 const memo = computed(() => {
   if (!canonicalReceiver.value) return null
   try { return encodeFBExchangeMemo(canonicalReceiver.value, config.value?.memo_prefix || FB_EXCHANGE_DEFAULT_MEMO_PREFIX) }
@@ -162,6 +194,12 @@ const btcOrder = computed(() => {
 
 const hasValidChainConfig = computed(() => Boolean(selectedChainCfg.value?.receive_address?.trim() && (isBTC.value || isTRON.value || selectedChainCfg.value.evm_chain_id)))
 const canPayWithWallet = computed(() => !busy.value && ((isEVM.value && Boolean(evmTx.value)) || (isTRON.value && Boolean(tronIntent.value))))
+
+function onToggleOrder(event: Event) {
+  enabledOrder.value = (event.target as HTMLInputElement).checked
+  userToggled.value = true
+  autoChecked.value = false
+}
 
 function onReceiverInput(event: Event) {
   receiverTouched.value = true
@@ -219,11 +257,14 @@ async function payWithWallet() {
 <template>
   <section v-if="config?.enabled && supportedAssets.length" class="fb-exchange-box" data-testid="fb-exchange-box">
     <label class="fb-exchange-toggle">
-      <input v-model="enabledOrder" type="checkbox" data-testid="fb-exchange-toggle" />
+      <input :checked="enabledOrder" type="checkbox" data-testid="fb-exchange-toggle" @change="onToggleOrder" />
       <span>{{ t('fbExchange.checkboxLabel') }}</span>
     </label>
 
     <div v-if="enabledOrder" class="fb-exchange-body" data-testid="fb-exchange-body">
+      <p v-if="autoChecked" class="fb-info" data-testid="fb-exchange-auto-checked-hint">
+        {{ t('fbExchange.autoCheckedNoFB') }}
+      </p>
       <p class="fb-note">{{ t('fbExchange.separateNotice') }}</p>
       <p v-if="showNativeCoinAutoHint && sameChainAsset" class="fb-info" data-testid="fb-exchange-native-hint">
         {{ t('fbExchange.nativeCoinAutoHint', { symbol: sameChainAsset.symbol, chain: sameChainAsset.chain.toUpperCase() }) }}

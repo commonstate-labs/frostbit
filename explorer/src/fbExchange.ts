@@ -1,5 +1,6 @@
 import { ZeroAddress } from 'ethers'
-import type { FBExchangeAssetConfig, FBExchangeChainConfig } from './types'
+import { FB_ASSET_ID } from '../../shared/assetMetadata.mjs'
+import type { AddressResponse, FBExchangeAssetConfig, FBExchangeChainConfig } from './types'
 import { isCanonicalDexAccountAddress } from './dexAccountAddress'
 import { claimTronBase58, normalizeClaimAddress, unsignedInteger } from './withdrawClaim'
 
@@ -208,4 +209,41 @@ export function matchFBExchangeAsset(
 ): FBExchangeAssetConfig | undefined {
   const key = chain.trim().toLowerCase()
   return key ? assets.find(item => item.chain === key) : undefined
+}
+
+export type AvailableFBCheckResult = 'zero' | 'positive' | 'unknown'
+
+function classifyUintBalance(raw: unknown): AvailableFBCheckResult {
+  if (raw === undefined || raw === null) return 'zero'
+  if (typeof raw !== 'string') return 'unknown'
+  const text = raw.trim()
+  if (!text) return 'zero'
+  if (!/^\d+$/.test(text)) return 'unknown'
+  return BigInt(text) > 0n ? 'positive' : 'zero'
+}
+
+export function classifyAvailableFB(
+  resp: AddressResponse | null | undefined,
+  expectedAddress: string,
+  fbAssetId?: string,
+): AvailableFBCheckResult {
+  const account = resp && !resp.error ? resp.account : undefined
+  const expected = expectedAddress.trim().toLowerCase()
+  if (!account || !expected || account.address?.trim().toLowerCase() !== expected) return 'unknown'
+  if (account.exists === false) return 'zero'
+  const balances = account.balances
+  if (balances !== undefined && (typeof balances !== 'object' || balances === null || Array.isArray(balances))) return 'unknown'
+  const fbID = fbAssetId?.trim() || FB_ASSET_ID
+  const entry = balances?.[fbID] ?? (fbID !== FB_ASSET_ID ? balances?.[FB_ASSET_ID] : undefined)
+  if (entry !== undefined) {
+    if (!entry || typeof entry !== 'object') return 'unknown'
+    return classifyUintBalance(entry.balance)
+  }
+  if (account.balances_complete === false) {
+    const rentAvail = account.rent_status?.available_fb
+    return typeof rentAvail === 'string' && /^\d+$/.test(rentAvail.trim())
+      ? (BigInt(rentAvail.trim()) > 0n ? 'positive' : 'zero')
+      : 'unknown'
+  }
+  return 'zero'
 }

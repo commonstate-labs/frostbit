@@ -5,6 +5,7 @@ const NetworkStatusPanel = defineAsyncComponent(() => import('./components/Netwo
 const MinerStatusPanel = defineAsyncComponent(() => import('./components/MinerStatusPanel.vue'))
 const SearchPanel = defineAsyncComponent(() => import('./components/SearchPanel.vue'))
 import type { NodesResponse } from './types'
+import { preconnect } from './useWebSocket'
 import { fetchNodes } from './api'
 import { setLocal20ObservationNodes } from './local20Network'
 const WithdrawQueue = defineAsyncComponent(() => import('./components/frost/WithdrawQueue.vue'))
@@ -115,12 +116,13 @@ const navigationGroups: { id: string; tabs: TabType[] }[] = [
   { id: 'protocol', tabs: ['docs_center', 'withdrawals', 'recharges', 'witness_miner', 'dkg'] },
 ]
 
-const moreLinkSections = [
+const moreLinkSections = computed(() => [
   {
     labelKey: 'navMore.resources',
     items: [
       { key: 'blog', labelKey: 'navMore.blog', href: 'https://blog.frostbit.io/', icon: '<path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6Z"/>' },
-      { key: 'whitepaper', labelKey: 'navMore.whitepaper', href: 'https://github.com/commonstate-labs/frostbit/tree/main/whitepaper', icon: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/>' },
+      { key: 'whitepaper', labelKey: 'navMore.whitepaper', href: locale.value === 'en' ? 'https://github.com/commonstate-labs/frostbit/blob/main/whitepaper.pdf' : 'https://github.com/commonstate-labs/frostbit/blob/main/%E7%99%BD%E7%9A%AE%E4%B9%A6.pdf', icon: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/>' },
+      { key: 'whitepaper-video', labelKey: 'navMore.whitepaperVideo', href: locale.value === 'en' ? 'https://www.youtube.com/watch?v=mDWFXoIRVmU' : 'https://www.youtube.com/watch?v=N6YDcq_SE0Y', icon: '<circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/>' },
       { key: 'github', labelKey: 'navMore.github', href: 'https://github.com/commonstate-labs/frostbit', icon: '<path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/>' },
     ],
   },
@@ -132,7 +134,7 @@ const moreLinkSections = [
       { key: 'tg-ann', labelKey: 'navMore.telegramAnn', href: 'https://t.me/frostbit_ann', icon: '<path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/>' },
     ],
   },
-] as const
+])
 
 const AUTO_NODE = 'auto'
 const nodes = ref<string[]>([])
@@ -258,6 +260,7 @@ onMounted(() => {
   document.addEventListener('click', handleTxLinkClick, true)
   if (!window.location.hash) history.replaceState(null, '', '#' + activeTab.value)
   onHashChange()
+  if (!detailRoute.value && activeTab.value === 'overview') preconnect()
   void loadDefaults()
 })
 onUnmounted(() => {
