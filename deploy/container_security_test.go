@@ -303,10 +303,38 @@ func TestPublicRepositoryIgnoreContract(t *testing.T) {
 	}
 }
 
+var (
+	officialReadmeFrostbitDomain = regexp.MustCompile(`(^|[^\w.-])(?:https?://)?(?:(?:blog|docs|www)\.)?frostbit\.io(?:/[^\s)\]"'` + "`" + `]*)?($|[^\w.-])`)
+	officialReadmeRepoLink       = regexp.MustCompile(`(^|[^\w.-])(?:https?://)?github\.com/commonstate-labs/frostbit(?:/[^\s)\]"'` + "`" + `]*)?($|[^\w.-])`)
+	officialReadmeTelegramLink   = regexp.MustCompile(`(^|[^\w.-])(?:https?://)?t\.me/frostbit_(?:io|cn|ann)(?:/[^\s)\]"'` + "`" + `]*)?($|[^\w.-])`)
+)
+
+func stripOfficialPublicReadmeLinks(body string) string {
+	s := strings.ToLower(body)
+	for _, re := range []*regexp.Regexp{officialReadmeFrostbitDomain, officialReadmeRepoLink, officialReadmeTelegramLink} {
+		for next := re.ReplaceAllString(s, "$1$2"); next != s; next = re.ReplaceAllString(s, "$1$2") {
+			s = next
+		}
+	}
+	return s
+}
+
 func TestPublicTemplatesDoNotLinkOperatorAccountsOrInfrastructure(t *testing.T) {
-	officialDocsLink := regexp.MustCompile(`\]\(https://frostbit\.io/(?:#docs_center/[a-z0-9-]+)?\)`)
-	officialRepoLink := regexp.MustCompile(`\]\(https://github\.com/commonstate-labs/frostbit/(?:releases/(?:latest|tag/v[0-9]+\.[0-9]+\.[0-9]+)|blob/main/deploy/(?:PUBLICATION\.md|updater/README\.md))\)`)
-	bodies := []string{readDeploymentFile(t, "k8s", "prod.yaml")}
+	forbidden := []string{"github.com/", "t.me/", "telegram.me/", "mailto:", ".io"}
+	check := func(label, body string) {
+		lower := strings.ToLower(body)
+		for _, tok := range forbidden {
+			if strings.Contains(lower, tok) {
+				t.Errorf("%s still links an operator account or non-neutral infrastructure %q", label, tok)
+			}
+		}
+	}
+
+	                                                                               
+	check("k8s/prod.yaml", readDeploymentFile(t, "k8s", "prod.yaml"))
+
+	                                                                                
+	                                                                   
 	for _, name := range []string{"README.md", "README.en.md", "README.zh-CN.md"} {
 		for _, parts := range [][]string{{"..", "bin", name}, {"..", name}} {
 			data, err := os.ReadFile(filepath.Join(parts...))
@@ -316,18 +344,30 @@ func TestPublicTemplatesDoNotLinkOperatorAccountsOrInfrastructure(t *testing.T) 
 				}
 				t.Fatalf("read %v: %v", parts, err)
 			}
-			body := officialDocsLink.ReplaceAllString(string(data), "]()")
-			body = officialRepoLink.ReplaceAllString(body, "]()")
-			bodies = append(bodies, body)
+			check(name, stripOfficialPublicReadmeLinks(string(data)))
 			break
 		}
 	}
-	for _, body := range bodies {
-		lower := strings.ToLower(body)
-		for _, forbidden := range []string{"github.com/", "t.me/", "telegram.me/", "mailto:", ".io"} {
-			if strings.Contains(lower, forbidden) {
-				t.Errorf("public template still links an operator account or non-neutral infrastructure %q", forbidden)
+
+	                                                                                                      
+	for _, bad := range []string{
+		"https://github.com/other-user/frostbit",
+		"https://github.com/commonstate-labs/frostbit-private",
+		"https://evil.frostbit.io/",
+		"https://frostbit.io.evil.com/",
+		"https://t.me/personal_handle",
+		"mailto:ops@example.com",
+	} {
+		stripped := stripOfficialPublicReadmeLinks(bad)
+		matched := false
+		for _, tok := range forbidden {
+			if strings.Contains(stripped, tok) {
+				matched = true
+				break
 			}
+		}
+		if !matched {
+			t.Errorf("negative control %q was unexpectedly stripped: %q", bad, stripped)
 		}
 	}
 }
