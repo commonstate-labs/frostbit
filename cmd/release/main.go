@@ -724,7 +724,7 @@ func buildFrontend(root, buildWorkspace string) string {
 		filepath.Join(root, "explorer"),
 		filepath.Join(buildWorkspace, "explorer"),
 		[]string{"package.json", "package-lock.json", "index.html", "style.css", "tsconfig.json", "vite.config.ts"},
-		[]string{"patches", "public", "src"},
+		[]string{"patches", "public", "scripts", "src"},
 	)
 	must(err, "prepare clean Explorer build workspace")
 	npm := "npm"
