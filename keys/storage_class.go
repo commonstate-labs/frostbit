@@ -82,6 +82,7 @@ var (
 		withVer("blockdata_"),
 		withVer("height_"),
 		withVer("blockid_"),
+		withVer("latest_block_height"),
 		withVer("txraw_"),
 	}
 	storageClassIdx storageClassLookupIndex

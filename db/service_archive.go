@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"dex/keys"
 
@@ -33,10 +31,7 @@ func (manager *Manager) initializeBlockArchiveCoverage() {
 		return
 	}
 	marker, markerErr := manager.loadBlockArchiveCoverage()
-	latest := uint64(0)
-	if raw, err := manager.GetKV(keys.KeyLatestHeight()); err == nil {
-		latest, _ = strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
-	}
+	latest, _ := manager.GetLatestBlockHeight()
 
 	manager.blockArchiveCoverageMu.Lock()
 	defer manager.blockArchiveCoverageMu.Unlock()

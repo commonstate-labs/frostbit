@@ -109,6 +109,8 @@ export default {
     recent_txs: 'All Txs',
     referral: 'Account',
     activity: 'My Activity',
+    assets: 'My assets',
+    docs_center: 'Docs',
     more: 'More'
   },
   navMore: {

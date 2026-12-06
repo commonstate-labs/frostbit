@@ -94,24 +94,19 @@ func (x *Executor) refreshHistoryRuntimeLocked() error {
 	return nil
 }
 
-                                                                            
-                                                                              
-                                                                                
-func (x *Executor) prepareHistoryPending(b *pb.Block, model *pb.BlockReadModel, receipts []*Receipt) error {
-	if !x.explorerObserver || !x.explorerObserverBound {
+                                                                             
+                                                                    
+func MaterializeFinalizedPBBlock(b *pb.Block, receipts []*Receipt) *pb.Block {
+	if b == nil {
 		return nil
 	}
-	writer, ok := x.DB.(historyPendingWriter)
-	if !ok {
-		return nil
-	}                                                               
-	if b == nil || b.Header == nil || model == nil {
-		return fmt.Errorf("incomplete observer history journal")
+	finalized, ok := proto.Clone(b).(*pb.Block)
+	if !ok || finalized == nil || finalized.Header == nil || len(finalized.Body) == 0 {
+		return finalized
 	}
-	finalized := proto.Clone(b).(*pb.Block)
 	byID := make(map[string]*Receipt, len(receipts))
 	for _, receipt := range receipts {
-		if receipt != nil && receipt.BlockHeight == b.Header.Height {
+		if receipt != nil && receipt.BlockHeight == finalized.Header.Height {
 			byID[receipt.TxID] = receipt
 		}
 	}
@@ -132,7 +127,24 @@ func (x *Executor) prepareHistoryPending(b *pb.Block, model *pb.BlockReadModel, 
 		default:
 			continue
 		}
-		base.ExecutedHeight = b.Header.Height
+		base.ExecutedHeight = finalized.Header.Height
+	}
+	return finalized
+}
+
+                                                                            
+                                                                              
+                                                                                
+func (x *Executor) prepareHistoryPending(finalized *pb.Block, model *pb.BlockReadModel) error {
+	if !x.explorerObserver || !x.explorerObserverBound {
+		return nil
+	}
+	writer, ok := x.DB.(historyPendingWriter)
+	if !ok {
+		return nil
+	}                                                               
+	if finalized == nil || finalized.Header == nil || model == nil {
+		return fmt.Errorf("incomplete observer history journal")
 	}
 	return writer.PrepareHistoryPending(x.historyChainID(), &pb.GetBlockResponse{Block: finalized, ReadModel: model})
 }

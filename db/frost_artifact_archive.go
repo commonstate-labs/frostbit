@@ -43,10 +43,7 @@ func (manager *Manager) initializeFrostArchiveCoverage() {
 		return
 	}
 	coverage, _ := manager.frostArchiveCompleteThrough()
-	latest := uint64(0)
-	if raw, err := manager.GetKV(keys.KeyLatestHeight()); err == nil {
-		latest, _ = strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
-	}
+	latest, _ := manager.GetLatestBlockHeight()
 	manager.frostArchiveCoverageMu.Lock()
 	manager.frostArchiveCoverageInitialized = true
 	manager.frostArchiveObservedThrough = coverage
@@ -124,8 +121,8 @@ func (manager *Manager) FrostArchiveStatus() (FrostArchiveStatus, error) {
 		return status, err
 	}
 	status.CompleteThrough = coverage
-	if raw, readErr := manager.GetKV(keys.KeyLatestHeight()); readErr == nil {
-		status.LatestHeight, _ = strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+	if latest, readErr := manager.GetLatestBlockHeight(); readErr == nil {
+		status.LatestHeight = latest
 	}
 	status.Ready = status.ArchiveNode && coverage >= status.LatestHeight
 	return status, nil
@@ -133,6 +130,11 @@ func (manager *Manager) FrostArchiveStatus() (FrostArchiveStatus, error) {
 
 func (manager *Manager) PruneFrostArtifactsWithDiskUsage(currentHeight uint64, usage diskspace.Snapshot) (FrostArtifactPruneResult, error) {
 	res := FrostArtifactPruneResult{CurrentHeight: currentHeight, DiskFreePct: usage.FreePercent}
+	release, err := manager.beginMaintenance()
+	if err != nil {
+		return res, err
+	}
+	defer release()
 	if manager.IsFrostArchiveNode() {
 		res.SkippedArchive = true
 		return res, nil
@@ -169,6 +171,9 @@ func (manager *Manager) PruneFrostArtifactsWithDiskUsage(currentHeight uint64, u
 		return res, err
 	}
 	for i := 0; i < limit && cursor <= res.MaxPruneHeight; i++ {
+		if manager.maintStop.Load() {
+			return res, ErrManagerClosed
+		}
 		rows, scanErr := manager.ScanKV(keys.KeyArchiveFrostArtifactHeightPrefix(cursor))
 		if scanErr != nil {
 			return res, scanErr

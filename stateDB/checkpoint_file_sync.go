@@ -324,9 +324,17 @@ func (s *DB) replaceLiveWithExtractedCheckpoint(height uint64, expectedBlockID s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.bgMu.Lock()
+	isClosed := s.closed
+	s.bgMu.Unlock()
+	if isClosed {
+		return ErrStateDBClosed
+	}
 	if err := s.ensureNoCheckpointReadersLocked(); err != nil {
 		return err
 	}
+	s.pauseAndWaitLiveMaintenanceLocked(false)
+	defer s.resumeLiveMaintenanceLocked()
 	if s.store != nil {
 		if err := s.store.Close(); err != nil {
 			return err

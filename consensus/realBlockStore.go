@@ -8,6 +8,7 @@ import (
 	"dex/keys"
 	"dex/logs"
 	"dex/pb"
+	statedb "dex/stateDB"
 	"dex/txpool"
 	"dex/txverify"
 	"dex/types"
@@ -18,7 +19,6 @@ import (
 	"fmt"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -104,6 +104,10 @@ type RealBlockStore struct {
 	lastForceFlushAt             time.Time
 	timingMu                     sync.RWMutex
 	lastBlockTiming              BlockTimingSnapshot
+	bgMu                         sync.Mutex
+	bgStopped                    atomic.Bool
+	bgWg                         sync.WaitGroup
+	compactionRunning            atomic.Bool
 	diskPruneRunning             atomic.Bool
 	recoveryErr                  error
 	historyRuntimeRecoveryNeeded bool                           
@@ -1104,20 +1108,44 @@ func (s *RealBlockStore) SetFinalized(height uint64, blockID string) (err error)
 		blocktrace.Record(height, blockID, "RealBlockStore.poolRemove", durPoolRemove, blocktrace.F("txs", len(appliedTxIDs)))
 
 		                                                                                       
-		                                                                                                          
+		                                                                                                       
+		                                                                                                                                  
 		materializeAt := time.Now()
-		commitReceipts := s.vmExecutor.TakeCommittedReceipts(pbBlock.BlockHash)
-		finalizedPBBlock := s.materializeFinalizedBlock(pbBlock, commitReceipts)
+		observerMode := s.vmExecutor.ExplorerObserverEnabled()
+		finalizedPBBlock := s.vmExecutor.TakeCommittedBlock(pbBlock.BlockHash)
+		payloadDurable := !observerMode && finalizedPBBlock != nil
+		receiptCount := 0
+		if finalizedPBBlock != nil {
+			_ = s.vmExecutor.TakeCommittedReceipts(pbBlock.BlockHash)
+		} else {
+			if !observerMode {
+				if persisted, err := s.dbManager.GetBlockByID(pbBlock.BlockHash); err == nil && isCompleteBlockPayload(persisted) {
+					finalizedPBBlock = persisted
+					payloadDurable = true
+				}
+			}
+			if finalizedPBBlock == nil {
+				commitReceipts := s.vmExecutor.TakeCommittedReceipts(pbBlock.BlockHash)
+				receiptCount = len(commitReceipts)
+				finalizedPBBlock = s.materializeFinalizedBlock(pbBlock, commitReceipts)
+			}
+		}
 		durMaterialize += time.Since(materializeAt)
-		blocktrace.Record(height, blockID, "RealBlockStore.materializeFinalizedBlock", durMaterialize, blocktrace.F("receipts", len(commitReceipts)))
+		blocktrace.Record(height, blockID, "RealBlockStore.materializeFinalizedBlock", durMaterialize, blocktrace.F("receipts", receiptCount), blocktrace.F("reusedCommittedBlock", payloadDurable))
 
 		saveBlockAt := time.Now()
-		if err := s.dbManager.SaveBlock(finalizedPBBlock); err != nil {
-			if s.vmExecutor.ExplorerObserverEnabled() {
+		var saveErr error
+		if payloadDurable {
+			saveErr = s.dbManager.SaveBlockIndexes(finalizedPBBlock)
+		} else {
+			saveErr = s.dbManager.SaveBlock(finalizedPBBlock)
+		}
+		if saveErr != nil {
+			if observerMode {
 				s.historyRuntimeRecoveryNeeded = true
 			}
-			logs.Error("[RealBlockStore] Failed to save finalized block %s: %v", block.ID, err)
-			return fmt.Errorf("save finalized block failed: %w", err)
+			logs.Error("[RealBlockStore] Failed to save finalized block %s: %v", block.ID, saveErr)
+			return fmt.Errorf("save finalized block failed: %w", saveErr)
 		}
 		                                                                         
 		                                                                         
@@ -1273,23 +1301,35 @@ func (s *RealBlockStore) SetFinalized(height uint64, blockID string) (err error)
 
 	                                                                                                                         
 	if height > 0 && height%50 == 0 {
-		go func(h uint64) {
+		h := height
+		s.startBackgroundTask(&s.compactionRunning, func() {
 			logs.Info("[RealBlockStore] Starting async compaction for order indexes at height %d...", h)
 			start := time.Now()
 			if err := s.dbManager.CompactOrderIndexes(); err != nil {
+				if isMaintenanceInterruptedErr(err) {
+					logs.Debug("[RealBlockStore] Async compaction for order indexes skipped/interrupted at height %d: %v", h, err)
+					return
+				}
 				logs.Warn("[RealBlockStore] Async compaction for order indexes failed at height %d: %v", h, err)
 			} else {
 				logs.Info("[RealBlockStore] Async compaction for order indexes finished at height %d, cost: %v", h, time.Since(start))
 			}
 
+			if s.bgStopped.Load() {
+				return
+			}
 			logs.Info("[RealBlockStore] Starting async compaction for state orderstates at height %d...", h)
 			start = time.Now()
 			if err := s.dbManager.CompactStateOrderStates(); err != nil {
+				if isMaintenanceInterruptedErr(err) {
+					logs.Debug("[RealBlockStore] Async compaction for state orderstates skipped/interrupted at height %d: %v", h, err)
+					return
+				}
 				logs.Warn("[RealBlockStore] Async compaction for state orderstates failed at height %d: %v", h, err)
 			} else {
 				logs.Info("[RealBlockStore] Async compaction for state orderstates finished at height %d, cost: %v", h, time.Since(start))
 			}
-		}(height)
+		})
 	}
 
 	                                          
@@ -1304,16 +1344,48 @@ func (s *RealBlockStore) SetFinalized(height uint64, blockID string) (err error)
 
                      
 
-func (s *RealBlockStore) triggerDiskPrune(height uint64, blockID string) bool {
-	if s == nil || s.dbManager == nil {
+func isMaintenanceInterruptedErr(err error) bool {
+	return errors.Is(err, statedb.ErrStateDBSwitching) ||
+		errors.Is(err, statedb.ErrStateDBClosed) ||
+		errors.Is(err, statedb.ErrCompactBusy) ||
+		errors.Is(err, db.ErrManagerClosed)
+}
+
+func (s *RealBlockStore) startBackgroundTask(flag *atomic.Bool, fn func()) bool {
+	if s == nil || s.dbManager == nil || !flag.CompareAndSwap(false, true) {
 		return false
 	}
-	if !s.diskPruneRunning.CompareAndSwap(false, true) {
+	s.bgMu.Lock()
+	if s.bgStopped.Load() {
+		s.bgMu.Unlock()
+		flag.Store(false)
 		return false
 	}
+	s.bgWg.Add(1)
+	s.bgMu.Unlock()
 	go func() {
+		defer s.bgWg.Done()
+		defer flag.Store(false)
+		fn()
+	}()
+	return true
+}
+
+                                                                              
+                                              
+func (s *RealBlockStore) Stop() {
+	if s == nil {
+		return
+	}
+	s.bgMu.Lock()
+	s.bgStopped.Store(true)
+	s.bgMu.Unlock()
+	s.bgWg.Wait()
+}
+
+func (s *RealBlockStore) triggerDiskPrune(height uint64, blockID string) bool {
+	return s.startBackgroundTask(&s.diskPruneRunning, func() {
 		start := time.Now()
-		defer s.diskPruneRunning.Store(false)
 		diskUsage, err := s.dbManager.DiskUsage()
 		if err != nil {
 			logs.Warn("[RealBlockStore] async disk pressure sampling failed at height %d: %v", height, err)
@@ -1321,14 +1393,23 @@ func (s *RealBlockStore) triggerDiskPrune(height uint64, blockID string) bool {
 		}
 		prune, err := s.dbManager.PruneBlockDataWithDiskUsage(height, diskUsage)
 		if err != nil {
+			if errors.Is(err, db.ErrManagerClosed) {
+				return
+			}
 			logs.Warn("[RealBlockStore] async disk pressure block prune failed at height %d: %v", height, err)
 		} else if prune.PrunedHeights > 0 {
 			logs.Info("[RealBlockStore] async pruned old block archive data: triggerHeight=%d block=%s free=%.2f%% scanned=%d pruned=%d next=%d deletedKeys=%d blocks=%d txraw=%d duration=%v",
 				height, blockID, prune.DiskFreePct, prune.ScannedHeights, prune.PrunedHeights, prune.NextCursor, prune.DeletedKeys, prune.DeletedBlocks, prune.DeletedTxRaw, time.Since(start))
 		}
+		if s.bgStopped.Load() {
+			return
+		}
 		queryStart := time.Now()
 		queryPrune, err := s.dbManager.PruneQueryDataWithDiskUsage(height, diskUsage)
 		if err != nil {
+			if errors.Is(err, db.ErrManagerClosed) {
+				return
+			}
 			logs.Warn("[RealBlockStore] async disk pressure query prune failed at height %d: %v", height, err)
 			return
 		}
@@ -1336,23 +1417,34 @@ func (s *RealBlockStore) triggerDiskPrune(height uint64, blockID string) bool {
 			logs.Info("[RealBlockStore] async pruned old query history data: triggerHeight=%d block=%s free=%.2f%% maxHeight=%d start=%d next=%d scannedHeights=%d prunedHeights=%d skippedHeights=%d archiveAligned=%t scannedKeys=%d deletedKeys=%d families=%s compacted=%v duration=%v",
 				height, blockID, queryPrune.DiskFreePct, queryPrune.MaxPruneHeight, queryPrune.StartCursor, queryPrune.NextCursor, queryPrune.ScannedHeights, queryPrune.PrunedHeights, queryPrune.SkippedHeights, queryPrune.ArchiveAligned, queryPrune.ScannedKeys, queryPrune.DeletedKeys, queryPrune.FamilySummary(), queryPrune.CompactedFamilies, time.Since(queryStart))
 		}
+		if s.bgStopped.Load() {
+			return
+		}
 		planningPrune, planningErr := s.dbManager.PruneFrostPlanningLogsWithDiskUsage(height, diskUsage)
 		if planningErr != nil {
+			if errors.Is(planningErr, db.ErrManagerClosed) {
+				return
+			}
 			logs.Warn("[RealBlockStore] async FROST planning-log prune failed at height %d: %v", height, planningErr)
 		} else if planningPrune.DeletedRows > 0 {
 			logs.Info("[RealBlockStore] async pruned terminal FROST planning logs: triggerHeight=%d free=%.2f%% scanned=%d deleted=%d malformed=%d wrapped=%t compacted=%t",
 				height, planningPrune.DiskFreePct, planningPrune.ScannedRows, planningPrune.DeletedRows, planningPrune.MalformedRows, planningPrune.Wrapped, planningPrune.Compacted)
 		}
+		if s.bgStopped.Load() {
+			return
+		}
 		artifactPrune, err := s.dbManager.PruneFrostArtifactsWithDiskUsage(height, diskUsage)
 		if err != nil {
+			if errors.Is(err, db.ErrManagerClosed) {
+				return
+			}
 			logs.Warn("[RealBlockStore] async FROST artifact prune failed at height %d: %v", height, err)
 			return
 		}
 		if artifactPrune.DeletedRecords > 0 {
 			logs.Info("[RealBlockStore] async pruned FROST artifacts: triggerHeight=%d free=%.2f%% scannedHeights=%d records=%d next=%d", height, artifactPrune.DiskFreePct, artifactPrune.ScannedHeights, artifactPrune.DeletedRecords, artifactPrune.NextCursor)
 		}
-	}()
-	return true
+	})
 }
 
 func (s *RealBlockStore) validateBlock(block *types.Block) error {
@@ -1709,7 +1801,12 @@ func (s *RealBlockStore) loadFromDB() error {
 	if err := s.dbManager.RecoverHistoryPending(pb.GetDefaultChainID()); err != nil {
 		return fmt.Errorf("recover observer history records: %w", err)
 	}
-	                                                                             
+	finalizedStateHeight, hasFinalizedStateHeight, err := s.dbManager.GetFinalizedStateHeight()
+	if err != nil {
+		return fmt.Errorf("read finalized StateDB height: %w", err)
+	}
+
+	                                                                                                                               
 	heightFromLatest := uint64(0)
 	hasLatestKey := false
 	if h, err := s.dbManager.GetLatestBlockHeight(); err == nil {
@@ -1717,42 +1814,73 @@ func (s *RealBlockStore) loadFromDB() error {
 		hasLatestKey = true
 	}
 
-	                                                                   
-	heightFromScan, hasScannedHeight := s.findMaxPersistedHeightKey()
+	                                                            
+	heightFromScan, hasScannedHeight, heightFromScanUpTo, hasScannedUpTo := s.findPersistedHeightBounds(finalizedStateHeight, hasFinalizedStateHeight)
 
-	                                                                         
+	                                                                                                          
+	                                                                                           
 	effectiveTip := uint64(0)
 	hasPersistedTip := false
-	if hasLatestKey {
-		effectiveTip = heightFromLatest
-		hasPersistedTip = true
-	}
-	if hasScannedHeight && (!hasPersistedTip || heightFromScan > effectiveTip) {
-		if hasLatestKey && heightFromScan != heightFromLatest {
-			logs.Warn("[RealBlockStore] latest height key=%d, but scanned max persisted height=%d, using scanned tip",
-				heightFromLatest, heightFromScan)
-		}
-		effectiveTip = heightFromScan
-		hasPersistedTip = true
-	}
-
-	finalizedStateHeight, hasFinalizedStateHeight, err := s.dbManager.GetFinalizedStateHeight()
-	if err != nil {
-		return fmt.Errorf("read finalized StateDB height: %w", err)
-	}
-	                                                                     
-	                                                                           
-	                                                                          
-	                                                                             
-	if hasFinalizedStateHeight && (!hasPersistedTip || finalizedStateHeight > effectiveTip) {
-		recovered, recoverErr := s.recoverPreparedCertifiedAnchor(finalizedStateHeight)
-		if recoverErr != nil {
-			return fmt.Errorf("recover certified snapshot anchor at height %d: %w", finalizedStateHeight, recoverErr)
-		}
-		if recovered {
-			effectiveTip = finalizedStateHeight
+	if hasFinalizedStateHeight {
+		if hasScannedUpTo {
+			effectiveTip = heightFromScanUpTo
 			hasPersistedTip = true
-			logs.Info("[RealBlockStore] Recovered certified snapshot anchor at height %d", finalizedStateHeight)
+		} else if hasScannedHeight {
+			effectiveTip = heightFromScan
+			hasPersistedTip = true
+		}
+		if finalizedStateHeight > 0 && (!hasScannedUpTo || finalizedStateHeight > heightFromScanUpTo) {
+			                                                                     
+			                                                                           
+			                                                        
+			recovered, recoverErr := s.recoverPreparedCertifiedAnchor(finalizedStateHeight)
+			if recoverErr != nil {
+				return fmt.Errorf("recover certified snapshot anchor at height %d: %w", finalizedStateHeight, recoverErr)
+			}
+			if recovered {
+				heightFromScanUpTo = finalizedStateHeight
+				hasScannedUpTo = true
+				if !hasScannedHeight || finalizedStateHeight > heightFromScan {
+					heightFromScan = finalizedStateHeight
+					hasScannedHeight = true
+				}
+				effectiveTip = finalizedStateHeight
+				hasPersistedTip = true
+				logs.Info("[RealBlockStore] Recovered certified snapshot anchor at height %d", finalizedStateHeight)
+			} else {
+				repaired, repairErr := s.repairFinalizedArchiveTail(heightFromScanUpTo, hasScannedUpTo, finalizedStateHeight)
+				if repairErr != nil {
+					return fmt.Errorf("repair finalized archive tail at height %d: %w", finalizedStateHeight, repairErr)
+				}
+				if repaired > 0 {
+					heightFromScanUpTo = finalizedStateHeight
+					hasScannedUpTo = true
+					if !hasScannedHeight || finalizedStateHeight > heightFromScan {
+						heightFromScan = finalizedStateHeight
+						hasScannedHeight = true
+					}
+					effectiveTip = finalizedStateHeight
+					hasPersistedTip = true
+				}
+			}
+		}
+		if hasPersistedTip && !s.dbManager.HasArchiveLatestBlockHeight() {
+			if migErr := s.dbManager.PersistFinalizedBlockIndexesSync(nil, finalizedStateHeight); migErr != nil {
+				return fmt.Errorf("migrate archive latest height %d: %w", finalizedStateHeight, migErr)
+			}
+		}
+	} else {
+		if hasLatestKey {
+			effectiveTip = heightFromLatest
+			hasPersistedTip = true
+		}
+		if hasScannedHeight && (!hasPersistedTip || heightFromScan > effectiveTip) {
+			if hasLatestKey && heightFromScan != heightFromLatest {
+				logs.Warn("[RealBlockStore] latest height key=%d, but scanned max persisted height=%d, using scanned tip",
+					heightFromLatest, heightFromScan)
+			}
+			effectiveTip = heightFromScan
+			hasPersistedTip = true
 		}
 	}
 	if !hasPersistedTip {
@@ -1772,9 +1900,9 @@ func (s *RealBlockStore) loadFromDB() error {
 			return fmt.Errorf("StateDB finalized height %d is ahead of persisted block height %d", finalizedStateHeight, effectiveTip)
 		}
 		recoveryTip = finalizedStateHeight
-		if effectiveTip > recoveryTip {
+		if hasScannedHeight && heightFromScan > recoveryTip {
 			logs.Warn("[RealBlockStore] ignoring persisted candidate blocks above finalized StateDB height: finalized=%d persistedMax=%d",
-				recoveryTip, effectiveTip)
+				recoveryTip, heightFromScan)
 		}
 	}
 
@@ -1843,46 +1971,6 @@ func (s *RealBlockStore) loadFromDB() error {
 	logs.Warn("[RealBlockStore] persisted tip metadata exists but no blocks loadable (latest=%d, scanned=%d), fallback to genesis",
 		heightFromLatest, heightFromScan)
 	return nil
-}
-
-func (s *RealBlockStore) findMaxPersistedHeightKey() (uint64, bool) {
-	if s.dbManager == nil {
-		return 0, false
-	}
-
-	const (
-		prefix = "v1_height_"
-		suffix = "_blocks"
-	)
-
-	records, err := s.dbManager.Scan(prefix)
-	if err != nil {
-		return 0, false
-	}
-
-	var (
-		maxHeight uint64
-		found     bool
-	)
-
-	for key := range records {
-		if !strings.HasSuffix(key, suffix) {
-			continue
-		}
-
-		raw := strings.TrimSuffix(strings.TrimPrefix(key, prefix), suffix)
-		h, err := strconv.ParseUint(raw, 10, 64)
-		if err != nil {
-			continue
-		}
-
-		if !found || h > maxHeight {
-			maxHeight = h
-			found = true
-		}
-	}
-
-	return maxHeight, found
 }
 
 func (s *RealBlockStore) convertDBBlockToTypes(dbBlock *pb.Block) *types.Block {

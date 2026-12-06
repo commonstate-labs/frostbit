@@ -36,11 +36,17 @@ func (s *DB) ComputeShardFingerprints(E uint64) ([]ShardFingerprint, error) {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		if s.store == nil {
-			return nil, fmt.Errorf("stateDB store is not available")
+			return nil, ErrStateDBClosed
 		}
 		return s.computeShardFingerprintsFromStore(s.store)
 	}
+	s.mu.RLock()
+	if s.store == nil {
+		s.mu.RUnlock()
+		return nil, ErrStateDBClosed
+	}
 	store, err := s.openCheckpointStore(E)
+	s.mu.RUnlock()
 	if err != nil {
 		return nil, err
 	}

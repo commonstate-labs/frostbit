@@ -35,6 +35,11 @@ type FrostPlanningLogPruneResult struct {
                                              
 func (manager *Manager) PruneFrostPlanningLogsWithDiskUsage(currentHeight uint64, usage diskspace.Snapshot) (FrostPlanningLogPruneResult, error) {
 	res := FrostPlanningLogPruneResult{CurrentHeight: currentHeight, DiskFreePct: usage.FreePercent}
+	release, err := manager.beginMaintenance()
+	if err != nil {
+		return res, err
+	}
+	defer release()
 	if usage.TotalBytes == 0 {
 		return res, errors.New("disk total bytes is zero")
 	}
@@ -112,6 +117,9 @@ func (manager *Manager) PruneFrostPlanningLogsWithDiskUsage(currentHeight uint64
 		res.DeletedRows++
 	}
 	if res.DeletedRows > 0 {
+		if manager.maintStop.Load() {
+			return res, ErrManagerClosed
+		}
 		if err := batch.Commit(pebble.NoSync); err != nil {
 			return res, err
 		}
@@ -128,11 +136,17 @@ func (manager *Manager) PruneFrostPlanningLogsWithDiskUsage(currentHeight uint64
 		}
 	}
 	if aggressive && res.DeletedRows > 0 {
+		if manager.maintStop.Load() {
+			return res, ErrManagerClosed
+		}
 		end := prefixUpperBound([]byte(lastDeleted))
 		if end == nil {
 			end = prefixUpperBound([]byte(prefix))
 		}
 		if end != nil {
+			if hook := manager.maintCompactHook; hook != nil {
+				hook()
+			}
 			if err := queryDB.Compact([]byte(firstDeleted), end, true); err != nil {
 				return res, err
 			}

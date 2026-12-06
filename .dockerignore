@@ -160,6 +160,7 @@ log.txt
 *.pb.gz
 *.log
 *.txt
+!explorer/public/robots.txt
 coverage
 coverage/
 **/coverage

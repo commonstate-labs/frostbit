@@ -12,7 +12,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+)
+
+var (
+	ErrStateDBClosed    = errors.New("stateDB is closed")
+	ErrStateDBSwitching = errors.New("stateDB is switching")
+	ErrCompactBusy      = errors.New("stateDB compaction already running")
 )
 
 type DB struct {
@@ -38,6 +45,16 @@ type DB struct {
 	                                                                        
 	holderCheckpointHeight uint64
 	holderCheckpointEntry  *cpCacheEntry
+
+	                                                                              
+	bgMu             sync.Mutex
+	bgCond           *sync.Cond
+	bgActive         int
+	bgPaused         bool
+	closed           bool
+	bgStopRequested  atomic.Bool
+	compactRunning   atomic.Bool
+	compactShardHook func(shard string)
 
 	driftAudit bool
 }
@@ -137,6 +154,7 @@ func New(cfg Config) (*DB, error) {
 		liveFingerprints: make(map[string]*ShardFingerprint, len(shards)),
 		cpCache:          make(map[uint64]*cpCacheEntry),
 	}
+	db.bgCond = sync.NewCond(&db.bgMu)
 	for _, sh := range shards {
 		db.liveFingerprints[sh] = &ShardFingerprint{Shard: sh}
 	}
@@ -146,10 +164,43 @@ func New(cfg Config) (*DB, error) {
 	return db, nil
 }
 
+func (s *DB) pauseAndWaitLiveMaintenanceLocked(closing bool) {
+	s.bgMu.Lock()
+	s.bgPaused = true
+	if closing {
+		s.closed = true
+	}
+	s.bgStopRequested.Store(true)
+	for s.bgActive > 0 {
+		s.bgCond.Wait()
+	}
+	s.bgMu.Unlock()
+}
+
+func (s *DB) resumeLiveMaintenanceLocked() {
+	s.bgMu.Lock()
+	if !s.closed {
+		s.bgPaused = false
+		s.bgStopRequested.Store(false)
+	}
+	s.bgMu.Unlock()
+}
+
+func (s *DB) liveMaintenanceStopErr() error {
+	s.bgMu.Lock()
+	closed := s.closed
+	s.bgMu.Unlock()
+	if closed {
+		return ErrStateDBClosed
+	}
+	return ErrStateDBSwitching
+}
+
 func (s *DB) Close() error {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		s.pauseAndWaitLiveMaintenanceLocked(true)
 		s.cpRefMu.Lock()
 		s.closeErr = s.releaseHolderCheckpointCacheLocked()
 		s.cpRefMu.Unlock()
@@ -258,6 +309,9 @@ func (s *DB) pruneOldCheckpointsLocked() error {
 }
 
 func (s *DB) lastAppliedHeightLocked() (uint64, bool, error) {
+	if s.store == nil {
+		return 0, false, ErrStateDBClosed
+	}
 	var height uint64
 	err := s.store.View(func(tx kvReader) error {
 		raw, err := tx.Get(kMetaLastAppliedHeight())
@@ -293,6 +347,9 @@ func (s *DB) LastAppliedHeight() (uint64, bool, error) {
 func (s *DB) AppliedBlockID(height uint64) (string, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if s.store == nil {
+		return "", false, ErrStateDBClosed
+	}
 	var blockID string
 	err := s.store.View(func(tx kvReader) error {
 		raw, err := tx.Get(kMetaAppliedBlock(height))
@@ -622,6 +679,9 @@ type cpCacheEntry struct {
 func (s *DB) Sync() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.store == nil {
+		return ErrStateDBClosed
+	}
 	return s.store.Sync()
 }
 

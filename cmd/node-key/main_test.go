@@ -10,17 +10,23 @@ import (
 	"testing"
 )
 
-func passwordFD(t *testing.T, password string) (string, func()) {
+func passwordFD(t *testing.T, password string) string {
 	t.Helper()
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer reader.Close()
 	if _, err := writer.Write([]byte(password + "\n")); err != nil {
+		writer.Close()
 		t.Fatal(err)
 	}
 	writer.Close()
-	return strconv.FormatUint(uint64(reader.Fd()), 10), func() { reader.Close() }
+	dup, err := dupHandleForOwnershipTransfer(reader.Fd())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strconv.FormatUint(uint64(dup), 10)
 }
 
 func TestCLIImportInspectAndAddress(t *testing.T) {
@@ -33,10 +39,9 @@ func TestCLIImportInspectAndAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	const password = " test CLI passphrase 中文 "
-	fd, closeFD := passwordFD(t, password)
+	fd := passwordFD(t, password)
 	var stdout, stderr bytes.Buffer
 	err := run([]string{"import", "--private-key-file", source, "--out", out, "--password-fd", fd}, &stdout, &stderr)
-	closeFD()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,16 +64,14 @@ func TestCLIImportInspectAndAddress(t *testing.T) {
 		t.Fatalf("inspect failed to distinguish metadata: %s", &stdout)
 	}
 	stdout.Reset()
-	fd, closeFD = passwordFD(t, password)
+	fd = passwordFD(t, password)
 	err = run([]string{"address", "--keystore", out, "--password-fd", fd}, &stdout, &stderr)
-	closeFD()
 	if err != nil || strings.TrimSpace(stdout.String()) != address {
 		t.Fatalf("verified address mismatch: %v", err)
 	}
 	stdout.Reset()
-	fd, closeFD = passwordFD(t, "wrong passphrase")
+	fd = passwordFD(t, "wrong passphrase")
 	err = run([]string{"address", "--keystore", out, "--password-fd", fd}, &stdout, &stderr)
-	closeFD()
 	if err == nil || stdout.Len() != 0 {
 		t.Fatal("wrong password produced a verified address")
 	}

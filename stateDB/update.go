@@ -103,6 +103,10 @@ func (s *DB) ApplyAccountUpdateWithOptions(height uint64, opts ApplyOptions, kvs
 			s.mu.Unlock()
 		}
 	}()
+	if s.store == nil {
+		err = ErrStateDBClosed
+		return err
+	}
 
 	writeBatchAt := time.Now()
 	shardCount := shardCountForWidth(s.conf.ShardHexWidth)

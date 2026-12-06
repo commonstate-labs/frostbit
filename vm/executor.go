@@ -70,6 +70,8 @@ type Executor struct {
 	                                                                              
 	committedReceiptsByBlock map[string]map[string]*Receipt
 	committedReceiptsOrder   []string
+	committedBlocksByBlock   map[string]*pb.Block
+	committedBlocksOrder     []string
 	commitTimingMu           sync.RWMutex
 	commitTimingsByBlock     map[string]CommitTiming
 	commitTimingsOrder       []string
@@ -170,6 +172,46 @@ func (x *Executor) TakeCommittedReceipts(blockID string) map[string]*Receipt {
 	return receipts
 }
 
+func (x *Executor) rememberCommittedBlockLocked(blockID string, block *pb.Block) {
+	if blockID == "" || block == nil {
+		return
+	}
+	if x.committedBlocksByBlock == nil {
+		x.committedBlocksByBlock = make(map[string]*pb.Block)
+	}
+	if _, exists := x.committedBlocksByBlock[blockID]; !exists {
+		x.committedBlocksOrder = append(x.committedBlocksOrder, blockID)
+	}
+	x.committedBlocksByBlock[blockID] = block
+	for len(x.committedBlocksOrder) > committedReceiptCacheLimit {
+		oldest := x.committedBlocksOrder[0]
+		x.committedBlocksOrder = x.committedBlocksOrder[1:]
+		delete(x.committedBlocksByBlock, oldest)
+	}
+}
+
+                                                                             
+                                                                                
+func (x *Executor) TakeCommittedBlock(blockID string) *pb.Block {
+	if blockID == "" {
+		return nil
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	block := x.committedBlocksByBlock[blockID]
+	if block == nil {
+		return nil
+	}
+	delete(x.committedBlocksByBlock, blockID)
+	for i, id := range x.committedBlocksOrder {
+		if id == blockID {
+			x.committedBlocksOrder = append(x.committedBlocksOrder[:i], x.committedBlocksOrder[i+1:]...)
+			break
+		}
+	}
+	return block
+}
+
                                                                             
                                                                 
                                                          
@@ -190,6 +232,11 @@ type finalizedStateDBSyncerForBlock interface {
 
 type finalizedStateBlockReader interface {
 	FinalizedStateBlockID(height uint64) (string, bool, error)
+}
+
+type finalizedBlockPayloadPersister interface {
+	PersistFinalizedBlockPayload(block *pb.Block) (int, error)
+	DeleteUncommittedBlockPayload(blockID string) error
 }
 
 type finalizedStateHeightReader interface {
@@ -2632,12 +2679,24 @@ func (x *Executor) CommitFinalizedBlock(b *pb.Block) (err error) {
 	)
 
 	forceCheckpoint := x.CertChainTracker != nil && x.CertChainTracker.IsCheckpointHeight(b.Header.Height)
-	historyPendingAt := time.Now()
-	if err := x.prepareHistoryPending(b, readModel, res.Receipts); err != nil {
-		return fmt.Errorf("persist observer history before state commit: %w", err)
-	}
-	if x.explorerObserver {
+	var finalizedBlock *pb.Block
+	if x.explorerObserver && x.explorerObserverBound {
+		historyPendingAt := time.Now()
+		finalizedBlock = MaterializeFinalizedPBBlock(b, res.Receipts)
+		if err := x.prepareHistoryPending(finalizedBlock, readModel); err != nil {
+			return fmt.Errorf("persist observer history before state commit: %w", err)
+		}
 		blocktrace.Record(b.Header.Height, b.BlockHash, "Executor.historyPending", time.Since(historyPendingAt))
+	} else if persister, ok := x.DB.(finalizedBlockPayloadPersister); ok {
+		payloadAt := time.Now()
+		finalizedBlock = MaterializeFinalizedPBBlock(b, res.Receipts)
+		payloadBytes, payloadErr := persister.PersistFinalizedBlockPayload(finalizedBlock)
+		durPersistPayload := time.Since(payloadAt)
+		durApply += durPersistPayload
+		blocktrace.Record(b.Header.Height, b.BlockHash, "Executor.persistBlockPayload", durPersistPayload, blocktrace.F("bytes", payloadBytes))
+		if payloadErr != nil {
+			return fmt.Errorf("persist finalized block payload before state commit: %w", payloadErr)
+		}
 	}
 	stateSyncAt := time.Now()
 	stateOps, err := x.syncFinalizedState(b.Header.Height, b.BlockHash, nodeDiff, forceCheckpoint)
@@ -2645,6 +2704,17 @@ func (x *Executor) CommitFinalizedBlock(b *pb.Block) (err error) {
 	durApply += durStateSync
 	blocktrace.Record(b.Header.Height, b.BlockHash, "Executor.syncFinalizedState", durStateSync, blocktrace.F("diffOps", len(nodeDiff)), blocktrace.F("stateOps", stateOps), blocktrace.F("forceCheckpoint", forceCheckpoint))
 	if err != nil {
+		if !(x.explorerObserver && x.explorerObserverBound) {
+			if persister, ok := x.DB.(finalizedBlockPayloadPersister); ok {
+				if reader, ok := x.DB.(finalizedStateBlockReader); ok {
+					if committedID, committed, readErr := reader.FinalizedStateBlockID(b.Header.Height); readErr == nil && (!committed || committedID != b.BlockHash) {
+						if delErr := persister.DeleteUncommittedBlockPayload(b.BlockHash); delErr != nil {
+							logs.Warn("[VM] cleanup uncommitted block payload %s failed: %v", b.BlockHash, delErr)
+						}
+					}
+				}
+			}
+		}
 		return fmt.Errorf("sync finalized state failed: %w", err)
 	}
 	                                                                            
@@ -2736,6 +2806,9 @@ func (x *Executor) CommitFinalizedBlock(b *pb.Block) (err error) {
 	}
 	if res != nil {
 		x.rememberCommittedReceiptsLocked(b.BlockHash, res.Receipts)
+	}
+	if finalizedBlock != nil {
+		x.rememberCommittedBlockLocked(b.BlockHash, finalizedBlock)
 	}
 
 	return nil

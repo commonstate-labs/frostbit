@@ -17,10 +17,13 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cockroachdb/pebble"
 )
+
+var ErrManagerClosed = errors.New("db manager is closed")
 
 const (
 	dbReadKVKeysProbeDebugThreshold = 5 * time.Millisecond
@@ -118,6 +121,14 @@ type Manager struct {
 	blockArchiveCoverageObservedThrough uint64
 	blockArchiveCoverageBootstrapLatest uint64
 	historyPendingMu                    sync.Mutex
+
+	                                                                                                   
+	maintMu          sync.Mutex
+	maintCond        *sync.Cond
+	maintActive      int
+	maintClosing     bool
+	maintStop        atomic.Bool
+	maintCompactHook func()
 }
 
                                                  
@@ -271,6 +282,7 @@ func NewManagerWithConfig(path string, logger logs.Logger, cfg *config.Config) (
 		stateDB:         stateStore,
 		minerSampleRand: rand.New(rand.NewSource(time.Now().UnixNano())),
 	}
+	manager.maintCond = sync.NewCond(&manager.maintMu)
 	manager.initializeFrostArchiveCoverage()
 	manager.initializeBlockArchiveCoverage()
 	if err := manager.RebuildReferralInviteeIndex(); err != nil {
@@ -929,6 +941,47 @@ func (manager *Manager) closeWithError(flush func() error, closeStore func(strin
 	return manager.closeErr
 }
 
+func (manager *Manager) beginMaintenance() (func(), error) {
+	if manager == nil {
+		return nil, ErrManagerClosed
+	}
+	manager.mu.RLock()
+	if manager.Db == nil || manager.queryDB == nil || manager.archiveDB == nil {
+		manager.mu.RUnlock()
+		return nil, ErrManagerClosed
+	}
+	manager.maintMu.Lock()
+	if manager.maintClosing {
+		manager.maintMu.Unlock()
+		manager.mu.RUnlock()
+		return nil, ErrManagerClosed
+	}
+	manager.maintActive++
+	manager.maintMu.Unlock()
+	manager.mu.RUnlock()
+	return func() {
+		manager.maintMu.Lock()
+		manager.maintActive--
+		if manager.maintActive == 0 && manager.maintCond != nil {
+			manager.maintCond.Broadcast()
+		}
+		manager.maintMu.Unlock()
+	}, nil
+}
+
+func (manager *Manager) stopAndWaitMaintenance() {
+	manager.maintMu.Lock()
+	manager.maintClosing = true
+	manager.maintStop.Store(true)
+	for manager.maintActive > 0 {
+		if manager.maintCond == nil {
+			manager.maintCond = sync.NewCond(&manager.maintMu)
+		}
+		manager.maintCond.Wait()
+	}
+	manager.maintMu.Unlock()
+}
+
                                                                              
                                                                               
 func (manager *Manager) closeResources(flush func() error, closeStore func(string, func() error) error) error {
@@ -945,6 +998,8 @@ func (manager *Manager) closeResources(flush func() error, closeStore func(strin
 		}
 		record(stage, closeStore(stage, close))
 	}
+	                                                                                                                                       
+	manager.stopAndWaitMaintenance()
 	record("force flush", flush())
 	                                      
 	if manager.stopChan != nil {
@@ -1107,6 +1162,11 @@ func (m *Manager) GetMinerByIndex(index uint64) (*pb.Account, error) {
 
                                                                                                    
 func (manager *Manager) CompactOrderIndexes() error {
+	release, err := manager.beginMaintenance()
+	if err != nil {
+		return err
+	}
+	defer release()
 	manager.mu.RLock()
 	stateStore := manager.stateDB
 	manager.mu.RUnlock()
@@ -1119,6 +1179,11 @@ func (manager *Manager) CompactOrderIndexes() error {
                                                                                 
                                              
 func (manager *Manager) CompactStateOrderStates() error {
+	release, err := manager.beginMaintenance()
+	if err != nil {
+		return err
+	}
+	defer release()
 	manager.mu.RLock()
 	stateStore := manager.stateDB
 	manager.mu.RUnlock()

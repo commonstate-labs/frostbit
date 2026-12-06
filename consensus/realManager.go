@@ -516,6 +516,9 @@ func (m *ConsensusNodeManager) Stop() {
 	if m.Node != nil {
 		m.Node.cancel()                      
 		m.Node.Stop()
+		if store, ok := m.Node.GetBlockStore().(*RealBlockStore); ok && store != nil {
+			store.Stop()
+		}
 	}
 	logs.Info("[ConsensusManager] Stopped")
 }

@@ -35,6 +35,9 @@ func (s *DB) DumpMismatchEvidence(height uint64, blockHash string) (string, erro
 func (s *DB) dumpStateEvidenceTagged(height uint64, fileName string) (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if s.store == nil {
+		return "", ErrStateDBClosed
+	}
 
 	evidenceDir := filepath.Join(filepath.Dir(s.checkpointsDir), "evidence")
 	if err := os.MkdirAll(evidenceDir, 0o755); err != nil {

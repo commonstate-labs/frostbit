@@ -29,6 +29,7 @@ const UserActivityPanel = defineAsyncComponent(() => import('./components/UserAc
 const CampaignsPanel = defineAsyncComponent(() => import('./components/CampaignsPanel.vue'))
 import { explorerStore, addExplorer, removeExplorer } from './explorerStore'
 import { parseDetailRoute, setDetailNodeContext, recordRouteTrail, resolveDetailBackHash } from './detailRoutes'
+import { formatPageTitle, resolveHtmlLang, type AppTab } from './pageTitle'
 import { txModal, openTxModal, closeTxModal, handleTxLinkClick } from './txModal'
 import { readBridgeAssetRoute } from './bridgeRechargeRoute'
 import { parseCampaignRoute } from './campaigns'
@@ -52,7 +53,7 @@ function handleAddExplorer() {
   newExplorerInput.value = ''
 }
 
-type TabType = 'overview' | 'miner_status' | 'search' | 'trading' | 'campaigns' | 'withdrawals' | 'recharges' | 'dkg' | 'witness_miner' | 'bridge' | 'recent_txs' | 'tokens' | 'referral' | 'activity' | 'docs_center' | 'assets'
+type TabType = AppTab
 
 const VALID_TABS: ReadonlySet<TabType> = new Set<TabType>([
   'overview', 'miner_status', 'search', 'trading', 'campaigns', 'withdrawals', 'recharges', 'dkg',
@@ -81,6 +82,7 @@ function onDetailResourceFailure() {
 }
 function reloadDetail() { window.location.reload() }
 const tradingSubTab = ref<'spot' | 'futures'>('spot')
+const activeDocTitle = ref('')
 
 const { t, locale } = useI18n()
 
@@ -208,6 +210,11 @@ watch(activeTab, tab => {
 watch(() => [detailRoute.value, txModal.open] as const, ([route, open]) => {
   if (!route && !open) detailResourceFailed.value = false
 })
+watch(() => [activeTab.value, tradingSubTab.value, detailRoute.value, activeDocTitle.value, locale.value] as const, ([tab, subTab, route, docTitle, lang]) => {
+  if (typeof document === 'undefined') return
+  document.title = formatPageTitle({ tab, tradingSubTab: subTab, detailRoute: route, docTitle, locale: lang, t })
+  document.documentElement.lang = resolveHtmlLang(lang)
+}, { immediate: true })
 let lastHandledHash = ''
 function onHashChange() {
   const hash = window.location.hash
@@ -303,7 +310,7 @@ onUnmounted(() => {
                     @click="selectTab(id)"
                   >
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" v-html="ICONS[id]"></svg>
-                    <span>{{ id === 'assets' ? (locale === 'en' ? 'My assets' : '我的资产') : id === 'docs_center' ? (locale === 'en' ? 'Docs' : '文档中心') : t('nav.' + id) }}</span>
+                    <span>{{ t('nav.' + id) }}</span>
                   </button>
                 </div>
               </div>
@@ -440,7 +447,7 @@ onUnmounted(() => {
 
       <main v-else-if="activeTab === 'docs_center'" class="p-layout protocol-mode docs-mode animate-fade-in">
         <div class="protocol-wrap">
-          <DocsCenterPanel />
+          <DocsCenterPanel @doc-title="activeDocTitle = $event" />
         </div>
       </main>
 
@@ -488,6 +495,7 @@ onUnmounted(() => {
         <span>{{ activeTab === 'overview' ? (locale === 'en' ? 'Public network observations' : '公开网络观测') : activeTab === 'miner_status' ? (locale === 'en' ? 'Read-only miner status' : '只读矿工状态') : statusText }}</span>
       </div>
       <div class="s-right">
+        <a class="status-docs-link" :href="locale === 'en' ? '/docs/' : '/zh/docs/'">{{ t('nav.docs_center') }}</a>
         <span class="mono text-gray-500">#{{ detailRoute?.kind || activeTab }}</span>
       </div>
     </footer>
@@ -659,6 +667,9 @@ onUnmounted(() => {
 
 .p-status-bar { padding: 8px 32px; background: #0f172a; border-top: 1px solid rgba(255,255,255,0.05); display: flex; justify-content: space-between; font-size: 0.68rem; font-weight: 600; color: #334155; }
 .s-left { display: flex; align-items: center; gap: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
+.s-right { display: flex; align-items: center; gap: 12px; }
+.status-docs-link { color: #64748b; text-decoration: none; transition: color 0.15s; }
+.status-docs-link:hover { color: #67e8f9; text-decoration: underline; }
 
 @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 .animate-fade-in { animation: fadeIn 0.6s cubic-bezier(0.4, 0, 0.2, 1); }

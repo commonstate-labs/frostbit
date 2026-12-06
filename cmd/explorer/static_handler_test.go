@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -102,5 +103,83 @@ func TestExplorerStaticHandlerScope(t *testing.T) {
 				t.Fatalf("Allow = %q", rec.Header().Get("Allow"))
 			}
 		})
+	}
+}
+
+func TestExplorerStaticSEORoutes(t *testing.T) {
+	dir := t.TempDir()
+	pngStub := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R'}
+	files := map[string][]byte{
+		"robots.txt":   []byte("User-agent: *\nAllow: /\n"),
+		"sitemap.xml":  []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?><urlset/>"),
+		"og-image.png": pngStub,
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := explorerStaticHandler(dir)
+	for _, tc := range []struct{ path, wantCT string }{
+		{"/robots.txt", "text/plain"},
+		{"/sitemap.xml", "xml"},
+		{"/og-image.png", "image/png"},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != 200 || !strings.Contains(rec.Header().Get("Content-Type"), tc.wantCT) || strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
+			t.Fatalf("%s: status=%d headers=%v", tc.path, rec.Code, rec.Header())
+		}
+	}
+}
+
+func TestExplorerStaticDocsSEORoutes(t *testing.T) {
+	dir := t.TempDir()
+	pages := map[string]string{
+		"docs/index.html":                "<!doctype html><h1>Docs</h1>",
+		"docs/wallet-setup/index.html":   "<!doctype html><h1>Wallet Setup</h1>",
+		"zh/index.html":                  `<!doctype html><meta name="robots" content="noindex, follow">`,
+		"zh/docs/index.html":             "<!doctype html><h1>文档中心</h1>",
+		"zh/docs/wallet-setup/index.html": "<!doctype html><h1>钱包与连接</h1>",
+	}
+	for rel, body := range pages {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := explorerStaticHandler(dir)
+	for _, tc := range []struct {
+		path       string
+		wantStatus int
+		wantBody   string
+		wantLoc    string
+	}{
+		{"/docs/", 200, "<h1>Docs</h1>", ""},
+		{"/docs/wallet-setup/", 200, "<h1>Wallet Setup</h1>", ""},
+		{"/zh/docs/", 200, "<h1>文档中心</h1>", ""},
+		{"/zh/docs/wallet-setup/", 200, "<h1>钱包与连接</h1>", ""},
+		{"/zh/", 200, "noindex, follow", ""},
+		{"/docs", 301, "", "docs/"},
+		{"/docs/wallet-setup", 301, "", "wallet-setup/"},
+		{"/docs/not-found/", 404, "", ""},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != tc.wantStatus {
+			t.Fatalf("%s: status=%d, want %d (headers=%v)", tc.path, rec.Code, tc.wantStatus, rec.Header())
+		}
+		if tc.wantBody != "" && !strings.Contains(rec.Body.String(), tc.wantBody) {
+			t.Fatalf("%s: body=%q does not contain %q", tc.path, rec.Body.String(), tc.wantBody)
+		}
+		if tc.wantLoc != "" && rec.Header().Get("Location") != tc.wantLoc {
+			t.Fatalf("%s: Location=%q, want %q", tc.path, rec.Header().Get("Location"), tc.wantLoc)
+		}
+		if strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
+			t.Fatalf("%s: unexpected immutable Cache-Control: %v", tc.path, rec.Header())
+		}
 	}
 }

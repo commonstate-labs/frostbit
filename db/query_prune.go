@@ -141,6 +141,11 @@ func (manager *Manager) pruneQueryDataThroughHeight(currentHeight, maxPruneHeigh
 		MaxPruneHeight:  maxPruneHeight,
 		DeletedByFamily: make(map[string]uint64),
 	}
+	release, err := manager.beginMaintenance()
+	if err != nil {
+		return res, err
+	}
+	defer release()
 	queryDB, err := manager.dbForStorageClass(keys.StorageQuery)
 	if err != nil {
 		return res, err
@@ -159,11 +164,11 @@ func (manager *Manager) pruneQueryDataThroughHeight(currentHeight, maxPruneHeigh
 			err = closeErr
 		}
 		if err == nil && forceCompact && res.DeletedKeys > 0 {
-			if err = compactQueryPruneRanges(queryDB, run.compactRanges, &res); err == nil {
-				err = compactQueryPruneRanges(runtimeDB, run.runtimeCompactRanges, &res)
+			if err = manager.compactQueryPruneRanges(queryDB, run.compactRanges, &res); err == nil {
+				err = manager.compactQueryPruneRanges(runtimeDB, run.runtimeCompactRanges, &res)
 			}
 			if err == nil {
-				err = compactQueryPruneRanges(archiveDB, run.archiveCompactRanges, &res)
+				err = manager.compactQueryPruneRanges(archiveDB, run.archiveCompactRanges, &res)
 			}
 		}
 	}()
@@ -193,6 +198,9 @@ func (manager *Manager) pruneQueryDataThroughHeight(currentHeight, maxPruneHeigh
 
 	newRecoveryGaps := 0
 	for cursor <= maxPruneHeight {
+		if manager.maintStop.Load() {
+			return res, ErrManagerClosed
+		}
 		chunkCount, found, readErr := queryPruneManifestChunkCount(queryDB, cursor)
 		if readErr != nil {
 			return res, readErr
@@ -671,13 +679,16 @@ func queryPruneKeyFamily(key string) (string, string, bool) {
 	}
 }
 
-func compactQueryPruneRanges(db *pebble.DB, ranges map[string]queryPruneCompactRange, res *QueryPruneResult) error {
+func (manager *Manager) compactQueryPruneRanges(db *pebble.DB, ranges map[string]queryPruneCompactRange, res *QueryPruneResult) error {
 	families := make([]string, 0, len(ranges))
 	for family := range ranges {
 		families = append(families, family)
 	}
 	sort.Strings(families)
 	for _, family := range families {
+		if manager.maintStop.Load() {
+			return ErrManagerClosed
+		}
 		r := ranges[family]
 		start := []byte(r.start)
 		end := []byte(r.end)
@@ -686,6 +697,9 @@ func compactQueryPruneRanges(db *pebble.DB, ranges map[string]queryPruneCompactR
 		}
 		if len(start) == 0 || len(end) == 0 || bytes.Compare(start, end) >= 0 {
 			continue
+		}
+		if hook := manager.maintCompactHook; hook != nil {
+			hook()
 		}
 		if err := db.Compact(start, end, true); err != nil {
 			return err

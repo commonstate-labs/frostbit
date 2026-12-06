@@ -82,7 +82,7 @@ func setAdmissionRentClock(t *testing.T, pool *TxPool, owner string, lastAccrued
 	}
 	pool.dbManager.EnqueueSet(keys.KeyRentState(owner), string(data))
 	pool.dbManager.EnqueueSet(keys.KeyLatestHeight(), fmt.Sprint(currentHeight))
-	if err := pool.dbManager.ForceFlushHot(); err != nil {
+	if err := pool.dbManager.ForceFlush(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -233,7 +233,7 @@ func TestAdmissionMaintenancePrunesFeesAsRentAccrues(t *testing.T) {
 	}
 
 	pool.dbManager.EnqueueSet(keys.KeyLatestHeight(), "20")
-	if err := pool.dbManager.ForceFlushHot(); err != nil {
+	if err := pool.dbManager.ForceFlush(); err != nil {
 		t.Fatal(err)
 	}
 	pool.maintainPending(time.Now())
@@ -241,6 +241,21 @@ func TestAdmissionMaintenancePrunesFeesAsRentAccrues(t *testing.T) {
 		t.Fatal("pending fee reservation survived after projected rent consumed its balance")
 	}
 	assertAdmissionEmpty(t, pool)
+}
+
+func TestAdmissionUsesStateDBHeightWhenArchiveLatestHeightLags(t *testing.T) {
+	pool := newAdmissionPool(t, nil, "")
+	identity := utils.GenerateTestIdentity(41032)
+	setAdmissionAccount(t, pool, identity.Address, 0, "1500")
+	                                                                           
+	setAdmissionRentClock(t, pool, identity.Address, 10, 8, "1500")
+	if _, err := pool.dbManager.SyncFinalizedStateUpdatesForBlock(10, "block-10", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	state, err := pool.readAdmissionState(identity.Address)
+	if err != nil || state.balance.String() != "1400" {
+		t.Fatalf("expected StateDB height 10 (projection height 11 -> balance 1400) despite lagging archive height 8, got balance=%v err=%v", state.balance, err)
+	}
 }
 
 func TestAdmissionTTLPrunesLegacyTransactionsAndLateSaves(t *testing.T) {

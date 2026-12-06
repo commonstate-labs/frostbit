@@ -6,10 +6,13 @@ import (
 	"dex/keys"
 	"dex/pb"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 
+	"github.com/cockroachdb/pebble"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
@@ -188,6 +191,158 @@ func (mgr *Manager) ReadBlockSummariesByIDs(blockIDs []string) (map[string]Block
 	return out, nil
 }
 
+func mergeHeightBlockIDs(existingRaw []byte, blockID string) ([]byte, error) {
+	var blockIDs []string
+	if len(existingRaw) > 0 {
+		_ = json.Unmarshal(existingRaw, &blockIDs)
+	}
+	for _, id := range blockIDs {
+		if id == blockID {
+			return json.Marshal(blockIDs)
+		}
+	}
+	return json.Marshal(append(blockIDs, blockID))
+}
+
+func (mgr *Manager) cacheFinalizedBlock(block *pb.Block) {
+	if block == nil {
+		return
+	}
+	mgr.cachedBlocksMu.Lock()
+	defer mgr.cachedBlocksMu.Unlock()
+	for i, v := range mgr.cachedBlocks {
+		if v != nil && v.BlockHash == block.BlockHash {
+			mgr.cachedBlocks[i] = block
+			return
+		}
+	}
+	cfg := mgr.cfg
+	if cfg == nil {
+		cfg = config.DefaultConfig()
+	}
+	if len(mgr.cachedBlocks) >= cfg.Database.BlockCacheSize {
+		mgr.cachedBlocks = mgr.cachedBlocks[1:]
+	}
+	mgr.cachedBlocks = append(mgr.cachedBlocks, block)
+}
+
+                                                                       
+                                                                              
+                                           
+func (mgr *Manager) PersistFinalizedBlockPayload(block *pb.Block) (int, error) {
+	if mgr == nil || block == nil || block.Header == nil || block.BlockHash == "" {
+		return 0, fmt.Errorf("invalid finalized block payload")
+	}
+	data, err := ProtoMarshal(block)
+	if err != nil {
+		return 0, err
+	}
+	archiveDB, err := mgr.dbForStorageClass(keys.StorageArchive)
+	if err != nil {
+		return 0, err
+	}
+	if err := archiveDB.Set([]byte(keys.KeyBlockData(block.BlockHash)), data, pebble.Sync); err != nil {
+		return 0, err
+	}
+	return len(data), nil
+}
+
+                                                                              
+                                                                  
+func (mgr *Manager) DeleteUncommittedBlockPayload(blockID string) error {
+	if mgr == nil || blockID == "" {
+		return nil
+	}
+	archiveDB, err := mgr.dbForStorageClass(keys.StorageArchive)
+	if err != nil {
+		return err
+	}
+	return archiveDB.Delete([]byte(keys.KeyBlockData(blockID)), pebble.NoSync)
+}
+
+                                                                                
+                                                                                     
+func (mgr *Manager) SaveBlockIndexes(block *pb.Block) error {
+	if mgr == nil || block == nil || block.Header == nil || block.BlockHash == "" {
+		return fmt.Errorf("invalid block for index save")
+	}
+	heightKey := keys.KeyHeightBlocks(block.Header.Height)
+	existingIDs, _ := mgr.Read(heightKey)
+	idsData, err := mergeHeightBlockIDs([]byte(existingIDs), block.BlockHash)
+	if err != nil {
+		return err
+	}
+	mgr.EnqueueSet(heightKey, string(idsData))
+	mgr.EnqueueSet(keys.KeyBlockIDToHeight(block.BlockHash), strconv.FormatUint(block.Header.Height, 10))
+	mgr.EnqueueSet(keys.KeyLatestHeight(), strconv.FormatUint(block.Header.Height, 10))
+	mgr.cacheFinalizedBlock(block)
+	return nil
+}
+
+                                                                                
+                                                     
+func (mgr *Manager) PersistFinalizedBlockIndexesSync(blocks []*pb.Block, latestHeight uint64) error {
+	if mgr == nil {
+		return fmt.Errorf("db manager is nil")
+	}
+	archiveDB, err := mgr.dbForStorageClass(keys.StorageArchive)
+	if err != nil {
+		return err
+	}
+	batch := archiveDB.NewBatch()
+	defer batch.Close()
+	for _, block := range blocks {
+		if block == nil || block.Header == nil || block.BlockHash == "" {
+			return fmt.Errorf("invalid block for archive index persistence")
+		}
+		heightKey := []byte(keys.KeyHeightBlocks(block.Header.Height))
+		var existing []byte
+		if raw, closer, getErr := archiveDB.Get(heightKey); getErr == nil {
+			existing = append(existing, raw...)
+			_ = closer.Close()
+		} else if !errors.Is(getErr, pebble.ErrNotFound) {
+			return getErr
+		}
+		idsData, err := mergeHeightBlockIDs(existing, block.BlockHash)
+		if err != nil {
+			return err
+		}
+		if err := batch.Set(heightKey, idsData, nil); err != nil {
+			return err
+		}
+		if err := batch.Set([]byte(keys.KeyBlockIDToHeight(block.BlockHash)), []byte(strconv.FormatUint(block.Header.Height, 10)), nil); err != nil {
+			return err
+		}
+	}
+	if err := batch.Set([]byte(keys.KeyLatestHeight()), []byte(strconv.FormatUint(latestHeight, 10)), nil); err != nil {
+		return err
+	}
+	if err := batch.Commit(pebble.Sync); err != nil {
+		return err
+	}
+	for _, block := range blocks {
+		mgr.cacheFinalizedBlock(block)
+	}
+	return nil
+}
+
+                                                                                           
+func (mgr *Manager) HasArchiveLatestBlockHeight() bool {
+	if mgr == nil {
+		return false
+	}
+	archiveDB, err := mgr.dbForStorageClass(keys.StorageArchive)
+	if err != nil {
+		return false
+	}
+	_, closer, err := archiveDB.Get([]byte(keys.KeyLatestHeight()))
+	if err != nil {
+		return false
+	}
+	_ = closer.Close()
+	return true
+}
+
                                                     
   
                                                                      
@@ -206,62 +361,8 @@ func (mgr *Manager) SaveBlock(block *pb.Block) error {
 	}
 	mgr.EnqueueSet(blockKey, string(data))
 
-	                                            
-	heightKey := keys.KeyHeightBlocks(block.Header.Height)
-	existingIDs, _ := mgr.Read(heightKey)
-
-	var blockIDs []string
-	if existingIDs != "" {
-		                          
-		json.Unmarshal([]byte(existingIDs), &blockIDs)
-	}
-
-	                                  
-	found := false
-	for _, id := range blockIDs {
-		if id == block.BlockHash {
-			found = true
-			break
-		}
-	}
-	if !found {
-		blockIDs = append(blockIDs, block.BlockHash)
-	}
-
-	idsData, _ := json.Marshal(blockIDs)
-	mgr.EnqueueSet(heightKey, string(idsData))
-
-	                       
-	idKey := keys.KeyBlockIDToHeight(block.BlockHash)
-	mgr.EnqueueSet(idKey, strconv.FormatUint(block.Header.Height, 10))
-
-	                              
-	mgr.EnqueueSet(keys.KeyLatestHeight(), strconv.FormatUint(block.Header.Height, 10))
-
-	                        
-	                        
-	mgr.cachedBlocksMu.Lock()
-	cacheFound := false
-	for i, v := range mgr.cachedBlocks {
-		if v != nil && v.BlockHash == block.BlockHash {
-			mgr.cachedBlocks[i] = block
-			cacheFound = true
-			break
-		}
-	}
-	if !cacheFound {
-		cfg := mgr.cfg
-		if cfg == nil {
-			cfg = config.DefaultConfig()
-		}
-		if len(mgr.cachedBlocks) >= cfg.Database.BlockCacheSize {
-			mgr.cachedBlocks = mgr.cachedBlocks[1:]
-		}
-		mgr.cachedBlocks = append(mgr.cachedBlocks, block)
-	}
-	mgr.cachedBlocksMu.Unlock()
-
-	return nil
+	                                   
+	return mgr.SaveBlockIndexes(block)
 }
 
                                                                            
@@ -358,22 +459,32 @@ func (mgr *Manager) getBlockByIDFallback(blockID string) (*pb.Block, error) {
 	return nil, fmt.Errorf("block with ID %s not found", blockID)
 }
 
-                                                                                         
+                                                                           
+                                                                               
 func (mgr *Manager) GetLatestBlockHeight() (uint64, error) {
 	latestKey := keys.KeyLatestHeight()
 	val, err := mgr.Read(latestKey)
+	if errors.Is(err, pebble.ErrNotFound) {
+		if runtimeDB, dbErr := mgr.dbForStorageClass(keys.StorageRuntime); dbErr == nil {
+			if raw, closer, getErr := runtimeDB.Get([]byte(latestKey)); getErr == nil {
+				val = string(raw)
+				_ = closer.Close()
+				err = nil
+			}
+		}
+	}
 	if err != nil {
 		return 0, err
 	}
-	height, err := strconv.ParseUint(val, 10, 64)
-	if err != nil {
-		return 0, err
-	}
-	return height, nil
+	return strconv.ParseUint(strings.TrimSpace(val), 10, 64)
 }
 
-                                                                                        
+                                                                                                                                      
+                                                       
 func (mgr *Manager) GetCurrentHeight() uint64 {
+	if h, ok, err := mgr.GetFinalizedStateHeight(); err == nil && ok {
+		return h
+	}
 	height, err := mgr.GetLatestBlockHeight()
 	if err != nil {
 		return 0

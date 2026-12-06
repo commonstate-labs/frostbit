@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest'
+import en from './locales/en'
+import zh from './locales/zh'
+import type { DetailKind } from './detailRoutes'
+import { formatDetailShortId, formatPageTitle, resolveHtmlLang, type AppTab } from './pageTitle'
+
+const ALL_TABS: AppTab[] = [
+  'overview', 'miner_status', 'search', 'trading', 'campaigns', 'withdrawals',
+  'recharges', 'dkg', 'witness_miner', 'bridge', 'recent_txs', 'tokens',
+  'referral', 'activity', 'docs_center', 'assets',
+]
+
+const ALL_DETAILS: DetailKind[] = ['tx', 'block', 'address', 'recharge', 'withdraw', 'migration', 'withdraw-part', 'holders', 'asset']
+
+const makeT = (messages: typeof en) => (key: string) => {
+  const [group, field] = key.split('.')
+  if (group === 'nav' && field && field in messages.nav) return messages.nav[field as keyof typeof messages.nav]
+  return key
+}
+
+describe('pageTitle', () => {
+  it('resolves html lang attribute cleanly', () => {
+    expect(resolveHtmlLang('en')).toBe('en')
+    expect(resolveHtmlLang('zh')).toBe('zh-CN')
+    expect(resolveHtmlLang('zh-CN')).toBe('zh-CN')
+  })
+
+  it('formats all 16 tabs in both en and zh locales without raw keys', () => {
+    for (const [locale, messages] of [['en', en], ['zh', zh]] as const) {
+      const t = makeT(messages)
+      for (const tab of ALL_TABS) {
+        const title = formatPageTitle({ tab, tradingSubTab: 'spot', detailRoute: null, locale, t })
+        expect(title).toMatch(/ · FrostBit$/)
+        expect(title).not.toContain('nav.')
+      }
+    }
+    expect(formatPageTitle({ tab: 'assets', tradingSubTab: 'spot', detailRoute: null, locale: 'en', t: makeT(en) })).toBe('My assets · FrostBit')
+    expect(formatPageTitle({ tab: 'docs_center', tradingSubTab: 'spot', detailRoute: null, locale: 'zh', t: makeT(zh) })).toBe('文档中心 · FrostBit')
+    expect(formatPageTitle({ tab: 'docs_center', tradingSubTab: 'spot', detailRoute: null, docTitle: 'Wallet Setup & Connection', locale: 'en', t: makeT(en) })).toBe('Wallet Setup & Connection · Docs · FrostBit')
+    expect(formatPageTitle({ tab: 'docs_center', tradingSubTab: 'spot', detailRoute: null, docTitle: '钱包与连接', locale: 'zh', t: makeT(zh) })).toBe('钱包与连接 · 文档中心 · FrostBit')
+  })
+
+  it('differentiates spot and perpetual trading sub-tabs', () => {
+    expect(formatPageTitle({ tab: 'trading', tradingSubTab: 'spot', detailRoute: null, locale: 'en', t: makeT(en) })).toBe('Spot · FrostBit')
+    expect(formatPageTitle({ tab: 'trading', tradingSubTab: 'futures', detailRoute: null, locale: 'en', t: makeT(en) })).toBe('Perpetual · FrostBit')
+    expect(formatPageTitle({ tab: 'trading', tradingSubTab: 'spot', detailRoute: null, locale: 'zh', t: makeT(zh) })).toBe('现货 · FrostBit')
+    expect(formatPageTitle({ tab: 'trading', tradingSubTab: 'futures', detailRoute: null, locale: 'zh', t: makeT(zh) })).toBe('永续合约 · FrostBit')
+  })
+
+  it('formats all 9 detail kinds with numeric block, truncated hash, and invalid fallback', () => {
+    const longHash = '0x' + 'a1b2c3d4'.repeat(8)
+    expect(formatDetailShortId('block', '12345')).toBe('#12345')
+    expect(formatDetailShortId('tx', longHash)).toBe('0xa1b2c3d4…b2c3d4')
+    expect(formatDetailShortId('withdraw', 'w-9001')).toBe('w-9001')
+
+    for (const kind of ALL_DETAILS) {
+      const validEn = formatPageTitle({ tab: 'search', tradingSubTab: 'spot', detailRoute: { kind, id: kind === 'block' ? '42' : longHash, node: '', valid: true }, locale: 'en', t: makeT(en) })
+      const validZh = formatPageTitle({ tab: 'search', tradingSubTab: 'spot', detailRoute: { kind, id: kind === 'block' ? '42' : longHash, node: '', valid: true }, locale: 'zh', t: makeT(zh) })
+      const invalidEn = formatPageTitle({ tab: 'search', tradingSubTab: 'spot', detailRoute: { kind, id: 'bad/id', node: '', valid: false }, locale: 'en', t: makeT(en) })
+      expect(validEn).toContain(kind === 'block' ? '#42' : '0xa1b2c3d4…b2c3d4')
+      expect(validZh).toMatch(/ · FrostBit$/)
+      expect(invalidEn).not.toContain('bad/id')
+      expect(invalidEn).toMatch(/ · FrostBit$/)
+    }
+  })
+})

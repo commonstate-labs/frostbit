@@ -109,6 +109,8 @@ export default {
     recent_txs: '全网交易',
     referral: '账户中心',
     activity: '我的活动',
+    assets: '我的资产',
+    docs_center: '文档中心',
     more: '更多'
   },
   navMore: {
