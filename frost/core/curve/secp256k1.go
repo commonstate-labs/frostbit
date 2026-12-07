@@ -2,10 +2,15 @@ package curve
 
 import (
 	"crypto/elliptic"
+	"errors"
+	"fmt"
 	"math/big"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 )
+
+                                                                                 
+var ErrInvalidEVMSecp256k1PubKey = errors.New("invalid EVM secp256k1 x-only public key")
 
                                                          
 type Secp256k1Group struct {
@@ -83,4 +88,46 @@ func (g *Secp256k1Group) DecompressPoint(data []byte) Point {
 		X: pubKey.X(),
 		Y: pubKey.Y(),
 	}
+}
+
+                                                                                                                  
+                                                   
+                                                                                                                    
+func ValidateEVMSecp256k1XOnlyPubKey(px []byte) (Point, error) {
+	if len(px) != 32 {
+		return Point{}, fmt.Errorf("%w: length=%d", ErrInvalidEVMSecp256k1PubKey, len(px))
+	}
+	params := btcec.S256().Params()
+	x := new(big.Int).SetBytes(px)
+	if x.Sign() <= 0 || x.Cmp(params.N) >= 0 {
+		return Point{}, fmt.Errorf("%w: x out of (0, N)", ErrInvalidEVMSecp256k1PubKey)
+	}
+	if x.Cmp(params.Gx) == 0 {
+		return Point{}, fmt.Errorf("%w: x equals generator Gx", ErrInvalidEVMSecp256k1PubKey)
+	}
+
+	p := params.P
+	y2 := new(big.Int).Mul(x, x)
+	y2.Mod(y2, p)
+	y2.Mul(y2, x)
+	y2.Mod(y2, p)
+	y2.Add(y2, big.NewInt(7))
+	y2.Mod(y2, p)
+
+	exp := new(big.Int).Add(p, big.NewInt(1))
+	exp.Rsh(exp, 2)                                    
+	y := new(big.Int).Exp(y2, exp, p)
+
+	check := new(big.Int).Mul(y, y)
+	check.Mod(check, p)
+	if check.Cmp(y2) != 0 {
+		return Point{}, fmt.Errorf("%w: x not on secp256k1", ErrInvalidEVMSecp256k1PubKey)
+	}
+	if y.Bit(0) == 1 {
+		y.Sub(p, y)
+	}
+	if !btcec.S256().IsOnCurve(x, y) {
+		return Point{}, fmt.Errorf("%w: recovered point not on secp256k1", ErrInvalidEVMSecp256k1PubKey)
+	}
+	return Point{X: x, Y: y}, nil
 }

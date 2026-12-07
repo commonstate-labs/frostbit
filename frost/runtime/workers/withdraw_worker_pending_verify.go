@@ -12,12 +12,14 @@ import (
 	"dex/frost/runtime/types"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/txverify"
 	"google.golang.org/protobuf/proto"
 )
 
 type pendingSignatureContext struct {
 	btc                        *btc.BTCTemplate
+	signAlgo                   pb.SignAlgo
 	hashes, operators, scripts [][]byte
 	guardian                   []byte
 }
@@ -96,9 +98,14 @@ func (w *WithdrawWorker) recoverValidPendingWithdrawCandidates(jobs []*planning.
 		if len(cfgRaw) == 0 || len(vaultRaw) == 0 || proto.Unmarshal(cfgRaw, &cfg) != nil || proto.Unmarshal(vaultRaw, &vault) != nil || chain.NormalizeChain(cfg.Chain) != name || chain.NormalizeChain(vault.Chain) != name || vault.VaultId != job.VaultID || vault.KeyEpoch != job.KeyEpoch {
 			return fmt.Errorf("pending signature finalized context unavailable")
 		}
-		ctx.guardian = cfg.GuardianPubkey
+		spec, ok := types.ResolveVaultSpec(&cfg, job.VaultID)
+		if !ok {
+			return fmt.Errorf("pending signature vault spec unavailable")
+		}
+		ctx.guardian = spec.GuardianPubkey
+		ctx.signAlgo = vault.SignAlgo
 		if ctx.btc != nil {
-			if vault.SignAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340 {
+			if vault.SignAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340 || spec.SignAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340 {
 				return fmt.Errorf("pending BTC signature algorithm mismatch")
 			}
 			ctx.scripts = make([][]byte, len(ctx.btc.Inputs))
@@ -116,22 +123,37 @@ func (w *WithdrawWorker) recoverValidPendingWithdrawCandidates(jobs []*planning.
 				return err
 			}
 		} else {
-			if vault.SignAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128 {
+			if !protocol.IsAccountSignAlgo(spec.SignAlgo) || vault.SignAlgo != spec.SignAlgo {
 				return fmt.Errorf("pending account signature algorithm mismatch")
 			}
 			template, e := evm.FromJSON(job.TemplateData)
 			if e != nil {
 				return e
 			}
-			operator, e := evm.CanonicalBN128PublicKey(vault.GroupPubkey)
-			if e != nil {
-				return e
+			var operator, guardian []byte
+			switch spec.SignAlgo {
+			case pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128:
+				operator, e = evm.CanonicalBN128PublicKey(vault.GroupPubkey)
+				if e != nil {
+					return e
+				}
+				guardian, e = evm.CanonicalBN128PublicKey(spec.GuardianPubkey)
+				if e != nil {
+					return e
+				}
+			case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
+				operator, e = evm.CanonicalEVMSecp256k1PublicKey(vault.GroupPubkey)
+				if e != nil {
+					return e
+				}
+				guardian, e = evm.CanonicalEVMSecp256k1PublicKey(spec.GuardianPubkey)
+				if e != nil {
+					return e
+				}
+			default:
+				return fmt.Errorf("pending account signature algorithm mismatch")
 			}
-			guardian, e := evm.CanonicalBN128PublicKey(cfg.GuardianPubkey)
-			if e != nil {
-				return e
-			}
-			if cfg.AuthorityProtocol != 3 || template.AuthorityProtocol != 3 || !bytes.Equal(template.GuardianPubkey, guardian) || bytes.Equal(operator, guardian) || template.VaultID != job.VaultID || template.KeyEpoch != job.KeyEpoch || !bytes.Equal(template.TemplateHash(), job.TemplateHash) {
+			if spec.AuthorityProtocol != protocol.AuthorityProtocolForAlgo(spec.SignAlgo) || template.AuthorityProtocol != spec.AuthorityProtocol || !bytes.Equal(template.GuardianPubkey, guardian) || bytes.Equal(operator, guardian) || template.VaultID != job.VaultID || template.KeyEpoch != job.KeyEpoch || !bytes.Equal(template.TemplateHash(), job.TemplateHash) {
 				return fmt.Errorf("pending account signature context mismatch")
 			}
 			hash, e := template.SigningHash()
@@ -166,14 +188,15 @@ func (w *WithdrawWorker) recoverValidPendingWithdrawCandidates(jobs []*planning.
 					continue
 				}
 			} else {
-				if len(tx.SignedPackageBytes) != evm.SchnorrSigWithYSize || len(tx.GuardianSigs) != 1 || len(tx.GuardianSigs[0]) != evm.SchnorrSigWithYSize {
+				sigSize := protocol.AccountSignatureSize(ctx.signAlgo)
+				if sigSize == 0 || len(tx.SignedPackageBytes) != sigSize || len(tx.GuardianSigs) != 1 || len(tx.GuardianSigs[0]) != sigSize {
 					continue
 				}
-				operatorOK, e, p := verifySignatureWithRecover(pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128, ctx.operators[0], ctx.hashes[0], tx.SignedPackageBytes)
+				operatorOK, e, p := verifySignatureWithRecover(ctx.signAlgo, ctx.operators[0], ctx.hashes[0], tx.SignedPackageBytes)
 				if !operatorOK || e != nil || p != nil {
 					continue
 				}
-				guardianOK, e, p := verifySignatureWithRecover(pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128, ctx.guardian, ctx.hashes[0], tx.GuardianSigs[0])
+				guardianOK, e, p := verifySignatureWithRecover(ctx.signAlgo, ctx.guardian, ctx.hashes[0], tx.GuardianSigs[0])
 				if !guardianOK || e != nil || p != nil {
 					continue
 				}

@@ -6,6 +6,7 @@ import (
 	"dex/keys"
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"sync"
 
 	"github.com/cockroachdb/pebble"
+	bls12381 "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"go.dedis.ch/kyber/v3"
 	"google.golang.org/protobuf/proto"
 )
@@ -311,7 +313,16 @@ func (t *Tracker) OnCheckpointExecuted(height uint64, blockHash, stateRoot []byt
 		return
 	}
 	chainID := pb.GetDefaultChainID()
-	nextRoot, err := ValidatorSetRoot(chainID, nextSet)
+	expectedVersion := protocol.CertExpectedCommitteeVersion(chainID, height)
+	signerAlgo := protocol.CertSignerSignAlgo(chainID, height)
+	nextAlgo := protocol.CertNextSetSignAlgo(chainID, height)
+	if signerAlgo != nextAlgo {
+		if err := ValidateMinerSetForAlgo(nextSet, nextAlgo); err != nil {
+			logs.Error("[CertChain] checkpoint %d rejected cutover Active set: %v", height, err)
+			return
+		}
+	}
+	nextRoot, err := ValidatorSetRootForVersion(chainID, expectedVersion, nextSet)
 	if err != nil {
 		logs.Error("[CertChain] checkpoint %d failed to commit Active set: %v", height, err)
 		return
@@ -326,13 +337,13 @@ func (t *Tracker) OnCheckpointExecuted(height uint64, blockHash, stateRoot []byt
 	}
 
 	previousFullSet, _ := cloneMinerSet(t.prevMinerSet)
-	committee, committeeAddrIndex, err := SelectTopStakeCommittee(previousFullSet)
+	committee, committeeAddrIndex, err := SelectTopStakeCommitteeForAlgo(previousFullSet, signerAlgo)
 	if err != nil || len(committee) == 0 {
 		logs.Error("[CertChain] checkpoint %d cannot derive signing committee: %v", height, err)
 		return
 	}
 	diffs := DiffMinerSets(previousFullSet, nextSet)
-	if err := validateMinerDiffPublicKeys(diffs); err != nil {
+	if err := validateMinerDiffPublicKeysForAlgo(diffs, nextAlgo); err != nil {
 		logs.Error("[CertChain] checkpoint %d rejected invalid changed BLS key: %v", height, err)
 		return
 	}
@@ -342,18 +353,22 @@ func (t *Tracker) OnCheckpointExecuted(height uint64, blockHash, stateRoot []byt
 	}
 	minerCount := uint32(len(previousFullSet))
 	committeeSize := uint32(len(committee))
-	digest := ComputeCertDigest(CertDigestInput{
+	digest, err := ComputeCertDigestStrict(CertDigestInput{
 		ChainID:              chainID,
 		Height:               height,
 		BlockHash:            blockHash,
 		StateRoot:            stateRoot,
 		PrevCheckpoint:       prevCP,
 		MinerCount:           minerCount,
-		CommitteeVersion:     CommitteeVersionWeightedTopStakeV3,
+		CommitteeVersion:     expectedVersion,
 		CommitteeSize:        committeeSize,
 		NextValidatorSetRoot: nextRoot,
 		Diffs:                diffs,
 	})
+	if err != nil {
+		logs.Error("[CertChain] checkpoint %d failed to compute digest: %v", height, err)
+		return
+	}
 
 	t.pending = &pendingCert{
 		ChainID:              chainID,
@@ -363,7 +378,7 @@ func (t *Tracker) OnCheckpointExecuted(height uint64, blockHash, stateRoot []byt
 		Diffs:                diffs,
 		PrevCheckpoint:       prevCP,
 		MinerCount:           minerCount,
-		CommitteeVersion:     CommitteeVersionWeightedTopStakeV3,
+		CommitteeVersion:     expectedVersion,
 		CommitteeSize:        committeeSize,
 		NextValidatorSetRoot: append([]byte(nil), nextRoot...),
 		Digest:               digest,
@@ -381,8 +396,8 @@ func (t *Tracker) OnCheckpointExecuted(height uint64, blockHash, stateRoot []byt
 	t.prevMinerSet, t.addrIndex = cloneMinerSet(nextSet)
 
 	totalWeight := committeeTotalWeight(committee)
-	logs.Info("[CertChain] Checkpoint %d executed: Active=%d committee=%d totalWeight=%d quorumWeight=%d nextRoot=%x digest=%x...",
-		height, len(previousFullSet), len(committee), totalWeight, WeightedQuorumThreshold(totalWeight), nextRoot[:8], digest[:8])
+	logs.Info("[CertChain] Checkpoint %d executed: ver=%d Active=%d committee=%d totalWeight=%d quorumWeight=%d nextRoot=%x digest=%x...",
+		height, expectedVersion, len(previousFullSet), len(committee), totalWeight, WeightedQuorumThreshold(totalWeight), nextRoot[:8], digest[:8])
 	if t.onDigestReady != nil && t.localAddress != "" {
 		t.scheduleLocalCertSignsLocked(height, true)
 	}
@@ -489,18 +504,16 @@ func (t *Tracker) processCertSignLocked(checkpointHeight uint64, fromAddress str
 			checkpointHeight, fromAddress, txDigest[:min(8, len(txDigest))], pending.Digest[:min(8, len(pending.Digest))])
 	}
 
-	                                                                         
-	pubKey, err := utils.DeserializePublicKey(miner.PubKey)
-	if err != nil {
-		return fmt.Errorf("deserialize pubkey for %s (index %d): %w", fromAddress, miner.Index, err)
-	}
-	if err := utils.BLSVerifySignature(pubKey, string(pending.Digest), blsSig); err != nil {
+	                                                                                                                              
+	signerAlgo := protocol.CertSignerSignAlgo(pending.ChainID, checkpointHeight)
+	if err := verifySingleCertSignature(signerAlgo, miner.PubKey, pending.Digest, blsSig); err != nil {
 		return fmt.Errorf("BLS verify failed for %s (index %d): %w", fromAddress, miner.Index, err)
 	}
 
 	                  
-	pending.Signatures[miner.Index] = blsSig
-	t.persistSignature(checkpointHeight, miner.Index, blsSig)
+	sigCopy := append([]byte(nil), blsSig...)
+	pending.Signatures[miner.Index] = sigCopy
+	t.persistSignature(checkpointHeight, miner.Index, sigCopy)
 
 	signedWeight, totalWeight := pendingSignedWeight(pending)
 	threshold := WeightedQuorumThreshold(totalWeight)
@@ -553,7 +566,8 @@ func (t *Tracker) UpdateMinerSet(miners []MinerSnapshot) error {
 			EffectiveWeight: m.EffectiveWeight,
 		}
 	}
-	if err := validateMinerSet(input); err != nil {
+	genesisAlgo := protocol.CertGenesisSignAlgo(pb.GetDefaultChainID())
+	if err := ValidateMinerSetForAlgo(input, genesisAlgo); err != nil {
 		return fmt.Errorf("invalid bootstrap Active set: %w", err)
 	}
 	t.mu.Lock()
@@ -618,29 +632,15 @@ func (t *Tracker) tryAssembleLocked(pending *pendingCert) {
 	maxIdx := allIndexes[len(allIndexes)-1]
 	bitmapLen := int(maxIdx/8) + 1
 	bitmap := make([]byte, bitmapLen)
-	sigs := make([][]byte, 0, len(allIndexes))
-	pubKeys := make([]kyber.Point, 0, len(allIndexes))
-
 	for _, idx := range allIndexes {
 		bitmap[idx/8] |= 1 << (idx % 8)
-		sigs = append(sigs, pending.Signatures[idx])
-		if miner, ok := pending.MinerSet[idx]; ok {
-			if pk, err := utils.DeserializePublicKey(miner.PubKey); err == nil {
-				pubKeys = append(pubKeys, pk)
-			}
-		}
 	}
 
-	             
-	aggSig, err := utils.AggregateBLS(sigs)
+	                                                                     
+	signerAlgo := protocol.CertSignerSignAlgo(pending.ChainID, pending.Height)
+	aggSig, err := aggregateAndVerifyCertSignatures(signerAlgo, pending, allIndexes)
 	if err != nil {
-		logs.Error("[CertChain] Failed to aggregate BLS signatures: %v", err)
-		return
-	}
-
-	                     
-	if err := utils.BLSAggregateVerify(pubKeys, pending.Digest, aggSig); err != nil {
-		logs.Error("[CertChain] Aggregate signature verification failed: %v", err)
+		logs.Error("[CertChain] Failed to aggregate/verify signatures at height %d: %v", pending.Height, err)
 		return
 	}
 
@@ -771,7 +771,8 @@ func (t *Tracker) loadMinerSetSnapshotMode(cpHeight uint64, strict bool) (map[ui
 		}
 		addrIndex[m.Address] = m.Index
 	}
-	if err := validateMinerSet(miners); err != nil {
+	algo := minerSetSnapshotAlgo(pb.GetDefaultChainID(), cpHeight)
+	if err := ValidateMinerSetForAlgo(miners, algo); err != nil {
 		if strict {
 			return nil, nil, fmt.Errorf("invalid certificate miner snapshot %d: %w", cpHeight, err)
 		}
@@ -779,6 +780,81 @@ func (t *Tracker) loadMinerSetSnapshotMode(cpHeight uint64, strict bool) (map[ui
 		return map[uint32]*MinerSnapshot{}, map[string]uint32{}, nil
 	}
 	return miners, addrIndex, nil
+}
+
+func minerSetSnapshotAlgo(chainID, cpHeight uint64) pb.SignAlgo {
+	if cpHeight == 0 {
+		return protocol.CertGenesisSignAlgo(chainID)
+	}
+	return protocol.CertSignerSignAlgo(chainID, cpHeight)
+}
+
+func verifySingleCertSignature(algo pb.SignAlgo, pubKeyBytes, digest, sig []byte) error {
+	switch algo {
+	case pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2:
+		pubKey, err := utils.DeserializePublicKey(pubKeyBytes)
+		if err != nil {
+			return fmt.Errorf("deserialize BN256 pubkey: %w", err)
+		}
+		return utils.BLSVerifySignature(pubKey, string(digest), sig)
+	case pb.SignAlgo_SIGN_ALGO_BLS12381_G2:
+		return utils.BLS12381Verify(pubKeyBytes, digest, sig, utils.DSTBLS12381CertChain)
+	default:
+		return fmt.Errorf("unsupported certificate BLS algorithm: %v", algo)
+	}
+}
+
+func aggregateAndVerifyCertSignatures(algo pb.SignAlgo, pending *pendingCert, allIndexes []uint32) ([]byte, error) {
+	sigs := make([][]byte, 0, len(allIndexes))
+	for _, idx := range allIndexes {
+		sigs = append(sigs, pending.Signatures[idx])
+	}
+	switch algo {
+	case pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2:
+		pubKeys := make([]kyber.Point, 0, len(allIndexes))
+		for _, idx := range allIndexes {
+			miner := pending.MinerSet[idx]
+			if miner == nil {
+				return nil, fmt.Errorf("missing miner %d in pending committee", idx)
+			}
+			pk, err := utils.DeserializePublicKey(miner.PubKey)
+			if err != nil {
+				return nil, fmt.Errorf("deserialize BN256 pubkey %d: %w", idx, err)
+			}
+			pubKeys = append(pubKeys, pk)
+		}
+		aggSig, err := utils.AggregateBLS(sigs)
+		if err != nil {
+			return nil, fmt.Errorf("aggregate BN256 signatures: %w", err)
+		}
+		if err := utils.BLSAggregateVerify(pubKeys, pending.Digest, aggSig); err != nil {
+			return nil, fmt.Errorf("verify BN256 aggregate signature: %w", err)
+		}
+		return aggSig, nil
+	case pb.SignAlgo_SIGN_ALGO_BLS12381_G2:
+		points := make([]bls12381.G2Affine, 0, len(allIndexes))
+		for _, idx := range allIndexes {
+			miner := pending.MinerSet[idx]
+			if miner == nil {
+				return nil, fmt.Errorf("missing miner %d in pending committee", idx)
+			}
+			pt, err := utils.DecodeCanonicalBLS12381PublicKey(miner.PubKey)
+			if err != nil {
+				return nil, fmt.Errorf("decode BLS12-381 pubkey %d: %w", idx, err)
+			}
+			points = append(points, pt)
+		}
+		aggSig, err := utils.AggregateBLS12381Signatures(sigs)
+		if err != nil {
+			return nil, fmt.Errorf("aggregate BLS12-381 signatures: %w", err)
+		}
+		if err := utils.BLS12381AggregateVerifyPoints(points, pending.Digest, aggSig, utils.DSTBLS12381CertChain); err != nil {
+			return nil, fmt.Errorf("verify BLS12-381 aggregate signature: %w", err)
+		}
+		return aggSig, nil
+	default:
+		return nil, fmt.Errorf("unsupported certificate BLS algorithm: %v", algo)
+	}
 }
 
 func (t *Tracker) loadCheckpointRecord(height uint64) *pb.CheckpointCertificate {
@@ -861,10 +937,23 @@ func (t *Tracker) SyncPendingFromCertificate(cert *pb.CheckpointCertificate) {
 	if cert == nil || cert.Height == 0 {
 		return
 	}
+	chainID := pb.GetDefaultChainID()
+	expectedVersion := protocol.CertExpectedCommitteeVersion(chainID, cert.Height)
+	if cert.ChainId != chainID || cert.CommitteeVersion != expectedVersion {
+		logs.Error("[CertChain] cannot restore certified pending height=%d: invalid chain/version (%d/V%d)", cert.Height, cert.ChainId, cert.CommitteeVersion)
+		return
+	}
+	signerAlgo := protocol.CertSignerSignAlgo(chainID, cert.Height)
+	nextAlgo := protocol.CertNextSetSignAlgo(chainID, cert.Height)
+	digest, err := certDigestFromCertStrict(cert)
+	if err != nil {
+		logs.Error("[CertChain] cannot restore certified pending height=%d: %v", cert.Height, err)
+		return
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	fullSignerSet, _ := cloneMinerSet(t.prevMinerSet)
-	committee, addrIndex, err := SelectTopStakeCommittee(fullSignerSet)
+	committee, addrIndex, err := SelectTopStakeCommitteeForAlgo(fullSignerSet, signerAlgo)
 	if err != nil || len(committee) == 0 {
 		logs.Error("[CertChain] cannot restore certified pending height=%d: derive committee: %v", cert.Height, err)
 		return
@@ -875,11 +964,17 @@ func (t *Tracker) SyncPendingFromCertificate(cert *pb.CheckpointCertificate) {
 		return
 	}
 	nextSet, _ := cloneMinerSet(fullSignerSet)
-	if err := applyMinerDiffs(nextSet, diffs); err != nil {
+	if err := applyMinerDiffsForAlgo(nextSet, diffs, nextAlgo); err != nil {
 		logs.Error("[CertChain] cannot restore certified pending height=%d: %v", cert.Height, err)
 		return
 	}
-	nextRoot, err := ValidatorSetRoot(cert.ChainId, nextSet)
+	if signerAlgo != nextAlgo {
+		if err := ValidateMinerSetForAlgo(nextSet, nextAlgo); err != nil {
+			logs.Error("[CertChain] cannot restore certified pending height=%d: cutover Active set invalid: %v", cert.Height, err)
+			return
+		}
+	}
+	nextRoot, err := ValidatorSetRootForVersion(cert.ChainId, cert.CommitteeVersion, nextSet)
 	if err != nil || !bytes.Equal(nextRoot, cert.NextValidatorSetRoot) {
 		logs.Error("[CertChain] cannot restore certified pending height=%d: next Active-set root mismatch", cert.Height)
 		return
@@ -895,7 +990,7 @@ func (t *Tracker) SyncPendingFromCertificate(cert *pb.CheckpointCertificate) {
 		CommitteeVersion:     cert.CommitteeVersion,
 		CommitteeSize:        cert.CommitteeSize,
 		NextValidatorSetRoot: append([]byte(nil), cert.NextValidatorSetRoot...),
-		Digest:               CertDigestFromCert(cert),
+		Digest:               digest,
 		Signatures:           make(map[uint32][]byte),
 		MinerSet:             committee,
 		AddrIndex:            addrIndex,
@@ -927,23 +1022,35 @@ func (t *Tracker) SyncPendingFromCertificateChain(certs []*pb.CheckpointCertific
 		return fmt.Errorf("certificate chain revalidation failed: %w", err)
 	}
 
+	chainID := pb.GetDefaultChainID()
 	current, _ := cloneMinerSet(genesis)
 	var signerFullSet map[uint32]*MinerSnapshot
 	var signerCommittee map[uint32]*MinerSnapshot
 	var signerAddrIndex map[string]uint32
 	for _, cert := range certs {
+		signerAlgo := protocol.CertSignerSignAlgo(chainID, cert.Height)
+		nextAlgo := protocol.CertNextSetSignAlgo(chainID, cert.Height)
 		signerFullSet, _ = cloneMinerSet(current)
 		var err error
-		signerCommittee, signerAddrIndex, err = SelectTopStakeCommittee(signerFullSet)
+		signerCommittee, signerAddrIndex, err = SelectTopStakeCommitteeForAlgo(signerFullSet, signerAlgo)
 		if err != nil {
 			return fmt.Errorf("derive committee at height %d: %w", cert.Height, err)
 		}
-		if err := applyCertificateDiffs(current, cert.Diffs); err != nil {
+		if err := applyCertificateDiffsForAlgo(current, cert.Diffs, nextAlgo); err != nil {
 			return fmt.Errorf("replay Active set at height %d: %w", cert.Height, err)
+		}
+		if signerAlgo != nextAlgo {
+			if err := ValidateMinerSetForAlgo(current, nextAlgo); err != nil {
+				return fmt.Errorf("validate cutover Active set at height %d: %w", cert.Height, err)
+			}
 		}
 	}
 	last := certs[len(certs)-1]
 	diffs, err := minerDiffsFromPB(last.Diffs)
+	if err != nil {
+		return err
+	}
+	lastDigest, err := certDigestFromCertStrict(last)
 	if err != nil {
 		return err
 	}
@@ -962,7 +1069,7 @@ func (t *Tracker) SyncPendingFromCertificateChain(certs []*pb.CheckpointCertific
 		CommitteeVersion:     last.CommitteeVersion,
 		CommitteeSize:        last.CommitteeSize,
 		NextValidatorSetRoot: append([]byte(nil), last.NextValidatorSetRoot...),
-		Digest:               CertDigestFromCert(last),
+		Digest:               lastDigest,
 		Signatures:           make(map[uint32][]byte),
 		MinerSet:             signerCommittee,
 		AddrIndex:            signerAddrIndex,
@@ -995,7 +1102,12 @@ func (t *Tracker) restorePendingV2FromMetaLocked(meta *pb.CheckpointCertificate)
 }
 
 func (t *Tracker) restorePendingV2FromMetaModeLocked(meta *pb.CheckpointCertificate, strict bool) (*pendingCert, error) {
-	if meta == nil || meta.Height == 0 || meta.ChainId != pb.GetDefaultChainID() || meta.CommitteeVersion != CommitteeVersionWeightedTopStakeV3 {
+	chainID := pb.GetDefaultChainID()
+	expectedVersion := uint32(0)
+	if meta != nil && meta.Height > 0 {
+		expectedVersion = protocol.CertExpectedCommitteeVersion(chainID, meta.Height)
+	}
+	if meta == nil || meta.Height == 0 || meta.ChainId != chainID || meta.CommitteeVersion != expectedVersion {
 		if strict {
 			return nil, fmt.Errorf("invalid persisted pending certificate identity")
 		}
@@ -1027,6 +1139,8 @@ func (t *Tracker) restorePendingV2FromMetaModeLocked(meta *pb.CheckpointCertific
 		}
 		certified = true
 	}
+	signerAlgo := protocol.CertSignerSignAlgo(chainID, meta.Height)
+	nextAlgo := protocol.CertNextSetSignAlgo(chainID, meta.Height)
 	fullSignerSet, _, err := t.loadMinerSetSnapshotMode(meta.Height, strict)
 	if err != nil {
 		return nil, err
@@ -1038,7 +1152,7 @@ func (t *Tracker) restorePendingV2FromMetaModeLocked(meta *pb.CheckpointCertific
 		logs.Warn("[CertChain] ignored pending checkpoint %d: missing or mismatched full signer set", meta.Height)
 		return nil, nil
 	}
-	committee, addrIndex, err := SelectTopStakeCommittee(fullSignerSet)
+	committee, addrIndex, err := SelectTopStakeCommitteeForAlgo(fullSignerSet, signerAlgo)
 	if err != nil || meta.CommitteeSize != uint32(len(committee)) {
 		if strict {
 			return nil, fmt.Errorf("pending certificate %d invalid committee metadata: %v", meta.Height, err)
@@ -1055,19 +1169,35 @@ func (t *Tracker) restorePendingV2FromMetaModeLocked(meta *pb.CheckpointCertific
 		return nil, nil
 	}
 	nextSet, _ := cloneMinerSet(fullSignerSet)
-	if err := applyMinerDiffs(nextSet, diffs); err != nil {
+	if err := applyMinerDiffsForAlgo(nextSet, diffs, nextAlgo); err != nil {
 		if strict {
 			return nil, fmt.Errorf("pending certificate %d invalid Active diff: %w", meta.Height, err)
 		}
 		logs.Warn("[CertChain] ignored pending checkpoint %d: bad Active diff: %v", meta.Height, err)
 		return nil, nil
 	}
-	nextRoot, err := ValidatorSetRoot(meta.ChainId, nextSet)
+	if signerAlgo != nextAlgo {
+		if err := ValidateMinerSetForAlgo(nextSet, nextAlgo); err != nil {
+			if strict {
+				return nil, fmt.Errorf("pending certificate %d invalid cutover Active set: %w", meta.Height, err)
+			}
+			logs.Warn("[CertChain] ignored pending checkpoint %d: bad cutover Active set: %v", meta.Height, err)
+			return nil, nil
+		}
+	}
+	nextRoot, err := ValidatorSetRootForVersion(meta.ChainId, meta.CommitteeVersion, nextSet)
 	if err != nil || !bytes.Equal(nextRoot, meta.NextValidatorSetRoot) {
 		if strict {
 			return nil, fmt.Errorf("pending certificate %d next Active root mismatch: %v", meta.Height, err)
 		}
 		logs.Warn("[CertChain] ignored pending checkpoint %d: next Active-set root mismatch", meta.Height)
+		return nil, nil
+	}
+	digest, err := certDigestFromCertStrict(meta)
+	if err != nil {
+		if strict {
+			return nil, fmt.Errorf("pending certificate %d digest: %w", meta.Height, err)
+		}
 		return nil, nil
 	}
 	pending := &pendingCert{
@@ -1081,7 +1211,7 @@ func (t *Tracker) restorePendingV2FromMetaModeLocked(meta *pb.CheckpointCertific
 		CommitteeVersion:     meta.CommitteeVersion,
 		CommitteeSize:        meta.CommitteeSize,
 		NextValidatorSetRoot: append([]byte(nil), meta.NextValidatorSetRoot...),
-		Digest:               CertDigestFromCert(meta),
+		Digest:               digest,
 		Signatures:           map[uint32][]byte{},
 		MinerSet:             committee,
 		AddrIndex:            addrIndex,
@@ -1104,8 +1234,7 @@ func (t *Tracker) restorePendingV2FromMetaModeLocked(meta *pb.CheckpointCertific
 				}
 				continue
 			}
-			pubKey, keyErr := utils.DeserializePublicKey(miner.PubKey)
-			if keyErr == nil && utils.BLSVerifySignature(pubKey, string(pending.Digest), v) == nil {
+			if verifySingleCertSignature(signerAlgo, miner.PubKey, pending.Digest, v) == nil {
 				pending.Signatures[uint32(idx)] = append([]byte(nil), v...)
 			} else if strict {
 				return nil, fmt.Errorf("invalid persisted certificate signature %q", k)
@@ -1183,11 +1312,18 @@ func (t *Tracker) loadFromDBMode(strict bool) error {
 			return fmt.Errorf("checkpoint %d has no persisted certificate or pending record", t.lastCheckpoint)
 		}
 		if record != nil {
-			if err := applyCertificateDiffs(t.prevMinerSet, record.Diffs); err != nil {
+			chainID := pb.GetDefaultChainID()
+			signerAlgo := protocol.CertSignerSignAlgo(chainID, t.lastCheckpoint)
+			nextAlgo := protocol.CertNextSetSignAlgo(chainID, t.lastCheckpoint)
+			replayErr := applyCertificateDiffsForAlgo(t.prevMinerSet, record.Diffs, nextAlgo)
+			if replayErr == nil && signerAlgo != nextAlgo {
+				replayErr = ValidateMinerSetForAlgo(t.prevMinerSet, nextAlgo)
+			}
+			if replayErr != nil {
 				if strict {
-					return fmt.Errorf("replay checkpoint %d Active set: %w", t.lastCheckpoint, err)
+					return fmt.Errorf("replay checkpoint %d Active set: %w", t.lastCheckpoint, replayErr)
 				}
-				logs.Error("[CertChain] failed to replay checkpoint %d Active set: %v", t.lastCheckpoint, err)
+				logs.Error("[CertChain] failed to replay checkpoint %d Active set: %v", t.lastCheckpoint, replayErr)
 				t.prevMinerSet = make(map[uint32]*MinerSnapshot)
 				t.addrIndex = make(map[string]uint32)
 			} else {

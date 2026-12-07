@@ -4,8 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"dex/keys"
 	"dex/pb"
@@ -34,25 +32,23 @@ func BTCIsolationActive(read BTCIsolationReader) (bool, error) {
 	if version < uint64(protocol.BTCIsolationVersion) {
 		return false, nil
 	}
-	raw, found, err = read(keys.KeyProtocolUpgradeReceipt(uint64(protocol.BTCIsolationVersion)))
-	if err != nil {
-		return false, err
+	for v := uint64(protocol.BTCIsolationVersion); v <= version; v++ {
+		raw, found, err = read(keys.KeyProtocolUpgradeReceipt(v))
+		if err != nil {
+			return false, err
+		}
+		if !found {
+			return false, fmt.Errorf("BTC isolation activation receipt is missing")
+		}
+		parsed, err := protocol.ParseUpgradeReceipt(v, raw)
+		if err != nil {
+			return false, fmt.Errorf("invalid BTC isolation activation receipt: %w", err)
+		}
+		if parsed.ID == protocol.UpgradeBTCIsolationV3 {
+			return true, nil
+		}
 	}
-	if !found {
-		return false, fmt.Errorf("BTC isolation activation receipt is missing")
-	}
-	text := string(raw)
-	const prefix = "version=3;activation_height="
-	suffix := ";id=" + protocol.UpgradeBTCIsolationV3
-	if !strings.HasPrefix(text, prefix) || !strings.HasSuffix(text, suffix) {
-		return false, fmt.Errorf("invalid BTC isolation activation receipt")
-	}
-	heightRaw := strings.TrimSuffix(strings.TrimPrefix(text, prefix), suffix)
-	height, err := strconv.ParseUint(heightRaw, 10, 64)
-	if err != nil || height == 0 || strconv.FormatUint(height, 10) != heightRaw {
-		return false, fmt.Errorf("invalid BTC isolation activation height")
-	}
-	return true, nil
+	return false, nil
 }
 
 func btcIsolationHash(domain string, fields ...[]byte) []byte {

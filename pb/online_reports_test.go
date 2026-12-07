@@ -1,4 +1,4 @@
-package pb
+package pb_test
 
 import (
 	"errors"
@@ -6,13 +6,14 @@ import (
 	"reflect"
 	"testing"
 
+	"dex/pb"
 	"dex/protocol"
 
 	"google.golang.org/protobuf/proto"
 )
 
 func TestOnlineReportsProtobufRoundTrip(t *testing.T) {
-	want := &Block{BlockHash: "online-round-trip", Header: &BlockHeader{
+	want := &pb.Block{BlockHash: "online-round-trip", Header: &pb.BlockHeader{
 		Height: 7, SampledReports: []uint32{1, 2, 3}, OfflineReports: []uint32{2}, OnlineReports: []uint32{1, 3},
 	}}
 	field := want.Header.ProtoReflect().Descriptor().Fields().ByName("online_reports")
@@ -23,8 +24,8 @@ func TestOnlineReportsProtobufRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got Block
-	if err := UnmarshalSanitize(raw, &got); err != nil {
+	var got pb.Block
+	if err := pb.UnmarshalSanitize(raw, &got); err != nil {
 		t.Fatal(err)
 	}
 	if !proto.Equal(&got, want) || !reflect.DeepEqual(got.Header.OnlineReports, []uint32{1, 3}) {
@@ -40,7 +41,7 @@ func TestLivenessReportsSanitizeProtocolBoundaries(t *testing.T) {
 				for i := range indices {
 					indices[i] = uint32(i)
 				}
-				header := &BlockHeader{}
+				header := &pb.BlockHeader{}
 				switch side {
 				case "sampled":
 					header.SampledReports = indices
@@ -49,11 +50,11 @@ func TestLivenessReportsSanitizeProtocolBoundaries(t *testing.T) {
 				case "online":
 					header.OnlineReports = indices
 				}
-				err := Sanitize(&Block{Header: header})
+				err := pb.Sanitize(&pb.Block{Header: header})
 				if n <= protocol.MaxLivenessReportsPerBlock && err != nil {
 					t.Fatalf("bounded list rejected: %v", err)
 				}
-				if n > protocol.MaxLivenessReportsPerBlock && !errors.Is(err, ErrDataBloat) {
+				if n > protocol.MaxLivenessReportsPerBlock && !errors.Is(err, pb.ErrDataBloat) {
 					t.Fatalf("oversized list accepted: %v", err)
 				}
 			})

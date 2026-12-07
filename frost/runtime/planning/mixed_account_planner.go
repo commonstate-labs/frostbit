@@ -8,6 +8,7 @@ import (
 
 	chainpkg "dex/frost/chain"
 	"dex/frost/chain/evm"
+	"dex/frost/runtime/types"
 	"dex/keys"
 	"dex/pb"
 
@@ -59,7 +60,14 @@ func (p *JobWindowPlanner) planMixedAccountJobs(chainName string) ([]*Job, error
 			continue
 		}
 		var vault pb.FrostVaultState
-		if data := base[keys.KeyFrostVaultState(chainName, id)]; len(data) == 0 || proto.Unmarshal(data, &vault) != nil || vault.Status != "ACTIVE" || vault.KeyEpoch == 0 {
+		if data := base[keys.KeyFrostVaultState(chainName, id)]; len(data) == 0 || proto.Unmarshal(data, &vault) != nil || vault.KeyEpoch == 0 {
+			continue
+		}
+		allowSweepOnly := id == 0 && vault.Status == "DRAINING_OUT"
+		if vault.Status != "ACTIVE" && !allowSweepOnly {
+			continue
+		}
+		if _, ok := types.ResolveVaultSpec(&cfg, id); !ok {
 			continue
 		}
 		pending, err := parsePlannerUint64(base[keys.KeyFrostWithdrawLivePending(chainName, id)])
@@ -88,7 +96,7 @@ func (p *JobWindowPlanner) planMixedAccountJobs(chainName string) ([]*Job, error
 		if pending < chainpkg.MaxWithdrawalsPerBatch {
 			                                                                   
 			                                                                   
-			                                                               
+			                                              
 			first, err := p.readMixedLivePrefix(chainName, id, head, tail, 1)
 			if err != nil {
 				return nil, err
@@ -96,9 +104,19 @@ func (p *JobWindowPlanner) planMixedAccountJobs(chainName string) ([]*Job, error
 			if len(first) != 1 {
 				return nil, fmt.Errorf("mixed withdrawal pending/index mismatch for %s/%d", chainName, id)
 			}
-			oldest := first[0].RequestHeight
-			if currentHeight < oldest || currentHeight-oldest < chainpkg.AccountWithdrawBatchTimeoutBlocks {
-				continue
+			if first[0].IsVaultSweep {
+				                                                                                      
+				if !allowSweepOnly {
+					continue
+				}
+			} else {
+				if allowSweepOnly {
+					continue
+				}
+				oldest := first[0].RequestHeight
+				if currentHeight < oldest || currentHeight-oldest < chainpkg.AccountWithdrawBatchTimeoutBlocks {
+					continue
+				}
 			}
 			states = first
 			if limit > 1 && first[0].LiveSeq < tail {
@@ -117,6 +135,19 @@ func (p *JobWindowPlanner) planMixedAccountJobs(chainName string) ([]*Job, error
 		if uint64(len(states)) != limit {
 			return nil, fmt.Errorf("mixed withdrawal pending/index mismatch for %s/%d", chainName, id)
 		}
+		                                                                                                        
+		batchIsSweep := states[0].IsVaultSweep
+		if batchIsSweep != allowSweepOnly {
+			continue
+		}
+		cut := len(states)
+		for i := 1; i < len(states); i++ {
+			if states[i].IsVaultSweep != batchIsSweep {
+				cut = i
+				break
+			}
+		}
+		states = states[:cut]
 		ids := make([]string, len(states))
 		for i := range states {
 			ids[i] = states[i].WithdrawId

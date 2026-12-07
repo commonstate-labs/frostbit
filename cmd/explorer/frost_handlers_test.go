@@ -317,6 +317,90 @@ func TestHandleFrostVaultsShowsConfiguredGenesisVaultWithoutDKGSession(t *testin
 	}
 }
 
+func TestHandleFrostVaultsDualProtocolSpecsAndSweptInBalance(t *testing.T) {
+	const node = "node.example:443"
+	const v3Ref = "0x1111111111111111111111111111111111111111"
+	const v4Ref = "0x2222222222222222222222222222222222222222"
+	var configReads, totalReads atomic.Int32
+	srv := newFrostWithdrawV2TestServer([]string{node}, func(req *http.Request) (*http.Response, error) {
+		totalReads.Add(1)
+		switch req.URL.Path {
+		case "/frost/vault/list":
+			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.FrostVaultStateList{States: []*pb.FrostVaultState{
+				{
+					Chain: "eth", VaultId: 0, KeyEpoch: 3, GroupPubkey: []byte{0xaa, 0xbb},
+					SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128, Status: "DRAINING_OUT", ActiveSinceHeight: 1,
+					CommitteeMembers: []string{"m1", "m2", "m3", "m4"},
+				},
+				{
+					Chain: "eth", VaultId: 1, KeyEpoch: 1, GroupPubkey: []byte{0xcc, 0xdd},
+					SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM, Status: "ACTIVE", ActiveSinceHeight: 500,
+					CommitteeMembers: []string{"m1", "m2", "m3", "m4"},
+				},
+			}})
+		case "/frost/vault/config":
+			configReads.Add(1)
+			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.FrostVaultConfig{
+				Chain: "eth", VaultCount: 2, EvmChainId: 1,
+				VaultSpecs: []*pb.FrostVaultSpec{
+					{
+						VaultId: 0, SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128, AuthorityProtocol: 3,
+						GuardianPubkey: []byte{0x33, 0x33}, VaultRef: v3Ref,
+						DepositPolicy: pb.VaultDepositPolicy_VAULT_DEPOSIT_CLOSED, DepositCutoffHeight: 450, SweepActivateHeight: 500,
+					},
+					{
+						VaultId: 1, SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM, AuthorityProtocol: 4,
+						GuardianPubkey: []byte{0x44, 0x44}, VaultRef: v4Ref,
+						DepositPolicy: pb.VaultDepositPolicy_VAULT_DEPOSIT_OPEN,
+					},
+				},
+			})
+		case "/frost/vault/funds":
+			body := `{"funds":[
+				{"chain":"eth","asset":"ETH.USDT","vault_id":0,"total_balance":"500","available_balance":"500"},
+				{"chain":"eth","asset":"ETH.USDT","vault_id":1,"total_balance":"1500","available_balance":"1500","swept_in_balance":"1000"}
+			]}`
+			return &http.Response{
+				StatusCode: http.StatusOK, ContentLength: int64(len(body)),
+				Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body:   io.NopCloser(strings.NewReader(body)), Request: req,
+			}, nil
+		default:
+			return nil, fmt.Errorf("unexpected node path %s", req.URL.Path)
+		}
+	})
+
+	recorder := httptest.NewRecorder()
+	srv.handleFrostVaults(recorder, httptest.NewRequest(http.MethodGet, "/api/frost/vault/list?node="+node, nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var items []FrostVaultOverviewItem
+	if err := json.Unmarshal(recorder.Body.Bytes(), &items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("items=%d want 2", len(items))
+	}
+	if configReads.Load() != 1 || totalReads.Load() != 3 {
+		t.Fatalf("configReads=%d totalReads=%d want 1/3", configReads.Load(), totalReads.Load())
+	}
+	v0, v1 := items[0], items[1]
+	if v0.VaultID != 0 || v0.AuthorityProtocol != 3 || v0.SignAlgo != "SIGN_ALGO_SCHNORR_ALT_BN128" ||
+		v0.DepositPolicy != "VAULT_DEPOSIT_CLOSED" || v0.DepositCutoffHeight != 450 || v0.SweepActivateHeight != 500 ||
+		v0.GuardianPubkey != "3333" || v0.VaultRef != v3Ref || v0.Status != "DRAINING_OUT" {
+		t.Fatalf("unexpected v0: %+v", v0)
+	}
+	if v1.VaultID != 1 || v1.AuthorityProtocol != 4 || v1.SignAlgo != "SIGN_ALGO_SCHNORR_SECP256K1_EVM" ||
+		v1.DepositPolicy != "VAULT_DEPOSIT_OPEN" || v1.DepositCutoffHeight != 0 || v1.SweepActivateHeight != 0 ||
+		v1.GuardianPubkey != "4444" || v1.VaultRef != v4Ref || v1.Status != "ACTIVE" {
+		t.Fatalf("unexpected v1: %+v", v1)
+	}
+	if len(v1.VaultFunds) != 1 || v1.VaultFunds[0].SweptInBalance != "1000" {
+		t.Fatalf("missing swept_in_balance in v1 funds: %+v", v1.VaultFunds)
+	}
+}
+
 func TestFrostVaultOverviewNetworkMetadata(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

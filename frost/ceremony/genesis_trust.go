@@ -175,6 +175,11 @@ func configuredGenesisSignAlgo(chainName, raw string) (pb.SignAlgo, error) {
 			return pb.SignAlgo_SIGN_ALGO_UNSPECIFIED, errors.New("BTC cannot use BN128")
 		}
 		return pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128, nil
+	case "SCHNORR_SECP256K1_EVM", "SIGN_ALGO_SCHNORR_SECP256K1_EVM":
+		if chainName == "btc" {
+			return pb.SignAlgo_SIGN_ALGO_UNSPECIFIED, errors.New("BTC cannot use SCHNORR_SECP256K1_EVM")
+		}
+		return pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM, nil
 	default:
 		return pb.SignAlgo_SIGN_ALGO_UNSPECIFIED, fmt.Errorf("chain %s has unsupported signing algorithm %q", chainName, raw)
 	}

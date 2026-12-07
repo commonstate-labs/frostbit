@@ -13,6 +13,7 @@ import (
 	"dex/frost/chain/evm"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -26,7 +27,7 @@ func (h *FrostWithdrawSignedTxHandler) dryRunMixedAccountSigned(signed *pb.Frost
 		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: message}, err
 	}
 	chainName := chain.NormalizeChain(signed.Chain)
-	if chainName == "" || chainName == chain.ChainBTC || signed.Asset != "" || len(signed.WithdrawIds) == 0 || len(signed.WithdrawIds) > chain.MaxWithdrawalsPerBatch || len(signed.SignedPackageBytes) != evm.SchnorrSigWithYSize || len(signed.GuardianSigs) != 1 || len(signed.GuardianSigs[0]) != evm.SchnorrSigWithYSize || len(signed.TemplateHash) == 0 || len(signed.TemplateData) == 0 {
+	if chainName == "" || chainName == chain.ChainBTC || signed.Asset != "" || len(signed.WithdrawIds) == 0 || len(signed.WithdrawIds) > chain.MaxWithdrawalsPerBatch || len(signed.GuardianSigs) != 1 || len(signed.TemplateHash) == 0 || len(signed.TemplateData) == 0 {
 		return fail("invalid mixed account withdrawal Signed transaction", nil)
 	}
 	if _, err := evm.ParseBatchSeq(signed.BatchSeq); err != nil {
@@ -44,12 +45,33 @@ func (h *FrostWithdrawSignedTxHandler) dryRunMixedAccountSigned(signed *pb.Frost
 		return fail("physical Vault active job mismatch", err)
 	}
 
-	vaultData, vaultExists, err := sv.Get(keys.KeyFrostVaultState(chainName, signed.VaultId))
-	if err != nil || !vaultExists || len(vaultData) == 0 {
-		return fail("Vault state not found", err)
+	cfgKey := keys.KeyFrostVaultConfig(chainName, 0)
+	vaultKey := keys.KeyFrostVaultState(chainName, signed.VaultId)
+	metaBatch, err := frostStateGetMany(sv, []string{cfgKey, vaultKey})
+	if err != nil {
+		return fail("failed to read Vault authority context", err)
+	}
+	var guardianCfg pb.FrostVaultConfig
+	if len(metaBatch[cfgKey]) == 0 || unmarshalProtoCompat(metaBatch[cfgKey], &guardianCfg) != nil {
+		return fail("invalid fixed guardian policy", nil)
+	}
+	spec, specOK := resolveAccountVaultSpec(&guardianCfg, signed.VaultId)
+	if !specOK || !protocol.IsAccountSignAlgo(spec.SignAlgo) || spec.AuthorityProtocol != protocol.AuthorityProtocolForAlgo(spec.SignAlgo) {
+		return fail("invalid Vault protocol specification", nil)
+	}
+	sigSize := protocol.AccountSignatureSize(spec.SignAlgo)
+	if sigSize == 0 || len(signed.SignedPackageBytes) != sigSize || len(signed.GuardianSigs[0]) != sigSize {
+		return fail("invalid mixed account withdrawal signature size", nil)
+	}
+	vaultData := metaBatch[vaultKey]
+	if len(vaultData) == 0 {
+		return fail("Vault state not found", nil)
 	}
 	var vault pb.FrostVaultState
-	if proto.Unmarshal(vaultData, &vault) != nil || vault.VaultId != signed.VaultId || chain.NormalizeChain(vault.Chain) != chainName || vault.Status != "ACTIVE" || vault.KeyEpoch != signed.KeyEpoch || vault.SignAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128 || len(vault.GroupPubkey) != 64 {
+	if proto.Unmarshal(vaultData, &vault) != nil || vault.VaultId != signed.VaultId || chain.NormalizeChain(vault.Chain) != chainName ||
+		(vault.Status != VaultStatusActive && vault.Status != VaultStatusDrainingOut) ||
+		vault.KeyEpoch != signed.KeyEpoch || vault.SignAlgo != spec.SignAlgo ||
+		validateAccountVaultGroupPubkey(spec, vault.GroupPubkey) != nil {
 		return fail("Vault authority context mismatch", nil)
 	}
 
@@ -103,6 +125,37 @@ func (h *FrostWithdrawSignedTxHandler) dryRunMixedAccountSigned(signed *pb.Frost
 		}
 		withdraws[i] = withdraw
 	}
+	isSweepBatch := withdraws[0].IsVaultSweep
+	var sweepTargetVaultID uint32
+	if isSweepBatch {
+		if vault.Status != VaultStatusDrainingOut {
+			return fail("vault sweep batch requires DRAINING_OUT vault status", nil)
+		}
+		sweepTargetVaultID = withdraws[0].SweepTargetVaultID
+		spec1, ok1 := protocol.ResolveVaultSpec(&guardianCfg, sweepTargetVaultID)
+		if !ok1 || sweepTargetVaultID != 1 || spec1.VaultRef == "" {
+			return fail("vault sweep target spec unavailable", nil)
+		}
+		canonTarget, normErr := evm.NormalizeAccountAddress(chainName, spec1.VaultRef, false)
+		if normErr != nil {
+			return fail("invalid vault sweep target address", normErr)
+		}
+		for _, w := range withdraws {
+			canonTo, toErr := evm.NormalizeAccountAddress(chainName, w.To, false)
+			if !w.IsVaultSweep || w.VaultID != 0 || w.SweepTargetVaultID != sweepTargetVaultID || toErr != nil || canonTo != canonTarget {
+				return fail("vault sweep batch invariant violation", toErr)
+			}
+		}
+	} else {
+		if vault.Status != VaultStatusActive {
+			return fail("DRAINING_OUT vault accepts only vault sweep batches", nil)
+		}
+		for _, w := range withdraws {
+			if w.IsVaultSweep {
+				return fail("cannot mix vault sweep and user withdrawals in one batch", nil)
+			}
+		}
+	}
 	canonical, firstSeq, err := buildCanonicalAccountTemplate(sv, chainName, "", signed.VaultId, signed.KeyEpoch, signed.WithdrawIds)
 	if err != nil || firstSeq != job.FirstSeq || !bytes.Equal(canonical.TemplateHash, signed.TemplateHash) || !bytes.Equal(canonical.TemplateData, signed.TemplateData) {
 		return fail("canonical mixed withdrawal template mismatch", err)
@@ -119,17 +172,10 @@ func (h *FrostWithdrawSignedTxHandler) dryRunMixedAccountSigned(signed *pb.Frost
 	if err != nil || !valid {
 		return fail("mixed withdrawal signature verification failed", err)
 	}
-
-	cfgData, cfgFound, cfgErr := sv.Get(keys.KeyFrostVaultConfig(chainName, 0))
-	var guardianCfg pb.FrostVaultConfig
-	if cfgErr != nil || !cfgFound || proto.Unmarshal(cfgData, &guardianCfg) != nil || guardianCfg.AuthorityProtocol != 3 || !bytes.Equal(guardianCfg.GuardianPubkey, template.GuardianPubkey) {
-		return fail("invalid fixed guardian policy", cfgErr)
+	if template.AuthorityProtocol != spec.AuthorityProtocol || !bytes.Equal(spec.GuardianPubkey, template.GuardianPubkey) {
+		return fail("invalid fixed guardian policy", nil)
 	}
-	operatorPub, operatorErr := evm.CanonicalBN128PublicKey(vault.GroupPubkey)
-	if operatorErr != nil || bytes.Equal(operatorPub, guardianCfg.GuardianPubkey) {
-		return fail("operator and guardian keys must be distinct", operatorErr)
-	}
-	valid, err = verifySignature(vault.SignAlgo, guardianCfg.GuardianPubkey, signingHash, signed.GuardianSigs[0])
+	valid, err = verifySignature(vault.SignAlgo, spec.GuardianPubkey, signingHash, signed.GuardianSigs[0])
 	if err != nil || !valid {
 		return fail("mixed withdrawal guardian signature verification failed", err)
 	}
@@ -279,11 +325,24 @@ func (h *FrostWithdrawSignedTxHandler) dryRunMixedAccountSigned(signed *pb.Frost
 		WriteOp{Key: keys.KeyFrostWithdrawLivePending(chainName, signed.VaultId), Value: []byte(strconv.FormatUint(pending-uint64(len(withdraws)), 10)), Category: "frost_withdraw_live"},
 		WriteOp{Key: nextSeqKey, Value: []byte(nextSeq.String()), Category: "frost_vault_batch_seq"},
 	)
-	if template.AuthorityProtocol == 3 {
+	if template.AuthorityProtocol == protocol.AuthorityProtocolV3 || template.AuthorityProtocol == protocol.AuthorityProtocolV4 {
 		ops = append(ops, WriteOp{Key: keys.KeyFrostWithdrawBatch(chainName, signed.VaultId, job.BatchSeq), Value: []byte(job.WithdrawIds[0]), Category: "frost_withdraw_batch"})
 	}
 	if signed.IncludesHandover {
 		ops = append(ops, WriteOp{Key: consumedKey, Value: []byte(signed.JobId), Category: "frost_vault_handover"})
+	}
+	if isSweepBatch {
+		                                                                                                             
+		                                                                                     
+		sweepSnap := sv.Snapshot()
+		applyFrostWithdrawTransactionOps(sv, ops)
+		for _, asset := range assets {
+			if creditErr := creditSweepTargetVault(sv, chainName, asset, sweepTargetVaultID, signed.JobId, totals[asset], signed.Base.ExecutedHeight); creditErr != nil {
+				_ = sv.Revert(sweepSnap)
+				return fail("failed to credit sweep target vault", creditErr)
+			}
+		}
+		return nil, &Receipt{TxID: txID, Status: "SUCCEED", WriteCount: len(ops)}, nil
 	}
 	applyFrostWithdrawTransactionOps(sv, ops)
 	return nil, &Receipt{TxID: txID, Status: "SUCCEED", WriteCount: len(ops)}, nil

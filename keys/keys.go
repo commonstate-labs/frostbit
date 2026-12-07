@@ -117,6 +117,12 @@ func KeyProtocolUpgradeReceipt(version uint64) string {
 	return fmt.Sprintf("%s%020d", pfxProtocolUpgrade, version)
 }
 
+                                                                            
+                                                                                                         
+func KeyBLS12381CutoverReceipt() string {
+	return pfxProtocolUpgrade + "bls12381_cutover"
+}
+
 func KeyBlockPruneCursor() string {
 	return pfxBlockPruneCursor
 }
@@ -847,6 +853,21 @@ func KeyFrostVaultAvailablePrefix(chain string) string {
 	return fmt.Sprintf("%svault_available_%s_", pfxFrost, chain)
 }
 
+                                                                                      
+                                                           
+func KeyFrostVaultSweepIn(chain, asset string, vaultID uint32) string {
+	return fmt.Sprintf("%svault_sweep_in_%s_%s_%d", pfxFrost, chain, asset, vaultID)
+}
+
+                                                                      
+                                         
+func KeyFrostVaultSweepInPrefix(chain string) string {
+	if chain == "" {
+		return pfxFrost + "vault_sweep_in_"
+	}
+	return fmt.Sprintf("%svault_sweep_in_%s_", pfxFrost, chain)
+}
+
                                                                                    
                                                    
 func KeyFrostBtcUtxo(vaultID uint32, txid string, vout uint32) string {
@@ -1230,6 +1251,12 @@ func KeyMinerExitPrefix() string {
 func KeyMinerBLSPublicKeyOwner(publicKey []byte) string {
 	digest := sha256.Sum256(publicKey)
 	return pfxMinerIdentity + "bls_" + hex.EncodeToString(digest[:])
+}
+
+                                                                                              
+                                                                                                         
+func KeyMinerBLS12381PublicKeyOwner(pk []byte) string {
+	return pfxMinerIdentity + "bls12381_" + hex.EncodeToString(pk)
 }
 
                                              

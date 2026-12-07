@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"dex/frost/chain"
 	"dex/pb"
+	"dex/protocol"
 	"fmt"
 	"math/big"
 )
@@ -13,6 +14,7 @@ const AuthorityHandoverDomainV2 = "DEX_VAULT_AUTHORITY_HANDOVER_V3"
 const withdrawWithHandoversSignature = "withdrawBatchWithHandovers((bytes32,uint256,address,uint256,uint256,address[],(bytes32,address,address,uint256,uint256)[]),(uint256,uint256,uint256),(uint256,uint256,uint256),(uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)[])"
 
 type MigrationV2Params struct {
+	AuthorityProtocol   uint32
 	Chain               string
 	ChainID, DexChainID uint64
 	ContractAddr        string
@@ -31,9 +33,15 @@ type SignedHandover struct {
 	GuardianSignature  []byte
 }
 
-                                                                             
+                                                                                
                                                                                  
 func BuildMigrationTemplateV2(p MigrationV2Params) (*chain.TemplateResult, *EVMTemplate, error) {
+	if p.AuthorityProtocol == AuthorityProtocolV4 {
+		return BuildMigrationTemplateV4(p)
+	}
+	if p.AuthorityProtocol != 0 && p.AuthorityProtocol != AuthorityProtocolV3 {
+		return nil, nil, ErrInvalidTemplateData
+	}
 	if p.ChainID == 0 || p.DexChainID == 0 || p.OldEpoch == 0 || p.OldEpoch == ^uint64(0) || p.NewEpoch != p.OldEpoch+1 {
 		return nil, nil, ErrInvalidTemplateData
 	}
@@ -100,6 +108,12 @@ func (t *EVMTemplate) handoverProofMessageV2() ([]byte, error) {
 func (a *EVMAdapter) PackageSignedWithHandovers(data, withdrawalSignature, guardianSignature []byte, certs []SignedHandover) (*chain.SignedPackage, error) {
 	t, err := FromJSON(data)
 	if err != nil || !t.isSolidityWithdrawCall() || t.ChainID != a.chainID || len(certs) > MaxHandoversPerCall {
+		return nil, ErrInvalidTemplateData
+	}
+	if t.AuthorityProtocol == AuthorityProtocolV4 {
+		return a.packageSignedWithHandoversV4(t, data, withdrawalSignature, guardianSignature, certs)
+	}
+	if t.AuthorityProtocol != AuthorityProtocolV3 {
 		return nil, ErrInvalidTemplateData
 	}
 	sig, err := parseBN128Signature(withdrawalSignature, true)
@@ -172,6 +186,9 @@ func (a *EVMAdapter) PackageSignedWithHandovers(data, withdrawalSignature, guard
                                                                               
                                                                                
 func DecodeSignedHandovers(raw []byte) ([]SignedHandover, []byte, []byte, error) {
+	if len(raw) >= 4 && bytes.Equal(raw[:4], WithdrawBatchWithHandoversV4MethodID()) {
+		return DecodeSignedHandoversV4(raw)
+	}
 	bad := func() ([]SignedHandover, []byte, []byte, error) {
 		return nil, nil, nil, fmt.Errorf("invalid dual-authority handover calldata")
 	}
@@ -222,12 +239,60 @@ func DecodeSignedHandovers(raw []byte) ([]SignedHandover, []byte, []byte, error)
 
                                                                               
 func CanonicalMigrationTemplate(cfg *pb.FrostVaultConfig, m *pb.FrostVaultMigrationState) (*chain.TemplateResult, *EVMTemplate, error) {
-	if cfg == nil || m == nil || int(m.VaultId) >= len(cfg.VaultRefs) || cfg.AuthorityProtocol != 3 || m.AuthorityProtocol != 3 {
+	if cfg == nil || m == nil {
 		return nil, nil, ErrInvalidTemplateData
 	}
-	old, err := CanonicalBN128PublicKey(m.OldGroupPubkey)
-	if err != nil || bytes.Equal(old, cfg.GuardianPubkey) {
-		return nil, nil, ErrInvalidPublicKey
+	var (
+		authorityProtocol uint32
+		vaultRef          string
+		guardianPubkey    []byte
+	)
+	if len(cfg.VaultSpecs) > 0 {
+		spec, ok := protocol.ResolveVaultSpec(cfg, m.VaultId)
+		if !ok || spec.VaultRef == "" {
+			return nil, nil, ErrInvalidTemplateData
+		}
+		authorityProtocol = spec.AuthorityProtocol
+		vaultRef = spec.VaultRef
+		guardianPubkey = spec.GuardianPubkey
+	} else {
+		if int(m.VaultId) >= len(cfg.VaultRefs) {
+			return nil, nil, ErrInvalidTemplateData
+		}
+		authorityProtocol = cfg.AuthorityProtocol
+		vaultRef = cfg.VaultRefs[m.VaultId]
+		guardianPubkey = cfg.GuardianPubkey
 	}
-	return BuildMigrationTemplateV2(MigrationV2Params{Chain: m.Chain, ChainID: cfg.EvmChainId, DexChainID: cfg.DepositDexChainId, ContractAddr: cfg.VaultRefs[m.VaultId], VaultID: m.VaultId, OldEpoch: m.OldEpoch, NewEpoch: m.NewEpoch, NewGroupPubkey: m.NewGroupPubkey, FrozenNextBatchSeq: m.FrozenNextBatchSeq, GuardianPubkey: cfg.GuardianPubkey})
+	if authorityProtocol != m.AuthorityProtocol {
+		return nil, nil, ErrInvalidTemplateData
+	}
+	params := MigrationV2Params{
+		AuthorityProtocol:  authorityProtocol,
+		Chain:              m.Chain,
+		ChainID:            cfg.EvmChainId,
+		DexChainID:         cfg.DepositDexChainId,
+		ContractAddr:       vaultRef,
+		VaultID:            m.VaultId,
+		OldEpoch:           m.OldEpoch,
+		NewEpoch:           m.NewEpoch,
+		NewGroupPubkey:     m.NewGroupPubkey,
+		FrozenNextBatchSeq: m.FrozenNextBatchSeq,
+		GuardianPubkey:     guardianPubkey,
+	}
+	switch authorityProtocol {
+	case AuthorityProtocolV3:
+		old, err := CanonicalBN128PublicKey(m.OldGroupPubkey)
+		if err != nil || bytes.Equal(old, guardianPubkey) {
+			return nil, nil, ErrInvalidPublicKey
+		}
+		return BuildMigrationTemplateV2(params)
+	case AuthorityProtocolV4:
+		old, err := CanonicalEVMSecp256k1PublicKey(m.OldGroupPubkey)
+		if err != nil || bytes.Equal(old, guardianPubkey) {
+			return nil, nil, ErrInvalidPublicKey
+		}
+		return BuildMigrationTemplateV4(params)
+	default:
+		return nil, nil, ErrInvalidTemplateData
+	}
 }

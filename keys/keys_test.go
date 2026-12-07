@@ -102,6 +102,9 @@ func TestFrostKeys(t *testing.T) {
 	t.Run("AccountWithdrawReservationKeys", func(t *testing.T) {
 		assert.Equal(t, "v1_frost_vault_reserved_eth_USDT_7", KeyFrostVaultReservedBalance("eth", "USDT", 7))
 		assert.Equal(t, "v1_frost_funds_lot_remaining_eth_USDT_7_00000000000000000100_00000000000000000003", KeyFrostFundsLotRemaining("eth", "USDT", 7, 100, 3))
+		assert.Equal(t, "v1_frost_vault_sweep_in_eth_USDT_1", KeyFrostVaultSweepIn("eth", "USDT", 1))
+		assert.Equal(t, "v1_frost_vault_sweep_in_eth_", KeyFrostVaultSweepInPrefix("eth"))
+		assert.Equal(t, "v1_frost_vault_sweep_in_", KeyFrostVaultSweepInPrefix(""))
 	})
 
 	t.Run("KeyFrostLocalShare", func(t *testing.T) {
@@ -133,4 +136,18 @@ func TestFrostKeys(t *testing.T) {
 		key := KeyFrostVaultDkgValidationAckPrefix("btc", 2, 7, "btc_2_7_1")
 		assert.Equal(t, "v1_frost_vault_dkg_validation_ack_btc_2_00000000000000000007_btc_2_7_1_", key)
 	})
+}
+
+func TestBLS12381Keys(t *testing.T) {
+	pk := []byte{0xab, 0xcd, 0x01}
+	bls12381Key := KeyMinerBLS12381PublicKeyOwner(pk)
+	bn256Key := KeyMinerBLSPublicKeyOwner(pk)
+	assert.Equal(t, "v1_miner_identity_bls12381_abcd01", bls12381Key)
+	assert.NotEqual(t, bn256Key, bls12381Key)
+	assert.True(t, IsStatefulKey(bls12381Key))
+
+	receiptKey := KeyBLS12381CutoverReceipt()
+	assert.Equal(t, "v1_protocol_upgrade_bls12381_cutover", receiptKey)
+	assert.NotEqual(t, KeyProtocolUpgradeReceipt(0), receiptKey)
+	assert.True(t, IsStatefulKey(receiptKey))
 }

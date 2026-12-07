@@ -377,6 +377,7 @@ func buildListItem(address, state string, joinHeight, exitHeight uint64, kicked 
 			return ListItem{}, fmt.Errorf("invalid miner account state")
 		}
 		item.IsMiner = account.IsMiner
+		_, item.BLS12381Ready = minerIdentityStatus(&account)
 		item.Endpoint = account.Ip
 		item.RewardAddress = account.RewardAddress
 		if item.RewardAddress == "" {

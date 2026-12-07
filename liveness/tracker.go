@@ -187,6 +187,7 @@ type Tracker struct {
 	activationChurnQuota             int
 	kickedFreezeBlocks               uint64                                                 
 	lastVaultEligibilityChangeHeight uint64
+	promotionValidator               func(string) bool                                                              
 }
 
                                                    
@@ -263,6 +264,17 @@ func (t *Tracker) SetKickedFreezeBlocks(blocks uint64) {
 	}
 	t.mu.Lock()
 	t.kickedFreezeBlocks = blocks
+	t.mu.Unlock()
+}
+
+                                                                                                            
+                                                                                                                               
+func (t *Tracker) SetPromotionValidator(fn func(addr string) bool) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.promotionValidator = fn
 	t.mu.Unlock()
 }
 
@@ -551,6 +563,9 @@ func (t *Tracker) ProcessBlockWithOnlineReporter(sv WriteView, height uint64, re
 	for _, m := range probationMiners {
 		if churnEnabled && t.activationChurnUsed >= t.activationChurnQuota {
 			break
+		}
+		if t.promotionValidator != nil && !t.promotionValidator(m.Address) {
+			continue
 		}
 		samples := t.sampleCount[m.Index]
 		if samples < t.effectiveMinSamples() || t.distinctReporterCountLocked(t.sampleReporterRefs, m.Index) < t.effectiveMinReporters() {

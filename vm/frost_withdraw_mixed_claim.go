@@ -11,6 +11,7 @@ import (
 	"dex/frost/chain/evm"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -55,12 +56,27 @@ func (h *FrostWithdrawClaimTxHandler) dryRunMixedAccountClaim(claim *pb.FrostWit
 		return fail("vault is draining; new old-key withdraw claims are paused", nil)
 	}
 
-	vaultData, exists, err := sv.Get(keys.KeyFrostVaultState(chainName, claim.VaultId))
-	if err != nil || !exists || len(vaultData) == 0 {
+	cfgData, cfgExists, err := sv.Get(keys.KeyFrostVaultConfig(chainName, 0))
+	if err != nil || !cfgExists || len(cfgData) == 0 {
+		return fail("account withdrawal Vault config not found", err)
+	}
+	var cfg pb.FrostVaultConfig
+	if unmarshalProtoCompat(cfgData, &cfg) != nil {
+		return fail("account withdrawal Vault config is invalid", nil)
+	}
+	spec, specOK := resolveAccountVaultSpec(&cfg, claim.VaultId)
+	if !specOK || !protocol.IsAccountSignAlgo(spec.SignAlgo) || strings.TrimSpace(spec.VaultRef) == "" {
+		return fail("account withdrawal Vault spec mismatch", nil)
+	}
+	vaultData, vaultExists, err := sv.Get(keys.KeyFrostVaultState(chainName, claim.VaultId))
+	if err != nil || !vaultExists || len(vaultData) == 0 {
 		return fail("account withdrawal Vault state not found", err)
 	}
 	var vault pb.FrostVaultState
-	if proto.Unmarshal(vaultData, &vault) != nil || vault.VaultId != claim.VaultId || chain.NormalizeChain(vault.Chain) != chainName || vault.Status != "ACTIVE" || vault.KeyEpoch != claim.KeyEpoch || vault.SignAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128 || len(vault.GroupPubkey) != 64 || len(vault.CommitteeMembers) == 0 {
+	if proto.Unmarshal(vaultData, &vault) != nil || vault.VaultId != claim.VaultId || chain.NormalizeChain(vault.Chain) != chainName ||
+		(vault.Status != VaultStatusActive && vault.Status != VaultStatusDrainingOut) ||
+		vault.KeyEpoch != claim.KeyEpoch || vault.SignAlgo != spec.SignAlgo ||
+		validateAccountVaultGroupPubkey(spec, vault.GroupPubkey) != nil || len(vault.CommitteeMembers) == 0 {
 		return fail("account withdrawal Vault context mismatch", nil)
 	}
 
@@ -91,15 +107,17 @@ func (h *FrostWithdrawClaimTxHandler) dryRunMixedAccountClaim(claim *pb.FrostWit
 	var withdraws []*FrostWithdrawRequest
 	if pending < chain.MaxWithdrawalsPerBatch {
 		                                                                    
-		                                                               
+		                                                                                      
 		                                                                      
 		first, readErr := readMixedClaimPrefix(sv, chainName, claim.VaultId, head, tail, 1)
 		if readErr != nil || len(first) != 1 {
 			return fail("mixed withdrawal FIFO is inconsistent", readErr)
 		}
-		oldest := first[0].RequestHeight
-		if claim.Base.ExecutedHeight < oldest || claim.Base.ExecutedHeight-oldest < chain.AccountWithdrawBatchTimeoutBlocks {
-			return fail("mixed withdrawal batch has not reached count or age trigger", nil)
+		if !first[0].IsVaultSweep {
+			oldest := first[0].RequestHeight
+			if claim.Base.ExecutedHeight < oldest || claim.Base.ExecutedHeight-oldest < chain.AccountWithdrawBatchTimeoutBlocks {
+				return fail("mixed withdrawal batch has not reached count or age trigger", nil)
+			}
 		}
 		withdraws = first
 		if required > 1 && first[0].LiveSeq < tail {
@@ -121,9 +139,36 @@ func (h *FrostWithdrawClaimTxHandler) dryRunMixedAccountClaim(claim *pb.FrostWit
 	if len(claim.WithdrawIds) != len(withdraws) {
 		return fail("claim does not cover canonical mixed FIFO prefix", nil)
 	}
+	isSweepBatch := withdraws[0].IsVaultSweep
+	var expectedSweepTarget string
+	if isSweepBatch {
+		if vault.Status != VaultStatusDrainingOut {
+			return fail("vault sweep batch requires DRAINING_OUT vault status", nil)
+		}
+		spec1, ok1 := protocol.ResolveVaultSpec(&cfg, 1)
+		if !ok1 || strings.TrimSpace(spec1.VaultRef) == "" {
+			return fail("vault sweep target spec is not configured", nil)
+		}
+		canonTarget, normErr := evm.NormalizeAccountAddress(chainName, spec1.VaultRef, false)
+		if normErr != nil {
+			return fail("invalid vault sweep target address", normErr)
+		}
+		expectedSweepTarget = canonTarget
+	} else if vault.Status != VaultStatusActive {
+		return fail("DRAINING_OUT vault accepts only vault sweep batches", nil)
+	}
 	for i := range withdraws {
 		if claim.WithdrawIds[i] != withdraws[i].WithdrawID {
 			return fail("claim withdraw_ids do not match canonical mixed FIFO prefix", nil)
+		}
+		if withdraws[i].IsVaultSweep != isSweepBatch {
+			return fail("cannot mix vault sweep and user withdrawals in one batch", nil)
+		}
+		if isSweepBatch {
+			canonTo, normErr := evm.NormalizeAccountAddress(chainName, withdraws[i].To, false)
+			if withdraws[i].VaultID != 0 || withdraws[i].SweepTargetVaultID != 1 || normErr != nil || canonTo != expectedSweepTarget {
+				return fail("vault sweep item target mismatch", normErr)
+			}
 		}
 	}
 

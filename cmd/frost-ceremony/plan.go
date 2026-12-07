@@ -221,6 +221,11 @@ func buildCeremonyContext(id string, epoch uint64, peerManifest *config.PeerMani
 		if len(chainConfig.VaultRefs) != 0 || len(chainConfig.InitialGroupPubkeys) != 0 {
 			return nil, fmt.Errorf("base FROST config chain %s must not contain vaultRefs or initialGroupPubkeys before ceremony", chainName)
 		}
+		if chainName != "btc" && (chainConfig.SignAlgo == "SCHNORR_SECP256K1_EVM" || chainConfig.AuthorityProtocol == config.FrostDualCustodyProtocolV4) {
+			if err := config.ValidateFrostGuardianConfig(frostConfig); err != nil {
+				return nil, err
+			}
+		}
 	}
 	validators, err := normalizeValidators(peerManifest.GenesisValidators)
 	if err != nil {
@@ -443,7 +448,8 @@ func validVaultChainAlgorithm(vault ceremony.Vault) bool {
 	}
 	switch vault.Chain {
 	case "arb", "base", "bnb", "eth", "trx":
-		return vault.SignAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128
+		return vault.SignAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128 ||
+			vault.SignAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM
 	default:
 		return false
 	}
@@ -711,16 +717,20 @@ func decodePublicHex(raw string) ([]byte, error) {
 }
 
 func ceremonySignAlgo(chainName, configured string) (pb.SignAlgo, error) {
-	want := pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128
-	wantName := "SCHNORR_ALT_BN128"
 	if chainName == "btc" {
-		want = pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340
-		wantName = "SCHNORR_SECP256K1_BIP340"
+		if configured != "SCHNORR_SECP256K1_BIP340" {
+			return pb.SignAlgo_SIGN_ALGO_UNSPECIFIED, fmt.Errorf("chain btc requires signAlgo SCHNORR_SECP256K1_BIP340")
+		}
+		return pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340, nil
 	}
-	if configured != wantName {
-		return pb.SignAlgo_SIGN_ALGO_UNSPECIFIED, fmt.Errorf("chain %s requires signAlgo %s", chainName, wantName)
+	switch configured {
+	case "SCHNORR_ALT_BN128":
+		return pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128, nil
+	case "SCHNORR_SECP256K1_EVM":
+		return pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM, nil
+	default:
+		return pb.SignAlgo_SIGN_ALGO_UNSPECIFIED, fmt.Errorf("chain %s requires signAlgo SCHNORR_ALT_BN128 or SCHNORR_SECP256K1_EVM", chainName)
 	}
-	return want, nil
 }
 
 func validatePlanIdentities(plan *ceremony.Plan) error {

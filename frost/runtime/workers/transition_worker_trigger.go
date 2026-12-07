@@ -122,6 +122,13 @@ func (w *TransitionWorker) StartPendingSessions(ctx context.Context) error {
 		if state.DkgStatus == "FAILED" {
 			return true                                                 
 		}
+		                                                                                                                               
+		if vaultState, loadErr := w.loadVaultState(state.Chain, state.VaultId); loadErr == nil && vaultState != nil &&
+			(vaultState.Status == "DRAINING_OUT" || vaultState.Status == "RETIRED") {
+			w.Logger.Debug("[TransitionWorker] skip transition for %s vault: chain=%s vault=%d epoch=%d",
+				vaultState.Status, state.Chain, state.VaultId, state.EpochId)
+			return true
+		}
 		                                                      
 		if state.DkgStatus == "KEY_READY" {
 			migrationKey := fmt.Sprintf("%s_%d_%d", state.Chain, state.VaultId, state.EpochId)

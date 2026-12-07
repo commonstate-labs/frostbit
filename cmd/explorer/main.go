@@ -38,6 +38,7 @@ import (
 	"dex/pb"
 	"dex/rent"
 	statedb "dex/stateDB"
+	"dex/utils"
 
 	"github.com/cockroachdb/pebble"
 	"github.com/quic-go/quic-go"
@@ -708,6 +709,7 @@ type accountInfo struct {
 	UnclaimedReward       string                   `json:"unclaimed_reward,omitempty"`
 	IsMiner               bool                     `json:"is_miner"`
 	MinerIdentityComplete bool                     `json:"miner_identity_complete"`
+	BLS12381Ready         bool                     `json:"bls12381_ready"`
 	IP                    string                   `json:"ip,omitempty"`
 	Liveness              *livenessInfo            `json:"liveness,omitempty"`
 	                                                                          
@@ -2829,17 +2831,18 @@ func convertAccountToInfo(account *pb.Account, balances map[string]*pb.TokenBala
 	if account == nil {
 		return nil
 	}
+	hasSecp := account.PublicKeys != nil && len(account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)]) > 0
+	hasBN256 := account.PublicKeys != nil && len(account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)]) > 0
+	bls12381Ready := account.PublicKeys != nil && len(account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2)]) == utils.BLS12381PublicKeySize
 	info := &accountInfo{
-		Address:         account.Address,
-		Exists:          true,
-		Nonce:           account.Nonce,
-		UnclaimedReward: account.UnclaimedReward,
-		IsMiner:         account.IsMiner,
-		MinerIdentityComplete: account.PublicKeys != nil &&
-			len(account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)]) > 0 &&
-			len(account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)]) > 0 &&
-			strings.TrimSpace(account.Ip) != "",
-		IP:            account.Ip,
+		Address:               account.Address,
+		Exists:                true,
+		Nonce:                 account.Nonce,
+		UnclaimedReward:       account.UnclaimedReward,
+		IsMiner:               account.IsMiner,
+		MinerIdentityComplete: hasSecp && (hasBN256 || bls12381Ready) && strings.TrimSpace(account.Ip) != "",
+		BLS12381Ready:         bls12381Ready,
+		IP:                    account.Ip,
 		RewardAddress: account.RewardAddress,
 		Balances:      make(map[string]*tokenBalance),
 		RentStatus:    rentStatus,

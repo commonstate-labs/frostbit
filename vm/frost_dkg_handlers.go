@@ -13,6 +13,7 @@ import (
 	"dex/keys"
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 	"errors"
 	"fmt"
@@ -79,7 +80,15 @@ func frostVaultGroupPubkeysEqual(chain string, left, right []byte) bool {
 		rightXOnly, rightErr := utils.NormalizeSecp256k1XOnlyPubKey(right)
 		return leftErr == nil && rightErr == nil && bytes.Equal(leftXOnly, rightXOnly)
 	}
-	return bytes.Equal(left, right)
+	if bytes.Equal(left, right) {
+		return true
+	}
+	if leftPx, leftErr := evm.CanonicalEVMSecp256k1PublicKey(left); leftErr == nil {
+		if rightPx, rightErr := evm.CanonicalEVMSecp256k1PublicKey(right); rightErr == nil {
+			return bytes.Equal(leftPx, rightPx)
+		}
+	}
+	return false
 }
 
                                                      
@@ -964,13 +973,23 @@ func (h *FrostVaultDkgValidationSignedTxHandler) DryRun(tx *pb.AnyTx, sv StateVi
 	                                                                            
 	                                                                         
 	                                                                      
+	holdKeyReady := false
+	if epochID == 1 && len(transition.OldGroupPubkey) == 0 && isSupportedAccountSigningChain(chain) {
+		if cfg, cfgErr := loadFrostVaultConfig(sv, chain); cfgErr == nil {
+			if spec, ok := protocol.ResolveVaultSpec(cfg, vaultID); ok && strings.TrimSpace(spec.VaultRef) == "" {
+				                                                                                                                    
+				holdKeyReady = true
+			}
+		}
+	}
 	vaultTransition, err := applyDkgVaultActivation(dkgVaultActivationTransitionInput{
-		chain:      chain,
-		vaultID:    vaultID,
-		epochID:    epochID,
-		height:     req.Base.ExecutedHeight,
-		transition: transition,
-		vault:      vault,
+		chain:        chain,
+		vaultID:      vaultID,
+		epochID:      epochID,
+		height:       req.Base.ExecutedHeight,
+		transition:   transition,
+		vault:        vault,
+		holdKeyReady: holdKeyReady,
 	})
 	if err != nil {
 		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: err.Error()}, nil
@@ -1074,12 +1093,24 @@ func deriveDkgGroupPubkeyFromCommitments(sv StateView, chain string, vaultID uin
 			return nil, fmt.Errorf("invalid aggregate DKG authority: %w", err)
 		}
 	}
+	if signAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM {
+		canonPx, err := evm.CanonicalEVMSecp256k1PublicKey(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid aggregate V4 DKG authority: %w", err)
+		}
+		if cfg, cfgErr := loadFrostVaultConfig(sv, chain); cfgErr == nil {
+			if spec, ok := protocol.ResolveVaultSpec(cfg, vaultID); ok && len(spec.GuardianPubkey) > 0 && bytes.Equal(canonPx, spec.GuardianPubkey) {
+				return nil, fmt.Errorf("aggregate V4 DKG authority collides with guardian pubkey")
+			}
+		}
+	}
 	return raw, nil
 }
 
 func groupForSignAlgo(signAlgo pb.SignAlgo) (curve.Group, error) {
 	switch signAlgo {
-	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340:
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340,
+		pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
 		return curve.NewSecp256k1Group(), nil
 	case pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128:
 		return curve.NewBN256Group(), nil

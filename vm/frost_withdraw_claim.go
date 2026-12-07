@@ -6,6 +6,7 @@ import (
 	"dex/frost/chain"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	statedb "dex/stateDB"
 	"errors"
 	"fmt"
@@ -304,8 +305,16 @@ func validateAccountWithdrawClaimTemplate(sv StateView, claim *pb.FrostWithdrawC
 		if err := unmarshalProtoCompat(vaultData, &vault); err != nil {
 			return nil, nil, fmt.Errorf("invalid account withdraw vault state: %w", err)
 		}
+		cfg, cfgErr := loadFrostVaultConfig(sv, chainName)
+		if cfgErr != nil {
+			return nil, nil, cfgErr
+		}
+		spec, ok := resolveAccountVaultSpec(cfg, claim.VaultId)
+		if !ok || !protocol.IsAccountSignAlgo(spec.SignAlgo) {
+			return nil, nil, errors.New("account withdraw vault spec mismatch")
+		}
 		if chain.NormalizeChain(vault.Chain) != chainName || vault.VaultId != claim.VaultId || vault.KeyEpoch != claim.KeyEpoch ||
-			vault.Status != "ACTIVE" || vault.SignAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128 || len(vault.GroupPubkey) != 64 || len(vault.CommitteeMembers) == 0 {
+			vault.Status != VaultStatusActive || vault.SignAlgo != spec.SignAlgo || validateAccountVaultGroupPubkey(spec, vault.GroupPubkey) != nil || len(vault.CommitteeMembers) == 0 {
 			return nil, nil, errors.New("account withdraw vault context mismatch")
 		}
 		return canonicalTemplate, &vault, nil

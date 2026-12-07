@@ -463,15 +463,17 @@ export interface FrostMigrationAccountDetail {
   contract_address: string
   method: string
   old_pubkey_x: string
-  old_pubkey_y: string
+  old_pubkey_y?: string
   new_pubkey_x: string
-  new_pubkey_y: string
+  new_pubkey_y?: string
   next_epoch: number
-  signature_rx: string
-  signature_ry: string
+  signature_rx?: string
+  signature_ry?: string
+  signature_e?: string
   signature_s: string
   guardian_rx?: string
   guardian_ry?: string
+  guardian_e?: string
   guardian_s?: string
   calldata: string
 }
@@ -516,7 +518,7 @@ export async function fetchFrostMigrationDetail(node: string, migrationId: strin
   if (detail.chain.toUpperCase() === 'BTC' && !detail.no_funds && !(detail.btc_protocol_version === 3 && !detail.parent_migration_id) && (!detail.btc || !Array.isArray(detail.btc.inputs) || !Array.isArray(detail.btc.outputs))) {
     throw new APIRequestError(resp.status, 'invalid BTC migration transaction detail')
   }
-  if (detail.chain.toUpperCase() !== 'BTC' && (!detail.account || !['evm', 'tron'].includes(detail.account.kind) || !detail.account.chain_id || !detail.account.contract_address || (detail.account.authority_protocol !== 3 || detail.account.method !== 'withdrawBatchWithHandovers' || !detail.account.dex_chain_id) || detail.account.calldata !== '')) {
+  if (detail.chain.toUpperCase() !== 'BTC' && (!detail.account || !['evm', 'tron'].includes(detail.account.kind) || !detail.account.chain_id || !detail.account.contract_address || ((detail.account.authority_protocol !== 3 && detail.account.authority_protocol !== 4) || detail.account.method !== 'withdrawBatchWithHandovers' || !detail.account.dex_chain_id) || detail.account.calldata !== '')) {
     throw new APIRequestError(resp.status, 'invalid account migration transaction detail')
   }
   return detail as FrostMigrationDetail
@@ -659,6 +661,7 @@ export interface DepositAddressResponse {
   vault_address?: string
   dex_chain_id?: string
   deposit_version?: number
+  authority_protocol?: number
   error?: string
 }
 

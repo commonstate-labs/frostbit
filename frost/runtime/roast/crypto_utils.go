@@ -10,7 +10,7 @@ import (
                                                                        
 func getPointSize(algo pb.SignAlgo) int {
 	switch algo {
-	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340:
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340, pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
 		return 33                               
 	case pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128:
 		return 64          
@@ -23,7 +23,7 @@ func decodeSerializedPoint(algo pb.SignAlgo, data []byte) (CurvePoint, error) {
 	var p curve.Point
 
 	switch algo {
-	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340:
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340, pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
 		if len(data) != 33 {
 			return CurvePoint{}, fmt.Errorf("invalid secp256k1 point length: %d", len(data))
 		}

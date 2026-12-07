@@ -1117,13 +1117,19 @@ func newIdentity(endpoint string) (generatedIdentity, error) {
 		zeroBytes(secretHex)
 		return generatedIdentity{}, err
 	}
+	bls12381PublicKey, err := utils.GetBLS12381PublicKey(privateKey.ToECDSA())
+	if err != nil {
+		zeroBytes(secretHex)
+		return generatedIdentity{}, err
+	}
 	return generatedIdentity{
 		validator: config.GenesisValidatorConfig{
-			Address:       address,
-			RewardAddress: address,
-			SecpPublicKey: hex.EncodeToString(privateKey.PubKey().SerializeCompressed()),
-			BLSPublicKey:  hex.EncodeToString(blsPublicKey),
-			IsMiner:       true,
+			Address:           address,
+			RewardAddress:     address,
+			SecpPublicKey:     hex.EncodeToString(privateKey.PubKey().SerializeCompressed()),
+			BLSPublicKey:      hex.EncodeToString(blsPublicKey),
+			BLS12381PublicKey: hex.EncodeToString(bls12381PublicKey),
+			IsMiner:           true,
 		},
 		endpoint: config.BootstrapEndpointConfig{
 			Address:  address,

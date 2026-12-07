@@ -108,6 +108,10 @@ var overrides = map[string]fieldLimit{
 	"pb.BatchGetShortTxRequest.short_hashes": {maxRepeated: 5000},
 	                          
 	"pb.BatchGetShortTxResponse.transactions": {maxRepeated: 5000},
+	                                                                                                             
+	"pb.FrostVaultConfig.vault_specs":   {maxRepeated: 16},
+	"pb.FrostVaultSpec.guardian_pubkey": {maxBytes: 64},
+	"pb.FrostVaultSpec.vault_ref":       {maxBytes: 128},
 	                                 
 	"pb.GovProposalTx.title":       {maxBytes: 128},
 	"pb.GovProposalTx.description": {maxBytes: 1024},
@@ -119,6 +123,12 @@ var overrides = map[string]fieldLimit{
 	"pb.GovProposal.changes":       {maxRepeated: 32},
 	"pb.GovProposal.status_reason": {maxBytes: 256},
 	"pb.GovParams.entries":         {maxRepeated: 64},
+	                                                                                          
+	"pb.MinerTx.bls12381_public_key":     {maxBytes: 96},
+	"pb.MinerTx.bls12381_proof":          {maxBytes: 48},
+	"pb.MinerInfoTx.bls12381_public_key": {maxBytes: 96},
+	"pb.MinerInfoTx.bls12381_proof":      {maxBytes: 48},
+	"pb.CheckpointCertificate.diffs":     {maxRepeated: 10000},
 }
 
 var ErrDataBloat = errors.New("data bloat rejected")

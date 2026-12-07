@@ -62,12 +62,13 @@ func advanceDkgValidationAck(input dkgValidationAckTransitionInput) (dkgValidati
 }
 
 type dkgVaultActivationTransitionInput struct {
-	chain      string
-	vaultID    uint32
-	epochID    uint64
-	height     uint64
-	transition *pb.VaultTransitionState
-	vault      *pb.FrostVaultState
+	chain        string
+	vaultID      uint32
+	epochID      uint64
+	height       uint64
+	transition   *pb.VaultTransitionState
+	vault        *pb.FrostVaultState
+	holdKeyReady bool
 }
 
 type dkgVaultActivationTransitionResult struct {
@@ -107,7 +108,7 @@ func applyDkgVaultActivation(input dkgVaultActivationTransitionInput) (dkgVaultA
 	nextVault.GroupPubkey = append([]byte(nil), input.transition.NewGroupPubkey...)
 	nextVault.SignAlgo = input.transition.SignAlgo
 	nextVault.Status = VaultStatusKeyReady
-	if len(input.transition.OldGroupPubkey) == 0 {
+	if len(input.transition.OldGroupPubkey) == 0 && !input.holdKeyReady {
 		nextVault.Status = VaultStatusActive
 		if err := activateVaultCommitteeTerm(nextVault, input.height); err != nil {
 			return dkgVaultActivationTransitionResult{}, err

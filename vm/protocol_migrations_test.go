@@ -22,7 +22,7 @@ func protocolMigrationView(t *testing.T, fee uint64) StateView {
 	return newMemoryStateView(map[string][]byte{keys.KeyFrostVaultConfig("btc", 0): cfg})
 }
 
-func TestFresh51025HasNoScheduledMigration(t *testing.T) {
+func TestFresh51025HasNoScheduledMigrationBeforePhase1(t *testing.T) {
 	sv := protocolMigrationView(t, protocol.BTCFeeSatsPerVByteV2)
 	for _, s := range protocol.Local20TokenMetadataSeeds() {
 		raw, err := proto.Marshal(&pb.Token{Address: s.Address, Type: pb.TokenType(s.Type), NativeChain: s.NativeChain, NativeContract: s.NativeContract})
@@ -32,8 +32,9 @@ func TestFresh51025HasNoScheduledMigration(t *testing.T) {
 		sv.Set(keys.KeyToken(s.Address), raw)
 	}
 	baseKeys := len(sv.Diff())
-	executor := &Executor{networkChainID: 51025}
-	for _, height := range []uint64{1, 42599, 42600, 1000000} {
+	executor := &Executor{}
+	executor.SetNetworkChainID(51025)
+	for _, height := range []uint64{1, 35988, protocol.ProductionEVMV4InitActivationHeight - 1} {
 		if err := executor.applyProtocolMigrations(sv, height); err != nil {
 			t.Fatalf("height %d: %v", height, err)
 		}
@@ -50,7 +51,7 @@ func TestFresh51025HasNoScheduledMigration(t *testing.T) {
 		}
 	}
 	if diff := sv.Diff(); len(diff) != baseKeys+1 {
-		t.Fatalf("fresh 51025 migrations wrote unexpected extra keys: got=%d want=%d", len(diff), baseKeys+1)
+		t.Fatalf("pre-Phase1 51025 migrations wrote unexpected extra keys: got=%d want=%d", len(diff), baseKeys+1)
 	}
 }
 

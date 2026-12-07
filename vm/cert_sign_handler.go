@@ -5,6 +5,7 @@ import (
 	iface "dex/interfaces"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 	"fmt"
 
@@ -34,8 +35,21 @@ func (h *CertSignTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *Rece
 		return nil, &Receipt{TxID: csTx.Base.TxId, Status: "FAILED", Error: "empty checkpoint digest"}, fmt.Errorf("empty checkpoint digest")
 	}
 
+	chainID := networkChainIDFromView(sv)
+	if chainID != 0 {
+		if csTx.Base.ChainId != 0 && csTx.Base.ChainId != chainID {
+			err := fmt.Errorf("cert_sign chain_id %d does not match executor network %d", csTx.Base.ChainId, chainID)
+			return nil, &Receipt{TxID: csTx.Base.TxId, Status: "FAILED", Error: err.Error()}, err
+		}
+	} else if csTx.Base.ChainId != 0 {
+		chainID = csTx.Base.ChainId
+	} else {
+		chainID = pb.GetDefaultChainID()
+	}
+	signerAlgo := protocol.CertSignerSignAlgo(chainID, csTx.CheckpointHeight)
+
 	fromAddr := csTx.Base.FromAddress
-	pubKeyBytes, signerIndex, err := h.resolveSigner(csTx.CheckpointHeight, fromAddr, csTx.SignerIndex, sv)
+	pubKeyBytes, signerIndex, err := h.resolveSigner(csTx.CheckpointHeight, fromAddr, csTx.SignerIndex, signerAlgo, sv)
 	if err != nil {
 		return nil, &Receipt{TxID: csTx.Base.TxId, Status: "FAILED", Error: err.Error()}, err
 	}
@@ -51,20 +65,31 @@ func (h *CertSignTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *Rece
 		}
 	}
 
-	pubKey, err := utils.DeserializePublicKey(pubKeyBytes)
-	if err != nil {
-		return nil, &Receipt{TxID: csTx.Base.TxId, Status: "FAILED", Error: "bad BLS pubkey"},
-			fmt.Errorf("deserialize BLS pubkey for %s: %w", fromAddr, err)
-	}
-	if err := utils.BLSVerifySignature(pubKey, string(csTx.CheckpointDigest), csTx.BlsSignature); err != nil {
-		return nil, &Receipt{TxID: csTx.Base.TxId, Status: "FAILED", Error: "BLS verify failed"},
-			fmt.Errorf("BLS verify failed for %s: %w", fromAddr, err)
+	switch signerAlgo {
+	case pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2:
+		pubKey, err := utils.DeserializePublicKey(pubKeyBytes)
+		if err != nil {
+			return nil, &Receipt{TxID: csTx.Base.TxId, Status: "FAILED", Error: "bad BLS pubkey"},
+				fmt.Errorf("deserialize BLS pubkey for %s: %w", fromAddr, err)
+		}
+		if err := utils.BLSVerifySignature(pubKey, string(csTx.CheckpointDigest), csTx.BlsSignature); err != nil {
+			return nil, &Receipt{TxID: csTx.Base.TxId, Status: "FAILED", Error: "BLS verify failed"},
+				fmt.Errorf("BLS verify failed for %s: %w", fromAddr, err)
+		}
+	case pb.SignAlgo_SIGN_ALGO_BLS12381_G2:
+		if err := utils.BLS12381Verify(pubKeyBytes, csTx.CheckpointDigest, csTx.BlsSignature, utils.DSTBLS12381CertChain); err != nil {
+			return nil, &Receipt{TxID: csTx.Base.TxId, Status: "FAILED", Error: "BLS12-381 verify failed"},
+				fmt.Errorf("BLS12-381 verify failed for %s: %w", fromAddr, err)
+		}
+	default:
+		err := fmt.Errorf("unsupported checkpoint signer algorithm %v", signerAlgo)
+		return nil, &Receipt{TxID: csTx.Base.TxId, Status: "FAILED", Error: err.Error()}, err
 	}
 
 	return nil, &Receipt{TxID: csTx.Base.TxId, Status: "SUCCEED"}, nil
 }
 
-func (h *CertSignTxHandler) resolveSigner(checkpointHeight uint64, fromAddr string, fallbackIndex uint32, sv StateView) ([]byte, uint32, error) {
+func (h *CertSignTxHandler) resolveSigner(checkpointHeight uint64, fromAddr string, fallbackIndex uint32, signerAlgo pb.SignAlgo, sv StateView) ([]byte, uint32, error) {
 	if h.certTracker != nil {
 		pubKeyBytes, signerIndex, found := h.certTracker.GetPendingMinerByAddress(checkpointHeight, fromAddr)
 		if !found {
@@ -84,11 +109,11 @@ func (h *CertSignTxHandler) resolveSigner(checkpointHeight uint64, fromAddr stri
 	if err := proto.Unmarshal(acctData, &acct); err != nil {
 		return nil, 0, fmt.Errorf("unmarshal account %s: %w", fromAddr, err)
 	}
-	blsKey := int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)
-	if acct.PublicKeys == nil || len(acct.PublicKeys.Keys[blsKey]) == 0 {
-		return nil, 0, fmt.Errorf("account %s has no BLS public key", fromAddr)
+	keySlot := int32(signerAlgo)
+	if acct.PublicKeys == nil || len(acct.PublicKeys.Keys[keySlot]) == 0 {
+		return nil, 0, fmt.Errorf("account %s has no %s public key", fromAddr, signerAlgo.String())
 	}
-	return acct.PublicKeys.Keys[blsKey], fallbackIndex, nil
+	return acct.PublicKeys.Keys[keySlot], fallbackIndex, nil
 }
 
 func (h *CertSignTxHandler) Apply(tx *pb.AnyTx) error { return ErrNotImplemented }

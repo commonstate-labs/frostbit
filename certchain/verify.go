@@ -6,8 +6,10 @@ import (
 
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 
+	bls12381 "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"go.dedis.ch/kyber/v3"
 )
 
@@ -21,11 +23,16 @@ func VerifyCertChain(genesisMinerSet map[uint32]*MinerSnapshot, certs []*pb.Chec
 	if len(certs) == 0 {
 		return 0, nil, fmt.Errorf("empty certificate chain")
 	}
-	if err := validateMinerSet(genesisMinerSet); err != nil {
+	chainID := pb.GetDefaultChainID()
+	if err := protocol.ValidateBLS12381Schedule(chainID, interval); err != nil {
+		return 0, nil, err
+	}
+	genesisAlgo := protocol.CertGenesisSignAlgo(chainID)
+	bls12381Cache := make(map[string]bls12381.G2Affine, len(genesisMinerSet))
+	if err := validateMinerSetWithCache(genesisMinerSet, genesisAlgo, bls12381Cache); err != nil {
 		return 0, nil, fmt.Errorf("invalid genesis miner set: %w", err)
 	}
 	currentMiners, _ := cloneMinerSet(genesisMinerSet)
-	chainID := pb.GetDefaultChainID()
 	var prevHeight uint64
 
 	for i, cert := range certs {
@@ -60,13 +67,16 @@ func VerifyCertChain(genesisMinerSet map[uint32]*MinerSnapshot, certs []*pb.Chec
 		if cert.ChainId != chainID {
 			return 0, nil, fmt.Errorf("cert %d (height %d): chain_id %d != %d", i, cert.Height, cert.ChainId, chainID)
 		}
-		if cert.CommitteeVersion != CommitteeVersionWeightedTopStakeV3 {
-			return 0, nil, fmt.Errorf("cert %d (height %d): unsupported committee version %d (require V3=%d)", i, cert.Height, cert.CommitteeVersion, CommitteeVersionWeightedTopStakeV3)
+		expectedVersion := protocol.CertExpectedCommitteeVersion(chainID, cert.Height)
+		if cert.CommitteeVersion != expectedVersion {
+			return 0, nil, fmt.Errorf("cert %d (height %d): unsupported committee version %d (require V%d)", i, cert.Height, cert.CommitteeVersion, expectedVersion)
 		}
+		signerAlgo := protocol.CertSignerSignAlgo(chainID, cert.Height)
+		nextAlgo := protocol.CertNextSetSignAlgo(chainID, cert.Height)
 		if cert.MinerCount != uint32(len(currentMiners)) {
 			return 0, nil, fmt.Errorf("cert %d (height %d): miner_count %d != Active set size %d", i, cert.Height, cert.MinerCount, len(currentMiners))
 		}
-		committee, _, selectErr := SelectTopStakeCommittee(currentMiners)
+		committee, _, selectErr := selectTopStakeCommitteeInternal(currentMiners, signerAlgo, bls12381Cache)
 		if selectErr != nil {
 			return 0, nil, fmt.Errorf("cert %d (height %d): derive committee: %w", i, cert.Height, selectErr)
 		}
@@ -87,36 +97,77 @@ func VerifyCertChain(genesisMinerSet map[uint32]*MinerSnapshot, certs []*pb.Chec
 		if parseErr != nil {
 			return 0, nil, fmt.Errorf("cert %d (height %d): %w", i, cert.Height, parseErr)
 		}
-		digest := CertDigestFromCert(cert)
-		pubKeys := make([]kyber.Point, 0, len(signerIndexes))
+		digest, digestErr := certDigestFromCertStrict(cert)
+		if digestErr != nil {
+			return 0, nil, fmt.Errorf("cert %d (height %d): %w", i, cert.Height, digestErr)
+		}
+
 		var signedWeight uint64
-		for _, idx := range signerIndexes {
-			miner := committee[idx]
-			if miner == nil {
-				return 0, nil, fmt.Errorf("cert %d (height %d): signer %d is not in derived committee", i, cert.Height, idx)
+		switch signerAlgo {
+		case pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2:
+			pubKeys := make([]kyber.Point, 0, len(signerIndexes))
+			for _, idx := range signerIndexes {
+				miner := committee[idx]
+				if miner == nil {
+					return 0, nil, fmt.Errorf("cert %d (height %d): signer %d is not in derived committee", i, cert.Height, idx)
+				}
+				signedWeight += miner.EffectiveWeight
+				pk, keyErr := utils.DeserializePublicKey(miner.PubKey)
+				if keyErr != nil {
+					return 0, nil, fmt.Errorf("cert %d (height %d): bad pubkey for signer %d: %w", i, cert.Height, idx, keyErr)
+				}
+				pubKeys = append(pubKeys, pk)
 			}
-			signedWeight += miner.EffectiveWeight
-			pk, keyErr := utils.DeserializePublicKey(miner.PubKey)
-			if keyErr != nil {
-				return 0, nil, fmt.Errorf("cert %d (height %d): bad pubkey for signer %d: %w", i, cert.Height, idx, keyErr)
+			if signedWeight < threshold {
+				return 0, nil, fmt.Errorf("cert %d (height %d): signed weight %d < threshold %d (total=%d)", i, cert.Height, signedWeight, threshold, totalWeight)
 			}
-			pubKeys = append(pubKeys, pk)
-		}
-		if signedWeight < threshold {
-			return 0, nil, fmt.Errorf("cert %d (height %d): signed weight %d < threshold %d (total=%d)", i, cert.Height, signedWeight, threshold, totalWeight)
-		}
-		if err := utils.BLSAggregateVerify(pubKeys, digest, cert.AggSig); err != nil {
-			return 0, nil, fmt.Errorf("cert %d (height %d): BLS verify failed: %w", i, cert.Height, err)
+			if err := utils.BLSAggregateVerify(pubKeys, digest, cert.AggSig); err != nil {
+				return 0, nil, fmt.Errorf("cert %d (height %d): BLS verify failed: %w", i, cert.Height, err)
+			}
+		case pb.SignAlgo_SIGN_ALGO_BLS12381_G2:
+			points := make([]bls12381.G2Affine, 0, len(signerIndexes))
+			for _, idx := range signerIndexes {
+				miner := committee[idx]
+				if miner == nil {
+					return 0, nil, fmt.Errorf("cert %d (height %d): signer %d is not in derived committee", i, cert.Height, idx)
+				}
+				signedWeight += miner.EffectiveWeight
+				key := string(miner.PubKey)
+				pt, cached := bls12381Cache[key]
+				if !cached {
+					var keyErr error
+					pt, keyErr = utils.DecodeCanonicalBLS12381PublicKey(miner.PubKey)
+					if keyErr != nil {
+						return 0, nil, fmt.Errorf("cert %d (height %d): bad BLS12-381 pubkey for signer %d: %w", i, cert.Height, idx, keyErr)
+					}
+					bls12381Cache[key] = pt
+				}
+				points = append(points, pt)
+			}
+			if signedWeight < threshold {
+				return 0, nil, fmt.Errorf("cert %d (height %d): signed weight %d < threshold %d (total=%d)", i, cert.Height, signedWeight, threshold, totalWeight)
+			}
+			if err := utils.BLS12381AggregateVerifyPoints(points, digest, cert.AggSig, utils.DSTBLS12381CertChain); err != nil {
+				return 0, nil, fmt.Errorf("cert %d (height %d): BLS12-381 verify failed: %w", i, cert.Height, err)
+			}
+		default:
+			return 0, nil, fmt.Errorf("cert %d (height %d): unsupported signer algorithm %v", i, cert.Height, signerAlgo)
 		}
 
 		nextMiners, _ := cloneMinerSet(currentMiners)
-		if err := applyMinerDiffs(nextMiners, diffs); err != nil {
+		if err := applyMinerDiffsWithCache(nextMiners, diffs, nextAlgo, bls12381Cache); err != nil {
 			return 0, nil, fmt.Errorf("cert %d (height %d): invalid Active-set diff: %w", i, cert.Height, err)
 		}
 		if len(nextMiners) == 0 {
 			return 0, nil, fmt.Errorf("cert %d (height %d): diff produces empty Active set", i, cert.Height)
 		}
-		nextRoot, rootErr := ValidatorSetRoot(chainID, nextMiners)
+		                                                                                                                         
+		if signerAlgo != nextAlgo {
+			if err := validateMinerSetWithCache(nextMiners, nextAlgo, bls12381Cache); err != nil {
+				return 0, nil, fmt.Errorf("cert %d (height %d): cutover Active set invalid for %v: %w", i, cert.Height, nextAlgo, err)
+			}
+		}
+		nextRoot, rootErr := ValidatorSetRootForVersion(chainID, cert.CommitteeVersion, nextMiners)
 		if rootErr != nil {
 			return 0, nil, fmt.Errorf("cert %d (height %d): compute next Active-set root: %w", i, cert.Height, rootErr)
 		}
@@ -128,7 +179,7 @@ func VerifyCertChain(genesisMinerSet map[uint32]*MinerSnapshot, certs []*pb.Chec
 		prevHeight = cert.Height
 		lastVerifiedHeight = cert.Height
 		lastStateRoot = append([]byte(nil), cert.StateRoot...)
-		logs.Debug("[CertChain] verified cert height=%d signers=%d/%d Active=%d", cert.Height, cert.SignerCount, len(committee), len(currentMiners))
+		logs.Debug("[CertChain] verified cert height=%d ver=%d signers=%d/%d Active=%d", cert.Height, cert.CommitteeVersion, cert.SignerCount, len(committee), len(currentMiners))
 	}
 	return lastVerifiedHeight, lastStateRoot, nil
 }

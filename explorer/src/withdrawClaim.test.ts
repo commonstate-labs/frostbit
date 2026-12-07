@@ -1,8 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import { ZeroAddress, id, keccak256, sha256, toUtf8Bytes } from 'ethers'
-import { bitcoinTransactionID, normalizeClaimAddress, validateWithdrawResult, withdrawalExplorerURL, WITHDRAW_INTERFACE, WITHDRAW_WITH_HANDOVERS_INTERFACE } from './withdrawClaim'
+import {
+  bitcoinTransactionID,
+  normalizeClaimAddress,
+  RECEIVE_SWEEP_INTERFACE,
+  SECP256K1_GX,
+  SECP256K1_N,
+  validateWithdrawResult,
+  withdrawalExplorerURL,
+  WITHDRAW_INTERFACE,
+  WITHDRAW_V4_INTERFACE,
+  WITHDRAW_WITH_HANDOVERS_INTERFACE,
+  WITHDRAW_WITH_HANDOVERS_V4_INTERFACE,
+} from './withdrawClaim'
 import type { WithdrawResult } from './types'
-import { signedResult } from './withdrawClaimFixtures.test-helper'
+import { signedResult, signedV4Result } from './withdrawClaimFixtures.test-helper'
 
 describe('local withdrawal result validation', () => {
   it('preserves integers above JS safe precision and uses the configured network', () => {
@@ -95,5 +107,64 @@ describe('local withdrawal result validation', () => {
     expect(() => validateWithdrawResult({ ...result, received_amount: '2' })).toThrow('fee amounts')
     expect(() => bitcoinTransactionID(raw.slice(0, -2))).toThrow()
     expect(() => bitcoinTransactionID(raw + '00')).toThrow()
+  })
+
+  it('validates V4 withdrawBatch and 8-word withdrawBatchWithHandovers on EVM and TRON', () => {
+    const v4 = signedV4Result()
+    expect(validateWithdrawResult(v4)).toMatchObject({
+      kind: 'evm',
+      authorityProtocol: 4,
+      operatorSignature: { e: '11', s: '22' },
+      guardianSignature: { e: '33', s: '44' },
+    })
+    expect(() => validateWithdrawResult({ ...v4, operator_sig_e: '99' })).toThrow('V4 signature metadata')
+
+    const tronV4 = signedV4Result({ chain: 'TRX', chain_id: '728126428', includes_handover: true })
+    const decoded = WITHDRAW_V4_INTERFACE.decodeFunctionData('withdrawBatch', tronV4.calldata!)
+    tronV4.calldata = WITHDRAW_WITH_HANDOVERS_V4_INTERFACE.encodeFunctionData('withdrawBatchWithHandovers', [
+      decoded[0], [11n, 22n], [33n, 44n],
+      [[BigInt(tronV4.epoch!) - 1n, BigInt(tronV4.epoch!), 123456n, 7n, 11n, 22n, 33n, 44n]],
+    ])
+    expect(validateWithdrawResult(tronV4)).toMatchObject({ kind: 'tron', authorityProtocol: 4, result: { includes_handover: true } })
+
+    const badPubkey = WITHDRAW_WITH_HANDOVERS_V4_INTERFACE.encodeFunctionData('withdrawBatchWithHandovers', [
+      decoded[0], [11n, 22n], [33n, 44n],
+      [[BigInt(tronV4.epoch!) - 1n, BigInt(tronV4.epoch!), SECP256K1_GX, 7n, 11n, 22n, 33n, 44n]],
+    ])
+    expect(() => validateWithdrawResult({ ...tronV4, calldata: badPubkey })).toThrow('encoding')
+
+    const badScalar = WITHDRAW_V4_INTERFACE.encodeFunctionData('withdrawBatch', [decoded[0], [SECP256K1_N, 22n], [33n, 44n]])
+    expect(() => validateWithdrawResult({ ...v4, operator_sig_e: SECP256K1_N.toString(), calldata: badScalar })).toThrow('encoding')
+  })
+
+  it('strictly rejects mixing V3 and V4 protocols, selectors, or batch domains', () => {
+    const v3 = signedResult()
+    const v4 = signedV4Result()
+    expect(() => validateWithdrawResult({ ...v3, authority_protocol: 4 })).toThrow('selector does not match')
+    expect(() => validateWithdrawResult({ ...v4, authority_protocol: 3 })).toThrow('selector does not match')
+    expect(() => validateWithdrawResult({ ...v4, authority_protocol: 5 })).toThrow('Unsupported authority protocol')
+
+    const v4Decoded = WITHDRAW_V4_INTERFACE.decodeFunctionData('withdrawBatch', v4.calldata!)
+    const wrongDomainV4 = WITHDRAW_V4_INTERFACE.encodeFunctionData('withdrawBatch', [
+      [id('DEX_VAULT_MIXED_WITHDRAW_BATCH_V1'), v4Decoded[0].chainId, v4Decoded[0].vault, v4Decoded[0].epoch, v4Decoded[0].batchSeq, v4Decoded[0].rewardTokens, v4Decoded[0].items],
+      [11n, 22n], [33n, 44n],
+    ])
+    expect(() => validateWithdrawResult({ ...v4, calldata: wrongDomainV4 })).toThrow('scope mismatch')
+  })
+
+  it('validates V3 vault sweep receiveSweepFromLegacyVault calldata and rejects tampering', () => {
+    const targetV4 = `0x${'44'.repeat(20)}`
+    const sweep = signedResult({ receiver: targetV4, is_vault_sweep: true, sweep_target_vault_id: 1, sweep_target_vault_address: targetV4 })
+    sweep.receive_sweep_calldata = RECEIVE_SWEEP_INTERFACE.encodeFunctionData('receiveSweepFromLegacyVault', [sweep.calldata!, sweep.reward_tokens!])
+    const validated = validateWithdrawResult(sweep)
+    expect(validated.receiveSweepCalldata).toBe(sweep.receive_sweep_calldata)
+    expect(validated.sweepTargetVaultAddress).toBe(targetV4)
+
+    expect(() => validateWithdrawResult({ ...sweep, sweep_target_vault_address: `0x${'99'.repeat(20)}` })).toThrow('Sweep target vault')
+    expect(() => validateWithdrawResult({
+      ...sweep,
+      receive_sweep_calldata: RECEIVE_SWEEP_INTERFACE.encodeFunctionData('receiveSweepFromLegacyVault', ['0xdeadbeef', sweep.reward_tokens!]),
+    })).toThrow('does not wrap')
+    expect(() => validateWithdrawResult({ ...signedV4Result({ is_vault_sweep: true }), receive_sweep_calldata: sweep.receive_sweep_calldata })).toThrow('V3 vault sweep')
   })
 })

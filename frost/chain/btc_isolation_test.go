@@ -45,6 +45,109 @@ func TestBTCIsolationRequiresFinalizedVersionAndReceipt(t *testing.T) {
 	}
 }
 
+func TestBTCIsolationActiveSupportsNonBTCV3AndLaterVersionWithBoundedReads(t *testing.T) {
+	r3EVM := protocol.UpgradeReceiptValue(protocol.Upgrade{Version: 3, ActivationHeight: 20, ID: protocol.UpgradeEVMV4Activate})
+	r3BTC := protocol.UpgradeReceiptValue(protocol.Upgrade{Version: 3, ActivationHeight: 20, ID: protocol.UpgradeBTCIsolationV3})
+	r4BTC := protocol.UpgradeReceiptValue(protocol.Upgrade{Version: 4, ActivationHeight: 40, ID: protocol.UpgradeBTCIsolationV3})
+	r4EVM := protocol.UpgradeReceiptValue(protocol.Upgrade{Version: 4, ActivationHeight: 35, ID: protocol.UpgradeEVMV4Activate})
+	r3Init := protocol.UpgradeReceiptValue(protocol.Upgrade{Version: 3, ActivationHeight: 15, ID: protocol.UpgradeEVMV4Init})
+	r5BTC := protocol.UpgradeReceiptValue(protocol.Upgrade{Version: 5, ActivationHeight: 50, ID: protocol.UpgradeBTCIsolationV3})
+
+	for _, tc := range []struct {
+		name      string
+		kv        map[string]string
+		wantAct   bool
+		wantErr   bool
+		wantReads int
+	}{
+		{
+			name:      "51025 v3 evm-v4-activate does not activate BTC isolation",
+			kv:        map[string]string{keys.KeyProtocolVersion(): "3", keys.KeyProtocolUpgradeReceipt(3): r3EVM},
+			wantAct:   false,
+			wantErr:   false,
+			wantReads: 2,
+		},
+		{
+			name:      "v5 with btc-isolation at v3 early-stops after reading v3",
+			kv:        map[string]string{keys.KeyProtocolVersion(): "5", keys.KeyProtocolUpgradeReceipt(3): r3BTC},
+			wantAct:   true,
+			wantErr:   false,
+			wantReads: 2,
+		},
+		{
+			name: "51025 v4 activates btc-isolation after v3 evm-v4-activate",
+			kv: map[string]string{
+				keys.KeyProtocolVersion():          "4",
+				keys.KeyProtocolUpgradeReceipt(3):  r3EVM,
+				keys.KeyProtocolUpgradeReceipt(4):  r4BTC,
+			},
+			wantAct:   true,
+			wantErr:   false,
+			wantReads: 3,
+		},
+		{
+			name: "v5 activates btc-isolation at max supported version",
+			kv: map[string]string{
+				keys.KeyProtocolVersion():         "5",
+				keys.KeyProtocolUpgradeReceipt(3): r3Init,
+				keys.KeyProtocolUpgradeReceipt(4): r4EVM,
+				keys.KeyProtocolUpgradeReceipt(5): r5BTC,
+			},
+			wantAct:   true,
+			wantErr:   false,
+			wantReads: 4,
+		},
+		{
+			name: "v4 missing v4 receipt fails closed",
+			kv: map[string]string{
+				keys.KeyProtocolVersion():         "4",
+				keys.KeyProtocolUpgradeReceipt(3): r3EVM,
+			},
+			wantAct:   false,
+			wantErr:   true,
+			wantReads: 3,
+		},
+		{
+			name: "v4 invalid v4 receipt fails closed",
+			kv: map[string]string{
+				keys.KeyProtocolVersion():         "4",
+				keys.KeyProtocolUpgradeReceipt(3): r3EVM,
+				keys.KeyProtocolUpgradeReceipt(4): "version=4;activation_height=40;id=unknown-upgrade",
+			},
+			wantAct:   false,
+			wantErr:   true,
+			wantReads: 3,
+		},
+		{
+			name: "v4 mismatched receipt version number fails closed",
+			kv: map[string]string{
+				keys.KeyProtocolVersion():         "4",
+				keys.KeyProtocolUpgradeReceipt(3): r3EVM,
+				keys.KeyProtocolUpgradeReceipt(4): r3BTC,
+			},
+			wantAct:   false,
+			wantErr:   true,
+			wantReads: 3,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			read := func(key string) ([]byte, bool, error) {
+				reads++
+				v, ok := tc.kv[key]
+				return []byte(v), ok, nil
+			}
+			active, err := BTCIsolationActive(read)
+			if active != tc.wantAct || (err != nil) != tc.wantErr {
+				t.Fatalf("active=%v (want %v) err=%v (wantErr=%v)", active, tc.wantAct, err, tc.wantErr)
+			}
+			if reads != tc.wantReads {
+				t.Fatalf("point reads=%d want %d", reads, tc.wantReads)
+			}
+		})
+	}
+}
+
 func TestBTCIsolationIntentsPreventCrossContextReplay(t *testing.T) {
 	base := BTCWithdrawPartIntent{Network: 51025, BTCNetwork: "testnet3", ParentID: "parent-A", PartSeq: 1, VaultID: 2, KeyEpoch: 7, Gross: 100000, Fee: 1200, OriginID: bytes.Repeat([]byte{1}, 32), TemplateHash: bytes.Repeat([]byte{2}, 32)}
 	want := BTCWithdrawPartJobID(base)

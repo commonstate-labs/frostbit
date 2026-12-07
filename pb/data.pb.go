@@ -79,17 +79,19 @@ func (TokenType) EnumDescriptor() ([]byte, []int) {
   
                                                                                
                                                                               
+                                                                                                   
                                                                      
-                                                                                      
-                                                      
+                                                                                                                        
   
                                                                         
   
                                                                                                        
                                                          
                                                                                      
+                                                                                                                          
                                                                                       
                                                                                               
+                                                                                                                            
 type SignAlgo int32
 
 const (
@@ -99,6 +101,8 @@ const (
 	SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340 SignAlgo = 3                                             
 	SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128        SignAlgo = 4                                                        
 	SignAlgo_SIGN_ALGO_ECDSA_SECP256K1          SignAlgo = 6                                                              
+	SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM    SignAlgo = 7                                                                                  
+	SignAlgo_SIGN_ALGO_BLS12381_G2              SignAlgo = 8                                                                                                     
 )
 
                                 
@@ -110,6 +114,8 @@ var (
 		3: "SIGN_ALGO_SCHNORR_SECP256K1_BIP340",
 		4: "SIGN_ALGO_SCHNORR_ALT_BN128",
 		6: "SIGN_ALGO_ECDSA_SECP256K1",
+		7: "SIGN_ALGO_SCHNORR_SECP256K1_EVM",
+		8: "SIGN_ALGO_BLS12381_G2",
 	}
 	SignAlgo_value = map[string]int32{
 		"SIGN_ALGO_UNSPECIFIED":              0,
@@ -118,6 +124,8 @@ var (
 		"SIGN_ALGO_SCHNORR_SECP256K1_BIP340": 3,
 		"SIGN_ALGO_SCHNORR_ALT_BN128":        4,
 		"SIGN_ALGO_ECDSA_SECP256K1":          6,
+		"SIGN_ALGO_SCHNORR_SECP256K1_EVM":    7,
+		"SIGN_ALGO_BLS12381_G2":              8,
 	}
 )
 
@@ -895,6 +903,56 @@ func (FrostEnvelopeKind) EnumDescriptor() ([]byte, []int) {
 	return file_pb_data_proto_rawDescGZIP(), []int{15}
 }
 
+                                                                                               
+type VaultDepositPolicy int32
+
+const (
+	VaultDepositPolicy_VAULT_DEPOSIT_OPEN       VaultDepositPolicy = 0                      
+	VaultDepositPolicy_VAULT_DEPOSIT_GRACE_ONLY VaultDepositPolicy = 1                                                           
+	VaultDepositPolicy_VAULT_DEPOSIT_CLOSED     VaultDepositPolicy = 2                             
+)
+
+                                          
+var (
+	VaultDepositPolicy_name = map[int32]string{
+		0: "VAULT_DEPOSIT_OPEN",
+		1: "VAULT_DEPOSIT_GRACE_ONLY",
+		2: "VAULT_DEPOSIT_CLOSED",
+	}
+	VaultDepositPolicy_value = map[string]int32{
+		"VAULT_DEPOSIT_OPEN":       0,
+		"VAULT_DEPOSIT_GRACE_ONLY": 1,
+		"VAULT_DEPOSIT_CLOSED":     2,
+	}
+)
+
+func (x VaultDepositPolicy) Enum() *VaultDepositPolicy {
+	p := new(VaultDepositPolicy)
+	*p = x
+	return p
+}
+
+func (x VaultDepositPolicy) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (VaultDepositPolicy) Descriptor() protoreflect.EnumDescriptor {
+	return file_pb_data_proto_enumTypes[16].Descriptor()
+}
+
+func (VaultDepositPolicy) Type() protoreflect.EnumType {
+	return &file_pb_data_proto_enumTypes[16]
+}
+
+func (x VaultDepositPolicy) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+                                                         
+func (VaultDepositPolicy) EnumDescriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{16}
+}
+
                                                                            
                                                                
 type RuntimeFeeEscrowStatus int32
@@ -933,11 +991,11 @@ func (x RuntimeFeeEscrowStatus) String() string {
 }
 
 func (RuntimeFeeEscrowStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_pb_data_proto_enumTypes[16].Descriptor()
+	return file_pb_data_proto_enumTypes[17].Descriptor()
 }
 
 func (RuntimeFeeEscrowStatus) Type() protoreflect.EnumType {
-	return &file_pb_data_proto_enumTypes[16]
+	return &file_pb_data_proto_enumTypes[17]
 }
 
 func (x RuntimeFeeEscrowStatus) Number() protoreflect.EnumNumber {
@@ -946,7 +1004,7 @@ func (x RuntimeFeeEscrowStatus) Number() protoreflect.EnumNumber {
 
                                                              
 func (RuntimeFeeEscrowStatus) EnumDescriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{16}
+	return file_pb_data_proto_rawDescGZIP(), []int{17}
 }
 
 type RequesterBondStatus int32
@@ -988,11 +1046,11 @@ func (x RequesterBondStatus) String() string {
 }
 
 func (RequesterBondStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_pb_data_proto_enumTypes[17].Descriptor()
+	return file_pb_data_proto_enumTypes[18].Descriptor()
 }
 
 func (RequesterBondStatus) Type() protoreflect.EnumType {
-	return &file_pb_data_proto_enumTypes[17]
+	return &file_pb_data_proto_enumTypes[18]
 }
 
 func (x RequesterBondStatus) Number() protoreflect.EnumNumber {
@@ -1001,7 +1059,7 @@ func (x RequesterBondStatus) Number() protoreflect.EnumNumber {
 
                                                           
 func (RequesterBondStatus) EnumDescriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{17}
+	return file_pb_data_proto_rawDescGZIP(), []int{18}
 }
 
 type GovVoteOption int32
@@ -1037,11 +1095,11 @@ func (x GovVoteOption) String() string {
 }
 
 func (GovVoteOption) Descriptor() protoreflect.EnumDescriptor {
-	return file_pb_data_proto_enumTypes[18].Descriptor()
+	return file_pb_data_proto_enumTypes[19].Descriptor()
 }
 
 func (GovVoteOption) Type() protoreflect.EnumType {
-	return &file_pb_data_proto_enumTypes[18]
+	return &file_pb_data_proto_enumTypes[19]
 }
 
 func (x GovVoteOption) Number() protoreflect.EnumNumber {
@@ -1050,7 +1108,7 @@ func (x GovVoteOption) Number() protoreflect.EnumNumber {
 
                                                     
 func (GovVoteOption) EnumDescriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{18}
+	return file_pb_data_proto_rawDescGZIP(), []int{19}
 }
 
 type GovProposalStatus int32
@@ -1098,11 +1156,11 @@ func (x GovProposalStatus) String() string {
 }
 
 func (GovProposalStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_pb_data_proto_enumTypes[19].Descriptor()
+	return file_pb_data_proto_enumTypes[20].Descriptor()
 }
 
 func (GovProposalStatus) Type() protoreflect.EnumType {
-	return &file_pb_data_proto_enumTypes[19]
+	return &file_pb_data_proto_enumTypes[20]
 }
 
 func (x GovProposalStatus) Number() protoreflect.EnumNumber {
@@ -1111,7 +1169,7 @@ func (x GovProposalStatus) Number() protoreflect.EnumNumber {
 
                                                         
 func (GovProposalStatus) EnumDescriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{19}
+	return file_pb_data_proto_rawDescGZIP(), []int{20}
 }
 
                                                                          
@@ -3259,11 +3317,14 @@ type MinerTx struct {
 	RewardAddress string `protobuf:"bytes,5,opt,name=reward_address,json=rewardAddress,proto3" json:"reward_address,omitempty"`                                                               
 	                                                                                        
 	                                                                                                 
-	BlsPublicKey  []byte `protobuf:"bytes,6,opt,name=bls_public_key,json=blsPublicKey,proto3" json:"bls_public_key,omitempty"`
-	BlsProof      []byte `protobuf:"bytes,7,opt,name=bls_proof,json=blsProof,proto3" json:"bls_proof,omitempty"`
-	Endpoint      string `protobuf:"bytes,8,opt,name=endpoint,proto3" json:"endpoint,omitempty"`                                                  
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	BlsPublicKey []byte `protobuf:"bytes,6,opt,name=bls_public_key,json=blsPublicKey,proto3" json:"bls_public_key,omitempty"`
+	BlsProof     []byte `protobuf:"bytes,7,opt,name=bls_proof,json=blsProof,proto3" json:"bls_proof,omitempty"`
+	Endpoint     string `protobuf:"bytes,8,opt,name=endpoint,proto3" json:"endpoint,omitempty"`                                                  
+	                                                                                      
+	Bls12381PublicKey []byte `protobuf:"bytes,9,opt,name=bls12381_public_key,json=bls12381PublicKey,proto3" json:"bls12381_public_key,omitempty"`
+	Bls12381Proof     []byte `protobuf:"bytes,10,opt,name=bls12381_proof,json=bls12381Proof,proto3" json:"bls12381_proof,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *MinerTx) Reset() {
@@ -3352,6 +3413,20 @@ func (x *MinerTx) GetEndpoint() string {
 	return ""
 }
 
+func (x *MinerTx) GetBls12381PublicKey() []byte {
+	if x != nil {
+		return x.Bls12381PublicKey
+	}
+	return nil
+}
+
+func (x *MinerTx) GetBls12381Proof() []byte {
+	if x != nil {
+		return x.Bls12381Proof
+	}
+	return nil
+}
+
                                                                                                   
                                                                                   
 type MinerExitRecord struct {
@@ -3425,11 +3500,14 @@ func (x *MinerExitRecord) GetKicked() bool {
                                                                                                     
                                                                                      
 type MinerInfoTx struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Base          *BaseMessage           `protobuf:"bytes,1,opt,name=base,proto3" json:"base,omitempty"`
-	Endpoint      string                 `protobuf:"bytes,2,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Base     *BaseMessage           `protobuf:"bytes,1,opt,name=base,proto3" json:"base,omitempty"`
+	Endpoint string                 `protobuf:"bytes,2,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
+	                                                                                       
+	Bls12381PublicKey []byte `protobuf:"bytes,3,opt,name=bls12381_public_key,json=bls12381PublicKey,proto3" json:"bls12381_public_key,omitempty"`
+	Bls12381Proof     []byte `protobuf:"bytes,4,opt,name=bls12381_proof,json=bls12381Proof,proto3" json:"bls12381_proof,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *MinerInfoTx) Reset() {
@@ -3474,6 +3552,20 @@ func (x *MinerInfoTx) GetEndpoint() string {
 		return x.Endpoint
 	}
 	return ""
+}
+
+func (x *MinerInfoTx) GetBls12381PublicKey() []byte {
+	if x != nil {
+		return x.Bls12381PublicKey
+	}
+	return nil
+}
+
+func (x *MinerInfoTx) GetBls12381Proof() []byte {
+	if x != nil {
+		return x.Bls12381Proof
+	}
+	return nil
 }
 
                                                                             
@@ -9868,7 +9960,9 @@ type FrostWithdrawState struct {
 	BtcMaxTotalFee       string `protobuf:"bytes,29,opt,name=btc_max_total_fee,json=btcMaxTotalFee,proto3" json:"btc_max_total_fee,omitempty"`
 	BtcCommittedFee      string `protobuf:"bytes,30,opt,name=btc_committed_fee,json=btcCommittedFee,proto3" json:"btc_committed_fee,omitempty"`                                                   
 	BtcMaxParts          uint32 `protobuf:"varint,31,opt,name=btc_max_parts,json=btcMaxParts,proto3" json:"btc_max_parts,omitempty"`
-	BtcNextPartSeq       uint64 `protobuf:"varint,32,opt,name=btc_next_part_seq,json=btcNextPartSeq,proto3" json:"btc_next_part_seq,omitempty"`                                                  
+	BtcNextPartSeq       uint64 `protobuf:"varint,32,opt,name=btc_next_part_seq,json=btcNextPartSeq,proto3" json:"btc_next_part_seq,omitempty"`                                                              
+	IsVaultSweep         bool   `protobuf:"varint,33,opt,name=is_vault_sweep,json=isVaultSweep,proto3" json:"is_vault_sweep,omitempty"`                                                                                   
+	SweepTargetVaultId   uint32 `protobuf:"varint,34,opt,name=sweep_target_vault_id,json=sweepTargetVaultId,proto3" json:"sweep_target_vault_id,omitempty"`                         
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -10124,6 +10218,20 @@ func (x *FrostWithdrawState) GetBtcMaxParts() uint32 {
 func (x *FrostWithdrawState) GetBtcNextPartSeq() uint64 {
 	if x != nil {
 		return x.BtcNextPartSeq
+	}
+	return 0
+}
+
+func (x *FrostWithdrawState) GetIsVaultSweep() bool {
+	if x != nil {
+		return x.IsVaultSweep
+	}
+	return false
+}
+
+func (x *FrostWithdrawState) GetSweepTargetVaultId() uint32 {
+	if x != nil {
+		return x.SweepTargetVaultId
 	}
 	return 0
 }
@@ -12342,6 +12450,107 @@ func (x *FrostActiveMiners) GetEligibleCount() uint32 {
 	return 0
 }
 
+                                                                                
+type FrostVaultSpec struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	VaultId             uint32                 `protobuf:"varint,1,opt,name=vault_id,json=vaultId,proto3" json:"vault_id,omitempty"`
+	SignAlgo            SignAlgo               `protobuf:"varint,2,opt,name=sign_algo,json=signAlgo,proto3,enum=pb.SignAlgo" json:"sign_algo,omitempty"`
+	AuthorityProtocol   uint32                 `protobuf:"varint,3,opt,name=authority_protocol,json=authorityProtocol,proto3" json:"authority_protocol,omitempty"`
+	GuardianPubkey      []byte                 `protobuf:"bytes,4,opt,name=guardian_pubkey,json=guardianPubkey,proto3" json:"guardian_pubkey,omitempty"`
+	VaultRef            string                 `protobuf:"bytes,5,opt,name=vault_ref,json=vaultRef,proto3" json:"vault_ref,omitempty"`
+	DepositPolicy       VaultDepositPolicy     `protobuf:"varint,6,opt,name=deposit_policy,json=depositPolicy,proto3,enum=pb.VaultDepositPolicy" json:"deposit_policy,omitempty"`
+	DepositCutoffHeight uint64                 `protobuf:"varint,7,opt,name=deposit_cutoff_height,json=depositCutoffHeight,proto3" json:"deposit_cutoff_height,omitempty"`
+	SweepActivateHeight uint64                 `protobuf:"varint,8,opt,name=sweep_activate_height,json=sweepActivateHeight,proto3" json:"sweep_activate_height,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *FrostVaultSpec) Reset() {
+	*x = FrostVaultSpec{}
+	mi := &file_pb_data_proto_msgTypes[115]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FrostVaultSpec) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FrostVaultSpec) ProtoMessage() {}
+
+func (x *FrostVaultSpec) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[115]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                  
+func (*FrostVaultSpec) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{115}
+}
+
+func (x *FrostVaultSpec) GetVaultId() uint32 {
+	if x != nil {
+		return x.VaultId
+	}
+	return 0
+}
+
+func (x *FrostVaultSpec) GetSignAlgo() SignAlgo {
+	if x != nil {
+		return x.SignAlgo
+	}
+	return SignAlgo_SIGN_ALGO_UNSPECIFIED
+}
+
+func (x *FrostVaultSpec) GetAuthorityProtocol() uint32 {
+	if x != nil {
+		return x.AuthorityProtocol
+	}
+	return 0
+}
+
+func (x *FrostVaultSpec) GetGuardianPubkey() []byte {
+	if x != nil {
+		return x.GuardianPubkey
+	}
+	return nil
+}
+
+func (x *FrostVaultSpec) GetVaultRef() string {
+	if x != nil {
+		return x.VaultRef
+	}
+	return ""
+}
+
+func (x *FrostVaultSpec) GetDepositPolicy() VaultDepositPolicy {
+	if x != nil {
+		return x.DepositPolicy
+	}
+	return VaultDepositPolicy_VAULT_DEPOSIT_OPEN
+}
+
+func (x *FrostVaultSpec) GetDepositCutoffHeight() uint64 {
+	if x != nil {
+		return x.DepositCutoffHeight
+	}
+	return 0
+}
+
+func (x *FrostVaultSpec) GetSweepActivateHeight() uint64 {
+	if x != nil {
+		return x.SweepActivateHeight
+	}
+	return 0
+}
+
                                       
 type FrostVaultConfig struct {
 	state                 protoimpl.MessageState `protogen:"open.v1"`
@@ -12354,29 +12563,30 @@ type FrostVaultConfig struct {
 	VaultRefs             []string               `protobuf:"bytes,7,rep,name=vault_refs,json=vaultRefs,proto3" json:"vault_refs,omitempty"`                                                                    
 	DepositAllocationRule string                 `protobuf:"bytes,8,opt,name=deposit_allocation_rule,json=depositAllocationRule,proto3" json:"deposit_allocation_rule,omitempty"`                      
 	                                                                          
-	TransitionTriggerRatio        float32 `protobuf:"fixed32,9,opt,name=transition_trigger_ratio,json=transitionTriggerRatio,proto3" json:"transition_trigger_ratio,omitempty"`                                                                   
-	DkgCommitWindowBlocks         uint64  `protobuf:"varint,10,opt,name=dkg_commit_window_blocks,json=dkgCommitWindowBlocks,proto3" json:"dkg_commit_window_blocks,omitempty"`                                                                
-	DkgSharingWindowBlocks        uint64  `protobuf:"varint,11,opt,name=dkg_sharing_window_blocks,json=dkgSharingWindowBlocks,proto3" json:"dkg_sharing_window_blocks,omitempty"`                                                             
-	DkgDisputeWindowBlocks        uint64  `protobuf:"varint,12,opt,name=dkg_dispute_window_blocks,json=dkgDisputeWindowBlocks,proto3" json:"dkg_dispute_window_blocks,omitempty"`                                                             
-	BtcNetwork                    string  `protobuf:"bytes,13,opt,name=btc_network,json=btcNetwork,proto3" json:"btc_network,omitempty"`                                                                                                              
-	EvmChainId                    uint64  `protobuf:"varint,14,opt,name=evm_chain_id,json=evmChainId,proto3" json:"evm_chain_id,omitempty"`                                                                                            
-	DepositDexChainId             uint64  `protobuf:"varint,16,opt,name=deposit_dex_chain_id,json=depositDexChainId,proto3" json:"deposit_dex_chain_id,omitempty"`                                                                                           
-	DepositProtocol               uint32  `protobuf:"varint,17,opt,name=deposit_protocol,json=depositProtocol,proto3" json:"deposit_protocol,omitempty"`                                                                                                          
-	BtcFeeSatsPerVbyte            uint64  `protobuf:"varint,18,opt,name=btc_fee_sats_per_vbyte,json=btcFeeSatsPerVbyte,proto3" json:"btc_fee_sats_per_vbyte,omitempty"`                                                                                                      
-	VaultMaturityBlocks           uint64  `protobuf:"varint,19,opt,name=vault_maturity_blocks,json=vaultMaturityBlocks,proto3" json:"vault_maturity_blocks,omitempty"`                                                                                              
-	CommitteeScaleMinerMultiplier uint32  `protobuf:"varint,20,opt,name=committee_scale_miner_multiplier,json=committeeScaleMinerMultiplier,proto3" json:"committee_scale_miner_multiplier,omitempty"`                                                          
-	TransitionConfirmBlocks       uint64  `protobuf:"varint,21,opt,name=transition_confirm_blocks,json=transitionConfirmBlocks,proto3" json:"transition_confirm_blocks,omitempty"`                                                                           
-	CommitteeMaxSize              uint32  `protobuf:"varint,22,opt,name=committee_max_size,json=committeeMaxSize,proto3" json:"committee_max_size,omitempty"`                                                                                                 
-	AuthorityProtocol             uint32  `protobuf:"varint,23,opt,name=authority_protocol,json=authorityProtocol,proto3" json:"authority_protocol,omitempty"`                                                                                                                                 
-	GuardianPubkey                []byte  `protobuf:"bytes,24,opt,name=guardian_pubkey,json=guardianPubkey,proto3" json:"guardian_pubkey,omitempty"`                                                                                                                                    
-	CommitteeTermBlocks           uint64  `protobuf:"varint,25,opt,name=committee_term_blocks,json=committeeTermBlocks,proto3" json:"committee_term_blocks,omitempty"`                                                                                 
+	TransitionTriggerRatio        float32           `protobuf:"fixed32,9,opt,name=transition_trigger_ratio,json=transitionTriggerRatio,proto3" json:"transition_trigger_ratio,omitempty"`                                                                   
+	DkgCommitWindowBlocks         uint64            `protobuf:"varint,10,opt,name=dkg_commit_window_blocks,json=dkgCommitWindowBlocks,proto3" json:"dkg_commit_window_blocks,omitempty"`                                                                
+	DkgSharingWindowBlocks        uint64            `protobuf:"varint,11,opt,name=dkg_sharing_window_blocks,json=dkgSharingWindowBlocks,proto3" json:"dkg_sharing_window_blocks,omitempty"`                                                             
+	DkgDisputeWindowBlocks        uint64            `protobuf:"varint,12,opt,name=dkg_dispute_window_blocks,json=dkgDisputeWindowBlocks,proto3" json:"dkg_dispute_window_blocks,omitempty"`                                                             
+	BtcNetwork                    string            `protobuf:"bytes,13,opt,name=btc_network,json=btcNetwork,proto3" json:"btc_network,omitempty"`                                                                                                              
+	EvmChainId                    uint64            `protobuf:"varint,14,opt,name=evm_chain_id,json=evmChainId,proto3" json:"evm_chain_id,omitempty"`                                                                                            
+	DepositDexChainId             uint64            `protobuf:"varint,16,opt,name=deposit_dex_chain_id,json=depositDexChainId,proto3" json:"deposit_dex_chain_id,omitempty"`                                                                                           
+	DepositProtocol               uint32            `protobuf:"varint,17,opt,name=deposit_protocol,json=depositProtocol,proto3" json:"deposit_protocol,omitempty"`                                                                                                          
+	BtcFeeSatsPerVbyte            uint64            `protobuf:"varint,18,opt,name=btc_fee_sats_per_vbyte,json=btcFeeSatsPerVbyte,proto3" json:"btc_fee_sats_per_vbyte,omitempty"`                                                                                                      
+	VaultMaturityBlocks           uint64            `protobuf:"varint,19,opt,name=vault_maturity_blocks,json=vaultMaturityBlocks,proto3" json:"vault_maturity_blocks,omitempty"`                                                                                              
+	CommitteeScaleMinerMultiplier uint32            `protobuf:"varint,20,opt,name=committee_scale_miner_multiplier,json=committeeScaleMinerMultiplier,proto3" json:"committee_scale_miner_multiplier,omitempty"`                                                          
+	TransitionConfirmBlocks       uint64            `protobuf:"varint,21,opt,name=transition_confirm_blocks,json=transitionConfirmBlocks,proto3" json:"transition_confirm_blocks,omitempty"`                                                                           
+	CommitteeMaxSize              uint32            `protobuf:"varint,22,opt,name=committee_max_size,json=committeeMaxSize,proto3" json:"committee_max_size,omitempty"`                                                                                                 
+	AuthorityProtocol             uint32            `protobuf:"varint,23,opt,name=authority_protocol,json=authorityProtocol,proto3" json:"authority_protocol,omitempty"`                                                                                                                                 
+	GuardianPubkey                []byte            `protobuf:"bytes,24,opt,name=guardian_pubkey,json=guardianPubkey,proto3" json:"guardian_pubkey,omitempty"`                                                                                                                                    
+	CommitteeTermBlocks           uint64            `protobuf:"varint,25,opt,name=committee_term_blocks,json=committeeTermBlocks,proto3" json:"committee_term_blocks,omitempty"`                                                                                 
+	VaultSpecs                    []*FrostVaultSpec `protobuf:"bytes,26,rep,name=vault_specs,json=vaultSpecs,proto3" json:"vault_specs,omitempty"`                                                                                                                                     
 	unknownFields                 protoimpl.UnknownFields
 	sizeCache                     protoimpl.SizeCache
 }
 
 func (x *FrostVaultConfig) Reset() {
 	*x = FrostVaultConfig{}
-	mi := &file_pb_data_proto_msgTypes[115]
+	mi := &file_pb_data_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12388,7 +12598,7 @@ func (x *FrostVaultConfig) String() string {
 func (*FrostVaultConfig) ProtoMessage() {}
 
 func (x *FrostVaultConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[115]
+	mi := &file_pb_data_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12401,7 +12611,7 @@ func (x *FrostVaultConfig) ProtoReflect() protoreflect.Message {
 
                                                                     
 func (*FrostVaultConfig) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{115}
+	return file_pb_data_proto_rawDescGZIP(), []int{116}
 }
 
 func (x *FrostVaultConfig) GetChain() string {
@@ -12572,6 +12782,13 @@ func (x *FrostVaultConfig) GetCommitteeTermBlocks() uint64 {
 	return 0
 }
 
+func (x *FrostVaultConfig) GetVaultSpecs() []*FrostVaultSpec {
+	if x != nil {
+		return x.VaultSpecs
+	}
+	return nil
+}
+
                                                   
 type ChainCfg struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
@@ -12585,7 +12802,7 @@ type ChainCfg struct {
 
 func (x *ChainCfg) Reset() {
 	*x = ChainCfg{}
-	mi := &file_pb_data_proto_msgTypes[116]
+	mi := &file_pb_data_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12597,7 +12814,7 @@ func (x *ChainCfg) String() string {
 func (*ChainCfg) ProtoMessage() {}
 
 func (x *ChainCfg) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[116]
+	mi := &file_pb_data_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12610,7 +12827,7 @@ func (x *ChainCfg) ProtoReflect() protoreflect.Message {
 
                                                             
 func (*ChainCfg) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{116}
+	return file_pb_data_proto_rawDescGZIP(), []int{117}
 }
 
 func (x *ChainCfg) GetSignAlgo() string {
@@ -12657,7 +12874,7 @@ type GetFrostConfigResponse struct {
 
 func (x *GetFrostConfigResponse) Reset() {
 	*x = GetFrostConfigResponse{}
-	mi := &file_pb_data_proto_msgTypes[117]
+	mi := &file_pb_data_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12669,7 +12886,7 @@ func (x *GetFrostConfigResponse) String() string {
 func (*GetFrostConfigResponse) ProtoMessage() {}
 
 func (x *GetFrostConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[117]
+	mi := &file_pb_data_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12682,7 +12899,7 @@ func (x *GetFrostConfigResponse) ProtoReflect() protoreflect.Message {
 
                                                                           
 func (*GetFrostConfigResponse) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{117}
+	return file_pb_data_proto_rawDescGZIP(), []int{118}
 }
 
 func (x *GetFrostConfigResponse) GetEnabled() bool {
@@ -12751,7 +12968,7 @@ type GetWithdrawStatusResponse struct {
 
 func (x *GetWithdrawStatusResponse) Reset() {
 	*x = GetWithdrawStatusResponse{}
-	mi := &file_pb_data_proto_msgTypes[118]
+	mi := &file_pb_data_proto_msgTypes[119]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12763,7 +12980,7 @@ func (x *GetWithdrawStatusResponse) String() string {
 func (*GetWithdrawStatusResponse) ProtoMessage() {}
 
 func (x *GetWithdrawStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[118]
+	mi := &file_pb_data_proto_msgTypes[119]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12776,7 +12993,7 @@ func (x *GetWithdrawStatusResponse) ProtoReflect() protoreflect.Message {
 
                                                                              
 func (*GetWithdrawStatusResponse) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{118}
+	return file_pb_data_proto_rawDescGZIP(), []int{119}
 }
 
 func (x *GetWithdrawStatusResponse) GetLotId() string {
@@ -12846,7 +13063,7 @@ type ListWithdrawsResponse struct {
 
 func (x *ListWithdrawsResponse) Reset() {
 	*x = ListWithdrawsResponse{}
-	mi := &file_pb_data_proto_msgTypes[119]
+	mi := &file_pb_data_proto_msgTypes[120]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12858,7 +13075,7 @@ func (x *ListWithdrawsResponse) String() string {
 func (*ListWithdrawsResponse) ProtoMessage() {}
 
 func (x *ListWithdrawsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[119]
+	mi := &file_pb_data_proto_msgTypes[120]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12871,7 +13088,7 @@ func (x *ListWithdrawsResponse) ProtoReflect() protoreflect.Message {
 
                                                                          
 func (*ListWithdrawsResponse) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{119}
+	return file_pb_data_proto_rawDescGZIP(), []int{120}
 }
 
 func (x *ListWithdrawsResponse) GetWithdraws() []*GetWithdrawStatusResponse {
@@ -12905,7 +13122,7 @@ type GetVaultGroupPubKeyResponse struct {
 
 func (x *GetVaultGroupPubKeyResponse) Reset() {
 	*x = GetVaultGroupPubKeyResponse{}
-	mi := &file_pb_data_proto_msgTypes[120]
+	mi := &file_pb_data_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12917,7 +13134,7 @@ func (x *GetVaultGroupPubKeyResponse) String() string {
 func (*GetVaultGroupPubKeyResponse) ProtoMessage() {}
 
 func (x *GetVaultGroupPubKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[120]
+	mi := &file_pb_data_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12930,7 +13147,7 @@ func (x *GetVaultGroupPubKeyResponse) ProtoReflect() protoreflect.Message {
 
                                                                                
 func (*GetVaultGroupPubKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{120}
+	return file_pb_data_proto_rawDescGZIP(), []int{121}
 }
 
 func (x *GetVaultGroupPubKeyResponse) GetChain() string {
@@ -13020,7 +13237,7 @@ type GetVaultTransitionStatusResponse struct {
 
 func (x *GetVaultTransitionStatusResponse) Reset() {
 	*x = GetVaultTransitionStatusResponse{}
-	mi := &file_pb_data_proto_msgTypes[121]
+	mi := &file_pb_data_proto_msgTypes[122]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13032,7 +13249,7 @@ func (x *GetVaultTransitionStatusResponse) String() string {
 func (*GetVaultTransitionStatusResponse) ProtoMessage() {}
 
 func (x *GetVaultTransitionStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[121]
+	mi := &file_pb_data_proto_msgTypes[122]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13045,7 +13262,7 @@ func (x *GetVaultTransitionStatusResponse) ProtoReflect() protoreflect.Message {
 
                                                                                     
 func (*GetVaultTransitionStatusResponse) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{121}
+	return file_pb_data_proto_rawDescGZIP(), []int{122}
 }
 
 func (x *GetVaultTransitionStatusResponse) GetChain() string {
@@ -13214,7 +13431,7 @@ type DkgCommitmentInfo struct {
 
 func (x *DkgCommitmentInfo) Reset() {
 	*x = DkgCommitmentInfo{}
-	mi := &file_pb_data_proto_msgTypes[122]
+	mi := &file_pb_data_proto_msgTypes[123]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13226,7 +13443,7 @@ func (x *DkgCommitmentInfo) String() string {
 func (*DkgCommitmentInfo) ProtoMessage() {}
 
 func (x *DkgCommitmentInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[122]
+	mi := &file_pb_data_proto_msgTypes[123]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13239,7 +13456,7 @@ func (x *DkgCommitmentInfo) ProtoReflect() protoreflect.Message {
 
                                                                      
 func (*DkgCommitmentInfo) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{122}
+	return file_pb_data_proto_rawDescGZIP(), []int{123}
 }
 
 func (x *DkgCommitmentInfo) GetParticipant() string {
@@ -13277,7 +13494,7 @@ type GetVaultDkgCommitmentsResponse struct {
 
 func (x *GetVaultDkgCommitmentsResponse) Reset() {
 	*x = GetVaultDkgCommitmentsResponse{}
-	mi := &file_pb_data_proto_msgTypes[123]
+	mi := &file_pb_data_proto_msgTypes[124]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13289,7 +13506,7 @@ func (x *GetVaultDkgCommitmentsResponse) String() string {
 func (*GetVaultDkgCommitmentsResponse) ProtoMessage() {}
 
 func (x *GetVaultDkgCommitmentsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[123]
+	mi := &file_pb_data_proto_msgTypes[124]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13302,7 +13519,7 @@ func (x *GetVaultDkgCommitmentsResponse) ProtoReflect() protoreflect.Message {
 
                                                                                   
 func (*GetVaultDkgCommitmentsResponse) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{123}
+	return file_pb_data_proto_rawDescGZIP(), []int{124}
 }
 
 func (x *GetVaultDkgCommitmentsResponse) GetChain() string {
@@ -13354,7 +13571,7 @@ type DownloadSignedPackageResponse struct {
 
 func (x *DownloadSignedPackageResponse) Reset() {
 	*x = DownloadSignedPackageResponse{}
-	mi := &file_pb_data_proto_msgTypes[124]
+	mi := &file_pb_data_proto_msgTypes[125]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13366,7 +13583,7 @@ func (x *DownloadSignedPackageResponse) String() string {
 func (*DownloadSignedPackageResponse) ProtoMessage() {}
 
 func (x *DownloadSignedPackageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[124]
+	mi := &file_pb_data_proto_msgTypes[125]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13379,7 +13596,7 @@ func (x *DownloadSignedPackageResponse) ProtoReflect() protoreflect.Message {
 
                                                                                  
 func (*DownloadSignedPackageResponse) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{124}
+	return file_pb_data_proto_rawDescGZIP(), []int{125}
 }
 
 func (x *DownloadSignedPackageResponse) GetJobId() string {
@@ -13431,7 +13648,7 @@ type HealthResponse struct {
 
 func (x *HealthResponse) Reset() {
 	*x = HealthResponse{}
-	mi := &file_pb_data_proto_msgTypes[125]
+	mi := &file_pb_data_proto_msgTypes[126]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13443,7 +13660,7 @@ func (x *HealthResponse) String() string {
 func (*HealthResponse) ProtoMessage() {}
 
 func (x *HealthResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[125]
+	mi := &file_pb_data_proto_msgTypes[126]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13456,7 +13673,7 @@ func (x *HealthResponse) ProtoReflect() protoreflect.Message {
 
                                                                   
 func (*HealthResponse) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{125}
+	return file_pb_data_proto_rawDescGZIP(), []int{126}
 }
 
 func (x *HealthResponse) GetStatus() string {
@@ -13508,7 +13725,7 @@ type ChannelStat struct {
 
 func (x *ChannelStat) Reset() {
 	*x = ChannelStat{}
-	mi := &file_pb_data_proto_msgTypes[126]
+	mi := &file_pb_data_proto_msgTypes[127]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13520,7 +13737,7 @@ func (x *ChannelStat) String() string {
 func (*ChannelStat) ProtoMessage() {}
 
 func (x *ChannelStat) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[126]
+	mi := &file_pb_data_proto_msgTypes[127]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13533,7 +13750,7 @@ func (x *ChannelStat) ProtoReflect() protoreflect.Message {
 
                                                                
 func (*ChannelStat) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{126}
+	return file_pb_data_proto_rawDescGZIP(), []int{127}
 }
 
 func (x *ChannelStat) GetName() string {
@@ -13587,7 +13804,7 @@ type MetricsResponse struct {
 
 func (x *MetricsResponse) Reset() {
 	*x = MetricsResponse{}
-	mi := &file_pb_data_proto_msgTypes[127]
+	mi := &file_pb_data_proto_msgTypes[128]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13599,7 +13816,7 @@ func (x *MetricsResponse) String() string {
 func (*MetricsResponse) ProtoMessage() {}
 
 func (x *MetricsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[127]
+	mi := &file_pb_data_proto_msgTypes[128]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13612,7 +13829,7 @@ func (x *MetricsResponse) ProtoReflect() protoreflect.Message {
 
                                                                    
 func (*MetricsResponse) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{127}
+	return file_pb_data_proto_rawDescGZIP(), []int{128}
 }
 
 func (x *MetricsResponse) GetHeapAlloc() uint64 {
@@ -13674,7 +13891,7 @@ type LogsRequest struct {
 
 func (x *LogsRequest) Reset() {
 	*x = LogsRequest{}
-	mi := &file_pb_data_proto_msgTypes[128]
+	mi := &file_pb_data_proto_msgTypes[129]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13686,7 +13903,7 @@ func (x *LogsRequest) String() string {
 func (*LogsRequest) ProtoMessage() {}
 
 func (x *LogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[128]
+	mi := &file_pb_data_proto_msgTypes[129]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13699,7 +13916,7 @@ func (x *LogsRequest) ProtoReflect() protoreflect.Message {
 
                                                                
 func (*LogsRequest) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{128}
+	return file_pb_data_proto_rawDescGZIP(), []int{129}
 }
 
 func (x *LogsRequest) GetMaxLines() int32 {
@@ -13721,7 +13938,7 @@ type LogLine struct {
 
 func (x *LogLine) Reset() {
 	*x = LogLine{}
-	mi := &file_pb_data_proto_msgTypes[129]
+	mi := &file_pb_data_proto_msgTypes[130]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13733,7 +13950,7 @@ func (x *LogLine) String() string {
 func (*LogLine) ProtoMessage() {}
 
 func (x *LogLine) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[129]
+	mi := &file_pb_data_proto_msgTypes[130]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13746,7 +13963,7 @@ func (x *LogLine) ProtoReflect() protoreflect.Message {
 
                                                            
 func (*LogLine) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{129}
+	return file_pb_data_proto_rawDescGZIP(), []int{130}
 }
 
 func (x *LogLine) GetTimestamp() string {
@@ -13780,7 +13997,7 @@ type LogsResponse struct {
 
 func (x *LogsResponse) Reset() {
 	*x = LogsResponse{}
-	mi := &file_pb_data_proto_msgTypes[130]
+	mi := &file_pb_data_proto_msgTypes[131]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13792,7 +14009,7 @@ func (x *LogsResponse) String() string {
 func (*LogsResponse) ProtoMessage() {}
 
 func (x *LogsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[130]
+	mi := &file_pb_data_proto_msgTypes[131]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13805,7 +14022,7 @@ func (x *LogsResponse) ProtoReflect() protoreflect.Message {
 
                                                                 
 func (*LogsResponse) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{130}
+	return file_pb_data_proto_rawDescGZIP(), []int{131}
 }
 
 func (x *LogsResponse) GetLogs() []*LogLine {
@@ -13832,7 +14049,7 @@ type BlockSummary struct {
 
 func (x *BlockSummary) Reset() {
 	*x = BlockSummary{}
-	mi := &file_pb_data_proto_msgTypes[131]
+	mi := &file_pb_data_proto_msgTypes[132]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13844,7 +14061,7 @@ func (x *BlockSummary) String() string {
 func (*BlockSummary) ProtoMessage() {}
 
 func (x *BlockSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[131]
+	mi := &file_pb_data_proto_msgTypes[132]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13857,7 +14074,7 @@ func (x *BlockSummary) ProtoReflect() protoreflect.Message {
 
                                                                 
 func (*BlockSummary) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{131}
+	return file_pb_data_proto_rawDescGZIP(), []int{132}
 }
 
 func (x *BlockSummary) GetHeight() uint64 {
@@ -13925,7 +14142,7 @@ type GetRecentBlocksRequest struct {
 
 func (x *GetRecentBlocksRequest) Reset() {
 	*x = GetRecentBlocksRequest{}
-	mi := &file_pb_data_proto_msgTypes[132]
+	mi := &file_pb_data_proto_msgTypes[133]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13937,7 +14154,7 @@ func (x *GetRecentBlocksRequest) String() string {
 func (*GetRecentBlocksRequest) ProtoMessage() {}
 
 func (x *GetRecentBlocksRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[132]
+	mi := &file_pb_data_proto_msgTypes[133]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13950,7 +14167,7 @@ func (x *GetRecentBlocksRequest) ProtoReflect() protoreflect.Message {
 
                                                                           
 func (*GetRecentBlocksRequest) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{132}
+	return file_pb_data_proto_rawDescGZIP(), []int{133}
 }
 
 func (x *GetRecentBlocksRequest) GetCount() int32 {
@@ -13969,7 +14186,7 @@ type GetRecentBlocksResponse struct {
 
 func (x *GetRecentBlocksResponse) Reset() {
 	*x = GetRecentBlocksResponse{}
-	mi := &file_pb_data_proto_msgTypes[133]
+	mi := &file_pb_data_proto_msgTypes[134]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13981,7 +14198,7 @@ func (x *GetRecentBlocksResponse) String() string {
 func (*GetRecentBlocksResponse) ProtoMessage() {}
 
 func (x *GetRecentBlocksResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[133]
+	mi := &file_pb_data_proto_msgTypes[134]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13994,7 +14211,7 @@ func (x *GetRecentBlocksResponse) ProtoReflect() protoreflect.Message {
 
                                                                            
 func (*GetRecentBlocksResponse) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{133}
+	return file_pb_data_proto_rawDescGZIP(), []int{134}
 }
 
 func (x *GetRecentBlocksResponse) GetBlocks() []*BlockSummary {
@@ -14014,7 +14231,7 @@ type GetAccountRequest struct {
 
 func (x *GetAccountRequest) Reset() {
 	*x = GetAccountRequest{}
-	mi := &file_pb_data_proto_msgTypes[134]
+	mi := &file_pb_data_proto_msgTypes[135]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14026,7 +14243,7 @@ func (x *GetAccountRequest) String() string {
 func (*GetAccountRequest) ProtoMessage() {}
 
 func (x *GetAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[134]
+	mi := &file_pb_data_proto_msgTypes[135]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14039,7 +14256,7 @@ func (x *GetAccountRequest) ProtoReflect() protoreflect.Message {
 
                                                                      
 func (*GetAccountRequest) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{134}
+	return file_pb_data_proto_rawDescGZIP(), []int{135}
 }
 
 func (x *GetAccountRequest) GetAddress() string {
@@ -14062,7 +14279,7 @@ type GetAccountResponse struct {
 
 func (x *GetAccountResponse) Reset() {
 	*x = GetAccountResponse{}
-	mi := &file_pb_data_proto_msgTypes[135]
+	mi := &file_pb_data_proto_msgTypes[136]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14074,7 +14291,7 @@ func (x *GetAccountResponse) String() string {
 func (*GetAccountResponse) ProtoMessage() {}
 
 func (x *GetAccountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[135]
+	mi := &file_pb_data_proto_msgTypes[136]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14087,7 +14304,7 @@ func (x *GetAccountResponse) ProtoReflect() protoreflect.Message {
 
                                                                       
 func (*GetAccountResponse) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{135}
+	return file_pb_data_proto_rawDescGZIP(), []int{136}
 }
 
 func (x *GetAccountResponse) GetAccount() *Account {
@@ -14136,7 +14353,7 @@ type MinerLivenessInfo struct {
 
 func (x *MinerLivenessInfo) Reset() {
 	*x = MinerLivenessInfo{}
-	mi := &file_pb_data_proto_msgTypes[136]
+	mi := &file_pb_data_proto_msgTypes[137]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14148,7 +14365,7 @@ func (x *MinerLivenessInfo) String() string {
 func (*MinerLivenessInfo) ProtoMessage() {}
 
 func (x *MinerLivenessInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[136]
+	mi := &file_pb_data_proto_msgTypes[137]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14161,7 +14378,7 @@ func (x *MinerLivenessInfo) ProtoReflect() protoreflect.Message {
 
                                                                      
 func (*MinerLivenessInfo) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{136}
+	return file_pb_data_proto_rawDescGZIP(), []int{137}
 }
 
 func (x *MinerLivenessInfo) GetIndex() uint32 {
@@ -14230,7 +14447,7 @@ type GetAccountBalancesRequest struct {
 
 func (x *GetAccountBalancesRequest) Reset() {
 	*x = GetAccountBalancesRequest{}
-	mi := &file_pb_data_proto_msgTypes[137]
+	mi := &file_pb_data_proto_msgTypes[138]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14242,7 +14459,7 @@ func (x *GetAccountBalancesRequest) String() string {
 func (*GetAccountBalancesRequest) ProtoMessage() {}
 
 func (x *GetAccountBalancesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[137]
+	mi := &file_pb_data_proto_msgTypes[138]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14255,7 +14472,7 @@ func (x *GetAccountBalancesRequest) ProtoReflect() protoreflect.Message {
 
                                                                              
 func (*GetAccountBalancesRequest) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{137}
+	return file_pb_data_proto_rawDescGZIP(), []int{138}
 }
 
 func (x *GetAccountBalancesRequest) GetAddress() string {
@@ -14276,7 +14493,7 @@ type GetAccountBalancesResponse struct {
 
 func (x *GetAccountBalancesResponse) Reset() {
 	*x = GetAccountBalancesResponse{}
-	mi := &file_pb_data_proto_msgTypes[138]
+	mi := &file_pb_data_proto_msgTypes[139]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14288,7 +14505,7 @@ func (x *GetAccountBalancesResponse) String() string {
 func (*GetAccountBalancesResponse) ProtoMessage() {}
 
 func (x *GetAccountBalancesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[138]
+	mi := &file_pb_data_proto_msgTypes[139]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14301,7 +14518,7 @@ func (x *GetAccountBalancesResponse) ProtoReflect() protoreflect.Message {
 
                                                                               
 func (*GetAccountBalancesResponse) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{138}
+	return file_pb_data_proto_rawDescGZIP(), []int{139}
 }
 
 func (x *GetAccountBalancesResponse) GetBalances() map[string]*TokenBalance {
@@ -14328,7 +14545,7 @@ type GetTokenRequest struct {
 
 func (x *GetTokenRequest) Reset() {
 	*x = GetTokenRequest{}
-	mi := &file_pb_data_proto_msgTypes[139]
+	mi := &file_pb_data_proto_msgTypes[140]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14340,7 +14557,7 @@ func (x *GetTokenRequest) String() string {
 func (*GetTokenRequest) ProtoMessage() {}
 
 func (x *GetTokenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[139]
+	mi := &file_pb_data_proto_msgTypes[140]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14353,7 +14570,7 @@ func (x *GetTokenRequest) ProtoReflect() protoreflect.Message {
 
                                                                    
 func (*GetTokenRequest) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{139}
+	return file_pb_data_proto_rawDescGZIP(), []int{140}
 }
 
 func (x *GetTokenRequest) GetTokenAddress() string {
@@ -14373,7 +14590,7 @@ type GetTokenResponse struct {
 
 func (x *GetTokenResponse) Reset() {
 	*x = GetTokenResponse{}
-	mi := &file_pb_data_proto_msgTypes[140]
+	mi := &file_pb_data_proto_msgTypes[141]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14385,7 +14602,7 @@ func (x *GetTokenResponse) String() string {
 func (*GetTokenResponse) ProtoMessage() {}
 
 func (x *GetTokenResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[140]
+	mi := &file_pb_data_proto_msgTypes[141]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14398,7 +14615,7 @@ func (x *GetTokenResponse) ProtoReflect() protoreflect.Message {
 
                                                                     
 func (*GetTokenResponse) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{140}
+	return file_pb_data_proto_rawDescGZIP(), []int{141}
 }
 
 func (x *GetTokenResponse) GetToken() *Token {
@@ -14418,7 +14635,7 @@ type GetTokenRegistryResponse struct {
 
 func (x *GetTokenRegistryResponse) Reset() {
 	*x = GetTokenRegistryResponse{}
-	mi := &file_pb_data_proto_msgTypes[141]
+	mi := &file_pb_data_proto_msgTypes[142]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14430,7 +14647,7 @@ func (x *GetTokenRegistryResponse) String() string {
 func (*GetTokenRegistryResponse) ProtoMessage() {}
 
 func (x *GetTokenRegistryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[141]
+	mi := &file_pb_data_proto_msgTypes[142]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14443,7 +14660,7 @@ func (x *GetTokenRegistryResponse) ProtoReflect() protoreflect.Message {
 
                                                                             
 func (*GetTokenRegistryResponse) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{141}
+	return file_pb_data_proto_rawDescGZIP(), []int{142}
 }
 
 func (x *GetTokenRegistryResponse) GetRegistry() *TokenRegistry {
@@ -14474,7 +14691,7 @@ type FutureOrderTx struct {
 
 func (x *FutureOrderTx) Reset() {
 	*x = FutureOrderTx{}
-	mi := &file_pb_data_proto_msgTypes[142]
+	mi := &file_pb_data_proto_msgTypes[143]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14486,7 +14703,7 @@ func (x *FutureOrderTx) String() string {
 func (*FutureOrderTx) ProtoMessage() {}
 
 func (x *FutureOrderTx) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[142]
+	mi := &file_pb_data_proto_msgTypes[143]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14499,7 +14716,7 @@ func (x *FutureOrderTx) ProtoReflect() protoreflect.Message {
 
                                                                  
 func (*FutureOrderTx) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{142}
+	return file_pb_data_proto_rawDescGZIP(), []int{143}
 }
 
 func (x *FutureOrderTx) GetBase() *BaseMessage {
@@ -14584,7 +14801,7 @@ type FutureAddMarginTx struct {
 
 func (x *FutureAddMarginTx) Reset() {
 	*x = FutureAddMarginTx{}
-	mi := &file_pb_data_proto_msgTypes[143]
+	mi := &file_pb_data_proto_msgTypes[144]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14596,7 +14813,7 @@ func (x *FutureAddMarginTx) String() string {
 func (*FutureAddMarginTx) ProtoMessage() {}
 
 func (x *FutureAddMarginTx) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[143]
+	mi := &file_pb_data_proto_msgTypes[144]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14609,7 +14826,7 @@ func (x *FutureAddMarginTx) ProtoReflect() protoreflect.Message {
 
                                                                      
 func (*FutureAddMarginTx) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{143}
+	return file_pb_data_proto_rawDescGZIP(), []int{144}
 }
 
 func (x *FutureAddMarginTx) GetBase() *BaseMessage {
@@ -14645,7 +14862,7 @@ type FutureRemoveMarginTx struct {
 
 func (x *FutureRemoveMarginTx) Reset() {
 	*x = FutureRemoveMarginTx{}
-	mi := &file_pb_data_proto_msgTypes[144]
+	mi := &file_pb_data_proto_msgTypes[145]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14657,7 +14874,7 @@ func (x *FutureRemoveMarginTx) String() string {
 func (*FutureRemoveMarginTx) ProtoMessage() {}
 
 func (x *FutureRemoveMarginTx) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[144]
+	mi := &file_pb_data_proto_msgTypes[145]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14670,7 +14887,7 @@ func (x *FutureRemoveMarginTx) ProtoReflect() protoreflect.Message {
 
                                                                         
 func (*FutureRemoveMarginTx) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{144}
+	return file_pb_data_proto_rawDescGZIP(), []int{145}
 }
 
 func (x *FutureRemoveMarginTx) GetBase() *BaseMessage {
@@ -14705,7 +14922,7 @@ type FutureOrderCancelTx struct {
 
 func (x *FutureOrderCancelTx) Reset() {
 	*x = FutureOrderCancelTx{}
-	mi := &file_pb_data_proto_msgTypes[145]
+	mi := &file_pb_data_proto_msgTypes[146]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14717,7 +14934,7 @@ func (x *FutureOrderCancelTx) String() string {
 func (*FutureOrderCancelTx) ProtoMessage() {}
 
 func (x *FutureOrderCancelTx) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[145]
+	mi := &file_pb_data_proto_msgTypes[146]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14730,7 +14947,7 @@ func (x *FutureOrderCancelTx) ProtoReflect() protoreflect.Message {
 
                                                                        
 func (*FutureOrderCancelTx) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{145}
+	return file_pb_data_proto_rawDescGZIP(), []int{146}
 }
 
 func (x *FutureOrderCancelTx) GetBase() *BaseMessage {
@@ -14773,7 +14990,7 @@ type FutureOrderState struct {
 
 func (x *FutureOrderState) Reset() {
 	*x = FutureOrderState{}
-	mi := &file_pb_data_proto_msgTypes[146]
+	mi := &file_pb_data_proto_msgTypes[147]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14785,7 +15002,7 @@ func (x *FutureOrderState) String() string {
 func (*FutureOrderState) ProtoMessage() {}
 
 func (x *FutureOrderState) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[146]
+	mi := &file_pb_data_proto_msgTypes[147]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14798,7 +15015,7 @@ func (x *FutureOrderState) ProtoReflect() protoreflect.Message {
 
                                                                     
 func (*FutureOrderState) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{146}
+	return file_pb_data_proto_rawDescGZIP(), []int{147}
 }
 
 func (x *FutureOrderState) GetOrderId() string {
@@ -14943,7 +15160,7 @@ type FuturePositionState struct {
 
 func (x *FuturePositionState) Reset() {
 	*x = FuturePositionState{}
-	mi := &file_pb_data_proto_msgTypes[147]
+	mi := &file_pb_data_proto_msgTypes[148]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14955,7 +15172,7 @@ func (x *FuturePositionState) String() string {
 func (*FuturePositionState) ProtoMessage() {}
 
 func (x *FuturePositionState) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[147]
+	mi := &file_pb_data_proto_msgTypes[148]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14968,7 +15185,7 @@ func (x *FuturePositionState) ProtoReflect() protoreflect.Message {
 
                                                                        
 func (*FuturePositionState) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{147}
+	return file_pb_data_proto_rawDescGZIP(), []int{148}
 }
 
 func (x *FuturePositionState) GetPositionId() string {
@@ -15156,7 +15373,7 @@ type FutureCumulativeFunding struct {
 
 func (x *FutureCumulativeFunding) Reset() {
 	*x = FutureCumulativeFunding{}
-	mi := &file_pb_data_proto_msgTypes[148]
+	mi := &file_pb_data_proto_msgTypes[149]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15168,7 +15385,7 @@ func (x *FutureCumulativeFunding) String() string {
 func (*FutureCumulativeFunding) ProtoMessage() {}
 
 func (x *FutureCumulativeFunding) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[148]
+	mi := &file_pb_data_proto_msgTypes[149]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15181,7 +15398,7 @@ func (x *FutureCumulativeFunding) ProtoReflect() protoreflect.Message {
 
                                                                            
 func (*FutureCumulativeFunding) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{148}
+	return file_pb_data_proto_rawDescGZIP(), []int{149}
 }
 
 func (x *FutureCumulativeFunding) GetPair() string {
@@ -15230,7 +15447,7 @@ type SetReferrerTx struct {
 
 func (x *SetReferrerTx) Reset() {
 	*x = SetReferrerTx{}
-	mi := &file_pb_data_proto_msgTypes[149]
+	mi := &file_pb_data_proto_msgTypes[150]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15242,7 +15459,7 @@ func (x *SetReferrerTx) String() string {
 func (*SetReferrerTx) ProtoMessage() {}
 
 func (x *SetReferrerTx) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[149]
+	mi := &file_pb_data_proto_msgTypes[150]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15255,7 +15472,7 @@ func (x *SetReferrerTx) ProtoReflect() protoreflect.Message {
 
                                                                  
 func (*SetReferrerTx) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{149}
+	return file_pb_data_proto_rawDescGZIP(), []int{150}
 }
 
 func (x *SetReferrerTx) GetBase() *BaseMessage {
@@ -15293,7 +15510,7 @@ type TradingFeeRecord struct {
 
 func (x *TradingFeeRecord) Reset() {
 	*x = TradingFeeRecord{}
-	mi := &file_pb_data_proto_msgTypes[150]
+	mi := &file_pb_data_proto_msgTypes[151]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15305,7 +15522,7 @@ func (x *TradingFeeRecord) String() string {
 func (*TradingFeeRecord) ProtoMessage() {}
 
 func (x *TradingFeeRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[150]
+	mi := &file_pb_data_proto_msgTypes[151]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15318,7 +15535,7 @@ func (x *TradingFeeRecord) ProtoReflect() protoreflect.Message {
 
                                                                     
 func (*TradingFeeRecord) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{150}
+	return file_pb_data_proto_rawDescGZIP(), []int{151}
 }
 
 func (x *TradingFeeRecord) GetTrader() string {
@@ -15419,7 +15636,7 @@ type RuntimeFeeEscrow struct {
 
 func (x *RuntimeFeeEscrow) Reset() {
 	*x = RuntimeFeeEscrow{}
-	mi := &file_pb_data_proto_msgTypes[151]
+	mi := &file_pb_data_proto_msgTypes[152]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15431,7 +15648,7 @@ func (x *RuntimeFeeEscrow) String() string {
 func (*RuntimeFeeEscrow) ProtoMessage() {}
 
 func (x *RuntimeFeeEscrow) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[151]
+	mi := &file_pb_data_proto_msgTypes[152]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15444,7 +15661,7 @@ func (x *RuntimeFeeEscrow) ProtoReflect() protoreflect.Message {
 
                                                                     
 func (*RuntimeFeeEscrow) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{151}
+	return file_pb_data_proto_rawDescGZIP(), []int{152}
 }
 
 func (x *RuntimeFeeEscrow) GetSourceTxId() string {
@@ -15499,7 +15716,7 @@ type GovParamChange struct {
 
 func (x *GovParamChange) Reset() {
 	*x = GovParamChange{}
-	mi := &file_pb_data_proto_msgTypes[152]
+	mi := &file_pb_data_proto_msgTypes[153]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15511,7 +15728,7 @@ func (x *GovParamChange) String() string {
 func (*GovParamChange) ProtoMessage() {}
 
 func (x *GovParamChange) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[152]
+	mi := &file_pb_data_proto_msgTypes[153]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15524,7 +15741,7 @@ func (x *GovParamChange) ProtoReflect() protoreflect.Message {
 
                                                                   
 func (*GovParamChange) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{152}
+	return file_pb_data_proto_rawDescGZIP(), []int{153}
 }
 
 func (x *GovParamChange) GetKey() string {
@@ -15553,7 +15770,7 @@ type GovProposalTx struct {
 
 func (x *GovProposalTx) Reset() {
 	*x = GovProposalTx{}
-	mi := &file_pb_data_proto_msgTypes[153]
+	mi := &file_pb_data_proto_msgTypes[154]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15565,7 +15782,7 @@ func (x *GovProposalTx) String() string {
 func (*GovProposalTx) ProtoMessage() {}
 
 func (x *GovProposalTx) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[153]
+	mi := &file_pb_data_proto_msgTypes[154]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15578,7 +15795,7 @@ func (x *GovProposalTx) ProtoReflect() protoreflect.Message {
 
                                                                  
 func (*GovProposalTx) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{153}
+	return file_pb_data_proto_rawDescGZIP(), []int{154}
 }
 
 func (x *GovProposalTx) GetBase() *BaseMessage {
@@ -15620,7 +15837,7 @@ type GovVoteTx struct {
 
 func (x *GovVoteTx) Reset() {
 	*x = GovVoteTx{}
-	mi := &file_pb_data_proto_msgTypes[154]
+	mi := &file_pb_data_proto_msgTypes[155]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15632,7 +15849,7 @@ func (x *GovVoteTx) String() string {
 func (*GovVoteTx) ProtoMessage() {}
 
 func (x *GovVoteTx) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[154]
+	mi := &file_pb_data_proto_msgTypes[155]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15645,7 +15862,7 @@ func (x *GovVoteTx) ProtoReflect() protoreflect.Message {
 
                                                              
 func (*GovVoteTx) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{154}
+	return file_pb_data_proto_rawDescGZIP(), []int{155}
 }
 
 func (x *GovVoteTx) GetBase() *BaseMessage {
@@ -15680,7 +15897,7 @@ type GovRentRatePoint struct {
 
 func (x *GovRentRatePoint) Reset() {
 	*x = GovRentRatePoint{}
-	mi := &file_pb_data_proto_msgTypes[155]
+	mi := &file_pb_data_proto_msgTypes[156]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15692,7 +15909,7 @@ func (x *GovRentRatePoint) String() string {
 func (*GovRentRatePoint) ProtoMessage() {}
 
 func (x *GovRentRatePoint) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[155]
+	mi := &file_pb_data_proto_msgTypes[156]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15705,7 +15922,7 @@ func (x *GovRentRatePoint) ProtoReflect() protoreflect.Message {
 
                                                                     
 func (*GovRentRatePoint) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{155}
+	return file_pb_data_proto_rawDescGZIP(), []int{156}
 }
 
 func (x *GovRentRatePoint) GetEffectiveHeight() uint64 {
@@ -15742,7 +15959,7 @@ type GovParams struct {
 
 func (x *GovParams) Reset() {
 	*x = GovParams{}
-	mi := &file_pb_data_proto_msgTypes[156]
+	mi := &file_pb_data_proto_msgTypes[157]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15754,7 +15971,7 @@ func (x *GovParams) String() string {
 func (*GovParams) ProtoMessage() {}
 
 func (x *GovParams) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[156]
+	mi := &file_pb_data_proto_msgTypes[157]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15767,7 +15984,7 @@ func (x *GovParams) ProtoReflect() protoreflect.Message {
 
                                                              
 func (*GovParams) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{156}
+	return file_pb_data_proto_rawDescGZIP(), []int{157}
 }
 
 func (x *GovParams) GetEntries() []*GovParamChange {
@@ -15818,7 +16035,7 @@ type GovMeta struct {
 
 func (x *GovMeta) Reset() {
 	*x = GovMeta{}
-	mi := &file_pb_data_proto_msgTypes[157]
+	mi := &file_pb_data_proto_msgTypes[158]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15830,7 +16047,7 @@ func (x *GovMeta) String() string {
 func (*GovMeta) ProtoMessage() {}
 
 func (x *GovMeta) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[157]
+	mi := &file_pb_data_proto_msgTypes[158]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15843,7 +16060,7 @@ func (x *GovMeta) ProtoReflect() protoreflect.Message {
 
                                                            
 func (*GovMeta) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{157}
+	return file_pb_data_proto_rawDescGZIP(), []int{158}
 }
 
 func (x *GovMeta) GetNextProposalId() uint64 {
@@ -15907,7 +16124,7 @@ type GovProposal struct {
 
 func (x *GovProposal) Reset() {
 	*x = GovProposal{}
-	mi := &file_pb_data_proto_msgTypes[158]
+	mi := &file_pb_data_proto_msgTypes[159]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15919,7 +16136,7 @@ func (x *GovProposal) String() string {
 func (*GovProposal) ProtoMessage() {}
 
 func (x *GovProposal) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[158]
+	mi := &file_pb_data_proto_msgTypes[159]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15932,7 +16149,7 @@ func (x *GovProposal) ProtoReflect() protoreflect.Message {
 
                                                                
 func (*GovProposal) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{158}
+	return file_pb_data_proto_rawDescGZIP(), []int{159}
 }
 
 func (x *GovProposal) GetProposalId() uint64 {
@@ -16075,7 +16292,7 @@ type GovVoteRecord struct {
 
 func (x *GovVoteRecord) Reset() {
 	*x = GovVoteRecord{}
-	mi := &file_pb_data_proto_msgTypes[159]
+	mi := &file_pb_data_proto_msgTypes[160]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16087,7 +16304,7 @@ func (x *GovVoteRecord) String() string {
 func (*GovVoteRecord) ProtoMessage() {}
 
 func (x *GovVoteRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_pb_data_proto_msgTypes[159]
+	mi := &file_pb_data_proto_msgTypes[160]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16100,7 +16317,7 @@ func (x *GovVoteRecord) ProtoReflect() protoreflect.Message {
 
                                                                  
 func (*GovVoteRecord) Descriptor() ([]byte, []int) {
-	return file_pb_data_proto_rawDescGZIP(), []int{159}
+	return file_pb_data_proto_rawDescGZIP(), []int{160}
 }
 
 func (x *GovVoteRecord) GetProposalId() uint64 {
@@ -16366,7 +16583,7 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x05price\x18\v \x01(\tR\x05price\x12!\n" +
 	"\x04side\x18\f \x01(\x0e2\r.pb.OrderSideR\x04side\x12\x14\n" +
 	"\x05owner\x18\r \x01(\tR\x05owner\x12#\n" +
-	"\rexpiry_height\x18\x0e \x01(\x04R\fexpiryHeight\"\x8e\x02\n" +
+	"\rexpiry_height\x18\x0e \x01(\x04R\fexpiryHeight\"\xe5\x02\n" +
 	"\aMinerTx\x12#\n" +
 	"\x04base\x18\x01 \x01(\v2\x0f.pb.BaseMessageR\x04base\x12\x1b\n" +
 	"\x02op\x18\x02 \x01(\x0e2\v.pb.OrderOpR\x02op\x12\x16\n" +
@@ -16375,16 +16592,21 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x0ereward_address\x18\x05 \x01(\tR\rrewardAddress\x12$\n" +
 	"\x0ebls_public_key\x18\x06 \x01(\fR\fblsPublicKey\x12\x1b\n" +
 	"\tbls_proof\x18\a \x01(\fR\bblsProof\x12\x1a\n" +
-	"\bendpoint\x18\b \x01(\tR\bendpoint\"\x96\x01\n" +
+	"\bendpoint\x18\b \x01(\tR\bendpoint\x12.\n" +
+	"\x13bls12381_public_key\x18\t \x01(\fR\x11bls12381PublicKey\x12%\n" +
+	"\x0ebls12381_proof\x18\n" +
+	" \x01(\fR\rbls12381Proof\"\x96\x01\n" +
 	"\x0fMinerExitRecord\x12#\n" +
 	"\rminer_address\x18\x01 \x01(\tR\fminerAddress\x12\x1f\n" +
 	"\vexit_height\x18\x02 \x01(\x04R\n" +
 	"exitHeight\x12%\n" +
 	"\x0ereward_address\x18\x03 \x01(\tR\rrewardAddress\x12\x16\n" +
-	"\x06kicked\x18\x04 \x01(\bR\x06kicked\"N\n" +
+	"\x06kicked\x18\x04 \x01(\bR\x06kicked\"\xa5\x01\n" +
 	"\vMinerInfoTx\x12#\n" +
 	"\x04base\x18\x01 \x01(\v2\x0f.pb.BaseMessageR\x04base\x12\x1a\n" +
-	"\bendpoint\x18\x02 \x01(\tR\bendpoint\"\xd3\x01\n" +
+	"\bendpoint\x18\x02 \x01(\tR\bendpoint\x12.\n" +
+	"\x13bls12381_public_key\x18\x03 \x01(\fR\x11bls12381PublicKey\x12%\n" +
+	"\x0ebls12381_proof\x18\x04 \x01(\fR\rbls12381Proof\"\xd3\x01\n" +
 	"\n" +
 	"CertSignTx\x12#\n" +
 	"\x04base\x18\x01 \x01(\v2\x0f.pb.BaseMessageR\x04base\x12+\n" +
@@ -16964,7 +17186,7 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x04step\x18\x01 \x01(\tR\x04step\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x18\n" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x12\x1c\n" +
-	"\ttimestamp\x18\x04 \x01(\x04R\ttimestamp\"\xde\b\n" +
+	"\ttimestamp\x18\x04 \x01(\x04R\ttimestamp\"\xb7\t\n" +
 	"\x12FrostWithdrawState\x12\x1f\n" +
 	"\vwithdraw_id\x18\x01 \x01(\tR\n" +
 	"withdrawId\x12\x13\n" +
@@ -17004,7 +17226,9 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x11btc_max_total_fee\x18\x1d \x01(\tR\x0ebtcMaxTotalFee\x12*\n" +
 	"\x11btc_committed_fee\x18\x1e \x01(\tR\x0fbtcCommittedFee\x12\"\n" +
 	"\rbtc_max_parts\x18\x1f \x01(\rR\vbtcMaxParts\x12)\n" +
-	"\x11btc_next_part_seq\x18  \x01(\x04R\x0ebtcNextPartSeq\"\x85\x01\n" +
+	"\x11btc_next_part_seq\x18  \x01(\x04R\x0ebtcNextPartSeq\x12$\n" +
+	"\x0eis_vault_sweep\x18! \x01(\bR\fisVaultSweep\x121\n" +
+	"\x15sweep_target_vault_id\x18\" \x01(\rR\x12sweepTargetVaultId\"\x85\x01\n" +
 	"\x1bFrostBtcIsolationIndexState\x12\x16\n" +
 	"\x06cursor\x18\x01 \x01(\tR\x06cursor\x12\x12\n" +
 	"\x04done\x18\x02 \x01(\bR\x04done\x12\x1d\n" +
@@ -17237,7 +17461,16 @@ const file_pb_data_proto_rawDesc = "" +
 	"\rupdate_height\x18\x05 \x01(\x04R\fupdateHeight\x12%\n" +
 	"\x0ematured_stakes\x18\x06 \x03(\x04R\rmaturedStakes\x120\n" +
 	"\x14active_since_heights\x18\a \x03(\x04R\x12activeSinceHeights\x12%\n" +
-	"\x0eeligible_count\x18\b \x01(\rR\religibleCount\"\x90\t\n" +
+	"\x0eeligible_count\x18\b \x01(\rR\religibleCount\"\xf2\x02\n" +
+	"\x0eFrostVaultSpec\x12\x19\n" +
+	"\bvault_id\x18\x01 \x01(\rR\avaultId\x12)\n" +
+	"\tsign_algo\x18\x02 \x01(\x0e2\f.pb.SignAlgoR\bsignAlgo\x12-\n" +
+	"\x12authority_protocol\x18\x03 \x01(\rR\x11authorityProtocol\x12'\n" +
+	"\x0fguardian_pubkey\x18\x04 \x01(\fR\x0eguardianPubkey\x12\x1b\n" +
+	"\tvault_ref\x18\x05 \x01(\tR\bvaultRef\x12=\n" +
+	"\x0edeposit_policy\x18\x06 \x01(\x0e2\x16.pb.VaultDepositPolicyR\rdepositPolicy\x122\n" +
+	"\x15deposit_cutoff_height\x18\a \x01(\x04R\x13depositCutoffHeight\x122\n" +
+	"\x15sweep_activate_height\x18\b \x01(\x04R\x13sweepActivateHeight\"\xc5\t\n" +
 	"\x10FrostVaultConfig\x12\x14\n" +
 	"\x05chain\x18\x01 \x01(\tR\x05chain\x12)\n" +
 	"\tsign_algo\x18\x02 \x01(\x0e2\f.pb.SignAlgoR\bsignAlgo\x12\x1f\n" +
@@ -17267,7 +17500,9 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x12committee_max_size\x18\x16 \x01(\rR\x10committeeMaxSize\x12-\n" +
 	"\x12authority_protocol\x18\x17 \x01(\rR\x11authorityProtocol\x12'\n" +
 	"\x0fguardian_pubkey\x18\x18 \x01(\fR\x0eguardianPubkey\x122\n" +
-	"\x15committee_term_blocks\x18\x19 \x01(\x04R\x13committeeTermBlocksJ\x04\b\x0f\x10\x10R\x0edeposit_router\"\xaa\x01\n" +
+	"\x15committee_term_blocks\x18\x19 \x01(\x04R\x13committeeTermBlocks\x123\n" +
+	"\vvault_specs\x18\x1a \x03(\v2\x12.pb.FrostVaultSpecR\n" +
+	"vaultSpecsJ\x04\b\x0f\x10\x10R\x0edeposit_router\"\xaa\x01\n" +
 	"\bChainCfg\x12\x1b\n" +
 	"\tsign_algo\x18\x01 \x01(\tR\bsignAlgo\x12#\n" +
 	"\rfrost_variant\x18\x02 \x01(\tR\ffrostVariant\x12(\n" +
@@ -17600,14 +17835,16 @@ const file_pb_data_proto_rawDesc = "" +
 	"\tTokenType\x12\x10\n" +
 	"\fTOKEN_NATIVE\x10\x00\x12\x11\n" +
 	"\rTOKEN_BRIDGED\x10\x01\x12\x10\n" +
-	"\fTOKEN_SYSTEM\x10\x02*\xcc\x01\n" +
+	"\fTOKEN_SYSTEM\x10\x02*\x8c\x02\n" +
 	"\bSignAlgo\x12\x19\n" +
 	"\x15SIGN_ALGO_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dSIGN_ALGO_ECDSA_SECP256K1_DEX\x10\x01\x12\x1a\n" +
 	"\x16SIGN_ALGO_BLS_BN256_G2\x10\x02\x12&\n" +
 	"\"SIGN_ALGO_SCHNORR_SECP256K1_BIP340\x10\x03\x12\x1f\n" +
 	"\x1bSIGN_ALGO_SCHNORR_ALT_BN128\x10\x04\x12\x1d\n" +
-	"\x19SIGN_ALGO_ECDSA_SECP256K1\x10\x06*\x1e\n" +
+	"\x19SIGN_ALGO_ECDSA_SECP256K1\x10\x06\x12#\n" +
+	"\x1fSIGN_ALGO_SCHNORR_SECP256K1_EVM\x10\a\x12\x19\n" +
+	"\x15SIGN_ALGO_BLS12381_G2\x10\b*\x1e\n" +
 	"\tOrderSide\x12\a\n" +
 	"\x03BUY\x10\x00\x12\b\n" +
 	"\x04SELL\x10\x01*I\n" +
@@ -17682,7 +17919,11 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x1eFROST_ENVELOPE_KIND_SIGN_NONCE\x10\x03\x12\"\n" +
 	"\x1eFROST_ENVELOPE_KIND_SIGN_SHARE\x10\x04\x12%\n" +
 	"!FROST_ENVELOPE_KIND_ROAST_REQUEST\x10\x05\x12&\n" +
-	"\"FROST_ENVELOPE_KIND_ROAST_RESPONSE\x10\x06*\x9e\x01\n" +
+	"\"FROST_ENVELOPE_KIND_ROAST_RESPONSE\x10\x06*d\n" +
+	"\x12VaultDepositPolicy\x12\x16\n" +
+	"\x12VAULT_DEPOSIT_OPEN\x10\x00\x12\x1c\n" +
+	"\x18VAULT_DEPOSIT_GRACE_ONLY\x10\x01\x12\x18\n" +
+	"\x14VAULT_DEPOSIT_CLOSED\x10\x02*\x9e\x01\n" +
 	"\x16RuntimeFeeEscrowStatus\x12\"\n" +
 	"\x1eRUNTIME_FEE_ESCROW_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aRUNTIME_FEE_ESCROW_PENDING\x10\x01\x12\x1f\n" +
@@ -17719,8 +17960,8 @@ func file_pb_data_proto_rawDescGZIP() []byte {
 	return file_pb_data_proto_rawDescData
 }
 
-var file_pb_data_proto_enumTypes = make([]protoimpl.EnumInfo, 20)
-var file_pb_data_proto_msgTypes = make([]protoimpl.MessageInfo, 165)
+var file_pb_data_proto_enumTypes = make([]protoimpl.EnumInfo, 21)
+var file_pb_data_proto_msgTypes = make([]protoimpl.MessageInfo, 166)
 var file_pb_data_proto_goTypes = []any{
 	(TokenType)(0),                                             
 	(SignAlgo)(0),                                             
@@ -17738,6 +17979,7 @@ var file_pb_data_proto_goTypes = []any{
 	(ChallengeStatus)(0),                                              
 	(ArbitrationStage)(0),                                              
 	(FrostEnvelopeKind)(0),                                              
+	(VaultDepositPolicy)(0),                                              
 	(RuntimeFeeEscrowStatus)(0),                                              
 	(RequesterBondStatus)(0),                                              
 	(GovVoteOption)(0),                                              
@@ -17821,7 +18063,7 @@ var file_pb_data_proto_goTypes = []any{
 	(*FrostWithdrawStateList)(nil),                                           
 	(*VaultTransitionStateList)(nil),                                           
 	(*FrostVaultStateList)(nil),                                           
-	(*WitnessInfoList)(nil),                                           
+	(*WitnessInfoList)(nil),                                            
 	(*ChallengeRecordList)(nil),                                            
 	(*ArbitrationVoteTx)(nil),                                            
 	(*WitnessClaimRewardTx)(nil),                                            
@@ -17857,6 +18099,7 @@ var file_pb_data_proto_goTypes = []any{
 	(*FrostVaultDkgValidationSignedTx)(nil),                                            
 	(*FrostVaultTransitionSignedTx)(nil),                                            
 	(*FrostActiveMiners)(nil),                                            
+	(*FrostVaultSpec)(nil),                                            
 	(*FrostVaultConfig)(nil),                                            
 	(*ChainCfg)(nil),                                            
 	(*GetFrostConfigResponse)(nil),                                            
@@ -17910,170 +18153,173 @@ var file_pb_data_proto_goTypes = []any{
 }
 var file_pb_data_proto_depIdxs = []int32{
 	0,                                                
-	20,                                                       
-	21,                                                  
-	180,                                                              
-	24,                                                             
+	21,                                                       
+	22,                                                  
+	182,                                                              
+	25,                                                             
 	6,                                                     
-	26,                                                             
-	24,                                                         
-	31,                                                                  
-	32,                                                   
-	54,                                            
-	2,                                                             
+	27,                                                             
 	25,                                                         
-	20,                                                               
-	25,                                                        
-	25,                                                        
-	25,                                                                
-	25,                                                     
-	25,                                                        
-	25,                                                    
+	32,                                                                  
+	33,                                                   
+	55,                                            
+	2,                                                             
+	26,                                                         
+	21,                                                               
+	26,                                                        
+	26,                                                        
+	26,                                                                
+	26,                                                     
+	26,                                                        
+	26,                                                    
 	5,                                               
 	2,                                                   
 	3,                                                               
 	2,                                                      
-	25,                                                    
+	26,                                                    
 	5,                                               
-	25,                                                        
-	25,                                                       
-	50,                                                                          
+	26,                                                        
+	26,                                                       
 	51,                                                                          
-	37,                                                             
-	41,                                                    
-	42,                                                         
-	43,                                                  
-	45,                                                  
-	85,                                                                 
-	86,                                                                     
-	88,                                                               
-	91,                                                                         
-	101,                                                                      
-	102,                                                                             
-	105,                                                                                 
-	106,                                                                               
-	109,                                                                             
-	110,                                                                               
-	125,                                                                                
-	126,                                                                              
-	129,                                                                                      
-	130,                                                                                
-	132,                                                                                                     
-	133,                                                                                              
-	162,                                                              
-	163,                                                                       
-	164,                                                                             
-	38,                                                           
+	52,                                                                          
+	38,                                                             
+	42,                                                    
+	43,                                                         
+	44,                                                  
+	46,                                                  
+	86,                                                                 
+	87,                                                                     
+	89,                                                               
+	92,                                                                         
+	102,                                                                      
+	103,                                                                             
+	106,                                                                                 
+	107,                                                                               
+	110,                                                                             
+	111,                                                                               
+	126,                                                                                
+	127,                                                                              
+	130,                                                                                      
+	131,                                                                                
+	133,                                                                                                     
+	134,                                                                                              
+	164,                                                              
+	165,                                                                       
+	166,                                                                             
 	39,                                                           
-	40,                                                                           
-	48,                                                         
-	169,                                                              
-	165,                                                                           
-	47,                                                           
-	103,                                                                           
-	107,                                                                                     
-	173,                                                              
-	174,                                                      
-	24,                                                           
-	55,                                                   
-	24,                                                             
-	24,                                                                   
-	62,                                                                      
+	40,                                                           
+	41,                                                                           
+	49,                                                         
+	171,                                                              
+	167,                                                                           
+	48,                                                           
+	104,                                                                           
+	108,                                                                                     
+	175,                                                              
+	176,                                                      
+	25,                                                           
+	56,                                                   
+	25,                                                             
+	25,                                                                   
+	63,                                                                      
 	7,                                                                     
 	8,                                                                           
-	67,                                                                      
-	33,                                                        
 	68,                                                                      
-	54,                                                                      
+	34,                                                        
+	69,                                                                      
+	55,                                                                      
 	9,                                                                                   
-	80,                                                                         
-	81,                                                                                    
+	81,                                                                         
+	82,                                                                                    
 	10,                                                            
-	25,                                                           
+	26,                                                           
 	5,                                                      
-	25,                                                             
+	26,                                                             
 	11,                                                                 
-	25,                                                          
-	87,                                                          
+	26,                                                          
+	88,                                                          
 	12,                                                                        
-	87,                                                             
-	84,                                                                                 
-	87,                                                                          
-	17,                                                                                     
-	25,                                                               
-	87,                                                                         
+	88,                                                             
+	85,                                                                                 
+	88,                                                                          
+	18,                                                                                     
+	26,                                                               
+	88,                                                                         
 	13,                                                                  
 	14,                                                                              
-	87,                                                                      
-	87,                                                                      
+	88,                                                                      
+	88,                                                                      
 	11,                                                                      
-	89,                                                                        
-	114,                                                                           
-	121,                                                                                
-	120,                                                                      
-	83,                                                                  
-	92,                                                                        
-	25,                                                               
-	87,                                                               
-	25,                                                                  
-	25,                                                                 
-	25,                                                                    
-	25,                                                                   
-	25,                                                                      
-	25,                                                                  
-	25,                                                                   
-	113,                                                                             
-	113,                                                                            
+	90,                                                                        
+	115,                                                                           
+	122,                                                                                
+	121,                                                                      
+	84,                                                                  
+	93,                                                                        
+	26,                                                               
+	88,                                                               
+	26,                                                                  
+	26,                                                                 
+	26,                                                                    
+	26,                                                                   
+	26,                                                                      
+	26,                                                                  
+	26,                                                                   
+	114,                                                                             
+	114,                                                                            
 	1,                                                                
 	1,                                                                     
-	122,                                                                                     
+	123,                                                                                     
 	15,                                                                 
-	25,                                                                   
+	26,                                                                   
 	1,                                                                      
-	25,                                                                  
+	26,                                                                  
 	1,                                                                        
-	25,                                                                      
-	25,                                                                   
-	25,                                                                             
-	25,                                                                          
+	26,                                                                      
+	26,                                                                   
+	26,                                                                             
+	26,                                                                          
+	1,                                                               
+	16,                                                                             
 	1,                                                                 
-	181,                                                                                            
-	113,                                                                                    
-	138,                                                                                     
-	142,                                                                                        
-	182,                                                                                            
-	146,                                                                     
-	149,                                                     
-	151,                                                                       
-	28,                                                               
-	183,                                                                                        
-	156,                                                                         
-	184,                                                                                                        
-	21,                                                         
-	22,                                                                            
-	25,                                                           
-	25,                                                               
-	25,                                                                  
-	25,                                                                 
+	136,                                                                       
+	183,                                                                                            
+	114,                                                                                    
+	140,                                                                                     
+	144,                                                                                        
+	184,                                                                                            
+	148,                                                                     
+	151,                                                     
+	153,                                                                       
+	29,                                                               
+	185,                                                                                        
+	158,                                                                         
+	186,                                                                                                        
+	22,                                                         
+	23,                                                                            
+	26,                                                           
+	26,                                                               
+	26,                                                                  
+	26,                                                                 
 	4,                                                                       
-	25,                                                           
-	16,                                                                           
-	25,                                                           
-	172,                                                                
-	25,                                                       
-	18,                                                           
-	172,                                                            
-	175,                                                                         
-	172,                                                              
-	19,                                                                 
-	18,                                                               
-	136,                                                                             
-	31,                                                                                
-	31,                                                                                        
-	161,                                                    
-	161,                                                   
-	161,                                                     
-	161,                                                    
+	26,                                                           
+	17,                                                                           
+	26,                                                           
+	174,                                                                
+	26,                                                       
+	19,                                                           
+	174,                                                            
+	177,                                                                         
+	174,                                                              
+	20,                                                                 
+	19,                                                               
+	138,                                                                             
+	32,                                                                                
+	32,                                                                                        
+	164,                                                    
+	164,                                                   
+	164,                                                     
+	164,                                                    
 	0,                                                 
 }
 
@@ -18125,8 +18371,8 @@ func file_pb_data_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pb_data_proto_rawDesc), len(file_pb_data_proto_rawDesc)),
-			NumEnums:      20,
-			NumMessages:   165,
+			NumEnums:      21,
+			NumMessages:   166,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -915,17 +915,15 @@ func (p *RealBlockProposer) ProposeBlock(parentID string, height uint64, propose
 		logs.Error("[RealBlockProposer] Private key not initialized")
 		return nil, fmt.Errorf("private key not initialized")
 	}
-	vrfOutput, vrfProof, err := keyMgr.GenerateVRF(height,
-		window,
-		parentID,
-		proposer,
-	)
+	chainID := pb.GetDefaultChainID()
+	useBLS12381 := protocol.BLS12381BlockCryptoActive(chainID, height)
+	vrfOutput, vrfProof, err := generateProposalVRF(keyMgr, chainID, height, window, parentID, proposer)
 	if err != nil {
 		logs.Error("[RealBlockProposer] Failed to generate VRF: %v", err)
 		return nil, err
 	}
 
-	pubKeyBytes, err := keyMgr.BLSPublicKeyBytes()
+	pubKeyBytes, err := proposalProposerPublicKey(keyMgr, useBLS12381)
 	if err != nil {
 		logs.Error("[RealBlockProposer] Failed to get public key: %v", err)
 		return nil, err
@@ -969,7 +967,7 @@ func (p *RealBlockProposer) ProposeBlock(parentID string, height uint64, propose
 		VRFProof: vrfProof, VRFOutput: vrfOutput, PublicKey: pubKeyBytes,
 		OfflineReports: offlineReports, SampledReports: sampledReports, OnlineReports: onlineReports,
 	}
-	baseBytes := proto.Size(proposalDBBlock(baseHeader, baseHeader.ComputeIDForChain(pb.GetDefaultChainID()), make([]byte, utils.BLSSignatureSize), nil, nil))
+	baseBytes := estimateBlockBaseSize(baseHeader, chainID, useBLS12381)
 	normalBody, err = boundProposalBodyByBytes(normalBody, baseBytes, pb.MaxTotalSize)
 	if err != nil {
 		return nil, err
@@ -1103,8 +1101,8 @@ func (p *RealBlockProposer) ProposeBlock(parentID string, height uint64, propose
 		blockHeader.TxHash = txsHash
 		                                                                     
 		                                                                 
-		blockID := blockHeader.ComputeIDForChain(pb.GetDefaultChainID())
-		minerSignature, err := signBlockProposal(keyMgr, blockID)
+		blockID := blockHeader.ComputeIDForChain(chainID)
+		minerSignature, err := signBlockProposalAtHeight(keyMgr, height, blockID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1262,6 +1260,32 @@ func (p *RealBlockProposer) ProposeBlock(parentID string, height uint64, propose
 	return block, nil
 }
 
+func generateProposalVRF(keyMgr *utils.KeyManager, chainID, height uint64, window int, parentID string, nodeID types.NodeID) ([]byte, []byte, error) {
+	if protocol.BLS12381BlockCryptoActive(chainID, height) {
+		return keyMgr.GenerateVRFBLS12381(height, window, parentID, nodeID)
+	}
+	return keyMgr.GenerateVRF(height, window, parentID, nodeID)
+}
+
+func proposalProposerPublicKey(keyMgr *utils.KeyManager, useBLS12381 bool) ([]byte, error) {
+	if useBLS12381 {
+		pub := keyMgr.GetBLS12381PublicKeyBytes()
+		if len(pub) != utils.BLS12381PublicKeySize {
+			return nil, fmt.Errorf("invalid BLS12-381 public key length: got %d, want %d", len(pub), utils.BLS12381PublicKeySize)
+		}
+		return pub, nil
+	}
+	return keyMgr.BLSPublicKeyBytes()
+}
+
+func estimateBlockBaseSize(baseHeader types.BlockHeader, chainID uint64, useBLS12381 bool) int {
+	sigSize := utils.BLSSignatureSize
+	if useBLS12381 {
+		sigSize = utils.BLS12381SignatureSize
+	}
+	return proto.Size(proposalDBBlock(baseHeader, baseHeader.ComputeIDForChain(chainID), make([]byte, sigSize), nil, nil))
+}
+
                                                                                
                                                                      
 func proposalDBBlock(header types.BlockHeader, blockID string, signature []byte, body []*pb.AnyTx, shortTxs []byte) *pb.Block {
@@ -1342,7 +1366,7 @@ func (p *RealBlockProposer) ShouldPropose(
 	lastBlockTime time.Time,
 	parentID string,
 ) bool {
-	if currentHeight != proposeHeight-1 {
+	if currentHeight < 0 || currentHeight != proposeHeight-1 {
 		logs.Debug("[RealBlockProposer] Height check failed: currentHeight=%d, proposeHeight=%d",
 			currentHeight, proposeHeight)
 		return false
@@ -1417,11 +1441,7 @@ func (p *RealBlockProposer) ShouldPropose(
 			logs.Error("[RealBlockProposer] Private key not initialized")
 			return false
 		}
-		vrfOutput, _, err := keyMgr.GenerateVRF(uint64(proposeHeight),
-			window,
-			parentID,
-			nodeID,
-		)
+		vrfOutput, _, err := generateProposalVRF(keyMgr, pb.GetDefaultChainID(), uint64(proposeHeight), window, parentID, nodeID)
 		if err != nil {
 			logs.Error("[RealBlockProposer] Failed to generate VRF for proposal check: %v", err)
 			return false

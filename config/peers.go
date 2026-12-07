@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,7 +11,9 @@ import (
 	"strconv"
 	"strings"
 
+	"dex/pb"
 	"dex/protocol"
+	"dex/utils"
 )
 
 const (
@@ -35,11 +38,12 @@ type PeerManifest struct {
                                                                        
            
 type GenesisValidatorConfig struct {
-	Address       string `json:"address"`
-	RewardAddress string `json:"reward_address"`
-	SecpPublicKey string `json:"secp_public_key,omitempty"`
-	BLSPublicKey  string `json:"bls_public_key,omitempty"`
-	IsMiner       bool   `json:"is_miner"`
+	Address           string `json:"address"`
+	RewardAddress     string `json:"reward_address"`
+	SecpPublicKey     string `json:"secp_public_key,omitempty"`
+	BLSPublicKey      string `json:"bls_public_key,omitempty"`
+	BLS12381PublicKey string `json:"bls12381_public_key,omitempty"`
+	IsMiner           bool   `json:"is_miner"`
 }
 
                                                                             
@@ -56,13 +60,14 @@ type BootstrapEndpointConfig struct {
                                                                             
                                                
 type PeerConfig struct {
-	Address       string `json:"address"`
-	RewardAddress string `json:"reward_address"`
-	SecpPublicKey string `json:"secp_public_key,omitempty"`
-	BLSPublicKey  string `json:"bls_public_key,omitempty"`
-	Port          string `json:"port,omitempty"`
-	AdvertiseAddr string `json:"advertise_addr,omitempty"`
-	IsMiner       bool   `json:"is_miner"`
+	Address           string `json:"address"`
+	RewardAddress     string `json:"reward_address"`
+	SecpPublicKey     string `json:"secp_public_key,omitempty"`
+	BLSPublicKey      string `json:"bls_public_key,omitempty"`
+	BLS12381PublicKey string `json:"bls12381_public_key,omitempty"`
+	Port              string `json:"port,omitempty"`
+	AdvertiseAddr     string `json:"advertise_addr,omitempty"`
+	IsMiner           bool   `json:"is_miner"`
 }
 
 func LoadPeerManifest(path string) (*PeerManifest, error) {
@@ -104,6 +109,7 @@ func LoadPeerManifest(path string) (*PeerManifest, error) {
 	if manifest.BootstrapEndpoints == nil {
 		return nil, fmt.Errorf("peers manifest %s must contain bootstrap_endpoints", path)
 	}
+	requireBLS12381 := protocol.CertGenesisSignAlgo(manifest.ChainID) == pb.SignAlgo_SIGN_ALGO_BLS12381_G2
 	validatorAddresses := make(map[string]struct{}, len(manifest.GenesisValidators))
 	for i, validator := range manifest.GenesisValidators {
 		address := validator.Address
@@ -116,8 +122,23 @@ func LoadPeerManifest(path string) (*PeerManifest, error) {
 		if !validator.IsMiner {
 			return nil, fmt.Errorf("peers manifest %s genesis_validators[%d] must set is_miner=true", path, i)
 		}
-		if strings.TrimSpace(validator.BLSPublicKey) == "" {
-			return nil, fmt.Errorf("peers manifest %s genesis_validators[%d] requires bls_public_key", path, i)
+		bls12381Hex := strings.TrimSpace(validator.BLS12381PublicKey)
+		if requireBLS12381 {
+			if bls12381Hex == "" {
+				return nil, fmt.Errorf("peers manifest %s genesis_validators[%d] requires bls12381_public_key", path, i)
+			}
+			if err := validateBLS12381PublicKeyHex(bls12381Hex); err != nil {
+				return nil, fmt.Errorf("peers manifest %s genesis_validators[%d] invalid bls12381_public_key: %w", path, i, err)
+			}
+		} else {
+			if strings.TrimSpace(validator.BLSPublicKey) == "" {
+				return nil, fmt.Errorf("peers manifest %s genesis_validators[%d] requires bls_public_key", path, i)
+			}
+			if bls12381Hex != "" {
+				if err := validateBLS12381PublicKeyHex(bls12381Hex); err != nil {
+					return nil, fmt.Errorf("peers manifest %s genesis_validators[%d] invalid bls12381_public_key: %w", path, i, err)
+				}
+			}
 		}
 		if _, exists := validatorAddresses[address]; exists {
 			return nil, fmt.Errorf("peers manifest %s contains duplicate genesis validator %s", path, address)
@@ -178,13 +199,14 @@ func LoadPeers(path string) ([]PeerConfig, error) {
 			port = parsedPort
 		}
 		peers = append(peers, PeerConfig{
-			Address:       validator.Address,
-			RewardAddress: validator.RewardAddress,
-			SecpPublicKey: validator.SecpPublicKey,
-			BLSPublicKey:  validator.BLSPublicKey,
-			Port:          port,
-			AdvertiseAddr: endpoint,
-			IsMiner:       validator.IsMiner,
+			Address:           validator.Address,
+			RewardAddress:     validator.RewardAddress,
+			SecpPublicKey:     validator.SecpPublicKey,
+			BLSPublicKey:      validator.BLSPublicKey,
+			BLS12381PublicKey: validator.BLS12381PublicKey,
+			Port:              port,
+			AdvertiseAddr:     endpoint,
+			IsMiner:           validator.IsMiner,
 		})
 	}
 	return peers, nil
@@ -203,4 +225,14 @@ func decodePeersJSON(data []byte, target any) error {
 		return err
 	}
 	return nil
+}
+
+func validateBLS12381PublicKeyHex(encoded string) error {
+	clean := strings.TrimPrefix(strings.TrimPrefix(encoded, "0x"), "0X")
+	raw, err := hex.DecodeString(clean)
+	if err != nil {
+		return err
+	}
+	_, err = utils.DecodeCanonicalBLS12381PublicKey(raw)
+	return err
 }

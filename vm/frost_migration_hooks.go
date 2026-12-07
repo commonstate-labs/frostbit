@@ -7,12 +7,12 @@ import (
 	"strconv"
 	"strings"
 
-	"dex/frost/artifact"
 	chainpkg "dex/frost/chain"
 	"dex/frost/chain/btc"
 	"dex/frost/chain/evm"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 
 	"google.golang.org/protobuf/proto"
@@ -265,39 +265,43 @@ func buildFrostMigrationIntent(sv StateView, transition *pb.VaultTransitionState
 		}
 		intent.IntentHash = chainpkg.MigrationIntentHash(chainName, transition.VaultId, oldEpoch, transition.EpochId, transition.OldGroupPubkey, transition.NewGroupPubkey, intent.TemplateHash, intent.NoFunds)
 	case chainpkg.ChainETH, chainpkg.ChainBNB, chainpkg.ChainBASE, chainpkg.ChainARB, chainpkg.ChainTRX:
-		if oldEpoch > 1 && cfg.AuthorityProtocol != 3 {
-			if _, err := artifact.ResolveAccountMigrationHead(sv.Get, chainName, transition.VaultId, oldEpoch); err != nil {
-				return nil, fmt.Errorf("previous account handover artifact chain is incomplete: %w", err)
-			}
-		}
-		if vault.SignAlgo != chainpkg.SignAlgoETH || (transition.SignAlgo != chainpkg.SignAlgoETH && transition.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED) {
+		if !protocol.IsAccountSignAlgo(vault.SignAlgo) || (transition.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED && !protocol.IsAccountSignAlgo(transition.SignAlgo)) {
 			return nil, fmt.Errorf("invalid account migration signing algorithm")
 		}
-		if _, err := evm.CanonicalBN128PublicKey(transition.OldGroupPubkey); err != nil {
+		spec, ok := resolveAccountVaultSpec(&cfg, transition.VaultId)
+		if !ok || !protocol.IsAccountSignAlgo(spec.SignAlgo) || strings.TrimSpace(spec.VaultRef) == "" {
+			return nil, fmt.Errorf("vault spec or contract address not configured")
+		}
+		wantProto := protocol.AuthorityProtocolForAlgo(spec.SignAlgo)
+		if spec.AuthorityProtocol != wantProto {
+			return nil, fmt.Errorf("invalid account authority protocol")
+		}
+		if vault.SignAlgo != spec.SignAlgo || (transition.SignAlgo != spec.SignAlgo && transition.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED) {
+			return nil, fmt.Errorf("invalid account migration signing algorithm")
+		}
+		if err := validateAccountVaultGroupPubkey(spec, transition.OldGroupPubkey); err != nil {
 			return nil, err
 		}
-		if int(transition.VaultId) >= len(cfg.VaultRefs) || strings.TrimSpace(cfg.VaultRefs[transition.VaultId]) == "" {
-			return nil, fmt.Errorf("vault contract address not configured")
+		if err := validateAccountVaultGroupPubkey(spec, transition.NewGroupPubkey); err != nil {
+			return nil, err
 		}
-		intent.AuthorityProtocol = cfg.AuthorityProtocol
-		if cfg.AuthorityProtocol == 3 {
-			if oldEpoch > 1 {
-				ready, e := accountEpochAuthorityReady(sv, chainName, transition.VaultId, oldEpoch, &cfg)
-				if e != nil || !ready {
-					return nil, fmt.Errorf("previous V2 certificate unavailable: %v", e)
-				}
+		intent.AuthorityProtocol = spec.AuthorityProtocol
+		if oldEpoch > 1 {
+			ready, e := accountEpochAuthorityReady(sv, chainName, transition.VaultId, oldEpoch, &cfg)
+			if e != nil || !ready {
+				return nil, fmt.Errorf("previous handover certificate unavailable: %v", e)
 			}
-			raw, found, e := sv.Get(keys.KeyFrostVaultDEXNextBatchSeq(chainName, transition.VaultId))
-			if e != nil {
-				return nil, e
-			}
-			intent.FrozenNextBatchSeq = "1"
-			if found {
-				intent.FrozenNextBatchSeq = string(raw)
-			}
-			if _, e := evm.ParseBatchSeq(intent.FrozenNextBatchSeq); e != nil {
-				return nil, e
-			}
+		}
+		raw, found, e := sv.Get(keys.KeyFrostVaultDEXNextBatchSeq(chainName, transition.VaultId))
+		if e != nil {
+			return nil, e
+		}
+		intent.FrozenNextBatchSeq = "1"
+		if found {
+			intent.FrozenNextBatchSeq = string(raw)
+		}
+		if _, e := evm.ParseBatchSeq(intent.FrozenNextBatchSeq); e != nil {
+			return nil, e
 		}
 		result, _, err := evm.CanonicalMigrationTemplate(&cfg, intent)
 		if err != nil {

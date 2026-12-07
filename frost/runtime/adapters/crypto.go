@@ -121,6 +121,47 @@ func (e *Secp256k1ROASTExecutor) SerializePoint(P runtime.CurvePoint) []byte {
 	return e.group.SerializePoint(curve.Point{X: P.X, Y: P.Y})
 }
 
+                                                                                                     
+                                                            
+type Secp256k1EVMROASTExecutor struct {
+	*Secp256k1ROASTExecutor
+}
+
+func NewSecp256k1EVMROASTExecutor() *Secp256k1EVMROASTExecutor {
+	return &Secp256k1EVMROASTExecutor{Secp256k1ROASTExecutor: NewSecp256k1ROASTExecutor()}
+}
+
+func (e *Secp256k1EVMROASTExecutor) ComputeChallenge(R runtime.CurvePoint, groupPubX *big.Int, msg []byte) *big.Int {
+	return roast.ComputeChallengeEVM(curve.Point{X: R.X, Y: R.Y}, groupPubX, msg, e.group)
+}
+
+func (e *Secp256k1EVMROASTExecutor) ComputePartialSignature(params runtime.PartialSignParams) *big.Int {
+	                                                                                                                                         
+	return roast.ComputePartialSignatureEVM(
+		params.SignerID,
+		params.HidingNonce,
+		params.BindingNonce,
+		params.SecretShare,
+		params.Rho,
+		params.Lambda,
+		params.Challenge,
+		e.group,
+		false,
+	)
+}
+
+func (e *Secp256k1EVMROASTExecutor) AggregateSignatures(R runtime.CurvePoint, shares []runtime.ShareInput) ([]byte, error) {
+	return nil, errors.New("secp256k1 EVM signature aggregation requires challenge e")
+}
+
+func (e *Secp256k1EVMROASTExecutor) AggregateSignaturesWithChallenge(challenge *big.Int, shares []runtime.ShareInput) ([]byte, error) {
+	roastShares := make([]roast.SignerShare, len(shares))
+	for i, s := range shares {
+		roastShares[i] = roast.SignerShare{SignerID: s.SignerID, Share: s.Share}
+	}
+	return roast.AggregateSignaturesEVM(challenge, roastShares, e.group)
+}
+
 type BN256ROASTExecutor struct {
 	group curve.Group
 }
@@ -246,12 +287,21 @@ func (e *BN256ROASTExecutor) SerializePoint(P runtime.CurvePoint) []byte {
                                                         
 
 type Secp256k1DKGExecutor struct {
-	group curve.Group
+	group       curve.Group
+	validateEVM bool
 }
 
 func NewSecp256k1DKGExecutor() *Secp256k1DKGExecutor {
 	return &Secp256k1DKGExecutor{
 		group: curve.NewSecp256k1Group(),
+	}
+}
+
+                                                                                                                 
+func NewSecp256k1EVMDKGExecutor() *Secp256k1DKGExecutor {
+	return &Secp256k1DKGExecutor{
+		group:       curve.NewSecp256k1Group(),
+		validateEVM: true,
 	}
 }
 
@@ -313,15 +363,29 @@ func (e *Secp256k1DKGExecutor) ComputeGroupPubkey(ai0List [][]byte) []byte {
 		return nil
 	}
 
-	                                                             
 	result := e.group.DecompressPoint(ai0List[0])
+	if result.X == nil || result.Y == nil {
+		return nil
+	}
 
 	for i := 1; i < len(ai0List); i++ {
 		p := e.group.DecompressPoint(ai0List[i])
+		if p.X == nil || p.Y == nil {
+			return nil
+		}
 		result = e.group.Add(result, p)
 	}
+	if result.X == nil || result.Y == nil || (result.X.Sign() == 0 && result.Y.Sign() == 0) {
+		return nil
+	}
 
-	return e.group.SerializePoint(result)
+	pub := e.group.SerializePoint(result)
+	if e.validateEVM {
+		if _, err := curve.ValidateEVMSecp256k1XOnlyPubKey(pub[1:33]); err != nil {
+			return nil
+		}
+	}
+	return pub
 }
 
 func (e *Secp256k1DKGExecutor) VerifyShare(share []byte, commitments [][]byte, senderIndex, receiverIndex int) bool {
@@ -552,6 +616,8 @@ func (f *DefaultCryptoExecutorFactory) NewROASTExecutor(signAlgo int32) (runtime
 	switch pb.SignAlgo(signAlgo) {
 	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340:
 		return NewSecp256k1ROASTExecutor(), nil
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
+		return NewSecp256k1EVMROASTExecutor(), nil
 	case pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128:
 		return NewBN256ROASTExecutor(), nil
 	default:
@@ -563,6 +629,8 @@ func (f *DefaultCryptoExecutorFactory) NewDKGExecutor(signAlgo int32) (runtime.D
 	switch pb.SignAlgo(signAlgo) {
 	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340:
 		return NewSecp256k1DKGExecutor(), nil
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
+		return NewSecp256k1EVMDKGExecutor(), nil
 	case pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128:
 		return NewBN256DKGExecutor(), nil
 	default:

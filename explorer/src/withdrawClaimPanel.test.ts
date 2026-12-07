@@ -6,8 +6,8 @@ import { ZeroAddress, id, keccak256, toUtf8Bytes } from 'ethers'
 import en from './locales/en'
 import { needsAssetIdentity } from './assetMetadata'
 import WithdrawClaimPanel from './components/frost/WithdrawClaimPanel.vue'
-import { signedResult } from './withdrawClaimFixtures.test-helper'
-import { bitcoinTransactionID, WITHDRAW_INTERFACE, WITHDRAW_WITH_HANDOVERS_INTERFACE } from './withdrawClaim'
+import { signedResult, signedV4Result } from './withdrawClaimFixtures.test-helper'
+import { bitcoinTransactionID, RECEIVE_SWEEP_INTERFACE, WITHDRAW_INTERFACE, WITHDRAW_WITH_HANDOVERS_INTERFACE } from './withdrawClaim'
 import { ExternalWalletConnectionError } from './externalWallet'
 
 const mocks = vi.hoisted(() => ({
@@ -516,5 +516,28 @@ describe('two-stage withdrawal UI', () => {
     mocks.fetch.mockResolvedValue({ version: 1, status: 'QUEUED', withdraw_id: 'withdraw-btc-1', request_tx_id: 'request-btc', chain: 'BTC', asset: 'br_btc', amount: '10000', receiver: 'bc1qrecipient' })
     const root = mount('withdraw-btc-1'); await flush()
     expect(root.querySelector('[data-testid="frost-signing-progress"]')?.textContent).toContain('up to 256 requests')
+  })
+  it('renders V4 (e, s) dual signatures and V4 handover claiming actions', async () => {
+    mocks.fetch.mockResolvedValue(signedV4Result())
+    const root = mount('withdraw-v4-1'); await flush()
+    const sigs = root.querySelector('[data-testid="withdraw-dual-signatures"]')!
+    expect(sigs.textContent).toContain('e: 11')
+    expect(sigs.textContent).toContain('s: 22')
+    expect(sigs.textContent).toContain('e: 33')
+    expect(sigs.textContent).toContain('s: 44')
+    expect(sigs.textContent).not.toContain('rx:')
+    await click(button(root, 'Connect Browser EVM wallet'))
+    expect(root.querySelector('[data-testid="handover-v2-actions"]')).not.toBeNull()
+  })
+  it('renders V4 receiveSweepFromLegacyVault calldata for a legacy V3 vault sweep batch', async () => {
+    const targetV4 = `0x${'44'.repeat(20)}`
+    const sweep = signedResult({ receiver: targetV4, is_vault_sweep: true, sweep_target_vault_id: 1, sweep_target_vault_address: targetV4 })
+    sweep.receive_sweep_calldata = RECEIVE_SWEEP_INTERFACE.encodeFunctionData('receiveSweepFromLegacyVault', [sweep.calldata!, sweep.reward_tokens!])
+    mocks.fetch.mockResolvedValue(sweep)
+    const root = mount(); await flush()
+    const box = root.querySelector('[data-testid="withdraw-sweep-calldata"]')!
+    expect(box.textContent).toContain('Vault #1')
+    expect(box.textContent).toContain(targetV4)
+    expect(box.querySelector('textarea')?.value).toBe(sweep.receive_sweep_calldata)
   })
 })

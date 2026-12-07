@@ -1,7 +1,6 @@
 import type { ClaimStep } from './handoverClaim'
-import { WITHDRAW_INTERFACE, WITHDRAW_WITH_HANDOVERS_INTERFACE } from './withdrawClaim'
+import { bitcoinTransactionID, claimTronBase58, isAccountAuthorityProtocol, normalizeClaimAddress, unsignedInteger, validateWithdrawResult, withdrawInterfacesForProtocol, type ValidatedWithdrawCall } from './withdrawClaim'
 import { getBytes, hexlify, Interface, sha256, toQuantity, ZeroAddress } from 'ethers'
-import { bitcoinTransactionID, claimTronBase58, normalizeClaimAddress, unsignedInteger, validateWithdrawResult, type ValidatedWithdrawCall } from './withdrawClaim'
 import { clearWithdrawalSubmission, handoverCertificateDigest, readWithdrawalSubmission, receiptEvents, rememberWithdrawalSubmission, submitWithdrawalOnce, verifiedWithdrawalPayment, type AppliedCertificate } from './externalWithdrawalExecution'
 
 export interface InjectedProvider {
@@ -515,9 +514,12 @@ export async function submitExternalWithdrawal(
     throw new Error(`Vault batch sequence mismatch: expected ${sequence.expectedBatchSeq}, provided ${sequence.providedBatchSeq}`)
   }
   if (!['unclaimed', 'failed'].includes(sequence.state)) throw new Error('Withdrawal is consumed or already pending; verify the existing transaction')
-  const batchType = '(bytes32,uint256,address,uint256,uint256,address[],(bytes32,address,address,uint256,uint256)[])'
-  const envelope = call.calldata.slice(0, 10).toLowerCase() === WITHDRAW_WITH_HANDOVERS_INTERFACE.getFunction('withdrawBatchWithHandovers')!.selector.toLowerCase()
-  const method = envelope ? WITHDRAW_WITH_HANDOVERS_INTERFACE.getFunction('withdrawBatchWithHandovers')!.format('sighash') : `withdrawBatch(${batchType},(uint256,uint256,uint256),(uint256,uint256,uint256))`
+  if (!isAccountAuthorityProtocol(call.result.authority_protocol)) throw new Error('Unsupported authority protocol')
+  const interfaces = withdrawInterfacesForProtocol(call.result.authority_protocol)
+  const envelope = call.calldata.slice(0, 10).toLowerCase() === interfaces.handovers.getFunction('withdrawBatchWithHandovers')!.selector.toLowerCase()
+  const method = envelope
+    ? interfaces.handovers.getFunction('withdrawBatchWithHandovers')!.format('sighash')
+    : interfaces.batch.getFunction('withdrawBatch')!.format('sighash')
   return submitWithdrawalOnce(call, call.calldata, undefined, hooks => submitExternalContractCall(connection, { kind: call.kind as 'evm' | 'tron', chainID: call.result.chain_id!, vaultAddress: call.vaultAddress, calldata: call.calldata, method }, feeLimitSUN, stillCurrent, hooks))
 }
 
@@ -735,8 +737,9 @@ const VAULT_V2_INTERFACE = new Interface([
 ])
 export async function readExternalV2State(connection: ExternalWalletConnection, original: ValidatedWithdrawCall) {
   const call = validateWithdrawResult(original.result)
-  if (call.kind === 'btc' || call.kind !== connection.kind || call.result.authority_protocol !== 3) throw new Error('V3 account withdrawal required')
-  const authority = await readExternalVaultAuthority(connection, { kind: call.kind, chainID: call.result.chain_id!, vaultAddress: call.vaultAddress })
+  if (call.kind === 'btc' || call.kind !== connection.kind || !isAccountAuthorityProtocol(call.result.authority_protocol)) throw new Error('V3/V4 account withdrawal required')
+  const expectedProtocol = call.result.authority_protocol
+  const authority = await readExternalVaultAuthority(connection, { kind: call.kind, chainID: call.result.chain_id!, vaultAddress: call.vaultAddress, authorityProtocol: expectedProtocol })
   const read = async (iface: Interface, method: string) => {
     const raw = await externalWalletRPC(connection, call.result.chain_id!, 'eth_call', [{ to: call.vaultAddress, data: iface.encodeFunctionData(method) }, 'latest'])
     if (typeof raw !== 'string') throw new Error('Invalid Vault capability response')
@@ -745,7 +748,7 @@ export async function readExternalV2State(connection: ExternalWalletConnection, 
   const [protocol, limit, nextBatchSeq] = await Promise.all([
     read(VAULT_V2_INTERFACE, 'AUTHORITY_PROTOCOL'), read(VAULT_V2_INTERFACE, 'MAX_HANDOVERS_PER_CALL'), read(VAULT_STATUS_INTERFACE, 'nextBatchSeq'),
   ])
-  if (protocol !== '3' || limit !== '8') throw new Error('Vault authority protocol/capability mismatch')
+  if (protocol !== String(expectedProtocol) || limit !== '8') throw new Error('Vault authority protocol/capability mismatch')
   return { ...authority, nextBatchSeq }
 }
 export async function readExternalV2Attempt(connection: ExternalWalletConnection, call: ValidatedWithdrawCall, hash: string): Promise<'pending' | 'failed'> {
@@ -779,10 +782,16 @@ export async function readExternalV2StepAttempt(connection: ExternalWalletConnec
     return 'failed'
   }
   if (receipt.status !== '0x1' && receipt.status !== '0x01') throw new Error('Invalid external receipt status')
-  const certificates = WITHDRAW_WITH_HANDOVERS_INTERFACE.decodeFunctionData('catchUpAuthority', step.calldata)[0] as AppliedCertificate[]
+  if (!isAccountAuthorityProtocol(step.call.result.authority_protocol)) throw new Error('Unsupported authority protocol')
+  const protocol = step.call.result.authority_protocol
+  const interfaces = withdrawInterfacesForProtocol(protocol)
+  const certificates = interfaces.handovers.decodeFunctionData('catchUpAuthority', step.calldata)[0] as AppliedCertificate[]
   const events = receiptEvents(step.call, raw).filter(event => event.name === 'PubChanged')
   const offset = certificates.length - events.length
-  if (offset < 0 || events.some((event, index) => event.args.newPx !== certificates[index + offset].newPx || event.args.newPy !== certificates[index + offset].newPy)) throw new Error('Authority receipt does not match the submitted handovers')
+  if (offset < 0 || events.some((event, index) => {
+    const cert = certificates[index + offset]!
+    return event.args.newPx !== cert.newPx || (protocol === 3 && event.args.newPy !== cert.newPy)
+  })) throw new Error('Authority receipt does not match the submitted handovers')
   if (BigInt(state.epoch) < BigInt(step.toEpoch)) return 'pending'
                                                                           
                                                                             
@@ -797,12 +806,14 @@ export async function readExternalV2StepAttempt(connection: ExternalWalletConnec
 }
 export async function submitExternalV2Step(connection: ExternalWalletConnection, step: ClaimStep, feeLimitSUN = 100_000_000, stillCurrent: () => boolean = () => true) {
   const call = validateWithdrawResult(step.call.result)
-  if (call.kind === 'btc') throw new Error('Account withdrawal required')
+  if (call.kind === 'btc' || !isAccountAuthorityProtocol(call.result.authority_protocol)) throw new Error('Account withdrawal required')
+  const protocol = call.result.authority_protocol
+  const interfaces = withdrawInterfacesForProtocol(protocol)
   const state = await readExternalV2State(connection, call)
   if (state.epoch !== step.fromEpoch || state.nextBatchSeq !== call.batchSeq) throw new Error('Vault state changed; prepare the next action again')
   const name = step.kind === 'catchup' ? 'catchUpAuthority' : 'withdrawBatchWithHandovers'
-  const args = WITHDRAW_WITH_HANDOVERS_INTERFACE.decodeFunctionData(name, step.calldata)
-  if (WITHDRAW_WITH_HANDOVERS_INTERFACE.encodeFunctionData(name, args).toLowerCase() !== step.calldata.toLowerCase()) throw new Error('Noncanonical V3 action')
+  const args = interfaces.handovers.decodeFunctionData(name, step.calldata)
+  if (interfaces.handovers.encodeFunctionData(name, args).toLowerCase() !== step.calldata.toLowerCase()) throw new Error(`Noncanonical V${protocol} action`)
   const certificates = args[step.kind === 'catchup' ? 0 : 3]
   if (certificates.length > 8 || certificates.length !== step.certificateCount) throw new Error('Invalid certificate count')
   let cursor = BigInt(state.epoch)
@@ -812,26 +823,31 @@ export async function submitExternalV2Step(connection: ExternalWalletConnection,
   }
   if (cursor.toString() !== step.toEpoch) throw new Error('Handover target mismatch')
   if (step.kind === 'withdraw') {
-    const envelope = call.calldata.slice(0, 10).toLowerCase() === WITHDRAW_WITH_HANDOVERS_INTERFACE.getFunction('withdrawBatchWithHandovers')!.selector.toLowerCase()
-    const originalArgs = (envelope ? WITHDRAW_WITH_HANDOVERS_INTERFACE : WITHDRAW_INTERFACE).decodeFunctionData(envelope ? 'withdrawBatchWithHandovers' : 'withdrawBatch', call.calldata)
-    if (WITHDRAW_INTERFACE.encodeFunctionData('withdrawBatch', [args[0], args[1], args[2]]) !== WITHDRAW_INTERFACE.encodeFunctionData('withdrawBatch', [originalArgs[0], originalArgs[1], originalArgs[2]]) || cursor.toString() !== call.result.epoch) throw new Error('Signed withdrawal intent changed')
+    const envelope = call.calldata.slice(0, 10).toLowerCase() === interfaces.handovers.getFunction('withdrawBatchWithHandovers')!.selector.toLowerCase()
+    const originalArgs = (envelope ? interfaces.handovers : interfaces.batch).decodeFunctionData(envelope ? 'withdrawBatchWithHandovers' : 'withdrawBatch', call.calldata)
+    if (interfaces.batch.encodeFunctionData('withdrawBatch', [args[0], args[1], args[2]]) !== interfaces.batch.encodeFunctionData('withdrawBatch', [originalArgs[0], originalArgs[1], originalArgs[2]]) || cursor.toString() !== call.result.epoch) throw new Error('Signed withdrawal intent changed')
   } else if (!certificates.length || cursor >= BigInt(call.result.epoch!)) throw new Error('Unnecessary catch-up action')
   if (step.kind === 'withdraw') {
     const execution = await readExternalWithdrawalExecution(connection, call)
     if (!['unclaimed', 'failed'].includes(execution.state)) throw new Error('Withdrawal is consumed or already pending; verify the existing transaction')
   }
-  const method = WITHDRAW_WITH_HANDOVERS_INTERFACE.getFunction(name)!.format('sighash')
+  const method = interfaces.handovers.getFunction(name)!.format('sighash')
   return submitWithdrawalOnce(call, step.calldata, step, hooks => submitExternalContractCall(connection, { kind: call.kind as 'evm' | 'tron', chainID: call.result.chain_id!, vaultAddress: call.vaultAddress, calldata: step.calldata, method }, feeLimitSUN, stillCurrent, hooks))
 }
 const VAULT_AUTHORITY_INTERFACE = new Interface([
   'function authorityNonce() view returns (uint256)',
   'function P() view returns (uint256 x,uint256 y)',
 ])
+const VAULT_AUTHORITY_V4_INTERFACE = new Interface([
+  'function authorityNonce() view returns (uint256)',
+  'function P() view returns (uint256)',
+])
 
 export interface ExternalVaultAuthorityCall {
   kind: ExternalWalletKind
   chainID: string
   vaultAddress: string
+  authorityProtocol?: number
 }
 
 export interface ExternalVaultAuthority {
@@ -856,8 +872,17 @@ export async function readExternalVaultAuthority(
   if (typeof rawNonce !== 'string' || typeof rawPoint !== 'string') throw new Error('Wallet returned an invalid Vault authority state')
   try {
     const nonce = VAULT_AUTHORITY_INTERFACE.decodeFunctionResult('authorityNonce', rawNonce)
+    if (nonce.length !== 1) throw new Error('shape')
+    const isV4 = call.authorityProtocol === 4 || (call.authorityProtocol === undefined && /^0x[0-9a-fA-F]{64}$/.test(rawPoint))
+    if (isV4) {
+      if (!/^0x[0-9a-fA-F]{64}$/.test(rawPoint)) throw new Error('shape')
+      const point = VAULT_AUTHORITY_V4_INTERFACE.decodeFunctionResult('P', rawPoint)
+      if (point.length !== 1) throw new Error('shape')
+      return { epoch: BigInt(nonce[0]).toString(), publicKeyX: BigInt(point[0]).toString(), publicKeyY: '' }
+    }
+    if (!/^0x[0-9a-fA-F]{128}$/.test(rawPoint)) throw new Error('shape')
     const point = VAULT_AUTHORITY_INTERFACE.decodeFunctionResult('P', rawPoint)
-    if (nonce.length !== 1 || point.length !== 2) throw new Error('shape')
+    if (point.length !== 2) throw new Error('shape')
     return { epoch: BigInt(nonce[0]).toString(), publicKeyX: BigInt(point[0]).toString(), publicKeyY: BigInt(point[1]).toString() }
   } catch { throw new Error('Wallet returned an invalid Vault authority state') }
 }

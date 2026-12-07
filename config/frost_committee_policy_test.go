@@ -117,3 +117,50 @@ func TestLocalVaultTermCannotOverrideProtocol(t *testing.T) {
 		}
 	}
 }
+
+func TestOnChainVaultCommitteePolicyAllowsV3V4Coexistence(t *testing.T) {
+	dual := pb.FrostVaultConfig{
+		Chain: "eth", VaultCount: 2, CommitteeSize: 4, ThresholdRatio: 0.75,
+		VaultMaturityBlocks: 30, CommitteeScaleMinerMultiplier: 1,
+		CommitteeTermBlocks:     protocol.VaultCommitteeTermBlocks,
+		TransitionConfirmBlocks: 10, CommitteeMaxSize: 100,
+		TransitionTriggerRatio: 0.2, DkgCommitWindowBlocks: 5,
+		DkgSharingWindowBlocks: 5, DkgDisputeWindowBlocks: 5,
+		VaultSpecs: []*pb.FrostVaultSpec{
+			{VaultId: 0, SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128, AuthorityProtocol: 3, GuardianPubkey: make([]byte, 64)},
+			{VaultId: 1, SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM, AuthorityProtocol: 4, GuardianPubkey: make([]byte, 32)},
+		},
+	}
+	if err := ValidateOnChainVaultCommitteePolicy(&dual); err != nil {
+		t.Fatalf("valid V3+V4 coexistence rejected: %v", err)
+	}
+
+	                           
+	three := proto.Clone(&dual).(*pb.FrostVaultConfig)
+	three.VaultCount = 3
+	three.VaultSpecs = append(three.VaultSpecs, &pb.FrostVaultSpec{VaultId: 2, SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM, AuthorityProtocol: 4, GuardianPubkey: make([]byte, 32)})
+	if err := ValidateOnChainVaultCommitteePolicy(three); err == nil {
+		t.Fatal("accepted 3 vaults per chain")
+	}
+
+	                                  
+	btcTwo := proto.Clone(&dual).(*pb.FrostVaultConfig)
+	btcTwo.Chain = "btc"
+	if err := ValidateOnChainVaultCommitteePolicy(btcTwo); err == nil {
+		t.Fatal("accepted 2 vaults for BTC")
+	}
+
+	                                               
+	badProto := proto.Clone(&dual).(*pb.FrostVaultConfig)
+	badProto.VaultSpecs[1].AuthorityProtocol = 3
+	if err := ValidateOnChainVaultCommitteePolicy(badProto); err == nil {
+		t.Fatal("accepted mismatched authority_protocol in vault_specs")
+	}
+
+	                               
+	noGuard := proto.Clone(&dual).(*pb.FrostVaultConfig)
+	noGuard.VaultSpecs[1].GuardianPubkey = nil
+	if err := ValidateOnChainVaultCommitteePolicy(noGuard); err == nil {
+		t.Fatal("accepted empty guardian_pubkey in vault_specs")
+	}
+}

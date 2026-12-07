@@ -958,7 +958,105 @@ func (hm *HandlerManager) HandleGetVaultGroupPubKey(w http.ResponseWriter, r *ht
 	w.Write(respData)
 }
 
-                                                                                           
+type frostVaultSpecJSON struct {
+	VaultID             uint32 `json:"vault_id"`
+	SignAlgo            string `json:"sign_algo"`
+	AuthorityProtocol   uint32 `json:"authority_protocol"`
+	GuardianPubkey      string `json:"guardian_pubkey,omitempty"`
+	VaultRef            string `json:"vault_ref,omitempty"`
+	DepositPolicy       string `json:"deposit_policy"`
+	DepositCutoffHeight uint64 `json:"deposit_cutoff_height,omitempty"`
+	SweepActivateHeight uint64 `json:"sweep_activate_height,omitempty"`
+}
+
+type frostVaultConfigJSON struct {
+	Chain             string               `json:"chain"`
+	VaultCount        uint32               `json:"vault_count"`
+	CommitteeSize     uint32               `json:"committee_size"`
+	ThresholdRatio    float32              `json:"threshold_ratio"`
+	SignAlgo          string               `json:"sign_algo"`
+	AuthorityProtocol uint32               `json:"authority_protocol"`
+	EvmChainID        uint64               `json:"evm_chain_id,omitempty"`
+	DepositDexChainID uint64               `json:"deposit_dex_chain_id,omitempty"`
+	BtcNetwork        string               `json:"btc_network,omitempty"`
+	VaultRefs         []string             `json:"vault_refs,omitempty"`
+	VaultSpecs        []frostVaultSpecJSON `json:"vault_specs"`
+}
+
+type frostVaultListItemJSON struct {
+	VaultID             uint32   `json:"vault_id"`
+	Chain               string   `json:"chain"`
+	KeyEpoch            uint64   `json:"key_epoch"`
+	GroupPubkey         string   `json:"group_pubkey,omitempty"`
+	Status              string   `json:"status"`
+	SignAlgo            string   `json:"sign_algo"`
+	AuthorityProtocol   uint32   `json:"authority_protocol,omitempty"`
+	DepositPolicy       string   `json:"deposit_policy,omitempty"`
+	DepositCutoffHeight uint64   `json:"deposit_cutoff_height,omitempty"`
+	SweepActivateHeight uint64   `json:"sweep_activate_height,omitempty"`
+	VaultRef            string   `json:"vault_ref,omitempty"`
+	CommitteeMembers    []string `json:"committee_members,omitempty"`
+	CommitteeThreshold  uint32   `json:"committee_threshold,omitempty"`
+}
+
+type frostVaultListJSONResponse struct {
+	Vaults     []frostVaultListItemJSON        `json:"vaults"`
+	VaultSpecs map[string][]frostVaultSpecJSON `json:"vault_specs,omitempty"`
+}
+
+func wantsFrostJSON(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("format")), "json") {
+		return true
+	}
+	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json")
+}
+
+func resolvedVaultSpecs(cfg *pb.FrostVaultConfig) []*pb.FrostVaultSpec {
+	if cfg == nil {
+		return nil
+	}
+	if len(cfg.VaultSpecs) > 0 {
+		out := make([]*pb.FrostVaultSpec, 0, len(cfg.VaultSpecs))
+		for _, spec := range cfg.VaultSpecs {
+			if spec != nil {
+				out = append(out, proto.Clone(spec).(*pb.FrostVaultSpec))
+			}
+		}
+		return out
+	}
+	out := make([]*pb.FrostVaultSpec, 0, cfg.VaultCount)
+	for id := uint32(0); id < cfg.VaultCount; id++ {
+		if spec, ok := protocol.ResolveVaultSpec(cfg, id); ok {
+			out = append(out, spec)
+		}
+	}
+	return out
+}
+
+func vaultSpecsToJSON(specs []*pb.FrostVaultSpec) []frostVaultSpecJSON {
+	out := make([]frostVaultSpecJSON, 0, len(specs))
+	for _, spec := range specs {
+		if spec == nil {
+			continue
+		}
+		out = append(out, frostVaultSpecJSON{
+			VaultID:             spec.VaultId,
+			SignAlgo:            spec.SignAlgo.String(),
+			AuthorityProtocol:   spec.AuthorityProtocol,
+			GuardianPubkey:      hex.EncodeToString(spec.GuardianPubkey),
+			VaultRef:            spec.VaultRef,
+			DepositPolicy:       spec.DepositPolicy.String(),
+			DepositCutoffHeight: spec.DepositCutoffHeight,
+			SweepActivateHeight: spec.SweepActivateHeight,
+		})
+	}
+	return out
+}
+
+                                                                                                          
 func (hm *HandlerManager) HandleGetVaultConfig(w http.ResponseWriter, r *http.Request) {
 	hm.Stats.RecordAPICall("GetVaultConfig")
 
@@ -978,6 +1076,28 @@ func (hm *HandlerManager) HandleGetVaultConfig(w http.ResponseWriter, r *http.Re
 	cfg := &pb.FrostVaultConfig{}
 	if err := proto.Unmarshal(data, cfg); err != nil {
 		http.Error(w, "invalid vault config data", http.StatusInternalServerError)
+		return
+	}
+	specs := resolvedVaultSpecs(cfg)
+	if len(cfg.VaultSpecs) == 0 && len(specs) > 0 {
+		cfg.VaultSpecs = specs
+	}
+
+	if wantsFrostJSON(r) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(frostVaultConfigJSON{
+			Chain:             cfg.Chain,
+			VaultCount:        cfg.VaultCount,
+			CommitteeSize:     cfg.CommitteeSize,
+			ThresholdRatio:    cfg.ThresholdRatio,
+			SignAlgo:          cfg.SignAlgo.String(),
+			AuthorityProtocol: cfg.AuthorityProtocol,
+			EvmChainID:        cfg.EvmChainId,
+			DepositDexChainID: cfg.DepositDexChainId,
+			BtcNetwork:        cfg.BtcNetwork,
+			VaultRefs:         append([]string(nil), cfg.VaultRefs...),
+			VaultSpecs:        vaultSpecsToJSON(specs),
+		})
 		return
 	}
 
@@ -2035,7 +2155,7 @@ func (hm *HandlerManager) HandleFrostDkgList(w http.ResponseWriter, r *http.Requ
 }
 
                                                                                       
-                            
+                                                                                                                               
 func (hm *HandlerManager) HandleFrostVaultList(w http.ResponseWriter, r *http.Request) {
 	hm.Stats.RecordAPICall("FrostVaultList")
 
@@ -2055,6 +2175,66 @@ func (hm *HandlerManager) HandleFrostVaultList(w http.ResponseWriter, r *http.Re
 		states = append(states, &state)
 	}
 
+	if wantsFrostJSON(r) {
+		chainSet := make(map[string]struct{}, 8)
+		cfgKeys := make([]string, 0, 8)
+		for _, st := range states {
+			c := frostchain.NormalizeChain(st.Chain)
+			if c == "" {
+				continue
+			}
+			if _, ok := chainSet[c]; !ok {
+				chainSet[c] = struct{}{}
+				cfgKeys = append(cfgKeys, keys.KeyFrostVaultConfig(c, 0))
+			}
+		}
+		sort.Strings(cfgKeys)
+		cfgRaw, err := hm.dbManager.GetKVs(cfgKeys)
+		if err != nil {
+			http.Error(w, "read vault configs failed", http.StatusInternalServerError)
+			return
+		}
+		cfgs := make(map[string]*pb.FrostVaultConfig, len(cfgRaw))
+		specsByChain := make(map[string][]frostVaultSpecJSON, len(cfgRaw))
+		for c := range chainSet {
+			if raw := cfgRaw[keys.KeyFrostVaultConfig(c, 0)]; len(raw) > 0 {
+				var cfg pb.FrostVaultConfig
+				if proto.Unmarshal(raw, &cfg) == nil {
+					cfgs[c] = &cfg
+					specsByChain[c] = vaultSpecsToJSON(resolvedVaultSpecs(&cfg))
+				}
+			}
+		}
+		items := make([]frostVaultListItemJSON, 0, len(states))
+		for _, st := range states {
+			c := frostchain.NormalizeChain(st.Chain)
+			item := frostVaultListItemJSON{
+				VaultID:            st.VaultId,
+				Chain:              st.Chain,
+				KeyEpoch:           st.KeyEpoch,
+				GroupPubkey:        hex.EncodeToString(st.GroupPubkey),
+				Status:             st.Status,
+				SignAlgo:           st.SignAlgo.String(),
+				CommitteeMembers:   append([]string(nil), st.CommitteeMembers...),
+				CommitteeThreshold: st.CommitteeThreshold,
+			}
+			if spec, ok := protocol.ResolveVaultSpec(cfgs[c], st.VaultId); ok {
+				item.AuthorityProtocol = spec.AuthorityProtocol
+				if spec.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
+					item.SignAlgo = spec.SignAlgo.String()
+				}
+				item.DepositPolicy = spec.DepositPolicy.String()
+				item.DepositCutoffHeight = spec.DepositCutoffHeight
+				item.SweepActivateHeight = spec.SweepActivateHeight
+				item.VaultRef = spec.VaultRef
+			}
+			items = append(items, item)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(frostVaultListJSONResponse{Vaults: items, VaultSpecs: specsByChain})
+		return
+	}
+
 	respData, err := proto.Marshal(&pb.FrostVaultStateList{States: states})
 	if err != nil {
 		http.Error(w, "failed to marshal response", http.StatusInternalServerError)
@@ -2070,6 +2250,7 @@ type FrostVaultFundItem struct {
 	VaultID          uint32 `json:"vault_id"`
 	TotalBalance     string `json:"total_balance,omitempty"`
 	AvailableBalance string `json:"available_balance"`
+	SweptInBalance   string `json:"swept_in_balance,omitempty"`
 }
 
 type FrostVaultFundsResponse struct {
@@ -2198,11 +2379,24 @@ func (hm *HandlerManager) HandleFrostVaultFunds(w http.ResponseWriter, r *http.R
 	if len(orderedKeys) > limit {
 		orderedKeys = orderedKeys[:limit]
 	}
+	sweepKeys := make([]string, len(orderedKeys))
+	for i, key := range orderedKeys {
+		item := byFundKey[key]
+		sweepKeys[i] = keys.KeyFrostVaultSweepIn(item.Chain, item.Asset, item.VaultID)
+	}
+	sweepValues, err := hm.dbManager.GetKVs(sweepKeys)
+	if err != nil {
+		http.Error(w, "read sweep balances failed", http.StatusInternalServerError)
+		return
+	}
 	funds := make([]FrostVaultFundItem, 0, len(orderedKeys))
-	for _, key := range orderedKeys {
+	for i, key := range orderedKeys {
 		item := byFundKey[key]
 		if item.AvailableBalance == "" {
 			item.AvailableBalance = "0"
+		}
+		if swept := strings.TrimSpace(string(sweepValues[sweepKeys[i]])); swept != "" {
+			item.SweptInBalance = swept
 		}
 		funds = append(funds, item)
 	}

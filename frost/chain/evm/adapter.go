@@ -219,9 +219,13 @@ func (t *EVMTemplate) WithdrawMessage() ([]byte, error) {
 	                                                 
 	const tupleHeadWords = 7
 	itemsOffset := tupleHeadWords*evmWordSize + len(rewardWords)
+	domain := keccak256([]byte(withdrawBatchDomain))
+	if t.AuthorityProtocol == AuthorityProtocolV4 {
+		domain = WithdrawDomainV4[:]
+	}
 	encoded := make([]byte, 0, evmWordSize+tupleHeadWords*evmWordSize+len(rewardWords)+len(items))
 	encoded = append(encoded, abiUintWord(big.NewInt(evmWordSize))...)
-	encoded = append(encoded, keccak256([]byte(withdrawBatchDomain))...)
+	encoded = append(encoded, domain...)
 	encoded = append(encoded, abiUintWord(new(big.Int).SetUint64(t.ChainID))...)
 	encoded = append(encoded, contractWord...)
 	encoded = append(encoded, abiUintWord(new(big.Int).SetUint64(t.KeyEpoch))...)
@@ -268,18 +272,32 @@ func (t *EVMTemplate) HandoverProofMessage() ([]byte, error) {
 	if t.isHandoverProofV2() {
 		return t.handoverProofMessageV2()
 	}
+	if t.isHandoverProofV4() {
+		return t.handoverProofMessageV4()
+	}
 	return nil, ErrInvalidTemplateData
 }
 
 func (t *EVMTemplate) validateGuardianPolicy() error {
-	if t == nil || t.AuthorityProtocol != 3 {
+	if t == nil {
 		return ErrInvalidTemplateData
 	}
-	pub, err := CanonicalBN128PublicKey(t.GuardianPubkey)
-	if err != nil || !bytes.Equal(pub, t.GuardianPubkey) {
-		return ErrInvalidPublicKey
+	switch t.AuthorityProtocol {
+	case AuthorityProtocolV3:
+		pub, err := CanonicalBN128PublicKey(t.GuardianPubkey)
+		if err != nil || !bytes.Equal(pub, t.GuardianPubkey) {
+			return ErrInvalidPublicKey
+		}
+		return nil
+	case AuthorityProtocolV4:
+		pub, err := CanonicalEVMSecp256k1PublicKey(t.GuardianPubkey)
+		if err != nil || len(t.GuardianPubkey) != 32 || !bytes.Equal(pub, t.GuardianPubkey) {
+			return ErrInvalidPublicKey
+		}
+		return nil
+	default:
+		return ErrInvalidTemplateData
 	}
-	return nil
 }
 
                            
@@ -300,6 +318,7 @@ func FromJSON(data []byte) (*EVMTemplate, error) {
 type EVMAdapter struct {
 	chainName string
 	chainID   uint64
+	signAlgo  pb.SignAlgo
 }
 
 func DefaultChainID(chainName string) uint64 {
@@ -319,13 +338,21 @@ func DefaultChainID(chainName string) uint64 {
 	}
 }
 
-                                     
+                                                                          
 func NewEVMAdapter(chainName string, chainID uint64) *EVMAdapter {
+	return NewEVMAdapterWithAlgo(chainName, chainID, chain.SignAlgoETH)
+}
+
+                                                                                                    
+func NewEVMAdapterWithAlgo(chainName string, chainID uint64, algo pb.SignAlgo) *EVMAdapter {
 	normalized := chain.NormalizeChain(chainName)
 	if chainID == 0 {
 		chainID = DefaultChainID(normalized)
 	}
-	return &EVMAdapter{chainName: normalized, chainID: chainID}
+	if algo == pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
+		algo = chain.SignAlgoETH
+	}
+	return &EVMAdapter{chainName: normalized, chainID: chainID, signAlgo: algo}
 }
 
                                      
@@ -342,12 +369,33 @@ func NewARBAdapter() *EVMAdapter { return NewEVMAdapter(ChainARB, 42161) }
 func (a *EVMAdapter) Chain() string { return a.chainName }
 
                               
-func (a *EVMAdapter) SignAlgo() pb.SignAlgo { return chain.SignAlgoETH }
+func (a *EVMAdapter) SignAlgo() pb.SignAlgo {
+	if a.signAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
+		return a.signAlgo
+	}
+	return chain.SignAlgoETH
+}
 
                                                  
 func (a *EVMAdapter) BuildWithdrawTemplate(params chain.WithdrawTemplateParams) (*chain.TemplateResult, error) {
-	guardian, guardianErr := CanonicalBN128PublicKey(params.GuardianPubkey)
-	if params.AuthorityProtocol != 3 || guardianErr != nil || !bytes.Equal(guardian, params.GuardianPubkey) {
+	var guardian []byte
+	var defaultMethod []byte
+	switch params.AuthorityProtocol {
+	case AuthorityProtocolV3:
+		pub, err := CanonicalBN128PublicKey(params.GuardianPubkey)
+		if err != nil || !bytes.Equal(pub, params.GuardianPubkey) {
+			return nil, ErrInvalidPublicKey
+		}
+		guardian = pub
+		defaultMethod = defaultEVMMethodID()
+	case AuthorityProtocolV4:
+		pub, err := CanonicalEVMSecp256k1PublicKey(params.GuardianPubkey)
+		if err != nil || len(params.GuardianPubkey) != 32 || !bytes.Equal(pub, params.GuardianPubkey) {
+			return nil, ErrInvalidPublicKey
+		}
+		guardian = pub
+		defaultMethod = WithdrawBatchV4MethodID()
+	default:
 		return nil, ErrInvalidPublicKey
 	}
 	contractAddr, err := NormalizeAccountAddress(a.chainName, params.ContractAddr, false)
@@ -416,7 +464,7 @@ func (a *EVMAdapter) BuildWithdrawTemplate(params chain.WithdrawTemplateParams) 
 
 	methodID := params.MethodID
 	if len(methodID) == 0 {
-		methodID = defaultEVMMethodID()
+		methodID = defaultMethod
 	}
 	if len(methodID) > 4 {
 		methodID = append([]byte(nil), methodID[:4]...)
@@ -468,25 +516,41 @@ func (a *EVMAdapter) TemplateHash(templateData []byte) ([]byte, error) {
                                             
 func (a *EVMAdapter) PackageSigned(templateData []byte, signatures, guardianSignatures [][]byte) (*chain.SignedPackage, error) {
 	t, err := FromJSON(templateData)
-	if err != nil || t.AuthorityProtocol != 3 || !t.isSolidityWithdrawCall() || t.ChainID != a.chainID {
+	if err != nil || !t.isSolidityWithdrawCall() || t.ChainID != a.chainID {
 		return nil, ErrInvalidTemplateData
 	}
 	if len(signatures) != 1 || len(guardianSignatures) != 1 {
 		return nil, ErrInvalidSignature
 	}
-	op, err := parseBN128Signature(signatures[0], true)
-	if err != nil {
-		return nil, err
-	}
-	guardian, err := parseBN128Signature(guardianSignatures[0], true)
-	if err != nil {
-		return nil, err
-	}
 	message, err := t.WithdrawMessage()
 	if err != nil {
 		return nil, err
 	}
-	raw := abiEncodeDualWithdrawBatchCall(t.MethodID, message, op, guardian)
+	var raw []byte
+	switch t.AuthorityProtocol {
+	case AuthorityProtocolV3:
+		op, err := parseBN128Signature(signatures[0], true)
+		if err != nil {
+			return nil, err
+		}
+		guardian, err := parseBN128Signature(guardianSignatures[0], true)
+		if err != nil {
+			return nil, err
+		}
+		raw = abiEncodeDualWithdrawBatchCall(t.MethodID, message, op, guardian)
+	case AuthorityProtocolV4:
+		op, err := parseEVMSchnorrSignature(signatures[0])
+		if err != nil {
+			return nil, err
+		}
+		guardian, err := parseEVMSchnorrSignature(guardianSignatures[0])
+		if err != nil {
+			return nil, err
+		}
+		raw = abiEncodeDualWithdrawBatchCallV4(t.MethodID, message, op, guardian)
+	default:
+		return nil, ErrInvalidTemplateData
+	}
 	return &chain.SignedPackage{TemplateHash: t.TemplateHash(), TemplateData: templateData, Signatures: signatures, GuardianSignatures: guardianSignatures, RawTx: raw}, nil
 }
 
@@ -497,7 +561,7 @@ func (a *EVMAdapter) PackageSignedWithHandover(data, signature, guardianSignatur
 		return nil, ErrInvalidTemplateData
 	}
 	m, err := FromJSON(migrationData)
-	if err != nil || !m.isHandoverProofV2() {
+	if err != nil || t.AuthorityProtocol != m.AuthorityProtocol {
 		return nil, ErrInvalidTemplateData
 	}
 	if t.ChainID != m.ChainID || t.VaultID != m.VaultID || t.ContractAddr != m.ContractAddr || t.KeyEpoch != m.Nonce || !bytes.Equal(t.GuardianPubkey, m.GuardianPubkey) {
@@ -506,7 +570,25 @@ func (a *EVMAdapter) PackageSignedWithHandover(data, signature, guardianSignatur
 	if _, err = m.HandoverProofMessage(); err != nil {
 		return nil, err
 	}
-	return a.PackageSignedWithHandovers(data, signature, guardianSignature, []SignedHandover{{FromEpoch: m.KeyEpoch, ToEpoch: m.Nonce, NewGroupPubkey: append([]byte(nil), m.Payload[:64]...), FrozenNextBatchSeq: new(big.Int).SetBytes(m.Payload[96:128]).String(), Signature: migrationSignature, GuardianSignature: migrationGuardianSignature}})
+	var newPub []byte
+	var cutoff string
+	switch t.AuthorityProtocol {
+	case AuthorityProtocolV3:
+		if !m.isHandoverProofV2() {
+			return nil, ErrInvalidTemplateData
+		}
+		newPub = append([]byte(nil), m.Payload[:64]...)
+		cutoff = new(big.Int).SetBytes(m.Payload[96:128]).String()
+	case AuthorityProtocolV4:
+		if !m.isHandoverProofV4() {
+			return nil, ErrInvalidTemplateData
+		}
+		newPub = append([]byte(nil), m.Payload[:32]...)
+		cutoff = new(big.Int).SetBytes(m.Payload[64:96]).String()
+	default:
+		return nil, ErrInvalidTemplateData
+	}
+	return a.PackageSignedWithHandovers(data, signature, guardianSignature, []SignedHandover{{FromEpoch: m.KeyEpoch, ToEpoch: m.Nonce, NewGroupPubkey: newPub, FrozenNextBatchSeq: cutoff, Signature: migrationSignature, GuardianSignature: migrationGuardianSignature}})
 }
 
 func abiEncodeDualWithdrawBatchCall(method, batch []byte, signature, guardian *bn128Signature) []byte {
@@ -523,6 +605,9 @@ func abiEncodeDualWithdrawBatchCall(method, batch []byte, signature, guardian *b
 
                                
 func (a *EVMAdapter) VerifySignature(groupPubkey []byte, msg []byte, signature []byte) (valid bool, err error) {
+	if a.SignAlgo() == chain.SignAlgoEVMV4 {
+		return VerifySignatureV4(groupPubkey, msg, signature)
+	}
 	if !isSupportedSignatureSize(len(signature)) {
 		return false, ErrInvalidSignature
 	}
@@ -623,10 +708,17 @@ func (t *EVMTemplate) isSolidityWithdrawCall() bool {
 	if t == nil || len(t.Payload) != 0 || len(t.MethodID) != 4 {
 		return false
 	}
-	return bytes.Equal(t.MethodID, defaultEVMMethodID())
+	switch t.AuthorityProtocol {
+	case AuthorityProtocolV3:
+		return bytes.Equal(t.MethodID, defaultEVMMethodID())
+	case AuthorityProtocolV4:
+		return bytes.Equal(t.MethodID, WithdrawBatchV4MethodID())
+	default:
+		return false
+	}
 }
 
-func (t *EVMTemplate) isHandoverProof() bool { return t.isHandoverProofV2() }
+func (t *EVMTemplate) isHandoverProof() bool { return t.isHandoverProofV2() || t.isHandoverProofV4() }
 
 func keccak256(data []byte) []byte {
 	h := sha3.NewLegacyKeccak256()

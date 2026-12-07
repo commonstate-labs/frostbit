@@ -35,8 +35,12 @@ func main() {
 	}
 }
 func run(args []string) error {
+	return runWithOutput(args, os.Stdout)
+}
+
+func runWithOutput(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: frost-guardian keygen --out <private-key-file> | serve (--keys <file> | --keys-fd <fd>) --frost-config <file> --node-url <own-validating-node>")
+		return fmt.Errorf("usage: frost-guardian keygen --out <private-key-file> | add-account-secp256k1 --keys <private-key-file> | serve (--keys <file> | --keys-fd <fd>) --frost-config <file> --node-url <own-validating-node>")
 	}
 	switch args[0] {
 	case "keygen":
@@ -51,11 +55,33 @@ func run(args []string) error {
 		if err := utils.HardenSecretMemory(); err != nil {
 			return fmt.Errorf("harden process memory: %w", err)
 		}
-		btc, account, err := guardian.GenerateKeyFile(*out)
+		btc, account, accountSecp256k1, err := guardian.GenerateKeyFileV4(*out)
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(os.Stdout).Encode(map[string]any{"guardian": config.GuardianConfig{BTCPublicKey: btc, AccountPublicKey: account}})
+		return json.NewEncoder(stdout).Encode(map[string]any{"guardian": config.GuardianConfig{
+			BTCPublicKey:              btc,
+			AccountPublicKey:          account,
+			AccountSecp256k1PublicKey: accountSecp256k1,
+		}})
+	case "add-account-secp256k1":
+		fs := flag.NewFlagSet("add-account-secp256k1", flag.ContinueOnError)
+		keyPath := fs.String("keys", "", "existing 2-key private guardian key file")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*keyPath) == "" {
+			return fmt.Errorf("--keys is required")
+		}
+		if err := utils.HardenSecretMemory(); err != nil {
+			return fmt.Errorf("harden process memory: %w", err)
+		}
+		pubHex, err := guardian.AddAccountSecp256k1Key(*keyPath)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(stdout, pubHex)
+		return err
 	case "serve":
 		fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 		keyPath := fs.String("keys", "", "private guardian key file")
@@ -101,6 +127,10 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
+		accountSecp256k1, err := cfg.ResolveAccountSecp256k1GuardianPublicKey()
+		if err != nil {
+			return err
+		}
 		raw, err := readGuardianKeys(*keyPath, *keysFD)
 		if err != nil {
 			return err
@@ -111,7 +141,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		signer, err := guardian.NewSigner(keys, btc, account, resolver)
+		signer, err := guardian.NewSignerWithV4(keys, btc, account, accountSecp256k1, resolver)
 		if err != nil {
 			return err
 		}

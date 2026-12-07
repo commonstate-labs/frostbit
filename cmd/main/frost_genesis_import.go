@@ -19,6 +19,7 @@ import (
 	"dex/frost/runtime/adapters"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 
 	"google.golang.org/protobuf/proto"
@@ -126,6 +127,13 @@ func ensureConfiguredGenesisLocalShares(
 	if markerPresent != configuredMode {
 		return errors.New("configured-genesis consensus marker and public configuration disagree")
 	}
+	var v4DrainAllowed map[string]bool
+	if configuredMode {
+		v4DrainAllowed, err = loadFrostGenesisV4DrainPolicy(vaultReader, cfg, networkChainID)
+		if err != nil {
+			return fmt.Errorf("evaluate EVM V4 legacy vault drain policy: %w", err)
+		}
+	}
 	for _, chainName := range chainNames {
 		chainCfg := cfg.Frost.Chains[chainName]
 		groupPubkeys := groupPubkeysByChain[chainName]
@@ -138,20 +146,32 @@ func ensureConfiguredGenesisLocalShares(
 				state.SignAlgo != parseSignAlgo(chainCfg.SignAlgo) {
 				return fmt.Errorf("FROST vault state mismatch for %s/%d", chainName, vaultID)
 			}
-			if state.Status != "ACTIVE" {
-				if len(groupPubkeys) != 0 {
+			switch state.Status {
+			case "ACTIVE":
+			case "DRAINING_OUT", "RETIRED":
+				if !configuredMode {
+					continue
+				}
+				if vaultID != 0 || !v4DrainAllowed[chainName] {
+					return fmt.Errorf("configured epoch-1 vault %s/%d has disallowed status %s", chainName, vaultID, state.Status)
+				}
+			default:
+				if configuredMode {
 					return fmt.Errorf("configured epoch-1 vault %s/%d is not ACTIVE", chainName, vaultID)
 				}
 				continue
 			}
 			if len(state.CommitteeMembers) == 0 {
-				return fmt.Errorf("ACTIVE FROST vault %s/%d has no committee", chainName, vaultID)
+				return fmt.Errorf("%s FROST vault %s/%d has no committee", state.Status, chainName, vaultID)
 			}
 			if err := ceremony.ValidateGroupPublicKey(state.Chain, state.SignAlgo, state.GroupPubkey); err != nil {
-				return fmt.Errorf("ACTIVE FROST vault %s/%d has an invalid group key: %w", chainName, vaultID, err)
+				return fmt.Errorf("%s FROST vault %s/%d has an invalid group key: %w", state.Status, chainName, vaultID, err)
 			}
 			if state.KeyEpoch == 1 && len(groupPubkeys) != 0 && !bytes.Equal(state.GroupPubkey, groupPubkeys[vaultID]) {
 				return fmt.Errorf("configured epoch-1 group key mismatch for %s/%d", chainName, vaultID)
+			}
+			if state.Status == "RETIRED" {
+				continue
 			}
 			if !containsString(state.CommitteeMembers, nodeID) {
 				continue
@@ -198,7 +218,7 @@ func ensureConfiguredGenesisLocalShares(
 		if vault == nil {
 			return fmt.Errorf("standalone-genesis import receipt lacks vault %s/%d", requirement.chain, requirement.vaultID)
 		}
-		stillGenesis, err := matchManifestVaultState(*vault, requirement.state)
+		stillGenesis, err := matchManifestVaultStateWithPolicy(*vault, requirement.state, v4DrainAllowed[requirement.chain])
 		if err != nil {
 			return err
 		}
@@ -314,6 +334,10 @@ func importFrostGenesisSharesFromDirWithFormat(
 		return errors.New("existing standalone-genesis import receipt conflicts with the supplied ceremony manifest")
 	}
 
+	v4DrainAllowed, err := loadFrostGenesisV4DrainPolicy(vaultReader, cfg, networkChainID)
+	if err != nil {
+		return fmt.Errorf("evaluate EVM V4 legacy vault drain policy: %w", err)
+	}
 	expectedFiles := map[string]struct{}{genesisManifestName: {}}
 	localVaults := make([]plannedGenesisShare, 0)
 	for _, vault := range manifest.Vaults {
@@ -321,7 +345,7 @@ func importFrostGenesisSharesFromDirWithFormat(
 		if err != nil {
 			return fmt.Errorf("load configured vault %s/%d: %w", vault.Chain, vault.VaultID, err)
 		}
-		stillGenesis, err := matchManifestVaultState(vault, state)
+		stillGenesis, err := matchManifestVaultStateWithPolicy(vault, state, v4DrainAllowed[vault.Chain])
 		if err != nil {
 			return err
 		}
@@ -523,6 +547,10 @@ func validateFrostGenesisManifestEnvironment(
 	if err != nil {
 		return fmt.Errorf("validate protocol upgrade compatibility: %w", err)
 	}
+	evmV4Status, err := readPersistedEVMV4UpgradeStatus(vaultReader, networkChainID)
+	if err != nil {
+		return fmt.Errorf("validate EVM V4 upgrade status: %w", err)
+	}
 	markerPresent, err := loadConfiguredFrostGenesisStateMarker(vaultReader, cfg.Frost)
 	if err != nil {
 		return fmt.Errorf("load configured-genesis consensus marker: %w", err)
@@ -567,6 +595,7 @@ func validateFrostGenesisManifestEnvironment(
 	for _, vault := range manifest.Plan.Vaults {
 		planVaults[fmt.Sprintf("%s/%d", vault.Chain, vault.VaultID)] = vault
 	}
+	expectedConfigs := buildVaultConfigs(cfg.Frost, 0)
 	for _, chainName := range chainNames {
 		chainCfg := cfg.Frost.Chains[chainName]
 		groupPubkeys, err := config.DecodeInitialFrostGroupPubkeys(chainName, chainCfg)
@@ -588,8 +617,15 @@ func validateFrostGenesisManifestEnvironment(
 		if err != nil {
 			return fmt.Errorf("invalid on-chain FROST threshold for %s: %w", chainName, err)
 		}
-		expectedStateConfig := buildVaultConfigs(cfg.Frost, 0)[chainName]
-		if expectedStateConfig == nil || !frostVaultConfigMatchesProtocol(&stateConfig, expectedStateConfig, allowLegacyBTCFee && strings.EqualFold(chainName, "btc")) ||
+		expectedStateConfig := expectedConfigs[chainName]
+		match := frostVaultConfigMatchesPersistedProtocol(
+			&stateConfig,
+			expectedStateConfig,
+			chainName,
+			allowLegacyBTCFee && strings.EqualFold(chainName, "btc"),
+			evmV4Status,
+		)
+		if expectedStateConfig == nil || !match.Matched ||
 			stateConfig.ThresholdRatio != 0.75 || stateThreshold != expectedThreshold {
 			return fmt.Errorf("on-chain FROST vault config disagrees with ceremony parameters for %s", chainName)
 		}
@@ -672,23 +708,92 @@ func manifestVerificationShareForNode(manifest *ceremony.PublicManifest, nodeID,
 	return nil, fmt.Errorf("manifest lacks participant attestation for %s", nodeID)
 }
 
+                                                                                                                                                      
+                                                                                                               
+func loadFrostGenesisV4DrainPolicy(
+	vaultReader frostGenesisVaultReader,
+	cfg *config.Config,
+	networkChainID uint64,
+) (map[string]bool, error) {
+	if vaultReader == nil || cfg == nil {
+		return nil, errors.New("invalid EVM V4 drain policy dependencies")
+	}
+	evmV4Status, err := readPersistedEVMV4UpgradeStatus(vaultReader, networkChainID)
+	if err != nil {
+		return nil, err
+	}
+	if !evmV4Status.ActivateApplied {
+		return nil, nil
+	}
+	expectedConfigs := buildVaultConfigs(cfg.Frost, 0)
+	chainNames := make([]string, 0, len(cfg.Frost.Chains))
+	for chainName := range cfg.Frost.Chains {
+		chainNames = append(chainNames, chainName)
+	}
+	sort.Strings(chainNames)
+	allowed := make(map[string]bool, len(chainNames))
+	for _, chainName := range chainNames {
+		if !protocol.IsEVMV4AccountChain(chainName) {
+			continue
+		}
+		expectedStateConfig := expectedConfigs[chainName]
+		if expectedStateConfig == nil ||
+			expectedStateConfig.SignAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128 ||
+			expectedStateConfig.AuthorityProtocol != protocol.AuthorityProtocolV3 {
+			continue
+		}
+		rawConfig, err := vaultReader.Read(keys.KeyFrostVaultConfig(chainName, 0))
+		if err != nil {
+			return nil, fmt.Errorf("load on-chain FROST vault config for %s: %w", chainName, err)
+		}
+		var stateConfig pb.FrostVaultConfig
+		if err := proto.Unmarshal([]byte(rawConfig), &stateConfig); err != nil {
+			return nil, fmt.Errorf("decode on-chain FROST vault config for %s: %w", chainName, err)
+		}
+		match := frostVaultConfigMatchesPersistedProtocol(&stateConfig, expectedStateConfig, chainName, false, evmV4Status)
+		if !match.Matched {
+			return nil, fmt.Errorf("on-chain FROST vault config disagrees with persisted EVM V4 upgrade for %s", chainName)
+		}
+		if match.V4Activated && match.V4DepositClosed && match.SweepActivateHeight > 0 &&
+			(!evmV4Status.HasFinalizedHeight || evmV4Status.FinalizedHeight >= match.SweepActivateHeight) {
+			allowed[chainName] = true
+		}
+	}
+	return allowed, nil
+}
+
 func matchManifestVaultState(vault ceremony.PublicVaultResult, state *pb.FrostVaultState) (bool, error) {
-	if state == nil || state.Status != "ACTIVE" || state.Chain != vault.Chain || state.VaultId != vault.VaultID ||
+	return matchManifestVaultStateWithPolicy(vault, state, false)
+}
+
+func matchManifestVaultStateWithPolicy(vault ceremony.PublicVaultResult, state *pb.FrostVaultState, allowV4LegacyLifecycle bool) (bool, error) {
+	if state == nil || state.Chain != vault.Chain || state.VaultId != vault.VaultID ||
 		state.KeyEpoch < vault.Epoch || len(state.CommitteeMembers) == 0 {
+		return false, fmt.Errorf("configured vault state is invalid for %s/%d", vault.Chain, vault.VaultID)
+	}
+	switch state.Status {
+	case "ACTIVE":
+	case "DRAINING_OUT", "RETIRED":
+		if !allowV4LegacyLifecycle || vault.VaultID != 0 {
+			return false, fmt.Errorf("configured vault %s/%d has disallowed status %s", vault.Chain, vault.VaultID, state.Status)
+		}
+	default:
 		return false, fmt.Errorf("configured ACTIVE vault state is invalid for %s/%d", vault.Chain, vault.VaultID)
 	}
 	if err := ceremony.ValidateGroupPublicKey(state.Chain, state.SignAlgo, state.GroupPubkey); err != nil {
-		return false, fmt.Errorf("configured ACTIVE vault group key is invalid for %s/%d: %w", vault.Chain, vault.VaultID, err)
+		return false, fmt.Errorf("configured %s vault group key is invalid for %s/%d: %w", state.Status, vault.Chain, vault.VaultID, err)
 	}
-	if state.KeyEpoch > vault.Epoch {
+	if state.KeyEpoch == vault.Epoch {
+		if state.SignAlgo != vault.SignAlgo || !bytes.Equal(state.GroupPubkey, vault.RawGroupPubkey) ||
+			!equalGenesisStrings(state.CommitteeMembers, vault.Committee) {
+			return false, fmt.Errorf("configured epoch-%d %s vault state does not match ceremony manifest for %s/%d", vault.Epoch, state.Status, vault.Chain, vault.VaultID)
+		}
+	}
+	if state.Status == "RETIRED" || state.KeyEpoch > vault.Epoch {
 		                                                                     
-		                                                                     
-		                                                                  
+		                                                                    
+		                                                     
 		return false, nil
-	}
-	if state.SignAlgo != vault.SignAlgo || !bytes.Equal(state.GroupPubkey, vault.RawGroupPubkey) ||
-		!equalGenesisStrings(state.CommitteeMembers, vault.Committee) {
-		return false, fmt.Errorf("configured epoch-1 ACTIVE vault state does not match ceremony manifest for %s/%d", vault.Chain, vault.VaultID)
 	}
 	return true, nil
 }

@@ -62,15 +62,19 @@ func selectAndReserveAccountWithdraw(sv StateView, chainName, asset string, gros
 	if cfg.VaultCount == 0 {
 		return nil, fmt.Errorf("no Vault configured for %s", chainName)
 	}
-	cursorData, _, err := sv.Get(keys.KeyFrostWithdrawRoundRobinCursor(chainName))
-	if err != nil {
-		return nil, err
+	dualMigration := isDualV3V4AccountConfig(cfg)
+	var start uint32
+	if !dualMigration {
+		cursorData, _, err := sv.Get(keys.KeyFrostWithdrawRoundRobinCursor(chainName))
+		if err != nil {
+			return nil, err
+		}
+		cursor, err := parseOptionalUint64(cursorData)
+		if err != nil {
+			return nil, fmt.Errorf("invalid account withdrawal round-robin cursor: %w", err)
+		}
+		start = uint32(cursor % uint64(cfg.VaultCount))
 	}
-	cursor, err := parseOptionalUint64(cursorData)
-	if err != nil {
-		return nil, fmt.Errorf("invalid account withdrawal round-robin cursor: %w", err)
-	}
-	start := uint32(cursor % uint64(cfg.VaultCount))
 
 	stateKeys := make([]string, cfg.VaultCount)
 	for id := uint32(0); id < cfg.VaultCount; id++ {
@@ -85,88 +89,110 @@ func selectAndReserveAccountWithdraw(sv StateView, chainName, asset string, gros
 		epoch uint64
 	}
 	candidates := make([]candidate, 0, cfg.VaultCount)
-	transitionKeys := make([]string, 0, cfg.VaultCount)
+	secondKeys := make([]string, 0, cfg.VaultCount*5)
 	for offset := uint32(0); offset < cfg.VaultCount; offset++ {
 		id := (start + offset) % cfg.VaultCount
+		if dualMigration {
+			                                                                                  
+			id = offset
+		}
 		data := states[stateKeys[id]]
 		if len(data) == 0 {
 			continue
 		}
 		var vault pb.FrostVaultState
-		if proto.Unmarshal(data, &vault) != nil || vault.VaultId != id || frostchain.NormalizeChain(vault.Chain) != chainName || vault.Status != "ACTIVE" || vault.KeyEpoch == 0 || vault.KeyEpoch == ^uint64(0) {
+		if proto.Unmarshal(data, &vault) != nil || vault.VaultId != id || frostchain.NormalizeChain(vault.Chain) != chainName || vault.Status != VaultStatusActive || vault.KeyEpoch == 0 || vault.KeyEpoch == ^uint64(0) {
 			continue
 		}
 		candidates = append(candidates, candidate{id: id, epoch: vault.KeyEpoch})
-		transitionKeys = append(transitionKeys, keys.KeyFrostVaultTransition(chainName, id, vault.KeyEpoch+1))
+		secondKeys = append(secondKeys,
+			keys.KeyFrostVaultTransition(chainName, id, vault.KeyEpoch+1),
+			keys.KeyFrostVaultAvailableBalance(chainName, asset, id),
+			keys.KeyFrostVaultReservedBalance(chainName, asset, id),
+			keys.KeyFrostWithdrawLiveTail(chainName, id),
+			keys.KeyFrostWithdrawLivePending(chainName, id),
+		)
 	}
-	transitions, err := frostStateGetMany(sv, transitionKeys)
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("no ACTIVE Vault available for %s", chainName)
+	}
+	secondBatch, err := frostStateGetMany(sv, secondKeys)
 	if err != nil {
 		return nil, err
 	}
-	eligible := candidates[:0]
+
+	type eligibleCandidate struct {
+		id        uint32
+		epoch     uint64
+		available *big.Int
+	}
+	eligible := make([]eligibleCandidate, 0, len(candidates))
 	for _, c := range candidates {
-		if data := transitions[keys.KeyFrostVaultTransition(chainName, c.id, c.epoch+1)]; len(data) > 0 {
+		if data := secondBatch[keys.KeyFrostVaultTransition(chainName, c.id, c.epoch+1)]; len(data) > 0 {
 			var transition pb.VaultTransitionState
-			if proto.Unmarshal(data, &transition) != nil || transition.Lifecycle == "DRAINING" {
+			if proto.Unmarshal(data, &transition) != nil || transition.Lifecycle == VaultLifecycleDraining {
 				continue
 			}
 		}
-		eligible = append(eligible, c)
+		available, parseErr := parseStateUint256(secondBatch[keys.KeyFrostVaultAvailableBalance(chainName, asset, c.id)])
+		if parseErr != nil {
+			return nil, fmt.Errorf("invalid available balance for vault %d: %w", c.id, parseErr)
+		}
+		eligible = append(eligible, eligibleCandidate{id: c.id, epoch: c.epoch, available: available})
 	}
 	if len(eligible) == 0 {
 		return nil, fmt.Errorf("no ACTIVE Vault available for %s", chainName)
 	}
 
-	aggregateKeys := make([]string, 0, len(eligible)*2+3)
-	for _, c := range eligible {
-		aggregateKeys = append(aggregateKeys,
-			keys.KeyFrostVaultAvailableBalance(chainName, asset, c.id),
-			keys.KeyFrostVaultReservedBalance(chainName, asset, c.id),
-		)
+	                                                                                                                                                        
+	chosenIdx := -1
+	if dualMigration && len(eligible) == 2 && eligible[0].id == 0 && eligible[1].id == 1 {
+		v0OK := eligible[0].available.Cmp(gross) >= 0
+		v1OK := eligible[1].available.Cmp(gross) >= 0
+		if v0OK {
+			rem, subErr := SafeSub(eligible[0].available, gross)
+			if subErr == nil && rem.Cmp(big.NewInt(1)) == 0 && v1OK {
+				chosenIdx = 1
+			} else {
+				chosenIdx = 0
+			}
+		} else if v1OK {
+			chosenIdx = 1
+		}
+	} else {
+		for i, c := range eligible {
+			if c.available.Cmp(gross) >= 0 {
+				chosenIdx = i
+				break
+			}
+		}
 	}
-	aggregates, err := frostStateGetMany(sv, aggregateKeys)
+	if chosenIdx < 0 {
+		return nil, fmt.Errorf("insufficient available Vault balance for %s/%s gross=%s", chainName, asset, gross)
+	}
+
+	chosen := eligible[chosenIdx]
+	reserved, err := parseStateUint256(secondBatch[keys.KeyFrostVaultReservedBalance(chainName, asset, chosen.id)])
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("invalid reserved balance for vault %d: %w", chosen.id, err)
 	}
-	for _, c := range eligible {
-		available, err := parseStateUint256(aggregates[keys.KeyFrostVaultAvailableBalance(chainName, asset, c.id)])
-		if err != nil {
-			return nil, fmt.Errorf("invalid available balance for vault %d: %w", c.id, err)
-		}
-		if available.Cmp(gross) < 0 {
-			continue
-		}
-		reserved, err := parseStateUint256(aggregates[keys.KeyFrostVaultReservedBalance(chainName, asset, c.id)])
-		if err != nil {
-			return nil, fmt.Errorf("invalid reserved balance for vault %d: %w", c.id, err)
-		}
-		reserved.Add(reserved, gross)
-		if reserved.BitLen() > 256 {
-			return nil, fmt.Errorf("reserved balance overflows uint256 for vault %d", c.id)
-		}
-		queueKeys := []string{
-			keys.KeyFrostWithdrawLiveTail(chainName, c.id),
-			keys.KeyFrostWithdrawLivePending(chainName, c.id),
-		}
-		queue, err := frostStateGetMany(sv, queueKeys)
-		if err != nil {
-			return nil, err
-		}
-		tail, err := parseOptionalUint64(queue[queueKeys[0]])
-		if err != nil || tail == ^uint64(0) {
-			return nil, fmt.Errorf("invalid or exhausted live FIFO for vault %d", c.id)
-		}
-		pending, err := parseOptionalUint64(queue[queueKeys[1]])
-		if err != nil || pending == ^uint64(0) {
-			return nil, fmt.Errorf("invalid or exhausted pending counter for vault %d", c.id)
-		}
-		return &accountWithdrawAllocation{
-			chain: chainName, asset: asset, vaultID: c.id, keyEpoch: c.epoch,
-			liveSeq: tail + 1, nextCursor: (c.id + 1) % cfg.VaultCount,
-			available: new(big.Int).Sub(available, gross), reserved: reserved, livePending: pending + 1, // safe-math-ok: available 已按 uint256 解析且比较不小于 gross
-		}, nil
+	reserved.Add(reserved, gross)
+	if reserved.BitLen() > 256 {
+		return nil, fmt.Errorf("reserved balance overflows uint256 for vault %d", chosen.id)
 	}
-	return nil, fmt.Errorf("insufficient available Vault balance for %s/%s gross=%s", chainName, asset, gross)
+	tail, err := parseOptionalUint64(secondBatch[keys.KeyFrostWithdrawLiveTail(chainName, chosen.id)])
+	if err != nil || tail == ^uint64(0) {
+		return nil, fmt.Errorf("invalid or exhausted live FIFO for vault %d", chosen.id)
+	}
+	pending, err := parseOptionalUint64(secondBatch[keys.KeyFrostWithdrawLivePending(chainName, chosen.id)])
+	if err != nil || pending == ^uint64(0) {
+		return nil, fmt.Errorf("invalid or exhausted pending counter for vault %d", chosen.id)
+	}
+	return &accountWithdrawAllocation{
+		chain: chainName, asset: asset, vaultID: chosen.id, keyEpoch: chosen.epoch,
+		liveSeq: tail + 1, nextCursor: (chosen.id + 1) % cfg.VaultCount,
+		available: new(big.Int).Sub(chosen.available, gross), reserved: reserved, livePending: pending + 1, // safe-math-ok: available 已验证不小于 gross
+	}, nil
 }
 
 func frostStateGetMany(sv StateView, stateKeys []string) (map[string][]byte, error) {

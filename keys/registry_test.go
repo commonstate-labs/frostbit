@@ -43,6 +43,7 @@ func TestAllKeyBuildersUseRegisteredPrefix(t *testing.T) {
 		"KeyFrostConfiguredGenesis":   KeyFrostConfiguredGenesisMarker(),
 		"KeyProtocolVersion":          KeyProtocolVersion(),
 		"KeyProtocolUpgradeReceipt":   KeyProtocolUpgradeReceipt(2),
+		"KeyBLS12381CutoverReceipt":   KeyBLS12381CutoverReceipt(),
 		"KeyHolderProjectionVersion":  KeyHolderProjectionVersion(),
 
 		                            
@@ -128,6 +129,8 @@ func TestAllKeyBuildersUseRegisteredPrefix(t *testing.T) {
 		"KeyFrostVaultAvailableBalance":       KeyFrostVaultAvailableBalance("BTC", "native", 1),
 		"KeyFrostVaultReservedBalance":        KeyFrostVaultReservedBalance("BTC", "native", 1),
 		"KeyFrostVaultAvailablePrefix":        KeyFrostVaultAvailablePrefix("BTC"),
+		"KeyFrostVaultSweepIn":                KeyFrostVaultSweepIn("eth", "0xusdt", 1),
+		"KeyFrostVaultSweepInPrefix":          KeyFrostVaultSweepInPrefix("eth"),
 		"KeyFrostBtcUtxo":                     KeyFrostBtcUtxo(1, "txid", 0),
 		"KeyFrostBtcSpendableUtxoIndex":       KeyFrostBtcSpendableUtxoIndex(1, 1),
 		"KeyFrostBtcUtxoSeqRef":               KeyFrostBtcUtxoSeqRef(1, "txid", 0),
@@ -178,7 +181,9 @@ func TestAllKeyBuildersUseRegisteredPrefix(t *testing.T) {
 		"KeyFrostSignedPackage":               KeyFrostSignedPackage("job1", 0),
 
 		                           
-		"KeyMinerExitRecord": KeyMinerExitRecord("addr"),
+		"KeyMinerExitRecord":             KeyMinerExitRecord("addr"),
+		"KeyMinerBLSPublicKeyOwner":      KeyMinerBLSPublicKeyOwner([]byte{1, 2, 3}),
+		"KeyMinerBLS12381PublicKeyOwner": KeyMinerBLS12381PublicKeyOwner([]byte{1, 2, 3}),
 
 		                   
 		"KeyVMAppliedTx":    KeyVMAppliedTx("tx1"),
@@ -332,6 +337,7 @@ func TestStatefulKeyCategorizationConsistency(t *testing.T) {
 	wantStateful := []sample{
 		{"KeyProtocolVersion", KeyProtocolVersion()},
 		{"KeyProtocolUpgradeReceipt", KeyProtocolUpgradeReceipt(2)},
+		{"KeyBLS12381CutoverReceipt", KeyBLS12381CutoverReceipt()},
 		{"KeyTokenMetadataUpgradeReceipt", KeyTokenMetadataUpgradeReceipt()},
 		{"KeyAccount", KeyAccount("addr")},
 		{"KeyBalance", KeyBalance("addr", "tok")},
@@ -353,6 +359,7 @@ func TestStatefulKeyCategorizationConsistency(t *testing.T) {
 		{"KeyFrostConfig", KeyFrostConfig()},
 		{"KeyFrostConfiguredGenesis", KeyFrostConfiguredGenesisMarker()},
 		{"KeyFrostVaultState", KeyFrostVaultState("BTC", 1)},
+		{"KeyFrostVaultSweepIn", KeyFrostVaultSweepIn("eth", "0xusdt", 1)},
 		{"KeyFrostWithdraw", KeyFrostWithdraw("wid")},
 		{"KeyFrostSignedPackage", KeyFrostSignedPackage("job1", 0)},
 		{"KeyRechargeRecord", KeyRechargeRecord("addr", "tweak")},
@@ -389,6 +396,8 @@ func TestStatefulKeyCategorizationConsistency(t *testing.T) {
 		{"KeyLivenessMiner", KeyLivenessMiner(0)},
 		{"KeyLivenessGlobal", KeyLivenessGlobal()},
 		{"KeyMinerExitRecord", KeyMinerExitRecord("addr")},
+		{"KeyMinerBLSPublicKeyOwner", KeyMinerBLSPublicKeyOwner([]byte{1, 2, 3})},
+		{"KeyMinerBLS12381PublicKeyOwner", KeyMinerBLS12381PublicKeyOwner([]byte{1, 2, 3})},
 		{"KeyTotalMinerStake", KeyTotalMinerStake()},
 	}
 

@@ -217,8 +217,12 @@ func (s *DualCustodySigningService) WaitForCompletion(ctx context.Context, id st
 		}
 		request.TemplateHash = job.TemplateHash
 	}
+	spec, ok := types.ResolveVaultSpec(&cfg, p.VaultID)
+	if !ok || len(spec.GuardianPubkey) == 0 {
+		return nil, fmt.Errorf("guardian vault spec unavailable")
+	}
 	onChainKey := keys.KeyFrostGuardianSignature(request.Chain, p.VaultID, p.KeyEpoch, canonicalJobID, request.TemplateHash)
-	signatures, onChainFound, err := s.readOnChainGuardianSignatures(p, cfg.GuardianPubkey, onChainKey)
+	signatures, onChainFound, err := s.readOnChainGuardianSignatures(p, spec.GuardianPubkey, onChainKey)
 	if err != nil {
 		return nil, err
 	}
@@ -230,11 +234,11 @@ func (s *DualCustodySigningService) WaitForCompletion(ctx context.Context, id st
 			if err != nil {
 				return nil, fmt.Errorf("WAITING_GUARDIAN: %w", err)
 			}
-			if err := verifyDualGuardianSignatures(p, cfg.GuardianPubkey, signatures); err != nil {
+			if err := verifyDualGuardianSignatures(p, spec.GuardianPubkey, signatures); err != nil {
 				return nil, err
 			}
 		} else {
-			signatures, err = s.waitForOnChainGuardianSignatures(waitCtx, id, p, cfg.GuardianPubkey, onChainKey)
+			signatures, err = s.waitForOnChainGuardianSignatures(waitCtx, id, p, spec.GuardianPubkey, onChainKey)
 			if err != nil {
 				return nil, err
 			}

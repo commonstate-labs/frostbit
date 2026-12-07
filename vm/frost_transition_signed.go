@@ -17,6 +17,7 @@ import (
 	"dex/frost/chain/evm"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 
 	"google.golang.org/protobuf/proto"
@@ -123,20 +124,6 @@ func (h *FrostVaultTransitionSignedTxHandler) DryRun(tx *pb.AnyTx, sv StateView)
 	if signAlgo == pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
 		signAlgo = vault.SignAlgo
 	}
-	var valid bool
-	var verifyErr error
-	if isSupportedAccountSigningChain(chainName) {
-		if signAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128 {
-			return transitionSignedFailure(txID, "invalid account migration signature algorithm")
-		}
-		valid, verifyErr = evm.NewEVMAdapter(chainName, 0).VerifySignature(intent.OldGroupPubkey, intent.IntentHash, req.Signature)
-	} else {
-		valid, verifyErr = verifySignatureImpl(signAlgo, intent.OldGroupPubkey, intent.IntentHash, req.Signature)
-	}
-	if verifyErr != nil || !valid {
-		return transitionSignedFailure(txID, "invalid migration authorization signature")
-	}
-
 	cfg, err := loadMigrationVaultConfig(sv, chainName)
 	if err != nil {
 		return transitionSignedFailure(txID, "guardian configuration unavailable")
@@ -149,13 +136,35 @@ func (h *FrostVaultTransitionSignedTxHandler) DryRun(tx *pb.AnyTx, sv StateView)
 		return transitionSignedFailure(txID, "missing migration guardian authorization")
 	}
 	guardianSignature := req.GuardianSigs[len(req.GuardianSigs)-1]
+
+	var valid bool
+	var verifyErr error
 	if isSupportedAccountSigningChain(chainName) {
-		valid, verifyErr = evm.NewEVMAdapter(chainName, 0).VerifySignature(cfg.GuardianPubkey, intent.IntentHash, guardianSignature)
+		spec, ok := resolveAccountVaultSpec(cfg, intent.VaultId)
+		if !ok || !protocol.IsAccountSignAlgo(spec.SignAlgo) || signAlgo != spec.SignAlgo {
+			return transitionSignedFailure(txID, "invalid account migration signature algorithm")
+		}
+		sigSize := protocol.AccountSignatureSize(spec.SignAlgo)
+		if len(req.Signature) != sigSize || len(guardianSignature) != sigSize {
+			return transitionSignedFailure(txID, "invalid account migration signature length")
+		}
+		valid, verifyErr = evm.VerifySignatureForAlgo(spec.SignAlgo, intent.OldGroupPubkey, intent.IntentHash, req.Signature)
+		if verifyErr != nil || !valid {
+			return transitionSignedFailure(txID, "invalid migration authorization signature")
+		}
+		valid, verifyErr = evm.VerifySignatureForAlgo(spec.SignAlgo, spec.GuardianPubkey, intent.IntentHash, guardianSignature)
+		if verifyErr != nil || !valid {
+			return transitionSignedFailure(txID, "invalid guardian migration authorization")
+		}
 	} else {
+		valid, verifyErr = verifySignatureImpl(signAlgo, intent.OldGroupPubkey, intent.IntentHash, req.Signature)
+		if verifyErr != nil || !valid {
+			return transitionSignedFailure(txID, "invalid migration authorization signature")
+		}
 		valid, verifyErr = verifySignatureImpl(signAlgo, cfg.GuardianPubkey, intent.IntentHash, guardianSignature)
-	}
-	if verifyErr != nil || !valid {
-		return transitionSignedFailure(txID, "invalid guardian migration authorization")
+		if verifyErr != nil || !valid {
+			return transitionSignedFailure(txID, "invalid guardian migration authorization")
+		}
 	}
 	var parentArtifactIDs []string
 	artifactID := ""
@@ -540,17 +549,21 @@ func validateAndApplyBTCMigration(sv StateView, req *pb.FrostVaultTransitionSign
 }
 
 func validateEVMMigration(sv StateView, req *pb.FrostVaultTransitionSignedTx, intent *pb.FrostVaultMigrationState) error {
-	if intent.NoFunds || len(req.InputSigs) != 0 || len(req.ScriptPubkeys) != 0 || len(req.RawTx) != 0 || len(req.Signature) != evm.SchnorrSigWithYSize {
-		return fmt.Errorf("invalid EVM migration package")
-	}
 	cfg, err := loadMigrationVaultConfig(sv, intent.Chain)
 	if err != nil {
 		return err
 	}
-	if int(intent.VaultId) >= len(cfg.VaultRefs) {
+	spec, ok := resolveAccountVaultSpec(cfg, intent.VaultId)
+	if !ok || !protocol.IsAccountSignAlgo(spec.SignAlgo) || strings.TrimSpace(spec.VaultRef) == "" {
 		return fmt.Errorf("EVM vault contract not configured")
 	}
-	if intent.AuthorityProtocol == 3 {
+	if intent.NoFunds || len(req.InputSigs) != 0 || len(req.ScriptPubkeys) != 0 || len(req.RawTx) != 0 || len(req.Signature) != protocol.AccountSignatureSize(spec.SignAlgo) {
+		return fmt.Errorf("invalid EVM migration package")
+	}
+	if intent.AuthorityProtocol != spec.AuthorityProtocol {
+		return fmt.Errorf("EVM migration authority protocol mismatch")
+	}
+	if intent.AuthorityProtocol == protocol.AuthorityProtocolV3 || intent.AuthorityProtocol == protocol.AuthorityProtocolV4 {
 		raw, found, e := sv.Get(keys.KeyFrostVaultDEXNextBatchSeq(intent.Chain, intent.VaultId))
 		if e != nil {
 			return e

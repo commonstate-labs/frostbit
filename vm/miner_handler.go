@@ -46,7 +46,9 @@ func (h *MinerTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *Receipt
                                                                           
 func (h *MinerTxHandler) handleStartMining(minerTx *pb.MinerTx, sv StateView) ([]WriteOp, *Receipt, error) {
 	txID := minerTx.Base.TxId
+	snap := sv.Snapshot()
 	fail := func(msg string) ([]WriteOp, *Receipt, error) {
+		_ = sv.Revert(snap)
 		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: msg}, errors.New(msg)
 	}
 	amount, err := parsePositiveBalanceStrict("mining amount", minerTx.Amount)
@@ -77,7 +79,7 @@ func (h *MinerTxHandler) handleStartMining(minerTx *pb.MinerTx, sv StateView) ([
 	if err := validateMinerRejoinState(sv, &account, hot); err != nil {
 		return fail(err.Error())
 	}
-	rewardAddress, identityBinding, err := prepareMinerIdentity(minerTx, &account, sv)
+	rewardAddress, identityBindings, err := prepareMinerIdentity(minerTx, &account, sv)
 	if err != nil {
 		return fail(err.Error())
 	}
@@ -120,9 +122,7 @@ func (h *MinerTxHandler) handleStartMining(minerTx *pb.MinerTx, sv StateView) ([
 		return fail("failed to marshal miner account")
 	}
 	ws := []WriteOp{balanceWriteOp(sv, hot, nativeToken)}
-	if identityBinding != nil {
-		ws = append(ws, *identityBinding)
-	}
+	ws = append(ws, identityBindings...)
 	ws = append(ws, WriteOp{Key: accountKey, Value: updatedAccount, Category: "account"})
 	return ws, &Receipt{TxID: txID, Status: "SUCCEED", WriteCount: len(ws)}, nil
 }
@@ -159,14 +159,17 @@ func validateMinerRejoinState(sv StateView, account *pb.Account, hot string) err
                                                                              
 func (h *MinerTxHandler) handleStopMining(minerTx *pb.MinerTx, sv StateView) ([]WriteOp, *Receipt, error) {
 	txID := minerTx.Base.TxId
+	snap := sv.Snapshot()
 	fail := func(msg string) ([]WriteOp, *Receipt, error) {
+		_ = sv.Revert(snap)
 		return nil, &Receipt{TxID: txID, Status: "FAILED", Error: msg}, errors.New(msg)
 	}
 	hot := ResolveMinerHot(minerTx)
 	if hot == "" || hot != minerTx.Base.FromAddress {
 		return fail("exit must be signed by the hot miner address")
 	}
-	if minerTx.RewardAddress != "" || len(minerTx.BlsPublicKey) > 0 || len(minerTx.BlsProof) > 0 || minerTx.Endpoint != "" {
+	if minerTx.RewardAddress != "" || len(minerTx.BlsPublicKey) > 0 || len(minerTx.BlsProof) > 0 ||
+		len(minerTx.Bls12381PublicKey) > 0 || len(minerTx.Bls12381Proof) > 0 || minerTx.Endpoint != "" {
 		return fail("REMOVE must not override registered miner identity fields")
 	}
 	accountKey := keys.KeyAccount(hot)

@@ -17,6 +17,7 @@ import (
 	"dex/liveness"
 	"dex/pb"
 	"dex/protocol"
+	"dex/utils"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -180,6 +181,17 @@ func (s *Service) Read(store Store, address, txID string, opts Options) Status {
 	return result
 }
 
+func minerIdentityStatus(account *pb.Account) (identityComplete bool, bls12381Ready bool) {
+	if account == nil || account.PublicKeys == nil {
+		return false, false
+	}
+	hasSecp := len(account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)]) > 0
+	hasBN256 := len(account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)]) > 0
+	bls12381Ready = len(account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2)]) == utils.BLS12381PublicKeySize
+	identityComplete = hasSecp && (hasBN256 || bls12381Ready) && strings.TrimSpace(account.Ip) != ""
+	return identityComplete, bls12381Ready
+}
+
 func readAccount(store Store, out *Status, height, voluntaryFreeze, kickedFreeze uint64) error {
 	address := out.Address
 	accountKey, balanceKey, exitKey := keys.KeyAccount(address), keys.KeyBalance(address, assetid.FB), keys.KeyMinerExitRecord(address)
@@ -198,7 +210,8 @@ func readAccount(store Store, out *Status, height, voluntaryFreeze, kickedFreeze
 		if len(raw) == 0 || proto.Unmarshal(raw, &account) != nil || account.Address != address {
 			return fmt.Errorf("invalid miner account state")
 		}
-		out.Account = Account{MinerIdentityComplete: account.PublicKeys != nil && len(account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)]) > 0 && len(account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)]) > 0 && strings.TrimSpace(account.Ip) != "", Exists: true, IsMiner: account.IsMiner, Endpoint: account.Ip, RewardAddress: account.RewardAddress, FinalizedNonce: number(account.Nonce), MinerLocked: "0"}
+		identityComplete, bls12381Ready := minerIdentityStatus(&account)
+		out.Account = Account{MinerIdentityComplete: identityComplete, BLS12381Ready: bls12381Ready, Exists: true, IsMiner: account.IsMiner, Endpoint: account.Ip, RewardAddress: account.RewardAddress, FinalizedNonce: number(account.Nonce), MinerLocked: "0"}
 		if out.Account.RewardAddress == "" {
 			out.Account.RewardAddress = address
 		}

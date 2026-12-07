@@ -47,7 +47,8 @@ func ResolveGuardianIntent(reader ChainStateReader, request guardian.Request) (*
 			return nil, err
 		}
 	}
-	if vault.KeyEpoch != request.Epoch || vault.VaultId != request.VaultID || chain.NormalizeChain(vault.Chain) != name || len(cfg.GuardianPubkey) == 0 {
+	spec, ok := types.ResolveVaultSpec(&cfg, request.VaultID)
+	if !ok || vault.KeyEpoch != request.Epoch || vault.VaultId != request.VaultID || chain.NormalizeChain(vault.Chain) != name || len(spec.GuardianPubkey) == 0 || vault.SignAlgo != spec.SignAlgo {
 		return nil, fmt.Errorf("guardian vault context mismatch")
 	}
 	env := &roast.Envelope{SessionID: request.JobID, Chain: name, VaultID: request.VaultID, Epoch: request.Epoch, SignAlgo: vault.SignAlgo}
@@ -166,7 +167,7 @@ func ResolveGuardianIntent(reader ChainStateReader, request guardian.Request) (*
 			}
 		}
 	}
-	return &guardian.Intent{Request: request, SignAlgo: int32(vault.SignAlgo), PublicKey: append([]byte(nil), cfg.GuardianPubkey...), Messages: messages}, nil
+	return &guardian.Intent{Request: request, SignAlgo: int32(spec.SignAlgo), PublicKey: append([]byte(nil), spec.GuardianPubkey...), Messages: messages}, nil
 }
 
 func guardianBTCMessages(reader ChainStateReader, vaultID uint32, t *btc.BTCTemplate) ([][]byte, [][]byte, error) {
@@ -240,7 +241,8 @@ func ResolveCanonicalGuardianIntent(reader ChainStateReader, request guardian.Re
 			return nil, err
 		}
 	}
-	if vault.KeyEpoch != request.Epoch || vault.VaultId != request.VaultID || chain.NormalizeChain(vault.Chain) != name || chain.NormalizeChain(cfg.Chain) != name || len(cfg.GuardianPubkey) == 0 {
+	spec, ok := types.ResolveVaultSpec(&cfg, request.VaultID)
+	if !ok || vault.KeyEpoch != request.Epoch || vault.VaultId != request.VaultID || chain.NormalizeChain(vault.Chain) != name || chain.NormalizeChain(cfg.Chain) != name || len(spec.GuardianPubkey) == 0 || vault.SignAlgo != spec.SignAlgo {
 		return nil, fmt.Errorf("guardian vault context mismatch")
 	}
 	var messages [][]byte
@@ -334,7 +336,7 @@ func ResolveCanonicalGuardianIntent(reader ChainStateReader, request guardian.Re
 			}
 		}
 	}
-	return &guardian.Intent{Request: request, SignAlgo: int32(vault.SignAlgo), PublicKey: append([]byte(nil), cfg.GuardianPubkey...), Messages: messages}, nil
+	return &guardian.Intent{Request: request, SignAlgo: int32(spec.SignAlgo), PublicKey: append([]byte(nil), spec.GuardianPubkey...), Messages: messages}, nil
 }
 
                                                                                

@@ -334,11 +334,12 @@ type depositAddressResponse struct {
 	BTCNetwork      string `json:"btc_network,omitempty"`
 	WatchRegistered bool   `json:"watch_registered,omitempty"`
 	WatchExpiresAt  string `json:"watch_expires_at,omitempty"`
-	EVMChainID      uint64 `json:"evm_chain_id,omitempty"`
-	VaultAddress    string `json:"vault_address,omitempty"`
-	DexChainID      string `json:"dex_chain_id,omitempty"`
-	DepositVersion  uint32 `json:"deposit_version,omitempty"`
-	Error           string `json:"error,omitempty"`
+	EVMChainID        uint64 `json:"evm_chain_id,omitempty"`
+	VaultAddress      string `json:"vault_address,omitempty"`
+	DexChainID        string `json:"dex_chain_id,omitempty"`
+	DepositVersion    uint32 `json:"deposit_version,omitempty"`
+	AuthorityProtocol uint32 `json:"authority_protocol,omitempty"`
+	Error             string `json:"error,omitempty"`
 }
 
 type btcIntentRegistrationRequest struct {
@@ -397,6 +398,7 @@ type vaultCandidate struct {
 	groupPubkey []byte
 	chain       string
 	keyEpoch    uint64
+	status      string
 }
 
 type cachedActiveVaults struct {
@@ -460,7 +462,7 @@ func (s *server) probeActiveVaultsUncached(ctx context.Context, node, chain stri
 			if err != nil || len(gp) == 0 {
 				continue
 			}
-			out = append(out, vaultCandidate{id: vaultID, groupPubkey: gp, chain: c, keyEpoch: keyEpoch})
+			out = append(out, vaultCandidate{id: vaultID, groupPubkey: gp, chain: c, keyEpoch: keyEpoch, status: vaultResp.Status})
 		}
 		if len(out) > 0 {
 			sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
@@ -591,6 +593,40 @@ func (s *server) registerBTCDepositIntent(ctx context.Context, registration btcI
 	return result, nil
 }
 
+                                                                      
+func vaultSpecCount(cfg *pb.FrostVaultConfig) uint32 {
+	if cfg == nil {
+		return 0
+	}
+	count := cfg.VaultCount
+	for _, spec := range cfg.VaultSpecs {
+		if spec != nil && spec.VaultId+1 > count {
+			count = spec.VaultId + 1
+		}
+	}
+	if count == 0 && len(cfg.VaultSpecs) == 0 && len(cfg.VaultRefs) > 0 {
+		count = uint32(len(cfg.VaultRefs))
+	}
+	return count
+}
+
+                                                                                            
+                                                                                                       
+func resolveExplorerVaultSpec(cfg *pb.FrostVaultConfig, vaultID uint32) (*pb.FrostVaultSpec, bool) {
+	if cfg == nil {
+		return nil, false
+	}
+	if spec, ok := protocol.ResolveVaultSpec(cfg, vaultID); ok {
+		return spec, true
+	}
+	if len(cfg.VaultSpecs) == 0 && cfg.VaultCount == 0 && int(vaultID) < len(cfg.VaultRefs) {
+		compat := proto.Clone(cfg).(*pb.FrostVaultConfig)
+		compat.VaultCount = uint32(len(cfg.VaultRefs))
+		return protocol.ResolveVaultSpec(compat, vaultID)
+	}
+	return nil, false
+}
+
 func (s *server) depositAddressContract(ctx context.Context, w http.ResponseWriter, req *depositAddressRequest) {
 	candidates, chainUsed := s.probeActiveVaults(ctx, req.Node, req.Chain)
 	if len(candidates) == 0 {
@@ -603,33 +639,61 @@ func (s *server) depositAddressContract(ctx context.Context, w http.ResponseWrit
 		writeJSON(w, depositAddressResponse{Error: "failed to fetch vault config: " + err.Error()})
 		return
 	}
+	count := vaultSpecCount(&cfg)
+	refs := cfg.VaultRefs
+	if len(cfg.VaultSpecs) > 0 {
+		refs = make([]string, 0, len(cfg.VaultSpecs))
+		for vaultID := uint32(0); vaultID < count; vaultID++ {
+			if spec, ok := resolveExplorerVaultSpec(&cfg, vaultID); ok && strings.TrimSpace(spec.VaultRef) != "" {
+				refs = append(refs, strings.TrimSpace(spec.VaultRef))
+			}
+		}
+	}
 	version := cfg.DepositProtocol
 	if version != protocol.DepositProtocolVault || cfg.DepositDexChainId != s.walletChainID() || cfg.EvmChainId == 0 ||
-		config.ValidateDepositConfig(chainUsed, cfg.DepositProtocol, cfg.DepositDexChainId, cfg.VaultRefs) != nil {
+		config.ValidateDepositConfig(chainUsed, cfg.DepositProtocol, cfg.DepositDexChainId, refs) != nil {
 		writeJSON(w, depositAddressResponse{Error: "secure deposit entry is not configured for this chain; do not transfer directly to the vault"})
 		return
 	}
 
-	var picked *vaultCandidate
-	for i := range candidates {
-		c := &candidates[i]
-		if int(c.id) < len(cfg.VaultRefs) && strings.TrimSpace(cfg.VaultRefs[c.id]) != "" {
-			picked = c
-			break
+	activeByID := make(map[uint32]vaultCandidate, len(candidates))
+	for _, c := range candidates {
+		if c.status == "ACTIVE" {
+			activeByID[c.id] = c
 		}
 	}
-	if picked == nil {
-		writeJSON(w, depositAddressResponse{Error: fmt.Sprintf("no vault contract address configured for chain %s", req.Chain)})
+
+	var picked *vaultCandidate
+	var pickedSpec *pb.FrostVaultSpec
+	for vaultID := uint32(0); vaultID < count; vaultID++ {
+		spec, ok := resolveExplorerVaultSpec(&cfg, vaultID)
+		if !ok || spec.DepositPolicy != pb.VaultDepositPolicy_VAULT_DEPOSIT_OPEN || strings.TrimSpace(spec.VaultRef) == "" {
+			continue
+		}
+		cand, isActive := activeByID[vaultID]
+		if !isActive {
+			continue
+		}
+		if picked == nil || spec.AuthorityProtocol > pickedSpec.AuthorityProtocol {
+			cCopy := cand
+			picked = &cCopy
+			pickedSpec = spec
+		}
+	}
+	if picked == nil || pickedSpec == nil {
+		writeJSON(w, depositAddressResponse{Error: fmt.Sprintf("deposits are currently closed for chain %s: no active vault with OPEN deposit policy", req.Chain)})
 		return
 	}
 
 	writeJSON(w, depositAddressResponse{
-		VaultID:        picked.id,
-		VaultPubkey:    hex.EncodeToString(picked.groupPubkey),
-		VaultAddress:   strings.TrimSpace(cfg.VaultRefs[picked.id]),
-		DexChainID:     strconv.FormatUint(cfg.DepositDexChainId, 10),
-		DepositVersion: version,
-		EVMChainID:     cfg.EvmChainId,
+		VaultID:           picked.id,
+		KeyEpoch:          picked.keyEpoch,
+		VaultPubkey:       hex.EncodeToString(picked.groupPubkey),
+		VaultAddress:      strings.TrimSpace(pickedSpec.VaultRef),
+		DexChainID:        strconv.FormatUint(cfg.DepositDexChainId, 10),
+		DepositVersion:    version,
+		EVMChainID:        cfg.EvmChainId,
+		AuthorityProtocol: pickedSpec.AuthorityProtocol,
 	})
 }
 

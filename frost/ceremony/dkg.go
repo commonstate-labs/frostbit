@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 
+	"dex/frost/chain/evm"
 	"dex/frost/core/curve"
 	"dex/frost/core/dkg"
 	"dex/frost/security"
@@ -334,6 +335,11 @@ func finalizeVault(digest []byte, vault Vault, recipient string, index int, priv
 	}
 	result.LocalShare = sum.FillBytes(make([]byte, 32))
 	result.RawGroupPubkey = bytes.Clone(result.AggregateCommitments[0])
+	if vault.SignAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM {
+		if _, err := evm.CanonicalEVMSecp256k1PublicKey(result.RawGroupPubkey); err != nil {
+			return VaultResult{}, fmt.Errorf("degenerate EVM secp256k1 aggregate; restart ceremony")
+		}
+	}
 	return result, nil
 }
 

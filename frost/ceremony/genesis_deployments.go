@@ -281,9 +281,19 @@ func validateGenesisDeploymentStatementShape(statement *GenesisDeploymentStateme
 		if err := ValidateGroupPublicKey(vault.Chain, vault.SignAlgo, vault.RawGroupPubkey); err != nil {
 			return fmt.Errorf("invalid genesis deployment group key for %s: %w", key, err)
 		}
-		guardianConfig := config.FrostConfig{Guardian: config.GuardianConfig{BTCPublicKey: hex.EncodeToString(vault.GuardianPubkey), AccountPublicKey: hex.EncodeToString(vault.GuardianPubkey)}}
-		guardianKey, guardianErr := guardianConfig.GuardianPublicKey(vault.Chain)
-		if guardianErr != nil {
+		var guardianKey []byte
+		var guardianErr error
+		if vault.Chain != "btc" && vault.SignAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM {
+			if len(vault.GuardianPubkey) != 32 {
+				return fmt.Errorf("invalid V4 guardian for %s: must be 32 bytes", key)
+			}
+			guardianConfig := config.FrostConfig{Guardian: config.GuardianConfig{AccountSecp256k1PublicKey: hex.EncodeToString(vault.GuardianPubkey)}}
+			guardianKey, guardianErr = guardianConfig.AccountSecp256k1GuardianPublicKey()
+		} else {
+			guardianConfig := config.FrostConfig{Guardian: config.GuardianConfig{BTCPublicKey: hex.EncodeToString(vault.GuardianPubkey), AccountPublicKey: hex.EncodeToString(vault.GuardianPubkey)}}
+			guardianKey, guardianErr = guardianConfig.GuardianPublicKey(vault.Chain)
+		}
+		if guardianErr != nil || len(guardianKey) == 0 {
 			return fmt.Errorf("invalid guardian for %s: %w", key, guardianErr)
 		}
 		if vault.Chain == "btc" {
@@ -295,26 +305,51 @@ func validateGenesisDeploymentStatementShape(statement *GenesisDeploymentStateme
 			}
 			continue
 		}
-		if vault.Kind != GenesisDeploymentKindContract || vault.ExternalChainID == 0 || vault.VaultRef == "" || vault.Contract == "" || len(vault.CanonicalAuthority) != 64 ||
-			vault.Protocol != "DEX_VAULT_MIXED_WITHDRAW_BATCH_V1" || len(vault.TransactionHash) != 32 || allZeroBytes(vault.TransactionHash) || vault.DeploymentBlockNumber == 0 ||
+		var (
+			wantCanonicalLen int
+			wantProtocol     string
+			wantAuthProtocol uint32
+			expectedContract string
+			canonical        []byte
+			canonicalErr     error
+		)
+		switch vault.SignAlgo {
+		case pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128:
+			wantCanonicalLen = 64
+			wantProtocol = "DEX_VAULT_MIXED_WITHDRAW_BATCH_V1"
+			wantAuthProtocol = config.FrostDualCustodyProtocol
+			expectedContract = "SchnorrExampleV3"
+			if vault.Chain == "trx" {
+				expectedContract = "SchnorrExampleTronV3"
+			}
+			canonical, canonicalErr = evm.CanonicalBN128PublicKey(vault.RawGroupPubkey)
+		case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
+			wantCanonicalLen = 32
+			wantProtocol = evm.WithdrawDomainV4String
+			wantAuthProtocol = config.FrostDualCustodyProtocolV4
+			expectedContract = "SchnorrExampleV4"
+			if vault.Chain == "trx" {
+				expectedContract = "SchnorrExampleTronV4"
+			}
+			canonical, canonicalErr = evm.CanonicalEVMSecp256k1PublicKey(vault.RawGroupPubkey)
+		default:
+			return fmt.Errorf("unsupported account-chain signAlgo for %s", key)
+		}
+		if vault.Kind != GenesisDeploymentKindContract || vault.ExternalChainID == 0 || vault.VaultRef == "" || vault.Contract == "" || len(vault.CanonicalAuthority) != wantCanonicalLen ||
+			vault.Protocol != wantProtocol || len(vault.TransactionHash) != 32 || allZeroBytes(vault.TransactionHash) || vault.DeploymentBlockNumber == 0 ||
 			len(vault.DeploymentBlockHash) != 32 || allZeroBytes(vault.DeploymentBlockHash) || len(vault.CreationCodeHash) != 32 || allZeroBytes(vault.CreationCodeHash) ||
 			len(vault.RuntimeCodeHash) != 32 || allZeroBytes(vault.RuntimeCodeHash) || len(vault.ArtifactDigest) != 32 || allZeroBytes(vault.ArtifactDigest) ||
 			len(vault.CompilerProvenanceDigest) != 32 || allZeroBytes(vault.CompilerProvenanceDigest) || vault.FinalityBlockNumber < vault.DeploymentBlockNumber ||
 			len(vault.FinalityBlockHash) != 32 || allZeroBytes(vault.FinalityBlockHash) || vault.MinimumConfirmations == 0 {
 			return fmt.Errorf("incomplete contract deployment proof for %s", key)
 		}
-		if vault.AuthorityProtocol != config.FrostDualCustodyProtocol || vault.DEXChainID == 0 {
-			return fmt.Errorf("dual custody V3 and DEX identity required for %s", key)
-		}
-		expectedContract := "SchnorrExampleV3"
-		if vault.Chain == "trx" {
-			expectedContract = "SchnorrExampleTronV3"
+		if vault.AuthorityProtocol != wantAuthProtocol || vault.DEXChainID == 0 {
+			return fmt.Errorf("dual custody V%d and DEX identity required for %s", wantAuthProtocol, key)
 		}
 		if vault.Contract != expectedContract {
 			return fmt.Errorf("contract/authority protocol mismatch for %s", key)
 		}
-		canonical, err := evm.CanonicalBN128PublicKey(vault.RawGroupPubkey)
-		if err != nil || !bytes.Equal(canonical, vault.CanonicalAuthority) || bytes.Equal(canonical, guardianKey) {
+		if canonicalErr != nil || !bytes.Equal(canonical, vault.CanonicalAuthority) || bytes.Equal(canonical, guardianKey) {
 			return fmt.Errorf("canonical authority mismatch for %s", key)
 		}
 		address, err := evm.NormalizeAccountAddress(vault.Chain, vault.VaultRef, false)
@@ -371,17 +406,30 @@ func validateDeploymentVaultsAgainstConfig(vaults []GenesisDeploymentVault, cfg 
 		if err != nil || len(groupPubkeys) != chainCfg.VaultsPerChain {
 			return fmt.Errorf("final FROST config lacks complete configured result for %s", chainName)
 		}
+		wantAlgo, err := configuredGenesisSignAlgo(chainName, chainCfg.SignAlgo)
+		if err != nil {
+			return err
+		}
 		for vaultID := 0; vaultID < chainCfg.VaultsPerChain; vaultID++ {
 			if expected >= len(vaults) {
 				return errors.New("signed deployment statement is missing a configured vault")
 			}
 			vault := vaults[expected]
-			guardian, guardianErr := cfg.GuardianPublicKey(chainName)
+			var guardian []byte
+			var guardianErr error
+			if chainName != "btc" && wantAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM {
+				guardian, guardianErr = cfg.AccountSecp256k1GuardianPublicKey()
+				if guardianErr == nil && len(guardian) == 0 {
+					guardianErr = fmt.Errorf("chain %s V4 requires guardian.accountSecp256k1PublicKey", chainName)
+				}
+			} else {
+				guardian, guardianErr = cfg.GuardianPublicKey(chainName)
+			}
 			if guardianErr != nil || !bytes.Equal(vault.GuardianPubkey, guardian) {
 				return fmt.Errorf("signed guardian mismatch for %s/%d", chainName, vaultID)
 			}
 			expected++
-			if vault.Chain != chainName || vault.VaultID != uint32(vaultID) || vault.Epoch != epoch || vault.ExternalChainID != chainCfg.ChainID || !bytes.Equal(vault.RawGroupPubkey, groupPubkeys[vaultID]) {
+			if vault.Chain != chainName || vault.VaultID != uint32(vaultID) || vault.Epoch != epoch || vault.SignAlgo != wantAlgo || vault.ExternalChainID != chainCfg.ChainID || !bytes.Equal(vault.RawGroupPubkey, groupPubkeys[vaultID]) {
 				return fmt.Errorf("signed deployment statement disagrees with final config for %s/%d", chainName, vaultID)
 			}
 			if chainName == "btc" {

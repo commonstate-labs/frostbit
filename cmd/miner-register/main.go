@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,7 +21,9 @@ import (
 	"dex/config"
 	"dex/minerlifecycle"
 	"dex/pb"
+	"dex/protocol"
 	"dex/txverify"
+	"dex/utils"
 	"dex/vm"
 
 	"google.golang.org/protobuf/proto"
@@ -86,6 +89,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "register" {
 		os.Args = append(os.Args[:1], os.Args[2:]...)
 	}
+	subRegisterBLS12381 := false
+	if len(os.Args) > 1 && os.Args[1] == "register-bls12381" {
+		subRegisterBLS12381 = true
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+	}
 	var (
 		configPath         = flag.String("config", "", "local miner config (default DEX_MINER_CONFIG or ./miner-cli.json)")
 		expectedAddress    = flag.String("address", "", "optional expected local miner address")
@@ -102,12 +110,16 @@ func main() {
 		reward             = flag.String("reward-address", "", "fixed payout address; empty means hot address")
 		endpoint           = flag.String("endpoint", "", "public miner host:port; defaults to local config")
 		updateEndpoint     = flag.Bool("update-endpoint", false, "submit a MinerInfoTx instead of a miner registration")
+		registerBLS12381   = flag.Bool("register-bls12381", false, "submit a MinerInfoTx binding BLS12-381 public key and PoP while preserving current endpoint")
 		expectedEndpoint   = flag.String("expected-current-endpoint", "", "required current endpoint when --update-endpoint is used")
 		fee                = flag.String("fee", "1000", "raw FB runtime fee")
 		stateFile          = flag.String("state-file", "", "registration-attempt journal; defaults to the local miner state directory")
 		resubmitUnresolved = flag.Bool("resubmit-unresolved", false, "resubmit the exact signed transaction recorded in --state-file")
 	)
 	flag.Parse()
+	if subRegisterBLS12381 {
+		*registerBLS12381 = true
+	}
 	if flag.NArg() != 0 {
 		fatal("unexpected positional arguments")
 	}
@@ -155,14 +167,23 @@ func main() {
 		fmt.Println(km.GetAddress())
 		return
 	}
+	if *updateEndpoint && *registerBLS12381 {
+		fatal("--update-endpoint and --register-bls12381 are mutually exclusive")
+	}
 	command := "register"
 	if *updateEndpoint {
 		command = "update-endpoint"
+	} else if *registerBLS12381 {
+		command = "register-bls12381"
 	}
+	explicitStateFile := strings.TrimSpace(*stateFile)
 	o := lifecycleOptions{command: command, configPath: *configPath, address: *expectedAddress,
 		chainID: *expectedChainID, keystore: *keystore, privateFD: *privateFD, passwordFD: *passwordFD, stateFile: *stateFile}
 	if err := loadLocalOptions(&o); err != nil {
 		fatal("%v", err)
+	}
+	if *registerBLS12381 && explicitStateFile == "" && o.stateFile != "" {
+		o.stateFile = filepath.Join(filepath.Dir(o.stateFile), "bls12381-register.json")
 	}
 	if err := validateSigningOptions(o); err != nil {
 		fatal("%v", err)
@@ -173,7 +194,7 @@ func main() {
 		*endpoint = o.endpoint
 	}
 	requestedEndpoint := strings.TrimSpace(*endpoint)
-	if requestedEndpoint == "" {
+	if !*registerBLS12381 && requestedEndpoint == "" {
 		fatal("--endpoint is required")
 	}
 	journalPath := strings.TrimSpace(*stateFile)
@@ -212,6 +233,17 @@ func main() {
 	if strings.TrimSpace(*expectedEndpoint) != "" {
 		fatal("--expected-current-endpoint requires --update-endpoint")
 	}
+	if *registerBLS12381 {
+		runBLS12381Register(ctx, client, status, bls12381RegisterOptions{
+			local:              o,
+			address:            address,
+			fee:                strings.TrimSpace(*fee),
+			journalPath:        journalPath,
+			expectedChainID:    *expectedChainID,
+			resubmitUnresolved: *resubmitUnresolved,
+		})
+		return
+	}
 	alreadyRegistered, err := validateExistingMinerRegistration(status, address, payout, requestedEndpoint)
 	if err != nil {
 		fatal("miner registration status: %v", err)
@@ -249,6 +281,10 @@ func main() {
 		fatal("Local node chain ID %d does not match expected chain ID %d", chainID, *expectedChainID)
 	}
 
+	observedHeight, err := parseLifecycleUint("observed height", status.snapshot.ObservedHeight)
+	if err != nil {
+		fatal("load observed height: %v", err)
+	}
 	keyManager, err := loadLifecycleKey(o)
 	if err != nil {
 		fatal("load signing key: %v", err)
@@ -256,31 +292,9 @@ func main() {
 	if keyManager.GetAddress() != address {
 		fatal("signing key does not match local miner address")
 	}
-	blsPublicKey, err := keyManager.BLSPublicKeyBytes()
+	anyTx, txID, err := buildMinerRegistrationTx(keyManager, address, nonce, chainID, observedHeight, strings.TrimSpace(*amount), payout, requestedEndpoint, strings.TrimSpace(*fee))
 	if err != nil {
-		fatal("derive BLS public key: %v", err)
-	}
-	base := registrationBase(address, nonce, chainID, keyManager.PublicKeyBytes(), *fee)
-	minerTx := &pb.MinerTx{
-		Base:          base,
-		Op:            pb.OrderOp_ADD,
-		Amount:        strings.TrimSpace(*amount),
-		RewardAddress: payout,
-		BlsPublicKey:  blsPublicKey,
-		Endpoint:      requestedEndpoint,
-	}
-	digest, err := vm.MinerRegistrationPoPDigest(minerTx)
-	if err != nil {
-		fatal("validate registration: %v", err)
-	}
-	minerTx.BlsProof, err = keyManager.SignBLS(digest)
-	if err != nil {
-		fatal("sign BLS proof of possession: %v", err)
-	}
-	anyTx := &pb.AnyTx{Content: &pb.AnyTx_MinerTx{MinerTx: minerTx}}
-	txID, err := txverify.SignWithKeyManager(anyTx, keyManager)
-	if err != nil {
-		fatal("sign registration transaction: %v", err)
+		fatal("build registration transaction: %v", err)
 	}
 	encoded, err := proto.Marshal(anyTx)
 	if err != nil {
@@ -413,6 +427,262 @@ func runEndpointUpdate(ctx context.Context, client *http.Client, status *minerAc
 		fatal("submit endpoint update: %v", err)
 	}
 	fmt.Printf("Miner endpoint update submitted: address=%s tx_id=%s\n", opts.address, txID)
+}
+
+                                                                                                                                    
+func buildMinerRegistrationTx(
+	keyManager *utils.KeyManager,
+	address string,
+	nonce, chainID, height uint64,
+	amount, reward, endpoint, fee string,
+) (*pb.AnyTx, string, error) {
+	if keyManager == nil || !keyManager.HasPrivateKey() {
+		return nil, "", fmt.Errorf("missing signing key")
+	}
+	base := registrationBase(address, nonce, chainID, keyManager.PublicKeyBytes(), fee)
+	minerTx := &pb.MinerTx{
+		Base:          base,
+		Op:            pb.OrderOp_ADD,
+		Amount:        strings.TrimSpace(amount),
+		RewardAddress: strings.TrimSpace(reward),
+		Endpoint:      strings.TrimSpace(endpoint),
+	}
+	phaseAActive := protocol.BLS12381PhaseAActive(chainID, height)
+	phaseBActive := protocol.BLS12381BlockCryptoActive(chainID, height)
+	if !phaseBActive {
+		blsPublicKey, err := keyManager.BLSPublicKeyBytes()
+		if err != nil {
+			return nil, "", fmt.Errorf("derive BLS public key: %w", err)
+		}
+		minerTx.BlsPublicKey = blsPublicKey
+		digest, err := vm.MinerRegistrationPoPDigest(minerTx)
+		if err != nil {
+			return nil, "", fmt.Errorf("validate registration: %w", err)
+		}
+		minerTx.BlsProof, err = keyManager.SignBLS(digest)
+		if err != nil {
+			return nil, "", fmt.Errorf("sign BLS proof of possession: %w", err)
+		}
+	}
+	if phaseAActive || phaseBActive {
+		bls12381PK := keyManager.GetBLS12381PublicKeyBytes()
+		if len(bls12381PK) != utils.BLS12381PublicKeySize {
+			return nil, "", fmt.Errorf("derive BLS12-381 public key failed")
+		}
+		pop, err := keyManager.SignBLS12381PoP(chainID, address)
+		if err != nil {
+			return nil, "", fmt.Errorf("sign BLS12-381 proof of possession: %w", err)
+		}
+		minerTx.Bls12381PublicKey = bls12381PK
+		minerTx.Bls12381Proof = pop
+	}
+	anyTx := &pb.AnyTx{Content: &pb.AnyTx_MinerTx{MinerTx: minerTx}}
+	txID, err := txverify.SignWithKeyManager(anyTx, keyManager)
+	if err != nil {
+		return nil, "", fmt.Errorf("sign registration transaction: %w", err)
+	}
+	return anyTx, txID, nil
+}
+
+func safePreservedEndpoint(raw string) string {
+	ep := strings.TrimSpace(raw)
+	if ep == "" {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(ep)
+	if err != nil {
+		return ""
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
+		return ""
+	}
+	if strings.EqualFold(host, "localhost") {
+		return ""
+	}
+	return ep
+}
+
+                                                                                                                 
+func buildMinerBLS12381InfoTx(
+	keyManager *utils.KeyManager,
+	address string,
+	nonce, chainID uint64,
+	currentEndpoint, fee string,
+) (*pb.AnyTx, string, error) {
+	if keyManager == nil || !keyManager.HasPrivateKey() {
+		return nil, "", fmt.Errorf("missing signing key")
+	}
+	pk96 := keyManager.GetBLS12381PublicKeyBytes()
+	if len(pk96) != utils.BLS12381PublicKeySize {
+		return nil, "", fmt.Errorf("derive BLS12-381 public key failed")
+	}
+	pop, err := keyManager.SignBLS12381PoP(chainID, address)
+	if err != nil {
+		return nil, "", fmt.Errorf("sign BLS12-381 proof of possession: %w", err)
+	}
+	base := registrationBase(address, nonce, chainID, keyManager.PublicKeyBytes(), fee)
+	minerInfoTx := &pb.MinerInfoTx{
+		Base:              base,
+		Endpoint:          safePreservedEndpoint(currentEndpoint),
+		Bls12381PublicKey: pk96,
+		Bls12381Proof:     pop,
+	}
+	anyTx := &pb.AnyTx{Content: &pb.AnyTx_MinerInfoTx{MinerInfoTx: minerInfoTx}}
+	txID, err := txverify.SignWithKeyManager(anyTx, keyManager)
+	if err != nil {
+		return nil, "", fmt.Errorf("sign BLS12-381 MinerInfoTx: %w", err)
+	}
+	return anyTx, txID, nil
+}
+
+type bls12381RegisterOptions struct {
+	local              lifecycleOptions
+	address            string
+	fee                string
+	journalPath        string
+	expectedChainID    uint64
+	resubmitUnresolved bool
+}
+
+func runBLS12381Register(ctx context.Context, client *http.Client, status *minerAccountStatus, opts bls12381RegisterOptions) {
+	if status == nil || !status.Exists {
+		fatal("BLS12-381 key binding requires an existing account")
+	}
+	if status.Address != opts.address {
+		fatal("Local node returned miner address %s for %s", status.Address, opts.address)
+	}
+	if status.snapshot != nil && status.snapshot.Account.BLS12381Ready {
+		fmt.Printf("Miner BLS12-381 key already registered: address=%s\n", opts.address)
+		return
+	}
+	preservedEndpoint := safePreservedEndpoint(status.IP)
+	previous, err := guardBLS12381RegisterAttempt(opts.journalPath, opts.address, preservedEndpoint, opts.fee, opts.resubmitUnresolved)
+	if err != nil {
+		fatal("BLS12-381 register attempt: %v", err)
+	}
+	if previous != nil {
+		if opts.expectedChainID != 0 && previous.ChainID != opts.expectedChainID {
+			fatal("BLS12-381 register attempt chain ID %d does not match expected chain ID %d", previous.ChainID, opts.expectedChainID)
+		}
+		rawTx, err := validateRecordedBLS12381Register(*previous)
+		if err != nil {
+			fatal("BLS12-381 register attempt: %v", err)
+		}
+		if err := submit(ctx, client, opts.local.nodeURL, opts.local.token, rawTx); err != nil {
+			fatal("resubmit BLS12-381 register tx_id=%s: %v", previous.TxID, err)
+		}
+		fmt.Printf("Miner BLS12-381 key registration resubmitted: address=%s tx_id=%s\n", opts.address, previous.TxID)
+		return
+	}
+	nonce, chainID, err := statusNonce(status.snapshot)
+	if err != nil {
+		fatal("load account nonce: %v", err)
+	}
+	if chainID == 0 {
+		fatal("Local node returned an invalid zero chain ID")
+	}
+	if opts.expectedChainID != 0 && chainID != opts.expectedChainID {
+		fatal("Local node chain ID %d does not match expected chain ID %d", chainID, opts.expectedChainID)
+	}
+	observedHeight, err := parseLifecycleUint("observed height", status.snapshot.ObservedHeight)
+	if err != nil {
+		fatal("load observed height: %v", err)
+	}
+	if !protocol.BLS12381PhaseAActive(chainID, observedHeight) {
+		fatal("BLS12-381 key binding is not active on chain %d at height %d", chainID, observedHeight)
+	}
+	keyManager, err := loadLifecycleKey(opts.local)
+	if err != nil {
+		fatal("load signing key: %v", err)
+	}
+	if keyManager.GetAddress() != opts.address {
+		fatal("signing key does not match local miner address")
+	}
+	anyTx, txID, err := buildMinerBLS12381InfoTx(keyManager, opts.address, nonce, chainID, status.IP, opts.fee)
+	if err != nil {
+		fatal("build BLS12-381 register transaction: %v", err)
+	}
+	encoded, err := proto.Marshal(anyTx)
+	if err != nil {
+		fatal("encode BLS12-381 register transaction: %v", err)
+	}
+	attempt := registrationAttempt{
+		Version:   1,
+		Kind:      "bls12381_register",
+		Address:   opts.address,
+		Endpoint:  preservedEndpoint,
+		Fee:       opts.fee,
+		ChainID:   chainID,
+		Nonce:     nonce,
+		TxID:      txID,
+		RawTx:     base64.StdEncoding.EncodeToString(encoded),
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := writeRegistrationAttempt(opts.journalPath, attempt); err != nil {
+		fatal("persist BLS12-381 register attempt before submit: %v", err)
+	}
+	if err := submit(ctx, client, opts.local.nodeURL, opts.local.token, encoded); err != nil {
+		fatal("submit BLS12-381 register: %v", err)
+	}
+	fmt.Printf("Miner BLS12-381 key registration submitted: address=%s tx_id=%s\n", opts.address, txID)
+}
+
+func guardBLS12381RegisterAttempt(path, address, endpoint, fee string, resubmit bool) (*registrationAttempt, error) {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		if resubmit {
+			return nil, fmt.Errorf("no unresolved attempt exists in %s", path)
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if len(data) > 16384 {
+		return nil, fmt.Errorf("state file %s is too large", path)
+	}
+	var previous registrationAttempt
+	if err := json.Unmarshal(data, &previous); err != nil || previous.Version != 1 || previous.Kind != "bls12381_register" || previous.TxID == "" || previous.RawTx == "" {
+		return nil, fmt.Errorf("state file %s is not a valid BLS12-381 register attempt", path)
+	}
+	if previous.Address != address || previous.Endpoint != endpoint || previous.Fee != fee {
+		return nil, fmt.Errorf("state file %s belongs to a different immutable BLS12-381 register intent", path)
+	}
+	if !resubmit {
+		return nil, fmt.Errorf("unresolved tx_id=%s is already recorded; inspect it before using --resubmit-unresolved", previous.TxID)
+	}
+	return &previous, nil
+}
+
+func validateRecordedBLS12381Register(attempt registrationAttempt) ([]byte, error) {
+	rawTx, err := base64.StdEncoding.DecodeString(attempt.RawTx)
+	if err != nil || len(rawTx) == 0 {
+		return nil, fmt.Errorf("state file contains invalid raw transaction")
+	}
+	var anyTx pb.AnyTx
+	if err := proto.Unmarshal(rawTx, &anyTx); err != nil {
+		return nil, fmt.Errorf("decode recorded transaction: %w", err)
+	}
+	if attempt.Kind != "bls12381_register" || attempt.ChainID == 0 {
+		return nil, fmt.Errorf("state file contains an invalid BLS12-381 register intent")
+	}
+	if err := txverify.Verify(&anyTx, attempt.ChainID); err != nil {
+		return nil, fmt.Errorf("verify recorded transaction: %w", err)
+	}
+	wrapper, ok := anyTx.GetContent().(*pb.AnyTx_MinerInfoTx)
+	if !ok || wrapper.MinerInfoTx == nil || wrapper.MinerInfoTx.Base == nil {
+		return nil, fmt.Errorf("recorded transaction is not a BLS12-381 MinerInfoTx")
+	}
+	minerInfoTx := wrapper.MinerInfoTx
+	if anyTx.GetTxId() != attempt.TxID || minerInfoTx.Base.TxId != attempt.TxID ||
+		minerInfoTx.Base.FromAddress != attempt.Address || minerInfoTx.Base.ChainId != attempt.ChainID ||
+		minerInfoTx.Base.Nonce != attempt.Nonce || strings.TrimSpace(minerInfoTx.Base.Fee) != attempt.Fee ||
+		strings.TrimSpace(minerInfoTx.Endpoint) != attempt.Endpoint ||
+		len(minerInfoTx.Bls12381PublicKey) != utils.BLS12381PublicKeySize ||
+		len(minerInfoTx.Bls12381Proof) != utils.BLS12381SignatureSize {
+		return nil, fmt.Errorf("recorded BLS12-381 register transaction does not match its immutable intent")
+	}
+	return rawTx, nil
 }
 
 func lockRegistrationAttempt(path string) (*registrationAttemptLock, error) {

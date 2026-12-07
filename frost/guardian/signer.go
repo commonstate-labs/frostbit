@@ -10,6 +10,8 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"dex/frost/chain"
 	"dex/frost/core/curve"
@@ -23,29 +25,65 @@ import (
                                                                             
                                                                
 type KeyFile struct {
-	BTCPrivateKey     string `json:"btcPrivateKey"`
-	AccountPrivateKey string `json:"accountPrivateKey"`
+	BTCPrivateKey              string `json:"btcPrivateKey"`
+	AccountPrivateKey          string `json:"accountPrivateKey"`
+	AccountSecp256k1PrivateKey string `json:"accountSecp256k1PrivateKey,omitempty"`
+}
+
+func generateAccountSecp256k1PrivateKey(btcPublic []byte) (privHex string, pub32 []byte, err error) {
+	for {
+		k, e := btcec.NewPrivateKey()
+		if e != nil {
+			return "", nil, e
+		}
+		pub := schnorr.SerializePubKey(k.PubKey())
+		if _, e := curve.ValidateEVMSecp256k1XOnlyPubKey(pub); e != nil {
+			continue
+		}
+		if len(btcPublic) > 0 && bytes.Equal(pub, btcPublic) {
+			continue
+		}
+		return hex.EncodeToString(k.Serialize()), pub, nil
+	}
 }
 
 func GenerateKeyFile(path string) (btcPublicKey, accountPublicKey string, err error) {
+	btcPublicKey, accountPublicKey, _, err = GenerateKeyFileV4(path)
+	return btcPublicKey, accountPublicKey, err
+}
+
+                                                                                                                  
+func GenerateKeyFileV4(path string) (btcPublicKey, accountPublicKey, accountSecp256k1PublicKey string, err error) {
 	btcKey, e := btcec.NewPrivateKey()
 	if e != nil {
-		return "", "", e
+		return "", "", "", e
 	}
+	btcPub := schnorr.SerializePubKey(btcKey.PubKey())
+
 	g := curve.NewBN256Group()
 	d, e := rand.Int(rand.Reader, new(big.Int).Sub(g.Order(), big.NewInt(1)))
 	if e != nil {
-		return "", "", e
+		return "", "", "", e
 	}
 	d.Add(d, big.NewInt(1))
-	keys := KeyFile{BTCPrivateKey: hex.EncodeToString(btcKey.Serialize()), AccountPrivateKey: hex.EncodeToString(d.FillBytes(make([]byte, 32)))}
+
+	v4PrivHex, v4Pub, e := generateAccountSecp256k1PrivateKey(btcPub)
+	if e != nil {
+		return "", "", "", e
+	}
+
+	keys := KeyFile{
+		BTCPrivateKey:              hex.EncodeToString(btcKey.Serialize()),
+		AccountPrivateKey:          hex.EncodeToString(d.FillBytes(make([]byte, 32))),
+		AccountSecp256k1PrivateKey: v4PrivHex,
+	}
 	raw, e := json.MarshalIndent(keys, "", "  ")
 	if e != nil {
-		return "", "", e
+		return "", "", "", e
 	}
 	f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if e != nil {
-		return "", "", e
+		return "", "", "", e
 	}
 	if _, e = f.Write(raw); e == nil {
 		e = f.Sync()
@@ -55,13 +93,103 @@ func GenerateKeyFile(path string) (btcPublicKey, accountPublicKey string, err er
 		e = closeErr
 	}
 	if e != nil {
-		return "", "", e
+		return "", "", "", e
 	}
 	_, account, e := publicKeys(keys)
 	if e != nil {
-		return "", "", e
+		return "", "", "", e
 	}
-	return hex.EncodeToString(schnorr.SerializePubKey(btcKey.PubKey())), hex.EncodeToString(account), nil
+	return hex.EncodeToString(btcPub), hex.EncodeToString(account), hex.EncodeToString(v4Pub), nil
+}
+
+                                                                                                                   
+                                                                                                                                     
+func AddAccountSecp256k1Key(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	var keys KeyFile
+	err = json.Unmarshal(raw, &keys)
+	clear(raw)
+	if err != nil {
+		return "", fmt.Errorf("decode guardian key file: %w", err)
+	}
+	if strings.TrimSpace(keys.AccountSecp256k1PrivateKey) != "" {
+		return "", fmt.Errorf("accountSecp256k1PrivateKey already exists; refusing to overwrite")
+	}
+	btcPub, _, err := publicKeys(keys)
+	if err != nil {
+		return "", err
+	}
+	v4PrivHex, v4Pub, err := generateAccountSecp256k1PrivateKey(btcPub)
+	if err != nil {
+		return "", err
+	}
+	keys.AccountSecp256k1PrivateKey = v4PrivHex
+	outBytes, err := json.MarshalIndent(keys, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	defer clear(outBytes)
+
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".guardian-keys-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if _, err := tmp.Write(outBytes); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return "", err
+	}
+	cleanup = false
+	_ = os.Chmod(path, 0600)
+	return hex.EncodeToString(v4Pub), nil
+}
+
+func accountSecp256k1PublicKey(keys KeyFile, btcPublic []byte) ([]byte, error) {
+	rawHex := strings.TrimSpace(keys.AccountSecp256k1PrivateKey)
+	if rawHex == "" {
+		return nil, nil
+	}
+	b, err := hex.DecodeString(rawHex)
+	if err != nil || len(b) != 32 {
+		return nil, fmt.Errorf("invalid accountSecp256k1 guardian private key")
+	}
+	d := new(big.Int).SetBytes(b)
+	if d.Sign() <= 0 || d.Cmp(btcec.S256().Params().N) >= 0 {
+		return nil, fmt.Errorf("accountSecp256k1 guardian scalar out of range")
+	}
+	k, _ := btcec.PrivKeyFromBytes(b)
+	pub := schnorr.SerializePubKey(k.PubKey())
+	if _, err := curve.ValidateEVMSecp256k1XOnlyPubKey(pub); err != nil {
+		return nil, fmt.Errorf("invalid accountSecp256k1 guardian public key: %w", err)
+	}
+	if len(btcPublic) > 0 && bytes.Equal(pub, btcPublic) {
+		return nil, fmt.Errorf("accountSecp256k1 guardian key must be distinct from btcPublicKey")
+	}
+	return pub, nil
 }
 
 func publicKeys(keys KeyFile) (btc, account []byte, err error) {
@@ -92,13 +220,19 @@ func publicKeys(keys KeyFile) (btc, account []byte, err error) {
 }
 
 type Signer struct {
-	Resolver                 Resolver
-	keys                     KeyFile
-	btcPublic, accountPublic []byte
-	gate                     chan struct{}
+	Resolver                                          Resolver
+	keys                                              KeyFile
+	btcPublic, accountPublic, accountSecp256k1Public []byte
+	gate                                              chan struct{}
 }
 
 func NewSigner(keys KeyFile, btcPublic, accountPublic []byte, resolver Resolver) (*Signer, error) {
+	return NewSignerWithV4(keys, btcPublic, accountPublic, nil, resolver)
+}
+
+                                                                                                                          
+                                                                                                               
+func NewSignerWithV4(keys KeyFile, btcPublic, accountPublic, accountSecp256k1Public []byte, resolver Resolver) (*Signer, error) {
 	b, a, err := publicKeys(keys)
 	if err != nil {
 		return nil, err
@@ -106,10 +240,28 @@ func NewSigner(keys KeyFile, btcPublic, accountPublic []byte, resolver Resolver)
 	if !bytes.Equal(b, btcPublic) || !bytes.Equal(a, accountPublic) {
 		return nil, fmt.Errorf("guardian private keys do not match the pinned public configuration")
 	}
+	v4Pub, err := accountSecp256k1PublicKey(keys, b)
+	if err != nil {
+		return nil, err
+	}
+	var pinnedV4 []byte
+	if len(accountSecp256k1Public) > 0 {
+		if len(v4Pub) != 32 || !bytes.Equal(v4Pub, accountSecp256k1Public) {
+			return nil, fmt.Errorf("guardian accountSecp256k1 private key does not match the pinned public configuration")
+		}
+		pinnedV4 = append([]byte(nil), v4Pub...)
+	}
 	if resolver == nil {
 		return nil, fmt.Errorf("guardian requires its own validating node")
 	}
-	return &Signer{Resolver: resolver, keys: keys, btcPublic: b, accountPublic: a, gate: make(chan struct{}, 1)}, nil
+	return &Signer{
+		Resolver:               resolver,
+		keys:                   keys,
+		btcPublic:              b,
+		accountPublic:          a,
+		accountSecp256k1Public: pinnedV4,
+		gate:                   make(chan struct{}, 1),
+	}, nil
 }
 
 func (s *Signer) Sign(ctx context.Context, r Request) ([][]byte, error) {
@@ -120,15 +272,34 @@ func (s *Signer) Sign(ctx context.Context, r Request) ([][]byte, error) {
 	if intent == nil || intent.Request.JobID != r.JobID || intent.Request.Chain != r.Chain || intent.Request.VaultID != r.VaultID || intent.Request.Epoch != r.Epoch || !bytes.Equal(intent.Request.TemplateHash, r.TemplateHash) || len(intent.Messages) == 0 {
 		return nil, fmt.Errorf("validating node returned a different intent")
 	}
-	algo := pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128
-	pub := s.accountPublic
-	if r.Chain == chain.ChainBTC {
-		algo = pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340
-		pub = s.btcPublic
-	} else if !chain.IsValidChain(r.Chain) {
+	if !chain.IsValidChain(r.Chain) {
 		return nil, fmt.Errorf("unsupported guardian chain")
 	}
-	if intent.SignAlgo != int32(algo) || !bytes.Equal(intent.PublicKey, pub) {
+	algo := pb.SignAlgo(intent.SignAlgo)
+	var pub []byte
+	switch algo {
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340:
+		if r.Chain != chain.ChainBTC {
+			return nil, fmt.Errorf("BIP340 guardian signing only valid for BTC")
+		}
+		pub = s.btcPublic
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128:
+		if r.Chain == chain.ChainBTC {
+			return nil, fmt.Errorf("BN128 guardian signing invalid for BTC")
+		}
+		pub = s.accountPublic
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
+		if r.Chain == chain.ChainBTC {
+			return nil, fmt.Errorf("EVM secp256k1 guardian signing invalid for BTC")
+		}
+		if strings.TrimSpace(s.keys.AccountSecp256k1PrivateKey) == "" || len(s.accountSecp256k1Public) != 32 {
+			return nil, fmt.Errorf("accountSecp256k1 guardian key is not configured for V4 intent")
+		}
+		pub = s.accountSecp256k1Public
+	default:
+		return nil, fmt.Errorf("unsupported guardian sign algorithm: %v", algo)
+	}
+	if !bytes.Equal(intent.PublicKey, pub) {
 		return nil, fmt.Errorf("finalized guardian authority differs from pinned key")
 	}
 	signatures := make([][]byte, len(intent.Messages))
@@ -136,7 +307,8 @@ func (s *Signer) Sign(ctx context.Context, r Request) ([][]byte, error) {
 		if len(m) != 32 {
 			return nil, fmt.Errorf("invalid finalized signing message")
 		}
-		if algo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340 {
+		switch algo {
+		case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340:
 			raw, _ := hex.DecodeString(s.keys.BTCPrivateKey)
 			key, _ := btcec.PrivKeyFromBytes(raw)
 			sig, e := schnorr.Sign(key, m)
@@ -144,8 +316,13 @@ func (s *Signer) Sign(ctx context.Context, r Request) ([][]byte, error) {
 				return nil, e
 			}
 			signatures[i] = sig.Serialize()
-		} else {
+		case pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128:
 			signatures[i], err = s.signAccount(m)
+			if err != nil {
+				return nil, err
+			}
+		case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
+			signatures[i], err = s.signAccountSecp256k1EVM(m)
 			if err != nil {
 				return nil, err
 			}
@@ -156,6 +333,16 @@ func (s *Signer) Sign(ctx context.Context, r Request) ([][]byte, error) {
 		}
 	}
 	return signatures, nil
+}
+
+func (s *Signer) signAccountSecp256k1EVM(m []byte) ([]byte, error) {
+	raw, err := hex.DecodeString(strings.TrimSpace(s.keys.AccountSecp256k1PrivateKey))
+	if err != nil || len(raw) != 32 {
+		return nil, fmt.Errorf("invalid accountSecp256k1 guardian private key")
+	}
+	d := new(big.Int).SetBytes(raw)
+	clear(raw)
+	return frostcrypto.SignSecp256k1EVM(d, m)
 }
 
 func (s *Signer) signAccount(m []byte) ([]byte, error) {

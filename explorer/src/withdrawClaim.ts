@@ -1,14 +1,54 @@
 import { Interface, ZeroAddress, decodeBase58, encodeBase58, getBytes, hexlify, id, keccak256, sha256, toBeHex, toUtf8Bytes } from 'ethers'
 import type { WithdrawResult } from './types'
 
+const BATCH_TUPLE_TYPE = '(bytes32 domain,uint256 chainId,address vault,uint256 epoch,uint256 batchSeq,address[] rewardTokens,(bytes32 requestId,address token,address to,uint256 grossAmount,uint256 rewardIndex)[] items)'
+
 export const WITHDRAW_INTERFACE = new Interface([
-  'function withdrawBatch((bytes32 domain,uint256 chainId,address vault,uint256 epoch,uint256 batchSeq,address[] rewardTokens,(bytes32 requestId,address token,address to,uint256 grossAmount,uint256 rewardIndex)[] items) batch,(uint256 rx,uint256 ry,uint256 s) signature,(uint256 rx,uint256 ry,uint256 s) guardianSignature)',
+  `function withdrawBatch(${BATCH_TUPLE_TYPE} batch,(uint256 rx,uint256 ry,uint256 s) signature,(uint256 rx,uint256 ry,uint256 s) guardianSignature)`,
 ])
 export const HANDOVER_CERTIFICATE_TYPE = '(uint256 fromEpoch,uint256 toEpoch,uint256 newPx,uint256 newPy,uint256 frozenNextBatchSeq,uint256 rx,uint256 ry,uint256 s,uint256 guardianRx,uint256 guardianRy,uint256 guardianS)'
 export const WITHDRAW_WITH_HANDOVERS_INTERFACE = new Interface([
-  `function withdrawBatchWithHandovers((bytes32 domain,uint256 chainId,address vault,uint256 epoch,uint256 batchSeq,address[] rewardTokens,(bytes32 requestId,address token,address to,uint256 grossAmount,uint256 rewardIndex)[] items) batch,(uint256 rx,uint256 ry,uint256 s) withdrawalSignature,(uint256 rx,uint256 ry,uint256 s) guardianSignature,${HANDOVER_CERTIFICATE_TYPE}[] certificates)`,
+  `function withdrawBatchWithHandovers(${BATCH_TUPLE_TYPE} batch,(uint256 rx,uint256 ry,uint256 s) withdrawalSignature,(uint256 rx,uint256 ry,uint256 s) guardianSignature,${HANDOVER_CERTIFICATE_TYPE}[] certificates)`,
   `function catchUpAuthority(${HANDOVER_CERTIFICATE_TYPE}[] certificates)`,
 ])
+
+export const WITHDRAW_V4_INTERFACE = new Interface([
+  `function withdrawBatch(${BATCH_TUPLE_TYPE} batch,(uint256 e,uint256 s) signature,(uint256 e,uint256 s) guardianSignature)`,
+])
+export const HANDOVER_CERTIFICATE_V4_TYPE = '(uint256 fromEpoch,uint256 toEpoch,uint256 newPx,uint256 frozenNextBatchSeq,uint256 e,uint256 s,uint256 guardianE,uint256 guardianS)'
+export const WITHDRAW_WITH_HANDOVERS_V4_INTERFACE = new Interface([
+  `function withdrawBatchWithHandovers(${BATCH_TUPLE_TYPE} batch,(uint256 e,uint256 s) withdrawalSignature,(uint256 e,uint256 s) guardianSignature,${HANDOVER_CERTIFICATE_V4_TYPE}[] certificates)`,
+  `function catchUpAuthority(${HANDOVER_CERTIFICATE_V4_TYPE}[] certificates)`,
+])
+export const RECEIVE_SWEEP_INTERFACE = new Interface([
+  'function receiveSweepFromLegacyVault(bytes legacyWithdrawCalldata,address[] rewardTokens)',
+])
+
+export const SECP256K1_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141n
+export const SECP256K1_GX = 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798n
+
+export type AccountAuthorityProtocol = 3 | 4
+
+export function isAccountAuthorityProtocol(value: unknown): value is AccountAuthorityProtocol {
+  return value === 3 || value === 4
+}
+
+export function withdrawInterfacesForProtocol(protocol: AccountAuthorityProtocol) {
+  return protocol === 4
+    ? { batch: WITHDRAW_V4_INTERFACE, handovers: WITHDRAW_WITH_HANDOVERS_V4_INTERFACE, domain: id('DEX_VAULT_MIXED_WITHDRAW_BATCH_V4') }
+    : { batch: WITHDRAW_INTERFACE, handovers: WITHDRAW_WITH_HANDOVERS_INTERFACE, domain: id('DEX_VAULT_MIXED_WITHDRAW_BATCH_V1') }
+}
+
+export function assertSecp256k1Scalar(value: bigint, name: string): bigint {
+  if (value <= 0n || value >= SECP256K1_N) throw new Error(`Invalid secp256k1 ${name}`)
+  return value
+}
+
+export function assertSecp256k1XOnlyPubkey(px: bigint, name = 'pubkey'): bigint {
+  if (px <= 0n || px >= SECP256K1_N || px === SECP256K1_GX) throw new Error(`Invalid secp256k1 ${name}`)
+  return px
+}
+
 const MAX_UINT256 = (1n << 256n) - 1n
 
 export function unsignedInteger(value: unknown, name: string, positive = false): bigint {
@@ -43,6 +83,7 @@ export function claimTronBase58(address: string): string {
 
 export interface ValidatedWithdrawCall {
   kind: 'btc' | 'evm' | 'tron'
+  authorityProtocol?: AccountAuthorityProtocol
   result: WithdrawResult
   calldata: string
   vaultAddress: string
@@ -53,16 +94,24 @@ export interface ValidatedWithdrawCall {
   items?: ValidatedWithdrawBatchItem[]
   operatorSignature?: WithdrawalSignature
   guardianSignature?: WithdrawalSignature
+  sweepTargetVaultAddress?: string
+  receiveSweepCalldata?: string
 }
 
 export interface WithdrawalSignature {
-  rx: string
-  ry: string
+  rx?: string
+  ry?: string
+  e?: string
   s: string
 }
 
-function signatureSnapshot(value: { rx: bigint; ry: bigint; s: bigint }): WithdrawalSignature {
-  return { rx: value.rx.toString(), ry: value.ry.toString(), s: value.s.toString() }
+function signatureSnapshot(protocol: AccountAuthorityProtocol, value: any): WithdrawalSignature {
+  if (protocol === 4) {
+    const e = assertSecp256k1Scalar(BigInt(value.e), 'signature e')
+    const s = assertSecp256k1Scalar(BigInt(value.s), 'signature s')
+    return { e: e.toString(), s: s.toString() }
+  }
+  return { rx: BigInt(value.rx).toString(), ry: BigInt(value.ry).toString(), s: BigInt(value.s).toString() }
 }
 
 export interface ValidatedWithdrawBatchItem {
@@ -145,7 +194,9 @@ export function validateWithdrawResult(result: WithdrawResult): ValidatedWithdra
     }
     return { kind: 'btc', result, calldata: '', vaultAddress: '', receiverAddress: result.receiver, tokenAddress: '' }
   }
-  if (result.authority_protocol !== 3) throw new Error('Unsupported authority protocol')
+  if (!isAccountAuthorityProtocol(result.authority_protocol)) throw new Error('Unsupported authority protocol')
+  const protocol = result.authority_protocol
+  const interfaces = withdrawInterfacesForProtocol(protocol)
   unsignedInteger(result.dex_chain_id, 'DEX chain ID', true)
   if (!['ETH', 'BNB', 'BASE', 'ARB', 'TRX'].includes(chain)) throw new Error('Unsupported withdrawal chain')
   const tron = chain === 'TRX'
@@ -166,37 +217,58 @@ export function validateWithdrawResult(result: WithdrawResult): ValidatedWithdra
   if (result.request_id?.toLowerCase() !== requestID) throw new Error('Withdrawal request ID mismatch')
   const calldata = result.calldata || ''
   if (!/^0x(?:[0-9a-fA-F]{2})+$/.test(calldata) || calldata.length > 32768) throw new Error('Invalid withdrawal calldata')
-  const handovers = calldata.slice(0, 10).toLowerCase() === WITHDRAW_WITH_HANDOVERS_INTERFACE.getFunction('withdrawBatchWithHandovers')!.selector.toLowerCase()
+  const selector = calldata.slice(0, 10).toLowerCase()
+  const batchSelector = interfaces.batch.getFunction('withdrawBatch')!.selector.toLowerCase()
+  const handoverSelector = interfaces.handovers.getFunction('withdrawBatchWithHandovers')!.selector.toLowerCase()
+  if (selector !== batchSelector && selector !== handoverSelector) throw new Error('Withdrawal calldata selector does not match authority protocol')
+  const handovers = selector === handoverSelector
   let canonicalCalldata: string
   let batch: any
   let operatorSignature: WithdrawalSignature | undefined
   let guardianSignature: WithdrawalSignature | undefined
+  let certificateCount = 0
   try {
     if (handovers) {
-      const args = WITHDRAW_WITH_HANDOVERS_INTERFACE.decodeFunctionData('withdrawBatchWithHandovers', calldata)
-      canonicalCalldata = WITHDRAW_WITH_HANDOVERS_INTERFACE.encodeFunctionData('withdrawBatchWithHandovers', args)
-      operatorSignature = signatureSnapshot(args[1])
-      guardianSignature = signatureSnapshot(args[2])
-      if (args[3].length > 8) throw new Error('certificate limit')
+      const args = interfaces.handovers.decodeFunctionData('withdrawBatchWithHandovers', calldata)
+      canonicalCalldata = interfaces.handovers.encodeFunctionData('withdrawBatchWithHandovers', args)
+      operatorSignature = signatureSnapshot(protocol, args[1])
+      guardianSignature = signatureSnapshot(protocol, args[2])
+      certificateCount = args[3].length
+      if (certificateCount > 8) throw new Error('certificate limit')
       let previous: bigint | undefined
       for (const certificate of args[3]) {
         if (BigInt(certificate.toEpoch) !== BigInt(certificate.fromEpoch) + 1n || (previous !== undefined && previous !== BigInt(certificate.fromEpoch))) throw new Error('certificate chain')
+        if (protocol === 4) {
+          assertSecp256k1XOnlyPubkey(BigInt(certificate.newPx), 'handover newPx')
+          assertSecp256k1Scalar(BigInt(certificate.e), 'handover e')
+          assertSecp256k1Scalar(BigInt(certificate.s), 'handover s')
+          assertSecp256k1Scalar(BigInt(certificate.guardianE), 'handover guardianE')
+          assertSecp256k1Scalar(BigInt(certificate.guardianS), 'handover guardianS')
+        }
         previous = BigInt(certificate.toEpoch)
       }
       if (previous !== undefined && previous !== epoch) throw new Error('certificate target')
       batch = args[0]
     } else {
-      const args = WITHDRAW_INTERFACE.decodeFunctionData('withdrawBatch', calldata)
-      canonicalCalldata = WITHDRAW_INTERFACE.encodeFunctionData('withdrawBatch', args)
-      operatorSignature = signatureSnapshot(args[1])
-      guardianSignature = signatureSnapshot(args[2])
+      const args = interfaces.batch.decodeFunctionData('withdrawBatch', calldata)
+      canonicalCalldata = interfaces.batch.encodeFunctionData('withdrawBatch', args)
+      operatorSignature = signatureSnapshot(protocol, args[1])
+      guardianSignature = signatureSnapshot(protocol, args[2])
       batch = args[0]
     }
   } catch { throw new Error('Invalid withdrawal calldata encoding') }
   if (canonicalCalldata.toLowerCase() !== calldata.toLowerCase()) throw new Error('Noncanonical withdrawal calldata')
-  if (Boolean(result.includes_handover) !== (handovers && WITHDRAW_WITH_HANDOVERS_INTERFACE.decodeFunctionData('withdrawBatchWithHandovers', calldata)[3].length > 0)) throw new Error('Withdrawal handover marker mismatch')
+  if (protocol === 4) {
+    if ((result.operator_sig_e !== undefined && result.operator_sig_e !== operatorSignature!.e) ||
+      (result.operator_sig_s !== undefined && result.operator_sig_s !== operatorSignature!.s) ||
+      (result.guardian_sig_e !== undefined && result.guardian_sig_e !== guardianSignature!.e) ||
+      (result.guardian_sig_s !== undefined && result.guardian_sig_s !== guardianSignature!.s)) {
+      throw new Error('V4 signature metadata does not match calldata')
+    }
+  }
+  if (Boolean(result.includes_handover) !== (handovers && certificateCount > 0)) throw new Error('Withdrawal handover marker mismatch')
   const batchSeq = unsignedInteger(String(batch.batchSeq), 'batch sequence', true)
-  if (String(batch.domain).toLowerCase() !== id('DEX_VAULT_MIXED_WITHDRAW_BATCH_V1').toLowerCase() || BigInt(batch.chainId) !== chainID ||
+  if (String(batch.domain).toLowerCase() !== interfaces.domain.toLowerCase() || BigInt(batch.chainId) !== chainID ||
     normalizeClaimAddress(String(batch.vault), tron) !== vaultAddress || BigInt(batch.epoch) !== epoch ||
     !Array.isArray(batch.rewardTokens) || !Array.isArray(batch.items) || batch.items.length < 1 || batch.items.length > 64 ||
     batch.rewardTokens.length < 1 || batch.rewardTokens.length > batch.items.length) {
@@ -260,9 +332,36 @@ export function validateWithdrawResult(result: WithdrawResult): ValidatedWithdra
       throw new Error('Withdrawal result batch items mismatch')
     }
   }
+  let sweepTargetVaultAddress: string | undefined
+  let receiveSweepCalldata: string | undefined
+  if (result.receive_sweep_calldata !== undefined || result.is_vault_sweep) {
+    if (result.receive_sweep_calldata !== undefined) {
+      if (!result.is_vault_sweep || protocol !== 3) throw new Error('Sweep calldata requires a V3 vault sweep withdrawal')
+      sweepTargetVaultAddress = normalizeClaimAddress(result.sweep_target_vault_address, tron)
+      if (sweepTargetVaultAddress === ZeroAddress || sweepTargetVaultAddress !== receiverAddress) throw new Error('Sweep target vault address mismatch')
+      const sweepHex = result.receive_sweep_calldata
+      if (!/^0x(?:[0-9a-fA-F]{2})+$/.test(sweepHex) || sweepHex.length > 65536) throw new Error('Invalid receiveSweepFromLegacyVault calldata')
+      let decodedSweep: any
+      let canonicalSweep: string
+      try {
+        decodedSweep = RECEIVE_SWEEP_INTERFACE.decodeFunctionData('receiveSweepFromLegacyVault', sweepHex)
+        canonicalSweep = RECEIVE_SWEEP_INTERFACE.encodeFunctionData('receiveSweepFromLegacyVault', decodedSweep)
+      } catch { throw new Error('Invalid receiveSweepFromLegacyVault calldata encoding') }
+      if (canonicalSweep.toLowerCase() !== sweepHex.toLowerCase() || String(decodedSweep[0]).toLowerCase() !== calldata.toLowerCase()) {
+        throw new Error('Sweep calldata does not wrap the legacy withdrawal batch')
+      }
+      const sweepTokens = (decodedSweep[1] as unknown[]).map(value => normalizeClaimAddress(String(value), tron))
+      if (sweepTokens.length !== rewardTokens.length || sweepTokens.some((value, index) => value !== rewardTokens[index])) {
+        throw new Error('Sweep reward tokens do not match withdrawal batch')
+      }
+      receiveSweepCalldata = sweepHex
+    }
+  }
   return {
-    kind: tron ? 'tron' : 'evm', result, calldata, vaultAddress, receiverAddress, tokenAddress,
+    kind: tron ? 'tron' : 'evm', authorityProtocol: protocol, result, calldata, vaultAddress, receiverAddress, tokenAddress,
     batchSeq: batchSeq.toString(), rewardTokens, items, operatorSignature, guardianSignature,
+    ...(sweepTargetVaultAddress ? { sweepTargetVaultAddress } : {}),
+    ...(receiveSweepCalldata ? { receiveSweepCalldata } : {}),
   }
 }
 

@@ -72,7 +72,7 @@ func (x *Executor) applyProtocolMigrations(sv StateView, height uint64) error {
 			if version+1 != upgrade.Version {
 				return fmt.Errorf("cannot apply protocol upgrade v%d from state v%d", upgrade.Version, version)
 			}
-			if err := applyProtocolUpgrade(sv, upgrade); err != nil {
+			if err := applyProtocolUpgradeAt(sv, x.networkChainID, height, upgrade); err != nil {
 				return fmt.Errorf("apply protocol upgrade v%d (%s): %w", upgrade.Version, upgrade.ID, err)
 			}
 			version = upgrade.Version
@@ -90,6 +90,10 @@ func (x *Executor) applyProtocolMigrations(sv StateView, height uint64) error {
 }
 
 func applyProtocolUpgrade(sv StateView, upgrade protocol.Upgrade) error {
+	return applyProtocolUpgradeAt(sv, networkChainIDFromView(sv), upgrade.ActivationHeight, upgrade)
+}
+
+func applyProtocolUpgradeAt(sv StateView, chainID, height uint64, upgrade protocol.Upgrade) error {
 	switch upgrade.ID {
 	case protocol.UpgradeBTCFeeConfigV2:
 		return migrateBTCFeeConfigV2(sv)
@@ -98,6 +102,10 @@ func applyProtocolUpgrade(sv StateView, upgrade protocol.Upgrade) error {
 	case protocol.UpgradeLocal20EVMFee:
 		                                                               
 		return nil
+	case protocol.UpgradeEVMV4Init:
+		return migrateEVMV4Init(sv, chainID, height)
+	case protocol.UpgradeEVMV4Activate:
+		return migrateEVMV4Activate(sv, chainID, height)
 	default:
 		return fmt.Errorf("binary does not implement migration %q", upgrade.ID)
 	}

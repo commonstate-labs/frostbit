@@ -18,7 +18,11 @@ var VaultCommitteeTiers = [...]int{4, 8, 20, 32, 64, 100}
                                                                               
                                                                            
                                                              
-const VaultCandidateSnapshotLimit = 175
+const (
+	VaultCandidateSnapshotLimit = 175
+	                                                                                                                        
+	MaxVaultsPerChain uint32 = 2
+)
 
                                                                                
                                                                              
@@ -185,11 +189,45 @@ func ValidateOnChainVaultCommitteePolicy(cfg *pb.FrostVaultConfig) error {
 	if cfg == nil {
 		return fmt.Errorf("on-chain FROST vault config is nil")
 	}
-	if strings.TrimSpace(cfg.Chain) == "" {
+	chainName := strings.ToLower(strings.TrimSpace(cfg.Chain))
+	if chainName == "" {
 		return fmt.Errorf("on-chain FROST vault chain is empty")
 	}
-	if cfg.VaultCount != 1 {
-		return fmt.Errorf("on-chain FROST vault count must be 1, got %d", cfg.VaultCount)
+	if len(cfg.VaultSpecs) == 0 {
+		if cfg.VaultCount != 1 {
+			return fmt.Errorf("on-chain FROST vault count must be 1, got %d", cfg.VaultCount)
+		}
+	} else {
+		maxVaults := MaxVaultsPerChain
+		if chainName == "btc" {
+			maxVaults = 1
+		}
+		if cfg.VaultCount == 0 || cfg.VaultCount > maxVaults {
+			return fmt.Errorf("on-chain FROST vault count for %s must be in [1,%d], got %d", chainName, maxVaults, cfg.VaultCount)
+		}
+		if int(cfg.VaultCount) != len(cfg.VaultSpecs) {
+			return fmt.Errorf("on-chain FROST vault_specs length %d must equal vault_count %d", len(cfg.VaultSpecs), cfg.VaultCount)
+		}
+		for i, spec := range cfg.VaultSpecs {
+			if spec == nil || spec.VaultId != uint32(i) {
+				return fmt.Errorf("on-chain FROST vault_specs[%d] has invalid vault_id", i)
+			}
+			if chainName == "btc" {
+				if spec.SignAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340 {
+					return fmt.Errorf("on-chain BTC vault_specs[%d] has unsupported sign_algo %v", i, spec.SignAlgo)
+				}
+				continue
+			}
+			if !protocol.IsAccountSignAlgo(spec.SignAlgo) {
+				return fmt.Errorf("on-chain %s vault_specs[%d] has unsupported sign_algo %v", chainName, i, spec.SignAlgo)
+			}
+			if wantProto := protocol.AuthorityProtocolForAlgo(spec.SignAlgo); spec.AuthorityProtocol != wantProto {
+				return fmt.Errorf("on-chain %s vault_specs[%d] authority_protocol=%d want %d", chainName, i, spec.AuthorityProtocol, wantProto)
+			}
+			if len(spec.GuardianPubkey) == 0 {
+				return fmt.Errorf("on-chain %s vault_specs[%d] guardian_pubkey is empty", chainName, i)
+			}
+		}
 	}
 	if cfg.CommitteeSize != uint32(VaultCommitteeTiers[0]) {
 		return fmt.Errorf("on-chain FROST initial committee size must be 4, got %d", cfg.CommitteeSize)

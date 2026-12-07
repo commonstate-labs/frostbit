@@ -9,12 +9,36 @@ import (
 
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 )
 
 const minerRegistrationPoPDomain = "dex/miner-registration/v1"
+
+                                                                                                                                  
+func resolveMinerTxContext(sv StateView, base *pb.BaseMessage) (uint64, uint64, error) {
+	chainID := networkChainIDFromView(sv)
+	if chainID != 0 {
+		if base != nil && base.ChainId != 0 && base.ChainId != chainID {
+			return 0, 0, fmt.Errorf("transaction chain_id %d does not match executor network %d", base.ChainId, chainID)
+		}
+	} else if base != nil {
+		chainID = base.ChainId
+	}
+	if sv != nil {
+		if h, ok := sv.(interface{ ExecutionHeight() (uint64, bool) }); ok {
+			if boundHeight, bound := h.ExecutionHeight(); bound {
+				return chainID, boundHeight, nil
+			}
+		}
+	}
+	if base != nil {
+		return chainID, base.ExecutedHeight, nil
+	}
+	return chainID, 0, nil
+}
 
 func writeMinerRegistrationField(h interface{ Write([]byte) (int, error) }, value []byte) {
 	var size [4]byte
@@ -140,6 +164,82 @@ func verifyMinerRegistrationPoP(tx *pb.MinerTx, blsKey []byte) error {
 	return nil
 }
 
+                                                                                                     
+func canonicalMinerBLS12381Key(raw []byte) ([]byte, error) {
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("missing miner BLS12-381 public key")
+	}
+	if _, err := utils.DecodeCanonicalBLS12381PublicKey(raw); err != nil {
+		return nil, fmt.Errorf("invalid miner BLS12-381 public key: %w", err)
+	}
+	return append([]byte(nil), raw...), nil
+}
+
+                                                                                                                   
+func verifyMinerBLS12381PoP(chainID uint64, hotAddress string, secpKey, bls12381Key, proof []byte) error {
+	if len(proof) == 0 {
+		return fmt.Errorf("missing miner BLS12-381 proof-of-possession")
+	}
+	if err := utils.VerifyBLS12381PoP(chainID, hotAddress, secpKey, bls12381Key, proof); err != nil {
+		return fmt.Errorf("invalid miner BLS12-381 proof-of-possession: %w", err)
+	}
+	return nil
+}
+
+                                                                                                                                    
+func bindMinerBLS12381Key(sv StateView, account *pb.Account, hotAddress string, secpKey, bls12381Key []byte) (bool, error) {
+	accountChanged, ownerOp, err := bindMinerBLS12381KeyWithOp(sv, account, hotAddress, secpKey, bls12381Key)
+	return accountChanged || ownerOp != nil, err
+}
+
+func bindMinerBLS12381KeyWithOp(sv StateView, account *pb.Account, hotAddress string, secpKey, bls12381Key []byte) (bool, *WriteOp, error) {
+	if account == nil || account.Address != hotAddress {
+		return false, nil, fmt.Errorf("miner account identity mismatch")
+	}
+	if account.PublicKeys != nil && account.PublicKeys.Keys != nil {
+		if existing := account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)]; len(existing) > 0 && !bytes.Equal(existing, secpKey) {
+			return false, nil, fmt.Errorf("registered miner secp256k1 key is immutable")
+		}
+		if existing := account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2)]; len(existing) > 0 && !bytes.Equal(existing, bls12381Key) {
+			return false, nil, fmt.Errorf("registered miner BLS12-381 key is immutable")
+		}
+	}
+	ownerKey := keys.KeyMinerBLS12381PublicKeyOwner(bls12381Key)
+	existingOwner, exists, err := sv.Get(ownerKey)
+	if err != nil {
+		return false, nil, fmt.Errorf("read miner BLS12-381 key binding: %w", err)
+	}
+	if exists && string(existingOwner) != hotAddress {
+		return false, nil, fmt.Errorf("miner BLS12-381 public key is already bound to another hot address")
+	}
+
+	accountChanged := false
+	needSecp := account.PublicKeys == nil || len(account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)]) == 0
+	needBLS12381 := account.PublicKeys == nil || len(account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2)]) == 0
+	if needSecp || needBLS12381 {
+		if account.PublicKeys == nil {
+			account.PublicKeys = &pb.PublicKeys{Keys: make(map[int32][]byte)}
+		} else if account.PublicKeys.Keys == nil {
+			account.PublicKeys.Keys = make(map[int32][]byte)
+		}
+		if needSecp {
+			account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)] = append([]byte(nil), secpKey...)
+			accountChanged = true
+		}
+		if needBLS12381 {
+			account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2)] = append([]byte(nil), bls12381Key...)
+			accountChanged = true
+		}
+	}
+	var ownerOp *WriteOp
+	if !exists {
+		val := []byte(hotAddress)
+		sv.Set(ownerKey, val)
+		ownerOp = &WriteOp{Key: ownerKey, Value: val, Category: "miner_identity"}
+	}
+	return accountChanged, ownerOp, nil
+}
+
 func completeRegisteredMinerIdentity(account *pb.Account, hot string, signingSecp []byte) ([]byte, error) {
 	if account == nil || account.Address != hot || account.PublicKeys == nil {
 		return nil, fmt.Errorf("miner identity is incomplete")
@@ -164,10 +264,32 @@ func completeRegisteredMinerIdentity(account *pb.Account, hot string, signingSec
 	return registeredBLS, nil
 }
 
-                                                                            
-                                                                               
-                            
-func prepareMinerIdentity(tx *pb.MinerTx, account *pb.Account, sv StateView) (string, *WriteOp, error) {
+func completeRegisteredMinerIdentityPhaseB(account *pb.Account, hot string, signingSecp []byte) ([]byte, error) {
+	if account == nil || account.Address != hot || account.PublicKeys == nil {
+		return nil, fmt.Errorf("miner identity is incomplete")
+	}
+	registeredSecp := account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)]
+	if !bytes.Equal(registeredSecp, signingSecp) {
+		return nil, fmt.Errorf("registered miner secp256k1 key does not match signer")
+	}
+	registeredBLS12381, err := canonicalMinerBLS12381Key(account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2)])
+	if err != nil {
+		return nil, fmt.Errorf("miner BLS12-381 identity is incomplete: %w", err)
+	}
+	if strings.TrimSpace(account.Ip) == "" {
+		return nil, fmt.Errorf("miner identity is incomplete: endpoint is missing")
+	}
+	if strings.TrimSpace(account.RewardAddress) == "" {
+		return nil, fmt.Errorf("miner identity is incomplete: reward_address is missing")
+	}
+	if _, err := canonicalMinerRewardAddress(hot, account.RewardAddress); err != nil {
+		return nil, fmt.Errorf("miner identity is incomplete: %w", err)
+	}
+	return registeredBLS12381, nil
+}
+
+                                                                                                                                        
+func prepareMinerIdentity(tx *pb.MinerTx, account *pb.Account, sv StateView) (string, []WriteOp, error) {
 	hot := ResolveMinerHot(tx)
 	secpKey, err := canonicalMinerSecpKey(tx.Base)
 	if err != nil {
@@ -178,6 +300,22 @@ func prepareMinerIdentity(tx *pb.MinerTx, account *pb.Account, sv StateView) (st
 	}
 	if account.IsMiner && strings.TrimSpace(account.RewardAddress) == "" {
 		return "", nil, fmt.Errorf("existing miner has no fixed reward_address; migrate genesis state before accepting ADD")
+	}
+
+	chainID, height, err := resolveMinerTxContext(sv, tx.Base)
+	if err != nil {
+		return "", nil, err
+	}
+	phaseAActive := protocol.BLS12381PhaseAActive(chainID, height)
+	phaseBActive := protocol.BLS12381BlockCryptoActive(chainID, height)
+	hasBLS12381PK := len(tx.Bls12381PublicKey) > 0
+	hasBLS12381Proof := len(tx.Bls12381Proof) > 0
+	if !phaseAActive {
+		if hasBLS12381PK || hasBLS12381Proof {
+			return "", nil, fmt.Errorf("BLS12-381 miner registration is not active at height %d", height)
+		}
+	} else if hasBLS12381PK != hasBLS12381Proof {
+		return "", nil, fmt.Errorf("bls12381_public_key and bls12381_proof must be provided together")
 	}
 
 	rewardInput := tx.RewardAddress
@@ -192,6 +330,11 @@ func prepareMinerIdentity(tx *pb.MinerTx, account *pb.Account, sv StateView) (st
 		return "", nil, err
 	}
 
+	if phaseBActive {
+		return prepareMinerIdentityPhaseB(tx, account, sv, chainID, hot, secpKey, reward, hasBLS12381PK)
+	}
+
+	var ops []WriteOp
 	registeredBLS, completeErr := completeRegisteredMinerIdentity(account, hot, secpKey)
 	if completeErr == nil {
 		if len(tx.BlsPublicKey) > 0 && !bytes.Equal(tx.BlsPublicKey, registeredBLS) {
@@ -200,13 +343,35 @@ func prepareMinerIdentity(tx *pb.MinerTx, account *pb.Account, sv StateView) (st
 		if endpoint := strings.TrimSpace(tx.Endpoint); endpoint != "" && endpoint != account.Ip {
 			return "", nil, fmt.Errorf("registered endpoint must be updated with MinerInfoTx")
 		}
+		_, bnOp, err := bindMinerBLSKey(sv, hot, registeredBLS, reward)
+		if err != nil {
+			return "", nil, err
+		}
+		if bnOp != nil {
+			ops = append(ops, *bnOp)
+		}
+		                                                                                                                            
+		if phaseAActive && hasBLS12381PK {
+			bls12381Key, err := canonicalMinerBLS12381Key(tx.Bls12381PublicKey)
+			if err != nil {
+				return "", nil, err
+			}
+			if err := verifyMinerBLS12381PoP(chainID, hot, secpKey, bls12381Key, tx.Bls12381Proof); err != nil {
+				return "", nil, err
+			}
+			_, ownerOp, err := bindMinerBLS12381KeyWithOp(sv, account, hot, secpKey, bls12381Key)
+			if err != nil {
+				return "", nil, err
+			}
+			if ownerOp != nil {
+				ops = append(ops, *ownerOp)
+			}
+		}
 		account.RewardAddress = reward
-		return bindMinerBLSKey(sv, hot, registeredBLS, reward)
+		return reward, ops, nil
 	}
 
-	                                                                              
-	                                                                            
-	                                                            
+	                                                                                                                            
 	blsKey, err := canonicalMinerBLSKey(tx.BlsPublicKey)
 	if err != nil {
 		return "", nil, fmt.Errorf("incomplete miner identity requires registration fields: %w", err)
@@ -214,23 +379,160 @@ func prepareMinerIdentity(tx *pb.MinerTx, account *pb.Account, sv StateView) (st
 	if err := verifyMinerRegistrationPoP(tx, blsKey); err != nil {
 		return "", nil, err
 	}
+	var bls12381Key []byte
+	if phaseAActive {
+		bls12381Key, err = canonicalMinerBLS12381Key(tx.Bls12381PublicKey)
+		if err != nil {
+			return "", nil, fmt.Errorf("Phase A miner registration requires BLS12-381 key: %w", err)
+		}
+		if err := verifyMinerBLS12381PoP(chainID, hot, secpKey, bls12381Key, tx.Bls12381Proof); err != nil {
+			return "", nil, err
+		}
+	}
+	if account.PublicKeys != nil && account.PublicKeys.Keys != nil {
+		if existing := account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)]; len(existing) > 0 && !bytes.Equal(existing, secpKey) {
+			return "", nil, fmt.Errorf("registered miner secp256k1 key is immutable")
+		}
+		if existing := account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)]; len(existing) > 0 && !bytes.Equal(existing, blsKey) {
+			return "", nil, fmt.Errorf("registered miner BLS key is immutable")
+		}
+	}
+	_, bnOp, err := bindMinerBLSKey(sv, hot, blsKey, reward)
+	if err != nil {
+		return "", nil, err
+	}
+	if bnOp != nil {
+		ops = append(ops, *bnOp)
+	}
+	if phaseAActive {
+		_, ownerOp, err := bindMinerBLS12381KeyWithOp(sv, account, hot, secpKey, bls12381Key)
+		if err != nil {
+			return "", nil, err
+		}
+		if ownerOp != nil {
+			ops = append(ops, *ownerOp)
+		}
+	}
 	if account.PublicKeys == nil {
 		account.PublicKeys = &pb.PublicKeys{Keys: make(map[int32][]byte)}
-	}
-	if account.PublicKeys.Keys == nil {
+	} else if account.PublicKeys.Keys == nil {
 		account.PublicKeys.Keys = make(map[int32][]byte)
-	}
-	if existing := account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)]; len(existing) > 0 && !bytes.Equal(existing, secpKey) {
-		return "", nil, fmt.Errorf("registered miner secp256k1 key is immutable")
-	}
-	if existing := account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)]; len(existing) > 0 && !bytes.Equal(existing, blsKey) {
-		return "", nil, fmt.Errorf("registered miner BLS key is immutable")
 	}
 	account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)] = append([]byte(nil), secpKey...)
 	account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)] = append([]byte(nil), blsKey...)
 	account.Ip = strings.TrimSpace(tx.Endpoint)
 	account.RewardAddress = reward
-	return bindMinerBLSKey(sv, hot, blsKey, reward)
+	return reward, ops, nil
+}
+
+func prepareMinerIdentityPhaseB(tx *pb.MinerTx, account *pb.Account, sv StateView, chainID uint64, hot string, secpKey []byte, reward string, hasBLS12381PK bool) (string, []WriteOp, error) {
+	if len(tx.BlsProof) > 0 && len(tx.BlsPublicKey) == 0 {
+		return "", nil, fmt.Errorf("bls_public_key is required when bls_proof is provided")
+	}
+	var existingBN256 []byte
+	if account.PublicKeys != nil && account.PublicKeys.Keys != nil {
+		if existing := account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)]; len(existing) > 0 && !bytes.Equal(existing, secpKey) {
+			return "", nil, fmt.Errorf("registered miner secp256k1 key is immutable")
+		}
+		existingBN256 = account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)]
+	}
+
+	                                                                                                                              
+	var optionalBNKey []byte
+	var optionalBNOp *WriteOp
+	if len(tx.BlsPublicKey) > 0 {
+		bnKey, err := canonicalMinerBLSKey(tx.BlsPublicKey)
+		if err != nil {
+			return "", nil, err
+		}
+		if len(existingBN256) > 0 {
+			if !bytes.Equal(existingBN256, bnKey) {
+				return "", nil, fmt.Errorf("registered miner BLS key is immutable")
+			}
+		} else {
+			if err := verifyMinerRegistrationPoP(tx, bnKey); err != nil {
+				return "", nil, err
+			}
+			_, bnOp, err := bindMinerBLSKey(sv, hot, bnKey, reward)
+			if err != nil {
+				return "", nil, err
+			}
+			optionalBNKey, optionalBNOp = bnKey, bnOp
+		}
+	}
+
+	var ops []WriteOp
+	if registeredBLS12381, err := completeRegisteredMinerIdentityPhaseB(account, hot, secpKey); err == nil {
+		if endpoint := strings.TrimSpace(tx.Endpoint); endpoint != "" && endpoint != account.Ip {
+			return "", nil, fmt.Errorf("registered endpoint must be updated with MinerInfoTx")
+		}
+		if hasBLS12381PK {
+			bls12381Key, err := canonicalMinerBLS12381Key(tx.Bls12381PublicKey)
+			if err != nil {
+				return "", nil, err
+			}
+			if !bytes.Equal(bls12381Key, registeredBLS12381) {
+				return "", nil, fmt.Errorf("registered miner BLS12-381 key is immutable")
+			}
+			if err := verifyMinerBLS12381PoP(chainID, hot, secpKey, bls12381Key, tx.Bls12381Proof); err != nil {
+				return "", nil, err
+			}
+		}
+		_, ownerOp, err := bindMinerBLS12381KeyWithOp(sv, account, hot, secpKey, registeredBLS12381)
+		if err != nil {
+			return "", nil, err
+		}
+		if optionalBNOp != nil {
+			ops = append(ops, *optionalBNOp)
+		}
+		if len(optionalBNKey) > 0 {
+			account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)] = append([]byte(nil), optionalBNKey...)
+		}
+		if ownerOp != nil {
+			ops = append(ops, *ownerOp)
+		}
+		account.RewardAddress = reward
+		return reward, ops, nil
+	}
+
+	                                                                                                               
+	endpoint := strings.TrimSpace(tx.Endpoint)
+	if existingEP := strings.TrimSpace(account.Ip); existingEP != "" {
+		if endpoint != "" && endpoint != existingEP {
+			return "", nil, fmt.Errorf("registered endpoint must be updated with MinerInfoTx")
+		}
+		endpoint = existingEP
+	} else {
+		if endpoint == "" {
+			return "", nil, fmt.Errorf("endpoint is required for miner registration")
+		}
+		if err := validateMinerEndpoint(endpoint); err != nil {
+			return "", nil, err
+		}
+	}
+	bls12381Key, err := canonicalMinerBLS12381Key(tx.Bls12381PublicKey)
+	if err != nil {
+		return "", nil, fmt.Errorf("Phase B miner registration requires BLS12-381 key: %w", err)
+	}
+	if err := verifyMinerBLS12381PoP(chainID, hot, secpKey, bls12381Key, tx.Bls12381Proof); err != nil {
+		return "", nil, err
+	}
+	_, ownerOp, err := bindMinerBLS12381KeyWithOp(sv, account, hot, secpKey, bls12381Key)
+	if err != nil {
+		return "", nil, err
+	}
+	if optionalBNOp != nil {
+		ops = append(ops, *optionalBNOp)
+	}
+	if len(optionalBNKey) > 0 {
+		account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)] = append([]byte(nil), optionalBNKey...)
+	}
+	if ownerOp != nil {
+		ops = append(ops, *ownerOp)
+	}
+	account.Ip = endpoint
+	account.RewardAddress = reward
+	return reward, ops, nil
 }
 
 func bindMinerBLSKey(sv StateView, hot string, blsKey []byte, reward string) (string, *WriteOp, error) {

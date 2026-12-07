@@ -65,16 +65,18 @@ message TokenRecord { Token token = 1; }
                         
                                                                                  
                                                                                 
+                                                                                                     
                                                                        
-                                                                                        
-                                                        
+                                                                                                                          
   
                                                                         
                                                                                                          
                                                            
                                                                                        
+                                                                                                                            
                                                                                         
                                                                                                 
+                                                                                                                              
 enum SignAlgo {
   SIGN_ALGO_UNSPECIFIED = 0;
   SIGN_ALGO_ECDSA_SECP256K1_DEX = 1;                                           
@@ -84,6 +86,10 @@ enum SignAlgo {
       4;                                                                        
   SIGN_ALGO_ECDSA_SECP256K1 =
       6;                                                              
+  SIGN_ALGO_SCHNORR_SECP256K1_EVM =
+      7;                                                                                  
+  SIGN_ALGO_BLS12381_G2 =
+      8;                                                                                                     
 }
 
                                                             
@@ -358,6 +364,9 @@ message MinerTx {
   bytes bls_public_key = 6;
   bytes bls_proof = 7;
   string endpoint = 8;                                                  
+                                                                                        
+  bytes bls12381_public_key = 9;
+  bytes bls12381_proof = 10;
 }
 
                                                                                                   
@@ -374,6 +383,9 @@ message MinerExitRecord {
 message MinerInfoTx {
   BaseMessage base = 1;
   string endpoint = 2;
+                                                                                         
+  bytes bls12381_public_key = 3;
+  bytes bls12381_proof = 4;
 }
 
                                                                             
@@ -1244,6 +1256,8 @@ message FrostWithdrawState {
   string btc_committed_fee = 30;                                                   
   uint32 btc_max_parts = 31;
   uint64 btc_next_part_seq = 32;                                                  
+  bool is_vault_sweep = 33;                                                                    
+  uint32 sweep_target_vault_id = 34;                         
 }
 
                                                                         
@@ -1529,6 +1543,25 @@ message FrostActiveMiners {
   uint32 eligible_count = 8;                                                                   
 }
 
+                                                                                               
+enum VaultDepositPolicy {
+  VAULT_DEPOSIT_OPEN = 0;                            
+  VAULT_DEPOSIT_GRACE_ONLY = 1;                                                           
+  VAULT_DEPOSIT_CLOSED = 2;                                 
+}
+
+                                                                                
+message FrostVaultSpec {
+  uint32 vault_id = 1;
+  SignAlgo sign_algo = 2;
+  uint32 authority_protocol = 3;
+  bytes guardian_pubkey = 4;
+  string vault_ref = 5;
+  VaultDepositPolicy deposit_policy = 6;
+  uint64 deposit_cutoff_height = 7;
+  uint64 sweep_activate_height = 8;
+}
+
                                       
 message FrostVaultConfig {
   string chain = 1;                                                    
@@ -1558,6 +1591,7 @@ message FrostVaultConfig {
   uint32 authority_protocol = 23;                                                                                         
   bytes guardian_pubkey = 24;                                                                                  
   uint64 committee_term_blocks = 25;                                                 
+  repeated FrostVaultSpec vault_specs = 26;                                                                       
 }
 
                                                

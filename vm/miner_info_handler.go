@@ -3,6 +3,7 @@ package vm
 import (
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"fmt"
 	"net"
 	"strconv"
@@ -10,8 +11,7 @@ import (
 )
 
                                                                                                      
-                                                                                               
-                                 
+                                                                                                       
 type MinerInfoTxHandler struct{}
 
 const maxEndpointLen = 253 + 6                               
@@ -25,8 +25,25 @@ func (h *MinerInfoTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *Rec
 		return nil, nil, fmt.Errorf("not a MinerInfoTx")
 	}
 	base := mtx.Base
+	snap := sv.Snapshot()
 	fail := func(msg string) ([]WriteOp, *Receipt, error) {
+		_ = sv.Revert(snap)
 		return nil, &Receipt{TxID: base.TxId, Status: "FAILED", Error: msg}, fmt.Errorf("%s", msg)
+	}
+
+	chainID, height, err := resolveMinerTxContext(sv, base)
+	if err != nil {
+		return fail(err.Error())
+	}
+	hasPK := len(mtx.Bls12381PublicKey) > 0
+	hasProof := len(mtx.Bls12381Proof) > 0
+	if hasPK || hasProof {
+		if !protocol.BLS12381PhaseAActive(chainID, height) {
+			return fail(fmt.Sprintf("BLS12-381 key binding is not active at height %d", height))
+		}
+		if hasPK != hasProof {
+			return fail("bls12381_public_key and bls12381_proof must be provided together")
+		}
 	}
 
 	accountKey := keys.KeyAccount(base.FromAddress)
@@ -38,28 +55,73 @@ func (h *MinerInfoTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *Rec
 	if err := unmarshalProtoCompat(data, &account); err != nil {
 		return fail("failed to parse miner account")
 	}
+
 	endpoint := strings.TrimSpace(mtx.Endpoint)
-	if endpoint == "" {
-		if account.IsMiner {
-			return fail("active or probation miner endpoint cannot be cleared; exit mining first")
+	nextEndpoint := account.Ip
+	if hasPK {
+		                                                                                     
+		if endpoint != "" {
+			if err := validateMinerEndpoint(endpoint); err != nil {
+				return fail(err.Error())
+			}
+			nextEndpoint = endpoint
 		}
-	} else if err := validateMinerEndpoint(endpoint); err != nil {
-		return fail(err.Error())
+	} else {
+		if endpoint == "" {
+			if account.IsMiner {
+				return fail("active or probation miner endpoint cannot be cleared; exit mining first")
+			}
+		} else if err := validateMinerEndpoint(endpoint); err != nil {
+			return fail(err.Error())
+		}
+		nextEndpoint = endpoint
 	}
-	if account.Ip == endpoint {
-		                                                                     
+	endpointChanged := account.Ip != nextEndpoint
+
+	var (
+		accountChanged bool
+		ownerOp        *WriteOp
+	)
+	if hasPK {
+		secpKey, err := canonicalMinerSecpKey(base)
+		if err != nil {
+			return fail(err.Error())
+		}
+		bls12381Key, err := canonicalMinerBLS12381Key(mtx.Bls12381PublicKey)
+		if err != nil {
+			return fail(err.Error())
+		}
+		if err := verifyMinerBLS12381PoP(chainID, base.FromAddress, secpKey, bls12381Key, mtx.Bls12381Proof); err != nil {
+			return fail(err.Error())
+		}
+		accountChanged, ownerOp, err = bindMinerBLS12381KeyWithOp(sv, &account, base.FromAddress, secpKey, bls12381Key)
+		if err != nil {
+			return fail(err.Error())
+		}
+	}
+
+	if !endpointChanged && !accountChanged && ownerOp == nil {
+		                                                                      
 		return nil, &Receipt{TxID: base.TxId, Status: "SUCCEED", BlockHeight: base.ExecutedHeight}, nil
 	}
-	account.Ip = endpoint
-	out, err := MarshalProto(&account)
-	if err != nil {
-		return fail("failed to marshal account")
+
+	ws := make([]WriteOp, 0, 2)
+	if ownerOp != nil {
+		ws = append(ws, *ownerOp)
 	}
-	ws := []WriteOp{{Key: accountKey, Value: out, Category: "account"}}
+	if endpointChanged || accountChanged {
+		account.Ip = nextEndpoint
+		out, err := MarshalProto(&account)
+		if err != nil {
+			return fail("failed to marshal account")
+		}
+		sv.Set(accountKey, out)
+		ws = append(ws, WriteOp{Key: accountKey, Value: out, Category: "account"})
+	}
 	return ws, &Receipt{
 		TxID: base.TxId, Status: "SUCCEED", BlockHeight: base.ExecutedHeight,
 		WriteCount: len(ws),
-		Logs:       []string{fmt.Sprintf("miner_info: %s → %q", base.FromAddress, endpoint)},
+		Logs:       []string{fmt.Sprintf("miner_info: %s → %q", base.FromAddress, nextEndpoint)},
 	}, nil
 }
 

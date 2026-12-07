@@ -13,6 +13,7 @@ import (
 	"dex/frost/chain/btc"
 	"dex/frost/chain/evm"
 	"dex/pb"
+	"dex/protocol"
 
 	"github.com/btcsuite/btcd/wire"
 )
@@ -52,15 +53,17 @@ type frostMigrationAccountDetail struct {
 	ContractAddress    string `json:"contract_address"`
 	Method             string `json:"method"`
 	OldPubkeyX         string `json:"old_pubkey_x"`
-	OldPubkeyY         string `json:"old_pubkey_y"`
+	OldPubkeyY         string `json:"old_pubkey_y,omitempty"`
 	NewPubkeyX         string `json:"new_pubkey_x"`
-	NewPubkeyY         string `json:"new_pubkey_y"`
+	NewPubkeyY         string `json:"new_pubkey_y,omitempty"`
 	NextEpoch          uint64 `json:"next_epoch"`
-	SignatureRX        string `json:"signature_rx"`
-	SignatureRY        string `json:"signature_ry"`
+	SignatureRX        string `json:"signature_rx,omitempty"`
+	SignatureRY        string `json:"signature_ry,omitempty"`
+	SignatureE         string `json:"signature_e,omitempty"`
 	SignatureS         string `json:"signature_s"`
-	GuardianRX         string `json:"guardian_rx"`
-	GuardianRY         string `json:"guardian_ry"`
+	GuardianRX         string `json:"guardian_rx,omitempty"`
+	GuardianRY         string `json:"guardian_ry,omitempty"`
+	GuardianE          string `json:"guardian_e,omitempty"`
 	GuardianS          string `json:"guardian_s"`
 	Calldata           string `json:"calldata"`
 }
@@ -244,18 +247,28 @@ func (s *server) handleFrostMigrationDetail(w http.ResponseWriter, r *http.Reque
 		}
 	} else if response.Chain == "ETH" || response.Chain == "BNB" || response.Chain == "BASE" || response.Chain == "ARB" || response.Chain == "TRX" {
 		template, err := evm.FromJSON(state.TemplateData)
-		if err != nil || len(state.OldGroupPubkey) != 64 || len(state.NewGroupPubkey) != 64 || len(archive.Signature) != evm.SchnorrSigWithYSize {
+		isV3 := state.AuthorityProtocol == protocol.AuthorityProtocolV3
+		isV4 := state.AuthorityProtocol == protocol.AuthorityProtocolV4
+		if (!isV3 && !isV4) || len(archive.GuardianSigs) != 1 {
+			writeJSONStatus(w, http.StatusBadGateway, map[string]string{"error": "missing dual custody migration proof"})
+			return
+		}
+		if err != nil || (isV3 && len(archive.Signature) != evm.SchnorrSigWithYSize) || (isV4 && (len(archive.Signature) != evm.SchnorrEVMSigSize || len(archive.GuardianSigs[0]) != evm.SchnorrEVMSigSize)) {
 			writeJSONStatus(w, http.StatusBadGateway, map[string]string{"error": "invalid archived account migration template"})
 			return
 		}
 		cfg := &pb.FrostVaultConfig{}
-		if state.AuthorityProtocol != 3 || len(archive.GuardianSigs) != 1 {
-			writeJSONStatus(w, http.StatusBadGateway, map[string]string{"error": "missing dual custody migration proof"})
+		if err := s.fetchProto(r.Context(), node, "/frost/vault/config?chain="+url.QueryEscape(strings.ToLower(response.Chain)), nil, cfg); err != nil || !strings.EqualFold(cfg.Chain, response.Chain) {
+			writeJSONStatus(w, http.StatusBadGateway, map[string]string{"error": "failed to load account migration configuration"})
 			return
 		}
-		if err := s.fetchProto(r.Context(), node, "/frost/vault/config?chain="+url.QueryEscape(strings.ToLower(response.Chain)), nil, cfg); err != nil || !strings.EqualFold(cfg.Chain, response.Chain) {
-			writeJSONStatus(w, http.StatusBadGateway, map[string]string{"error": "failed to load V3 migration configuration"})
-			return
+		guardianPubkey := cfg.GuardianPubkey
+		if spec, ok := resolveExplorerVaultSpec(cfg, state.VaultId); ok {
+			if len(cfg.VaultSpecs) > 0 && spec.AuthorityProtocol != state.AuthorityProtocol {
+				writeJSONStatus(w, http.StatusBadGateway, map[string]string{"error": "account migration authority protocol mismatch"})
+				return
+			}
+			guardianPubkey = spec.GuardianPubkey
 		}
 		canonical, _, err := evm.CanonicalMigrationTemplate(cfg, state)
 		if err != nil || !bytes.Equal(canonical.TemplateHash, state.TemplateHash) ||
@@ -264,45 +277,66 @@ func (s *server) handleFrostMigrationDetail(w http.ResponseWriter, r *http.Reque
 			writeJSONStatus(w, http.StatusBadGateway, map[string]string{"error": "account migration template does not match consensus intent"})
 			return
 		}
-		adapter := evm.NewEVMAdapter(response.Chain, cfg.EvmChainId)
+		signAlgo := pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128
+		if isV4 {
+			signAlgo = pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM
+		}
+		adapter := evm.NewEVMAdapterWithAlgo(response.Chain, cfg.EvmChainId, signAlgo)
 		valid, verifyErr := adapter.VerifySignature(state.OldGroupPubkey, state.IntentHash, archive.Signature)
-		guardianValid, guardianErr := adapter.VerifySignature(cfg.GuardianPubkey, state.IntentHash, archive.GuardianSigs[0])
+		guardianValid, guardianErr := adapter.VerifySignature(guardianPubkey, state.IntentHash, archive.GuardianSigs[0])
 		if verifyErr != nil || !valid || guardianErr != nil || !guardianValid {
 			writeJSONStatus(w, http.StatusBadGateway, map[string]string{"error": "invalid dual custody migration signatures"})
 			return
 		}
-		method := "withdrawBatchWithHandovers"
-		oldAuthority, oldErr := evm.CanonicalBN128PublicKey(state.OldGroupPubkey)
-		newAuthority, newErr := evm.CanonicalBN128PublicKey(state.NewGroupPubkey)
-		if oldErr != nil || newErr != nil {
-			writeJSONStatus(w, http.StatusBadGateway, map[string]string{"error": "invalid migration authority point"})
-			return
+		accountDetail := &frostMigrationAccountDetail{
+			AuthorityProtocol:  state.AuthorityProtocol,
+			DexChainID:         strconv.FormatUint(cfg.DepositDexChainId, 10),
+			FrozenNextBatchSeq: state.FrozenNextBatchSeq,
+			FromEpoch:          strconv.FormatUint(state.OldEpoch, 10),
+			ToEpoch:            strconv.FormatUint(state.NewEpoch, 10),
+			Kind:               accountMigrationKind(response.Chain),
+			ChainID:            strconv.FormatUint(template.ChainID, 10),
+			ContractAddress:    template.ContractAddr,
+			Method:             "withdrawBatchWithHandovers",
+			NextEpoch:          state.NewEpoch,
+			Calldata:           "",
 		}
-		response.Account = &frostMigrationAccountDetail{
-			Kind:            accountMigrationKind(response.Chain),
-			ChainID:         strconv.FormatUint(template.ChainID, 10),
-			ContractAddress: template.ContractAddr,
-			Method:          method,
-			OldPubkeyX:      decimalWord(oldAuthority[:32]),
-			OldPubkeyY:      decimalWord(oldAuthority[32:]),
-			NewPubkeyX:      decimalWord(newAuthority[:32]),
-			NewPubkeyY:      decimalWord(newAuthority[32:]),
-			NextEpoch:       state.NewEpoch,
-			SignatureRX:     decimalWord(archive.Signature[:32]),
-			SignatureRY:     decimalWord(archive.Signature[32:64]),
-			SignatureS:      decimalWord(archive.Signature[64:]),
-			GuardianRX:      decimalWord(archive.GuardianSigs[0][:32]),
-			GuardianRY:      decimalWord(archive.GuardianSigs[0][32:64]),
-			GuardianS:       decimalWord(archive.GuardianSigs[0][64:]),
-			Calldata:        "",
+		if isV4 {
+			oldAuthority, oldErr := evm.CanonicalEVMSecp256k1PublicKey(state.OldGroupPubkey)
+			newAuthority, newErr := evm.CanonicalEVMSecp256k1PublicKey(state.NewGroupPubkey)
+			if oldErr != nil || newErr != nil {
+				writeJSONStatus(w, http.StatusBadGateway, map[string]string{"error": "invalid migration authority point"})
+				return
+			}
+			accountDetail.OldPubkeyX = decimalWord(oldAuthority[:32])
+			accountDetail.NewPubkeyX = decimalWord(newAuthority[:32])
+			accountDetail.SignatureE = decimalWord(archive.Signature[:32])
+			accountDetail.SignatureS = decimalWord(archive.Signature[32:64])
+			accountDetail.GuardianE = decimalWord(archive.GuardianSigs[0][:32])
+			accountDetail.GuardianS = decimalWord(archive.GuardianSigs[0][32:64])
+		} else {
+			if len(state.OldGroupPubkey) != 64 || len(state.NewGroupPubkey) != 64 {
+				writeJSONStatus(w, http.StatusBadGateway, map[string]string{"error": "invalid archived account migration template"})
+				return
+			}
+			oldAuthority, oldErr := evm.CanonicalBN128PublicKey(state.OldGroupPubkey)
+			newAuthority, newErr := evm.CanonicalBN128PublicKey(state.NewGroupPubkey)
+			if oldErr != nil || newErr != nil {
+				writeJSONStatus(w, http.StatusBadGateway, map[string]string{"error": "invalid migration authority point"})
+				return
+			}
+			accountDetail.OldPubkeyX = decimalWord(oldAuthority[:32])
+			accountDetail.OldPubkeyY = decimalWord(oldAuthority[32:])
+			accountDetail.NewPubkeyX = decimalWord(newAuthority[:32])
+			accountDetail.NewPubkeyY = decimalWord(newAuthority[32:])
+			accountDetail.SignatureRX = decimalWord(archive.Signature[:32])
+			accountDetail.SignatureRY = decimalWord(archive.Signature[32:64])
+			accountDetail.SignatureS = decimalWord(archive.Signature[64:])
+			accountDetail.GuardianRX = decimalWord(archive.GuardianSigs[0][:32])
+			accountDetail.GuardianRY = decimalWord(archive.GuardianSigs[0][32:64])
+			accountDetail.GuardianS = decimalWord(archive.GuardianSigs[0][64:])
 		}
-		if state.AuthorityProtocol == 3 {
-			response.Account.AuthorityProtocol = 3
-			response.Account.DexChainID = strconv.FormatUint(cfg.DepositDexChainId, 10)
-			response.Account.FrozenNextBatchSeq = state.FrozenNextBatchSeq
-			response.Account.FromEpoch = strconv.FormatUint(state.OldEpoch, 10)
-			response.Account.ToEpoch = strconv.FormatUint(state.NewEpoch, 10)
-		}
+		response.Account = accountDetail
 	}
 
 	writeJSONStatus(w, http.StatusOK, response)

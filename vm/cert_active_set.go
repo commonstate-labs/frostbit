@@ -9,14 +9,24 @@ import (
 	"dex/keys"
 	"dex/pb"
 	"dex/protocol"
+	"dex/utils"
 )
 
                                                                            
-                                                                           
-                                                                                                 
+                                                                  
 func BuildCertificateActiveMiners(tracker iface.LivenessTracker, sv StateView) ([]iface.CertMinerSnapshot, error) {
+	return BuildCertificateActiveMinersForAlgo(tracker, sv, pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)
+}
+
+                                                                                                      
+                                                                                                           
+                                                                                                     
+func BuildCertificateActiveMinersForAlgo(tracker iface.LivenessTracker, sv StateView, algo pb.SignAlgo) ([]iface.CertMinerSnapshot, error) {
 	if tracker == nil || sv == nil {
 		return nil, fmt.Errorf("certificate Active-set source is unavailable")
+	}
+	if algo != pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2 && algo != pb.SignAlgo_SIGN_ALGO_BLS12381_G2 {
+		return nil, fmt.Errorf("unsupported certificate BLS algorithm: %v", algo)
 	}
 	addresses := tracker.GetActiveMiners()
 	type candidate struct {
@@ -55,6 +65,7 @@ func BuildCertificateActiveMiners(tracker iface.LivenessTracker, sv StateView) (
 		return nil, fmt.Errorf("batch read Active miners state: %w", err)
 	}
 
+	keySlot := int32(algo)
 	miners := make([]iface.CertMinerSnapshot, 0, len(candidates))
 	for _, c := range candidates {
 		data, ok := values[keys.KeyAccount(c.address)]
@@ -68,9 +79,19 @@ func BuildCertificateActiveMiners(tracker iface.LivenessTracker, sv StateView) (
 		if account.PublicKeys == nil {
 			return nil, fmt.Errorf("Active miner %q has no public keys", c.address)
 		}
-		blsKey := account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)]
+		blsKey := account.PublicKeys.Keys[keySlot]
 		if len(blsKey) == 0 {
-			return nil, fmt.Errorf("Active miner %q has no BLS public key", c.address)
+			return nil, fmt.Errorf("Active miner %q has no %s public key", c.address, algo.String())
+		}
+		switch algo {
+		case pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2:
+			if _, err := utils.DeserializePublicKey(blsKey); err != nil {
+				return nil, fmt.Errorf("Active miner %q invalid BN256 public key: %w", c.address, err)
+			}
+		case pb.SignAlgo_SIGN_ALGO_BLS12381_G2:
+			if _, err := utils.DecodeCanonicalBLS12381PublicKey(blsKey); err != nil {
+				return nil, fmt.Errorf("Active miner %q invalid BLS12-381 public key: %w", c.address, err)
+			}
 		}
 		balRaw, balExists := values[keys.KeyBalance(c.address, assetid.FB)]
 		bal, err := decodeMinerExitBalance(balRaw, balExists, c.address)

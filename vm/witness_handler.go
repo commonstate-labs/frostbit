@@ -603,6 +603,12 @@ func (h *WitnessRequestTxHandler) DryRun(tx *pb.AnyTx, sv StateView) (ops []Writ
 		if err := validateAccountChainRecharge(cfg, request); err != nil {
 			return nil, &Receipt{TxID: requestID, Status: "FAILED", Error: err.Error()}, err
 		}
+		                                                                                                                                
+		spec, ok := protocol.ResolveVaultSpec(cfg, request.VaultId)
+		if !ok || !protocol.DepositAllowedAt(spec, request.Base.ExecutedHeight) {
+			err := fmt.Errorf("deposit vault %d on chain %s is closed for new deposits", request.VaultId, chainName)
+			return nil, &Receipt{TxID: requestID, Status: "FAILED", Error: err.Error()}, err
+		}
 		if err := ensureLegacyRechargeIndex(sv); err != nil {
 			return nil, nil, err
 		}

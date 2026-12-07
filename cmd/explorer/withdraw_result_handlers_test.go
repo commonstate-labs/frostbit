@@ -71,6 +71,46 @@ func TestExplorerAccountCalldataIncludesTRON(t *testing.T) {
 	}
 }
 
+func TestWithdrawResultGatewayPreservesV4AndSweepFields(t *testing.T) {
+	v4Body := `{
+		"version":1,"status":"SIGNED","withdraw_id":"wd-v4","request_tx_id":"tx-v4","chain":"ETH","asset":"ETH.USDT",
+		"amount":"100000","gross_amount":"100000","broadcast_fee":"10","net_amount":"99990","receiver":"0x2222222222222222222222222222222222222222",
+		"vault_id":1,"authority_protocol":4,"dex_chain_id":"51025","calldata":"0xabcd",
+		"operator_sig_e":"11","operator_sig_s":"22","guardian_sig_e":"33","guardian_sig_s":"44"
+	}`
+	sweepBody := `{
+		"version":1,"status":"SIGNED","withdraw_id":"wd-sweep","request_tx_id":"tx-sweep","chain":"ETH","asset":"ETH.USDT",
+		"amount":"100000","gross_amount":"100000","broadcast_fee":"10","net_amount":"99990","receiver":"0x4444444444444444444444444444444444444444",
+		"vault_id":0,"authority_protocol":3,"dex_chain_id":"51025","calldata":"0xdeadbeef",
+		"is_vault_sweep":true,"sweep_target_vault_id":1,"sweep_target_vault_address":"0x4444444444444444444444444444444444444444",
+		"receive_sweep_calldata":"0xcafebabe"
+	}`
+	currentBody := v4Body
+	s := newFrostWithdrawV2TestServer([]string{"node.example:443"}, func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(currentBody)), Header: http.Header{}, Request: r}, nil
+	})
+	w := httptest.NewRecorder()
+	s.handleFrostWithdrawResult(w, httptest.NewRequest(http.MethodGet, "/api/frost/withdraw/result?node=node-0&withdraw_id=wd-v4", nil))
+	var v4 withdrawresult.Result
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &v4) != nil {
+		t.Fatalf("v4 status=%d body=%s", w.Code, w.Body)
+	}
+	if v4.AuthorityProtocol != 4 || v4.OperatorSigE != "11" || v4.OperatorSigS != "22" || v4.GuardianSigE != "33" || v4.GuardianSigS != "44" {
+		t.Fatalf("lost V4 fields: %+v", v4)
+	}
+
+	currentBody = sweepBody
+	w = httptest.NewRecorder()
+	s.handleFrostWithdrawResult(w, httptest.NewRequest(http.MethodGet, "/api/frost/withdraw/result?node=node-0&withdraw_id=wd-sweep", nil))
+	var sweep withdrawresult.Result
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &sweep) != nil {
+		t.Fatalf("sweep status=%d body=%s", w.Code, w.Body)
+	}
+	if !sweep.IsVaultSweep || sweep.SweepTargetVaultID != 1 || sweep.SweepTargetVaultAddress != "0x4444444444444444444444444444444444444444" || sweep.ReceiveSweepCalldata != "0xcafebabe" {
+		t.Fatalf("lost sweep fields: %+v", sweep)
+	}
+}
+
 func TestWithdrawHistorySummaryDoesNotCompeteWithFullPackageDownloads(t *testing.T) {
 	guard := newResourceGuard(32)
 	for len(guard.gates[explorerWorkHeavy]) < cap(guard.gates[explorerWorkHeavy]) {

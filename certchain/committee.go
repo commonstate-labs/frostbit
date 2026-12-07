@@ -11,6 +11,8 @@ import (
 	"dex/pb"
 	"dex/protocol"
 	"dex/utils"
+
+	bls12381 "github.com/consensys/gnark-crypto/ecc/bls12-381"
 )
 
 const (
@@ -18,13 +20,19 @@ const (
 	                                                                              
 	                                                                  
 	CommitteeVersionWeightedTopStakeV3 uint32 = 3
+	                                                                                                            
+	CommitteeVersionBLS12381V4 uint32 = 4
 	                                                                               
 	CommitteeVersionTopStakeV2 = CommitteeVersionWeightedTopStakeV3
 	CommitteeVersionTopStakeV1 = CommitteeVersionWeightedTopStakeV3
 	MaxCommitteeSize           = 100
 )
 
-const validatorSetRootDomain = "dex/cert-validator-set/v3"
+const (
+	validatorSetRootDomainV3 = "dex/cert-validator-set/v3"
+	validatorSetRootDomainV4 = "dex/cert-validator-set/v4"
+	validatorSetRootDomain   = validatorSetRootDomainV3
+)
 
                                                                          
                                                                 
@@ -124,34 +132,77 @@ func validateMinerSetStructure(miners map[uint32]*MinerSnapshot) error {
 	return nil
 }
 
-func validateMinerPublicKey(index uint32, publicKey []byte) error {
-	if len(publicKey) == 0 {
-		return fmt.Errorf("active miner %d has empty BLS public key", index)
+func validateMinerPublicKeyForAlgo(raw []byte, algo pb.SignAlgo) error {
+	if len(raw) == 0 {
+		return fmt.Errorf("empty BLS public key")
 	}
-	if _, err := utils.DeserializePublicKey(publicKey); err != nil {
-		return fmt.Errorf("active miner %d has invalid BLS public key: %w", index, err)
+	switch algo {
+	case pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2:
+		if _, err := utils.DeserializePublicKey(raw); err != nil {
+			return fmt.Errorf("invalid BN256 BLS public key: %w", err)
+		}
+		return nil
+	case pb.SignAlgo_SIGN_ALGO_BLS12381_G2:
+		if _, err := utils.DecodeCanonicalBLS12381PublicKey(raw); err != nil {
+			return fmt.Errorf("invalid BLS12-381 public key: %w", err)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported certificate BLS algorithm: %v", algo)
+	}
+}
+
+func validateMinerPublicKeyWithCache(index uint32, publicKey []byte, algo pb.SignAlgo, bls12381Cache map[string]bls12381.G2Affine) error {
+	if algo == pb.SignAlgo_SIGN_ALGO_BLS12381_G2 && bls12381Cache != nil {
+		if len(publicKey) == 0 {
+			return fmt.Errorf("active miner %d: empty BLS public key", index)
+		}
+		key := string(publicKey)
+		if _, ok := bls12381Cache[key]; ok {
+			return nil
+		}
+		pt, err := utils.DecodeCanonicalBLS12381PublicKey(publicKey)
+		if err != nil {
+			return fmt.Errorf("active miner %d: invalid BLS12-381 public key: %w", index, err)
+		}
+		bls12381Cache[key] = pt
+		return nil
+	}
+	if err := validateMinerPublicKeyForAlgo(publicKey, algo); err != nil {
+		return fmt.Errorf("active miner %d: %w", index, err)
 	}
 	return nil
 }
 
-                                                                             
-                                                                             
-                                                                           
-func validateMinerSet(miners map[uint32]*MinerSnapshot) error {
+func validateMinerPublicKey(index uint32, publicKey []byte) error {
+	return validateMinerPublicKeyWithCache(index, publicKey, pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2, nil)
+}
+
+func validateMinerSetWithCache(miners map[uint32]*MinerSnapshot, algo pb.SignAlgo, bls12381Cache map[string]bls12381.G2Affine) error {
 	if err := validateMinerSetStructure(miners); err != nil {
 		return err
 	}
 	for index, miner := range miners {
-		if err := validateMinerPublicKey(index, miner.PubKey); err != nil {
+		if err := validateMinerPublicKeyWithCache(index, miner.PubKey, algo, bls12381Cache); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-                                                                                
-                                                                        
-func SelectTopStakeCommittee(miners map[uint32]*MinerSnapshot) (map[uint32]*MinerSnapshot, map[string]uint32, error) {
+                                                                                                     
+func ValidateMinerSetForAlgo(miners map[uint32]*MinerSnapshot, algo pb.SignAlgo) error {
+	return validateMinerSetWithCache(miners, algo, nil)
+}
+
+                                                                             
+                                                                             
+                                                                           
+func validateMinerSet(miners map[uint32]*MinerSnapshot) error {
+	return ValidateMinerSetForAlgo(miners, pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)
+}
+
+func selectTopStakeCommitteeInternal(miners map[uint32]*MinerSnapshot, algo pb.SignAlgo, bls12381Cache map[string]bls12381.G2Affine) (map[uint32]*MinerSnapshot, map[string]uint32, error) {
 	if err := validateMinerSetStructure(miners); err != nil {
 		return nil, nil, err
 	}
@@ -171,7 +222,7 @@ func SelectTopStakeCommittee(miners map[uint32]*MinerSnapshot) (map[uint32]*Mine
 	committee := make(map[uint32]*MinerSnapshot, len(candidates))
 	addrIndex := make(map[string]uint32, len(candidates))
 	for _, m := range candidates {
-		if err := validateMinerPublicKey(m.Index, m.PubKey); err != nil {
+		if err := validateMinerPublicKeyWithCache(m.Index, m.PubKey, algo, bls12381Cache); err != nil {
 			return nil, nil, err
 		}
 		cp := &MinerSnapshot{
@@ -184,6 +235,17 @@ func SelectTopStakeCommittee(miners map[uint32]*MinerSnapshot) (map[uint32]*Mine
 		addrIndex[cp.Address] = cp.Index
 	}
 	return committee, addrIndex, nil
+}
+
+                                                                                                                                              
+func SelectTopStakeCommitteeForAlgo(miners map[uint32]*MinerSnapshot, algo pb.SignAlgo) (map[uint32]*MinerSnapshot, map[string]uint32, error) {
+	return selectTopStakeCommitteeInternal(miners, algo, nil)
+}
+
+                                                                                
+                                                                        
+func SelectTopStakeCommittee(miners map[uint32]*MinerSnapshot) (map[uint32]*MinerSnapshot, map[string]uint32, error) {
+	return SelectTopStakeCommitteeForAlgo(miners, pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)
 }
 
 func minerSnapshotEqual(a, b *MinerSnapshot) bool {
@@ -266,20 +328,28 @@ func minerDiffsToPB(input []MinerDiffEntry) []*pb.CertMinerDiffEntry {
 	return out
 }
 
-func validateMinerDiffPublicKeys(diffs []MinerDiffEntry) error {
+func validateMinerDiffPublicKeysWithCache(diffs []MinerDiffEntry, algo pb.SignAlgo, bls12381Cache map[string]bls12381.G2Affine) error {
 	for _, diff := range diffs {
 		if !diff.Joined {
 			continue
 		}
-		if err := validateMinerPublicKey(diff.Index, diff.PubKey); err != nil {
+		if err := validateMinerPublicKeyWithCache(diff.Index, diff.PubKey, algo, bls12381Cache); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-                                                                            
-func applyMinerDiffs(miners map[uint32]*MinerSnapshot, diffs []MinerDiffEntry) error {
+func validateMinerDiffPublicKeysForAlgo(diffs []MinerDiffEntry, algo pb.SignAlgo) error {
+	return validateMinerDiffPublicKeysWithCache(diffs, algo, nil)
+}
+
+func validateMinerDiffPublicKeys(diffs []MinerDiffEntry) error {
+	return validateMinerDiffPublicKeysForAlgo(diffs, pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)
+}
+
+                                                                                                                 
+func applyMinerDiffsWithCache(miners map[uint32]*MinerSnapshot, diffs []MinerDiffEntry, nextAlgo pb.SignAlgo, bls12381Cache map[string]bls12381.G2Affine) error {
 	next, _ := cloneMinerSet(miners)
 	seen := make(map[uint32]struct{}, len(diffs))
 	for _, d := range diffs {
@@ -304,7 +374,7 @@ func applyMinerDiffs(miners map[uint32]*MinerSnapshot, diffs []MinerDiffEntry) e
 	if err := validateMinerSetStructure(next); err != nil {
 		return err
 	}
-	if err := validateMinerDiffPublicKeys(diffs); err != nil {
+	if err := validateMinerDiffPublicKeysWithCache(diffs, nextAlgo, bls12381Cache); err != nil {
 		return err
 	}
 	for idx := range miners {
@@ -316,17 +386,38 @@ func applyMinerDiffs(miners map[uint32]*MinerSnapshot, diffs []MinerDiffEntry) e
 	return nil
 }
 
-func applyCertificateDiffs(miners map[uint32]*MinerSnapshot, diffs []*pb.CertMinerDiffEntry) error {
+func applyMinerDiffsForAlgo(miners map[uint32]*MinerSnapshot, diffs []MinerDiffEntry, nextAlgo pb.SignAlgo) error {
+	return applyMinerDiffsWithCache(miners, diffs, nextAlgo, nil)
+}
+
+                                                                            
+func applyMinerDiffs(miners map[uint32]*MinerSnapshot, diffs []MinerDiffEntry) error {
+	return applyMinerDiffsForAlgo(miners, diffs, pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)
+}
+
+func applyCertificateDiffsForAlgo(miners map[uint32]*MinerSnapshot, diffs []*pb.CertMinerDiffEntry, nextAlgo pb.SignAlgo) error {
 	parsed, err := minerDiffsFromPB(diffs)
 	if err != nil {
 		return err
 	}
-	return applyMinerDiffs(miners, parsed)
+	return applyMinerDiffsForAlgo(miners, parsed, nextAlgo)
 }
 
-                                                                                
-                                     
-func ValidatorSetRoot(chainID uint64, miners map[uint32]*MinerSnapshot) ([]byte, error) {
+func applyCertificateDiffs(miners map[uint32]*MinerSnapshot, diffs []*pb.CertMinerDiffEntry) error {
+	return applyCertificateDiffsForAlgo(miners, diffs, pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)
+}
+
+                                                                                                                        
+func ValidatorSetRootForVersion(chainID uint64, version uint32, miners map[uint32]*MinerSnapshot) ([]byte, error) {
+	var domain string
+	switch version {
+	case CommitteeVersionWeightedTopStakeV3:
+		domain = validatorSetRootDomainV3
+	case CommitteeVersionBLS12381V4:
+		domain = validatorSetRootDomainV4
+	default:
+		return nil, fmt.Errorf("unsupported committee version %d for validator set root", version)
+	}
 	if err := validateMinerSetStructure(miners); err != nil {
 		return nil, err
 	}
@@ -336,7 +427,7 @@ func ValidatorSetRoot(chainID uint64, miners map[uint32]*MinerSnapshot) ([]byte,
 	}
 	sort.Slice(indexes, func(i, j int) bool { return indexes[i] < indexes[j] })
 	h := sha256.New()
-	h.Write([]byte(validatorSetRootDomain))
+	h.Write([]byte(domain))
 	var u8 [8]byte
 	var u4 [4]byte
 	binary.BigEndian.PutUint64(u8[:], chainID)
@@ -355,12 +446,23 @@ func ValidatorSetRoot(chainID uint64, miners map[uint32]*MinerSnapshot) ([]byte,
 	return h.Sum(nil), nil
 }
 
-                                                                             
-                                                    
-func ValidatorSetRootFromInterfaces(chainID uint64, miners []interfaces.CertMinerSnapshot) ([]byte, error) {
+                                                                                
+                                                                        
+func ValidatorSetRoot(chainID uint64, miners map[uint32]*MinerSnapshot) ([]byte, error) {
+	return ValidatorSetRootForVersion(chainID, CommitteeVersionWeightedTopStakeV3, miners)
+}
+
+                                                                                                            
+func ValidatorSetRootForVersionFromInterfaces(chainID uint64, version uint32, miners []interfaces.CertMinerSnapshot) ([]byte, error) {
 	set, err := minerSetFromInterfaces(miners)
 	if err != nil {
 		return nil, err
 	}
-	return ValidatorSetRoot(chainID, set)
+	return ValidatorSetRootForVersion(chainID, version, set)
+}
+
+                                                                             
+                                                    
+func ValidatorSetRootFromInterfaces(chainID uint64, miners []interfaces.CertMinerSnapshot) ([]byte, error) {
+	return ValidatorSetRootForVersionFromInterfaces(chainID, CommitteeVersionWeightedTopStakeV3, miners)
 }

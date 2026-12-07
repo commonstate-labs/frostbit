@@ -52,7 +52,13 @@ func validateVerifiedCertificateOverlap(local certificateReader, localVerifiedHe
 			return fmt.Errorf("local certificate key height %d contains certificate height %d", remoteCert.Height, localCert.Height)
 		}
 		localDigest := certchain.CertDigestFromCert(localCert)
+		if len(localDigest) == 0 {
+			return fmt.Errorf("local verified certificate at height %d has unsupported committee version %d", remoteCert.Height, localCert.CommitteeVersion)
+		}
 		remoteDigest := certchain.CertDigestFromCert(remoteCert)
+		if len(remoteDigest) == 0 {
+			return fmt.Errorf("remote verified certificate at height %d has unsupported committee version %d", remoteCert.Height, remoteCert.CommitteeVersion)
+		}
 		if !bytes.Equal(localDigest, remoteDigest) {
 			return &certificateOverlapConflictError{
 				Height:       remoteCert.Height,

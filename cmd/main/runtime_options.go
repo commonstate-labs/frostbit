@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"dex/config"
+	"dex/pb"
+	"dex/protocol"
 	"dex/updater"
 	"dex/utils"
 	"encoding/hex"
@@ -143,7 +145,7 @@ func loadPeerManifestInfo(path string) (*config.PeerManifest, []PeerInfo, error)
 	if err != nil {
 		return nil, nil, err
 	}
-	peers, err := publicPeerInfoList(manifest.GenesisValidators, manifest.BootstrapEndpoints)
+	peers, err := publicPeerInfoListForChain(manifest.ChainID, manifest.GenesisValidators, manifest.BootstrapEndpoints)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -151,6 +153,10 @@ func loadPeerManifestInfo(path string) (*config.PeerManifest, []PeerInfo, error)
 }
 
 func publicPeerInfoList(validators []config.GenesisValidatorConfig, routes []config.BootstrapEndpointConfig) ([]PeerInfo, error) {
+	return publicPeerInfoListForChain(0, validators, routes)
+}
+
+func publicPeerInfoListForChain(chainID uint64, validators []config.GenesisValidatorConfig, routes []config.BootstrapEndpointConfig) ([]PeerInfo, error) {
 	type routeInfo struct {
 		endpoint string
 		port     string
@@ -184,6 +190,8 @@ func publicPeerInfoList(validators []config.GenesisValidatorConfig, routes []con
 	peers := make([]PeerInfo, 0, len(validators))
 	addresses := make(map[string]struct{}, len(validators))
 	blsOwners := make(map[string]string, len(validators))
+	bls12381Owners := make(map[string]string, len(validators))
+	requireBLS12381 := protocol.CertGenesisSignAlgo(chainID) == pb.SignAlgo_SIGN_ALGO_BLS12381_G2
 	for sourceIndex, pc := range validators {
 		secpPublicKey, err := parseConfiguredSecpPublicKey(pc.SecpPublicKey)
 		if err != nil {
@@ -193,19 +201,30 @@ func publicPeerInfoList(validators []config.GenesisValidatorConfig, routes []con
 		if err != nil {
 			return nil, fmt.Errorf("genesis_validators[%d].bls_public_key invalid: %w", sourceIndex, err)
 		}
+		bls12381PublicKey, err := parseConfiguredBLS12381PublicKey(pc.BLS12381PublicKey)
+		if err != nil {
+			return nil, fmt.Errorf("genesis_validators[%d].bls12381_public_key invalid: %w", sourceIndex, err)
+		}
 		route := routesByAddress[strings.TrimSpace(pc.Address)]
 		peer, err := normalizePeerIdentity(PeerInfo{
-			Index:         sourceIndex,
-			Address:       pc.Address,
-			RewardAddress: pc.RewardAddress,
-			SecpPublicKey: secpPublicKey,
-			BLSPublicKey:  blsPublicKey,
-			Port:          route.port,
-			AdvertiseAddr: route.endpoint,
-			IsMiner:       pc.IsMiner,
+			Index:             sourceIndex,
+			Address:           pc.Address,
+			RewardAddress:     pc.RewardAddress,
+			SecpPublicKey:     secpPublicKey,
+			BLSPublicKey:      blsPublicKey,
+			BLS12381PublicKey: bls12381PublicKey,
+			Port:              route.port,
+			AdvertiseAddr:     route.endpoint,
+			IsMiner:           pc.IsMiner,
 		})
 		if err != nil {
 			return nil, err
+		}
+		if requireBLS12381 && len(peer.BLS12381PublicKey) == 0 {
+			return nil, fmt.Errorf("peer %d genesis validator requires bls12381_public_key", peer.Index)
+		}
+		if !requireBLS12381 && len(peer.BLSPublicKey) == 0 {
+			return nil, fmt.Errorf("peer %d genesis validator requires bls_public_key", peer.Index)
 		}
 		if _, exists := addresses[peer.Address]; exists {
 			return nil, fmt.Errorf("genesis_validators contains duplicate address %s", peer.Address)
@@ -216,6 +235,13 @@ func publicPeerInfoList(validators []config.GenesisValidatorConfig, routes []con
 				return nil, fmt.Errorf("genesis_validators %s and %s share one BLS public key", owner, peer.Address)
 			}
 			blsOwners[blsKey] = peer.Address
+		}
+		if len(peer.BLS12381PublicKey) > 0 {
+			bls12381Key := hex.EncodeToString(peer.BLS12381PublicKey)
+			if owner, exists := bls12381Owners[bls12381Key]; exists && owner != peer.Address {
+				return nil, fmt.Errorf("genesis_validators %s and %s share one BLS12-381 public key", owner, peer.Address)
+			}
+			bls12381Owners[bls12381Key] = peer.Address
 		}
 		addresses[peer.Address] = struct{}{}
 		peers = append(peers, peer)
@@ -246,6 +272,14 @@ func parseConfiguredBLSPublicKey(raw string) ([]byte, error) {
 		return decoded, err
 	}
 	return canonicalBLSPublicKey(decoded)
+}
+
+func parseConfiguredBLS12381PublicKey(raw string) ([]byte, error) {
+	decoded, err := decodeConfiguredPublicKey(raw)
+	if err != nil || len(decoded) == 0 {
+		return decoded, err
+	}
+	return canonicalBLS12381PublicKey(decoded)
 }
 
 func decodeConfiguredPublicKey(raw string) ([]byte, error) {
@@ -280,6 +314,13 @@ func canonicalBLSPublicKey(raw []byte) ([]byte, error) {
 	return utils.SerializePublicKey(pubKey)
 }
 
+func canonicalBLS12381PublicKey(raw []byte) ([]byte, error) {
+	if _, err := utils.DecodeCanonicalBLS12381PublicKey(raw); err != nil {
+		return nil, err
+	}
+	return append([]byte(nil), raw...), nil
+}
+
                                                                               
                                                   
 func normalizePeerIdentity(p PeerInfo) (PeerInfo, error) {
@@ -309,6 +350,13 @@ func normalizePeerIdentity(p PeerInfo) (PeerInfo, error) {
 		}
 		p.BLSPublicKey = canonical
 	}
+	if len(p.BLS12381PublicKey) > 0 {
+		canonical, err := canonicalBLS12381PublicKey(p.BLS12381PublicKey)
+		if err != nil {
+			return p, fmt.Errorf("peer %d bls12381_public_key invalid: %w", p.Index, err)
+		}
+		p.BLS12381PublicKey = canonical
+	}
 
 	if len(p.SecpPublicKey) == 0 {
 		return p, fmt.Errorf("peer %d requires secp_public_key", p.Index)
@@ -322,7 +370,7 @@ func normalizePeerIdentity(p PeerInfo) (PeerInfo, error) {
 		return p, fmt.Errorf("peer %d address does not match secp_public_key", p.Index)
 	}
 	p.Address = derivedAddress
-	if len(p.BLSPublicKey) == 0 {
+	if len(p.BLSPublicKey) == 0 && len(p.BLS12381PublicKey) == 0 {
 		return p, fmt.Errorf("peer %d genesis validator requires bls_public_key", p.Index)
 	}
 	return p, nil
@@ -337,7 +385,13 @@ func deriveLocalPeerIdentity(km *utils.KeyManager) (PeerInfo, error) {
 	if err != nil {
 		return PeerInfo{}, fmt.Errorf("derive node BLS public key: %w", err)
 	}
-	return PeerInfo{Address: km.GetAddress(), SecpPublicKey: km.PublicKeyBytes(), BLSPublicKey: blsPublicKey}, nil
+	bls12381PublicKey := km.GetBLS12381PublicKeyBytes()
+	return PeerInfo{
+		Address:           km.GetAddress(),
+		SecpPublicKey:     km.PublicKeyBytes(),
+		BLSPublicKey:      blsPublicKey,
+		BLS12381PublicKey: bls12381PublicKey,
+	}, nil
 }
 
 func validateLocalPeerIdentity(configured PeerInfo, local PeerInfo) error {
@@ -349,6 +403,9 @@ func validateLocalPeerIdentity(configured PeerInfo, local PeerInfo) error {
 	}
 	if len(configured.BLSPublicKey) > 0 && !bytes.Equal(configured.BLSPublicKey, local.BLSPublicKey) {
 		return fmt.Errorf("node private key does not match manifest bls_public_key for %s", configured.Address)
+	}
+	if len(configured.BLS12381PublicKey) > 0 && !bytes.Equal(configured.BLS12381PublicKey, local.BLS12381PublicKey) {
+		return fmt.Errorf("node private key does not match manifest bls12381_public_key for %s", configured.Address)
 	}
 	return nil
 }

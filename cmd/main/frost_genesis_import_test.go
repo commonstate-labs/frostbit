@@ -20,6 +20,7 @@ import (
 	"dex/frost/core/curve"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -27,8 +28,14 @@ import (
 )
 
 type genesisImportReader struct {
-	states map[string]*pb.FrostVaultState
-	values map[string]string
+	states          map[string]*pb.FrostVaultState
+	values          map[string]string
+	finalizedHeight uint64
+	hasHeight       bool
+}
+
+func (r *genesisImportReader) GetFinalizedStateHeight() (uint64, bool, error) {
+	return r.finalizedHeight, r.hasHeight, nil
 }
 
 func (r *genesisImportReader) GetFrostVaultState(key string) (*pb.FrostVaultState, error) {
@@ -967,5 +974,359 @@ func TestConfiguredGenesisPreflightAfterLegitimateRotation(t *testing.T) {
 	delete(fixture.store.shares, "btc/0/2")
 	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err == nil {
 		t.Fatal("missing rotated share passed restart preflight")
+	}
+}
+
+func testFixtureV4Refs(t *testing.T) map[string]string {
+	t.Helper()
+	tronV4, err := evm.NormalizeAccountAddress("trx", "TEkxiTehnzSmSe2XqrBj4w32RUN966rdz8", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{
+		"arb":  "0x2222222222222222222222222222222222222221",
+		"base": "0x2222222222222222222222222222222222222222",
+		"bnb":  "0x2222222222222222222222222222222222222223",
+		"eth":  "0x2222222222222222222222222222222222222224",
+		"trx":  tronV4,
+	}
+}
+
+func applyFixtureEVMV4InitState(t *testing.T, fixture *genesisImportFixture, v4Guard []byte, initHeight uint64) {
+	t.Helper()
+	fixture.reader.values[keys.KeyProtocolVersion()] = "2"
+	fixture.reader.values[keys.KeyProtocolUpgradeReceipt(2)] = protocol.UpgradeReceiptValue(protocol.Upgrade{
+		Version: 2, ActivationHeight: initHeight, ID: protocol.UpgradeEVMV4Init,
+	})
+	for _, chainName := range []string{"arb", "base", "bnb", "eth", "trx"} {
+		rawCfg := fixture.reader.values[keys.KeyFrostVaultConfig(chainName, 0)]
+		var cfg pb.FrostVaultConfig
+		if err := proto.Unmarshal([]byte(rawCfg), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		v0Ref := cfg.VaultRefs[0]
+		cfg.VaultCount = 2
+		cfg.VaultRefs = []string{v0Ref, ""}
+		cfg.VaultSpecs = []*pb.FrostVaultSpec{
+			{
+				VaultId: 0, SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128,
+				AuthorityProtocol: protocol.AuthorityProtocolV3, GuardianPubkey: bytes.Clone(cfg.GuardianPubkey),
+				VaultRef: v0Ref, DepositPolicy: pb.VaultDepositPolicy_VAULT_DEPOSIT_OPEN,
+			},
+			{
+				VaultId: 1, SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM,
+				AuthorityProtocol: protocol.AuthorityProtocolV4, GuardianPubkey: bytes.Clone(v4Guard),
+				VaultRef: "", DepositPolicy: pb.VaultDepositPolicy_VAULT_DEPOSIT_CLOSED,
+			},
+		}
+		encoded, err := proto.Marshal(&cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixture.reader.values[keys.KeyFrostVaultConfig(chainName, 0)] = string(encoded)
+	}
+}
+
+func applyFixtureEVMV4ActivateState(
+	t *testing.T,
+	fixture *genesisImportFixture,
+	v4Refs map[string]string,
+	activateChains []string,
+	activateHeight, graceBlocks, sweepDelay uint64,
+	policy pb.VaultDepositPolicy,
+) {
+	t.Helper()
+	fixture.reader.values[keys.KeyProtocolVersion()] = "3"
+	fixture.reader.values[keys.KeyProtocolUpgradeReceipt(3)] = protocol.UpgradeReceiptValue(protocol.Upgrade{
+		Version: 3, ActivationHeight: activateHeight, ID: protocol.UpgradeEVMV4Activate,
+	})
+	cutoff := activateHeight + graceBlocks
+	sweep := cutoff + sweepDelay
+	for _, chainName := range activateChains {
+		rawCfg := fixture.reader.values[keys.KeyFrostVaultConfig(chainName, 0)]
+		var cfg pb.FrostVaultConfig
+		if err := proto.Unmarshal([]byte(rawCfg), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		ref, err := evm.NormalizeAccountAddress(chainName, v4Refs[chainName], false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.VaultRefs[1] = ref
+		cfg.VaultSpecs[0].DepositPolicy = policy
+		cfg.VaultSpecs[0].DepositCutoffHeight = cutoff
+		cfg.VaultSpecs[0].SweepActivateHeight = sweep
+		cfg.VaultSpecs[1].VaultRef = ref
+		cfg.VaultSpecs[1].DepositPolicy = pb.VaultDepositPolicy_VAULT_DEPOSIT_OPEN
+		encoded, err := proto.Marshal(&cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixture.reader.values[keys.KeyFrostVaultConfig(chainName, 0)] = string(encoded)
+	}
+}
+
+func TestFrostGenesisRestartAfterEVMV4InitAndActivate(t *testing.T) {
+	const (
+		chainID    uint64 = 99771
+		hInit      uint64 = 10
+		hActivate  uint64 = 20
+		graceBlk   uint64 = 5
+		sweepDelay uint64 = 3
+	)
+	fixture := newGenesisImportFixtureWithFormat(t, 3, chainID, false)
+	v4Guard := testValidEVMSecpXOnlyKey(613)
+	v4Refs := testFixtureV4Refs(t)
+	schedule := []protocol.Upgrade{
+		{Version: 2, ActivationHeight: hInit, ID: protocol.UpgradeEVMV4Init},
+		{Version: 3, ActivationHeight: hActivate, ID: protocol.UpgradeEVMV4Activate},
+	}
+	t.Cleanup(protocol.SetUpgradeScheduleForTest(chainID, schedule))
+	t.Cleanup(protocol.SetEVMV4InitConfigForTest(chainID, &protocol.EVMV4InitConfig{
+		AccountSecp256k1GuardianPubkey: v4Guard,
+	}))
+	t.Cleanup(protocol.SetEVMV4ActivateConfigForTest(chainID, &protocol.EVMV4ActivateConfig{
+		VaultRefs:                v4Refs,
+		DepositGraceBlocks:       graceBlk,
+		SweepActivateDelayBlocks: sweepDelay,
+	}))
+	if err := runGenesisImport(fixture); err != nil {
+		t.Fatalf("initial genesis import: %v", err)
+	}
+
+	                                                                                                        
+	applyFixtureEVMV4InitState(t, fixture, v4Guard, hInit)
+	fixture.reader.hasHeight, fixture.reader.finalizedHeight = true, 12
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err != nil {
+		t.Fatalf("BUG-1 regression: restart preflight failed after EVM V4 Init: %v", err)
+	}
+	if err := runGenesisImport(fixture); err != nil {
+		t.Fatalf("BUG-1 regression: idempotent import failed after EVM V4 Init: %v", err)
+	}
+
+	                                                                  
+	savedReceipt := fixture.reader.values[keys.KeyProtocolUpgradeReceipt(2)]
+	delete(fixture.reader.values, keys.KeyProtocolUpgradeReceipt(2))
+	fixture.reader.values[keys.KeyProtocolVersion()] = "1"
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err == nil {
+		t.Fatal("accepted dual-vault config without persisted Init upgrade receipt")
+	}
+	fixture.reader.values[keys.KeyProtocolVersion()] = "2"
+	fixture.reader.values[keys.KeyProtocolUpgradeReceipt(2)] = savedReceipt
+
+	                                                                                                         
+	applyFixtureEVMV4ActivateState(t, fixture, v4Refs, []string{"arb", "base", "bnb", "eth"}, hActivate, graceBlk, sweepDelay, pb.VaultDepositPolicy_VAULT_DEPOSIT_GRACE_ONLY)
+	fixture.reader.finalizedHeight = 25             
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err != nil {
+		t.Fatalf("BUG-1 regression: restart preflight failed after EVM V4 Activate (GRACE_ONLY + skipped trx): %v", err)
+	}
+	if err := runGenesisImport(fixture); err != nil {
+		t.Fatalf("BUG-1 regression: idempotent import failed after EVM V4 Activate: %v", err)
+	}
+
+	                                                                               
+	var badCfg pb.FrostVaultConfig
+	_ = proto.Unmarshal([]byte(fixture.reader.values[keys.KeyFrostVaultConfig("eth", 0)]), &badCfg)
+	badCfg.VaultSpecs[1].GuardianPubkey = testValidEVMSecpXOnlyKey(773)
+	rawBad, _ := proto.Marshal(&badCfg)
+	fixture.reader.values[keys.KeyFrostVaultConfig("eth", 0)] = string(rawBad)
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err == nil {
+		t.Fatal("accepted tampered V4 guardian pubkey during restart preflight")
+	}
+}
+
+func TestFrostGenesisDrainingOutAndRetiredLifecyclePolicy(t *testing.T) {
+	const (
+		chainID    uint64 = 99772
+		hInit      uint64 = 10
+		hActivate  uint64 = 20
+		graceBlk   uint64 = 5               
+		sweepDelay uint64 = 3              
+	)
+	fixture := newGenesisImportFixtureWithFormat(t, 3, chainID, false)
+	v4Guard := testValidEVMSecpXOnlyKey(619)
+	v4Refs := testFixtureV4Refs(t)
+	schedule := []protocol.Upgrade{
+		{Version: 2, ActivationHeight: hInit, ID: protocol.UpgradeEVMV4Init},
+		{Version: 3, ActivationHeight: hActivate, ID: protocol.UpgradeEVMV4Activate},
+	}
+	t.Cleanup(protocol.SetUpgradeScheduleForTest(chainID, schedule))
+	t.Cleanup(protocol.SetEVMV4InitConfigForTest(chainID, &protocol.EVMV4InitConfig{
+		AccountSecp256k1GuardianPubkey: v4Guard,
+	}))
+	t.Cleanup(protocol.SetEVMV4ActivateConfigForTest(chainID, &protocol.EVMV4ActivateConfig{
+		VaultRefs:                v4Refs,
+		DepositGraceBlocks:       graceBlk,
+		SweepActivateDelayBlocks: sweepDelay,
+	}))
+	if err := runGenesisImport(fixture); err != nil {
+		t.Fatalf("initial import: %v", err)
+	}
+
+	applyFixtureEVMV4InitState(t, fixture, v4Guard, hInit)
+	                                                                                      
+	applyFixtureEVMV4ActivateState(t, fixture, v4Refs, []string{"arb", "base", "bnb", "eth"}, hActivate, graceBlk, sweepDelay, pb.VaultDepositPolicy_VAULT_DEPOSIT_GRACE_ONLY)
+	fixture.reader.hasHeight, fixture.reader.finalizedHeight = true, 25
+	fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].Status = "DRAINING_OUT"
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err == nil {
+		t.Fatal("accepted DRAINING_OUT while deposit policy is still GRACE_ONLY")
+	}
+	fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].Status = "RETIRED"
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err == nil {
+		t.Fatal("accepted RETIRED while deposit policy is still GRACE_ONLY")
+	}
+
+	                                                                                                        
+	applyFixtureEVMV4ActivateState(t, fixture, v4Refs, []string{"arb", "base", "bnb", "eth"}, hActivate, graceBlk, sweepDelay, pb.VaultDepositPolicy_VAULT_DEPOSIT_CLOSED)
+	fixture.reader.finalizedHeight = 27
+	fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].Status = "DRAINING_OUT"
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err == nil {
+		t.Fatal("accepted DRAINING_OUT before SweepActivateHeight")
+	}
+
+	                                             
+	fixture.reader.finalizedHeight = 28
+
+	                                                                                  
+	fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].Status = "ACTIVE"
+	fixture.reader.states[keys.KeyFrostVaultState("trx", 0)].Status = "DRAINING_OUT"
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err == nil {
+		t.Fatal("accepted DRAINING_OUT for fail-closed skipped chain trx")
+	}
+	fixture.reader.states[keys.KeyFrostVaultState("trx", 0)].Status = "ACTIVE"
+	fixture.reader.states[keys.KeyFrostVaultState("btc", 0)].Status = "DRAINING_OUT"
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err == nil {
+		t.Fatal("accepted DRAINING_OUT for BTC")
+	}
+	fixture.reader.states[keys.KeyFrostVaultState("btc", 0)].Status = "RETIRED"
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err == nil {
+		t.Fatal("accepted RETIRED for BTC")
+	}
+	fixture.reader.states[keys.KeyFrostVaultState("btc", 0)].Status = "ACTIVE"
+
+	                                                                                                  
+	fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].Status = "DRAINING_OUT"
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err != nil {
+		t.Fatalf("BUG-2 regression: valid DRAINING_OUT failed restart preflight: %v", err)
+	}
+	if err := runGenesisImport(fixture); err != nil {
+		t.Fatalf("BUG-2 regression: valid DRAINING_OUT failed idempotent import: %v", err)
+	}
+
+	                                                                                                                                                           
+	savedEthShare := bytes.Clone(fixture.store.shares["eth/0/1"])
+	delete(fixture.store.shares, "eth/0/1")
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err == nil {
+		t.Fatal("DRAINING_OUT vault passed preflight without local share")
+	}
+	fixture.store.shares["eth/0/1"] = make([]byte, 32)
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err == nil {
+		t.Fatal("DRAINING_OUT vault passed preflight with zero local share")
+	}
+	fixture.store.shares["eth/0/1"] = savedEthShare
+
+	savedCommittee := append([]string(nil), fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].CommitteeMembers...)
+	fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].CommitteeMembers = nil
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err == nil {
+		t.Fatal("DRAINING_OUT vault passed preflight with empty committee")
+	}
+	fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].CommitteeMembers = savedCommittee
+
+	                                                                                                          
+	fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].Status = "RETIRED"
+	delete(fixture.store.shares, "eth/0/1")
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err != nil {
+		t.Fatalf("BUG-3 regression: RETIRED vault without local share failed restart preflight: %v", err)
+	}
+
+	                                                                                         
+	savesBefore := fixture.store.saves
+	if err := runGenesisImport(fixture); err != nil {
+		t.Fatalf("BUG-3 regression: import with RETIRED eth/0 failed: %v", err)
+	}
+	if _, restored := fixture.store.shares["eth/0/1"]; restored || fixture.store.saves != savesBefore {
+		t.Fatal("genesis import restored share for RETIRED vault")
+	}
+
+	                                                                                                               
+	fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].CommitteeMembers = nil
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err == nil {
+		t.Fatal("RETIRED vault with empty committee passed preflight")
+	}
+	fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].CommitteeMembers = savedCommittee
+	savedPub := bytes.Clone(fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].GroupPubkey)
+	fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].GroupPubkey = testValidBN128Key(999)
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err == nil {
+		t.Fatal("RETIRED epoch-1 vault with mismatched group key passed preflight")
+	}
+	fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].GroupPubkey = savedPub
+	                                                                                 
+	fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].CommitteeMembers[0] = "0x9999999999999999999999999999999999999999"
+	if err := runGenesisImport(fixture); err == nil {
+		t.Fatal("RETIRED epoch-1 vault with tampered committee passed manifest import")
+	}
+	fixture.reader.states[keys.KeyFrostVaultState("eth", 0)].CommitteeMembers = savedCommittee
+
+	                                                                                                                                                                 
+	applyFixtureEVMV4ActivateState(t, fixture, v4Refs, []string{"arb", "base", "bnb", "eth", "trx"}, hActivate, graceBlk, sweepDelay, pb.VaultDepositPolicy_VAULT_DEPOSIT_CLOSED)
+	for _, c := range []string{"arb", "base", "bnb", "eth", "trx"} {
+		fixture.reader.states[keys.KeyFrostVaultState(c, 0)].Status = "RETIRED"
+		delete(fixture.store.shares, c+"/0/1")
+	}
+	fixture.reader.states[keys.KeyFrostVaultState("btc", 0)].KeyEpoch = 2
+	fixture.store.shares["btc/0/2"] = append(bytes.Repeat([]byte{0}, 31), 3)
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err != nil {
+		t.Fatalf("all-retired accounts + rotated btc preflight failed: %v", err)
+	}
+	var tampered pb.FrostVaultConfig
+	_ = proto.Unmarshal([]byte(fixture.reader.values[keys.KeyFrostVaultConfig("bnb", 0)]), &tampered)
+	tampered.VaultSpecs[0].SweepActivateHeight = 9999
+	rawTampered, _ := proto.Marshal(&tampered)
+	fixture.reader.values[keys.KeyFrostVaultConfig("bnb", 0)] = string(rawTampered)
+	if err := runGenesisPreflight(fixture, fixture.nodeID, fixture.store); err == nil {
+		t.Fatal("loadFrostGenesisV4DrainPolicy failed to reject tampered dual-vault config when requirements is empty")
+	}
+}
+
+func TestMatchManifestVaultStateWithPolicyBoundaries(t *testing.T) {
+	fixture := newGenesisImportFixture(t, 3)
+	ethVault := *manifestVault(fixture.manifest, "eth", 0)
+	ethState := proto.Clone(fixture.reader.states[keys.KeyFrostVaultState("eth", 0)]).(*pb.FrostVaultState)
+
+	                                                                                   
+	for _, st := range []string{"DRAINING_OUT", "RETIRED"} {
+		s := proto.Clone(ethState).(*pb.FrostVaultState)
+		s.Status = st
+		if _, err := matchManifestVaultState(ethVault, s); err == nil {
+			t.Fatalf("default matchManifestVaultState accepted status %s", st)
+		}
+	}
+
+	                                                                                         
+	v1Vault := ethVault
+	v1Vault.VaultID = 1
+	v1State := proto.Clone(ethState).(*pb.FrostVaultState)
+	v1State.VaultId = 1
+	for _, st := range []string{"DRAINING_OUT", "RETIRED"} {
+		v1State.Status = st
+		if _, err := matchManifestVaultStateWithPolicy(v1Vault, v1State, true); err == nil {
+			t.Fatalf("matchManifestVaultStateWithPolicy accepted status %s for vaultID=1", st)
+		}
+	}
+
+	                                                                                                                          
+	sDrain := proto.Clone(ethState).(*pb.FrostVaultState)
+	sDrain.Status = "DRAINING_OUT"
+	if ok, err := matchManifestVaultStateWithPolicy(ethVault, sDrain, true); err != nil || !ok {
+		t.Fatalf("DRAINING_OUT epoch=1: ok=%v err=%v", ok, err)
+	}
+	sDrain.KeyEpoch = 2
+	if ok, err := matchManifestVaultStateWithPolicy(ethVault, sDrain, true); err != nil || ok {
+		t.Fatalf("DRAINING_OUT epoch=2: ok=%v err=%v", ok, err)
+	}
+	sRetired := proto.Clone(ethState).(*pb.FrostVaultState)
+	sRetired.Status = "RETIRED"
+	if ok, err := matchManifestVaultStateWithPolicy(ethVault, sRetired, true); err != nil || ok {
+		t.Fatalf("RETIRED epoch=1: ok=%v err=%v", ok, err)
 	}
 }

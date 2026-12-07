@@ -17,6 +17,10 @@ import (
 	"dex/pb"
 )
 
+type challengeSignatureAggregator interface {
+	AggregateSignaturesWithChallenge(e *big.Int, shares []ShareInput) ([]byte, error)
+}
+
                                                            
                                                                                
 func (c *Coordinator) aggregateSignatures(sess *roastsession.Session) ([][]byte, error) {
@@ -125,7 +129,26 @@ func (c *Coordinator) aggregateSessionSignatures(sess *roastsession.Session) ([]
 
 		c.logAggregateDiagnostics(sess, taskIdx, msg, R, nonces, shares, roastExec)
 
-		sig, err := roastExec.AggregateSignatures(R, shares)
+		var sig []byte
+		if aggWithChallenge, ok := roastExec.(challengeSignatureAggregator); ok {
+			if c.vaultProvider == nil {
+				logs.Warn("[Coordinator] task %d: vault provider required for challenge-based aggregation", taskIdx)
+				continue
+			}
+			gpb, gpErr := c.vaultProvider.VaultGroupPubkey(sess.Chain, sess.VaultID, sess.KeyEpoch)
+			if gpErr != nil {
+				logs.Warn("[Coordinator] task %d: failed to load group pubkey for aggregation: %v", taskIdx, gpErr)
+				continue
+			}
+			_, groupPubX, deriveErr := deriveSigningPubkeyForTask(pb.SignAlgo(sess.SignAlgo), gpb, taskTweakAt(sess.Tweaks, taskIdx))
+			if deriveErr != nil {
+				logs.Warn("[Coordinator] task %d: failed to derive signing pubkey for aggregation: %v", taskIdx, deriveErr)
+				continue
+			}
+			sig, err = aggWithChallenge.AggregateSignaturesWithChallenge(roastExec.ComputeChallenge(R, groupPubX, msg), shares)
+		} else {
+			sig, err = roastExec.AggregateSignatures(R, shares)
+		}
 		if err != nil {
 			logs.Warn("[Coordinator] task %d: failed to aggregate signatures: %v", taskIdx, err)
 			continue

@@ -31,9 +31,10 @@ type FrostConfig struct {
                                                                              
                                                                          
 type GuardianConfig struct {
-	BTCPublicKey     string `json:"btcPublicKey"`
-	AccountPublicKey string `json:"accountPublicKey"`
-	Endpoint         string `json:"endpoint"`
+	BTCPublicKey              string `json:"btcPublicKey"`
+	AccountPublicKey          string `json:"accountPublicKey"`
+	AccountSecp256k1PublicKey string `json:"accountSecp256k1PublicKey,omitempty"`
+	Endpoint                  string `json:"endpoint"`
 }
 
                                      

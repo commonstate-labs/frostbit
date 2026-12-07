@@ -13,8 +13,12 @@ import (
 
 const unifiedVaultDepositProtocol = "DEX_VAULT_DEPOSIT_V1"
 
+func isV4VaultContract(name string) bool {
+	return name == "SchnorrExampleV4" || name == "SchnorrExampleTronV4"
+}
+
 func isTronVaultContract(name string) bool {
-	return name == "SchnorrExampleTronV3"
+	return name == "SchnorrExampleTronV3" || name == "SchnorrExampleTronV4"
 }
 
                                                                             
@@ -39,11 +43,20 @@ func identifyVaultImmutables(expected *expectedContractArtifact, abi json.RawMes
 			}
 		}
 	}
-	unified := []string{"uint256", "uint256", "uint256", "uint256", "uint256", "uint256"}
+	isV4 := isV4VaultContract(expected.contractName)
+	var unified []string
+	if isV4 {
+		unified = []string{"uint256", "uint256", "uint256", "uint256", "address"}
+	} else {
+		unified = []string{"uint256", "uint256", "uint256", "uint256", "uint256", "uint256"}
+	}
 	if isTronVaultContract(expected.contractName) {
 		unified = append(unified, "address")
 	}
 	if constructors != 1 || !reflect.DeepEqual(types, unified) {
+		if isV4 {
+			return errors.New("unexpected dual custody V4 constructor ABI")
+		}
 		return errors.New("unexpected dual custody V3 constructor ABI")
 	}
 	expected.unifiedVault = true
@@ -78,6 +91,10 @@ func identifyVaultImmutables(expected *expectedContractArtifact, abi json.RawMes
 	wanted := make(map[string]bool)
 	if expected.unifiedVault {
 		wanted["dexChainId"] = true
+	}
+	if isV4 {
+		wanted["G"] = true
+		wanted["legacyVault"] = true
 	}
 	if isTronVaultContract(expected.contractName) {
 		wanted["nonstandardToken"] = true
@@ -133,6 +150,17 @@ func expectedVaultRuntime(deployment verifiedDeployment, artifact expectedContra
 				return nil, errors.New("missing Vault DEX domain")
 			}
 			word = appendUint256(nil, new(big.Int).SetUint64(deployment.dexChainID))
+		case "G":
+			var err error
+			word, err = receiptGuardianKey(&deployment.receipt)
+			if err != nil || len(word) != 32 {
+				return nil, errors.New("invalid V4 Vault guardian immutable")
+			}
+		case "legacyVault":
+			if !isZeroLegacyVault(deployment.chain, deployment.receipt.LegacyVault) {
+				return nil, errors.New("fresh genesis V4 Vault requires zero legacyVault")
+			}
+			word = make([]byte, 32)
 		case "nonstandardToken":
 			var err error
 			word, err = tronTokenABIWord(deployment.receipt.NonstandardToken)
@@ -175,11 +203,11 @@ func applyUnifiedVaultDeposits(cfg *config.FrostConfig, deployments []verifiedDe
 }
 
 func validateUnifiedReceiptIdentity(receipt *deploymentReceipt) (uint64, error) {
-	if receipt == nil || receipt.AuthorityProtocol != 3 {
+	if receipt == nil || (receipt.AuthorityProtocol != config.FrostDualCustodyProtocol && receipt.AuthorityProtocol != config.FrostDualCustodyProtocolV4) {
 		return 0, errors.New("unknown Vault authority protocol")
 	}
-	if receipt.AuthorityProtocol == 3 && receipt.DepositProtocol != unifiedVaultDepositProtocol {
-		return 0, errors.New("V3 authority requires a unified Vault DEX domain")
+	if receipt.DepositProtocol != unifiedVaultDepositProtocol {
+		return 0, fmt.Errorf("V%d authority requires a unified Vault DEX domain", receipt.AuthorityProtocol)
 	}
 	domain, err := canonicalUint64(receipt.DEXChainID, "dexChainId")
 	if receipt.DepositProtocol != unifiedVaultDepositProtocol || receipt.SchemaVersion != 1 || receipt.Status != "verified" || err != nil || domain == 0 || receipt.BlockNumber == 0 {

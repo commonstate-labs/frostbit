@@ -12,6 +12,7 @@ import (
 
 	"dex/frost/core/curve"
 	"dex/frost/core/dkg"
+	frostcore "dex/frost/core/frost"
 )
 
                                      
@@ -153,6 +154,20 @@ func ComputeChallenge(R curve.Point, Px *big.Int, msg []byte, group curve.Group)
 	return e.Mod(e, group.Order())
 }
 
+                                                                   
+                                                                           
+func ComputeChallengeEVM(R curve.Point, Px *big.Int, msg []byte, group curve.Group) *big.Int {
+	px32 := make([]byte, 32)
+	if Px != nil {
+		Px.FillBytes(px32)
+	}
+	e := frostcore.ComputeEVMChallenge(frostcore.EthAddressFromPoint(R), px32, msg)
+	if group != nil {
+		e.Mod(e, group.Order())
+	}
+	return e
+}
+
                                                                                       
 func ComputePartialSignature(
 	signerID int,
@@ -178,6 +193,19 @@ func ComputePartialSignatureBIP340(
 	negateShare bool,                       
 ) *big.Int {
 	return computePartialSig(hidingNonce, bindingNonce, share, rho, lambda, e, group, negateNonce, negateShare)
+}
+
+                                                                                      
+                                                                                                               
+func ComputePartialSignatureEVM(
+	signerID int,
+	hidingNonce, bindingNonce *big.Int,
+	share *big.Int,
+	rho, lambda, e *big.Int,
+	group curve.Group,
+	negateShare bool,
+) *big.Int {
+	return computePartialSig(hidingNonce, bindingNonce, share, rho, lambda, e, group, false, negateShare)
 }
 
 func computePartialSig(
@@ -268,6 +296,36 @@ func AggregateSignaturesBIP340(
 	R.X.FillBytes(sig[:32])
 	z.FillBytes(sig[32:])
 
+	return sig, nil
+}
+
+                                                                                                     
+func AggregateSignaturesEVM(
+	e *big.Int,
+	shares []SignerShare,
+	group curve.Group,
+) ([]byte, error) {
+	if len(shares) == 0 {
+		return nil, ErrInsufficientSigners
+	}
+	n := group.Order()
+	if e == nil || e.Sign() <= 0 || e.Cmp(n) >= 0 {
+		return nil, ErrAggregationFailed
+	}
+	s := big.NewInt(0)
+	for _, sh := range shares {
+		if sh.Share == nil {
+			return nil, ErrInvalidShare
+		}
+		s.Add(s, sh.Share)
+	}
+	s.Mod(s, n)
+	if s.Sign() <= 0 {
+		return nil, ErrAggregationFailed
+	}
+	sig := make([]byte, 64)
+	e.FillBytes(sig[:32])
+	s.FillBytes(sig[32:])
 	return sig, nil
 }
 

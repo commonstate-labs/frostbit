@@ -140,3 +140,97 @@ func TestRetiredMinerArchiveIdentityRequiresPermanentBindingWithConstantIO(t *te
 		})
 	}
 }
+
+func TestRetiredMinerArchiveIdentitySupportsBLS12381WithConstantIO(t *testing.T) {
+	key := archiveServicePeerTestSigner(t, 662033)
+	address, err := utils.AddressFromSecp256k1PubKey(key.PublicKeyBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bnPub, err := key.BLSPublicKeyBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bls12381Pub := key.GetBLS12381PublicKeyBytes()
+	wantOwnerKey := keys.KeyMinerBLS12381PublicKeyOwner(bls12381Pub)
+
+	for _, tc := range []struct {
+		name      string
+		keysMap   map[int32][]byte
+		owner     string
+		readError bool
+		want      bool
+		reads     int
+	}{
+		{
+			name: "bls12381-only-registered",
+			keysMap: map[int32][]byte{
+				int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX): key.PublicKeyBytes(),
+				int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2):         bls12381Pub,
+			},
+			owner: address, want: true, reads: 1,
+		},
+		{
+			name: "dual-key-registered-single-read",
+			keysMap: map[int32][]byte{
+				int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX): key.PublicKeyBytes(),
+				int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2):        bnPub,
+				int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2):         bls12381Pub,
+			},
+			owner: address, want: true, reads: 1,
+		},
+		{
+			name: "bls12381-missing-owner",
+			keysMap: map[int32][]byte{
+				int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX): key.PublicKeyBytes(),
+				int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2):         bls12381Pub,
+			},
+			want: false, reads: 1,
+		},
+		{
+			name: "bls12381-wrong-owner",
+			keysMap: map[int32][]byte{
+				int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX): key.PublicKeyBytes(),
+				int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2):         bls12381Pub,
+			},
+			owner: "0x0000000000000000000000000000000000000001", want: false, reads: 1,
+		},
+		{
+			name: "bls12381-read-error",
+			keysMap: map[int32][]byte{
+				int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX): key.PublicKeyBytes(),
+				int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2):         bls12381Pub,
+			},
+			owner: address, readError: true, want: false, reads: 1,
+		},
+		{
+			name: "bls12381-invalid-encoding-zero-io",
+			keysMap: map[int32][]byte{
+				int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX): key.PublicKeyBytes(),
+				int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2):         []byte{1, 2, 3},
+			},
+			owner: address, want: false, reads: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := &pb.Account{
+				Address: address, RewardAddress: address, Ip: "192.0.2.45:6000",
+				PublicKeys: &pb.PublicKeys{Keys: tc.keysMap},
+			}
+			reads := 0
+			got := retiredMinerArchiveIdentity(account, address, func(k string) ([]byte, error) {
+				reads++
+				if k != wantOwnerKey {
+					t.Fatalf("unexpected identity read %s want %s", k, wantOwnerKey)
+				}
+				if tc.readError {
+					return nil, errors.New("unavailable")
+				}
+				return []byte(tc.owner), nil
+			})
+			if got != tc.want || reads != tc.reads {
+				t.Fatalf("admission=%v reads=%d want=%v/%d", got, reads, tc.want, tc.reads)
+			}
+		})
+	}
+}

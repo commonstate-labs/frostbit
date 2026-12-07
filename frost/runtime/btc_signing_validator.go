@@ -219,8 +219,24 @@ func validateBTCWithdrawSigningRequest(reader ChainStateReader, env *roast.Envel
 func validateEVMWithdrawSigningRequest(reader ChainStateReader, env *roast.Envelope, messages [][]byte, job *pb.FrostWithdrawJobState) error {
 	chainName := chain.NormalizeChain(env.Chain)
 	if job == nil || job.Status != "CLAIMED" || job.JobId != env.SessionID || chain.NormalizeChain(job.Chain) != chainName ||
-		job.Asset != "" || job.VaultId != env.VaultID || job.KeyEpoch != env.Epoch || env.SignAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128 || len(env.Tweaks) != 0 {
+		job.Asset != "" || job.VaultId != env.VaultID || job.KeyEpoch != env.Epoch || !protocol.IsAccountSignAlgo(env.SignAlgo) || len(env.Tweaks) != 0 {
 		return fmt.Errorf("EVM signing intent context mismatch")
+	}
+
+	cfgData, cfgExists, err := reader.Get(keys.KeyFrostVaultConfig(chainName, 0))
+	if err != nil {
+		return fmt.Errorf("%w: read EVM signing vault config: %v", roast.ErrSigningIntentNotReady, err)
+	}
+	if !cfgExists || len(cfgData) == 0 {
+		return fmt.Errorf("%w: EVM vault config", roast.ErrSigningIntentNotReady)
+	}
+	var cfg pb.FrostVaultConfig
+	if err := proto.Unmarshal(cfgData, &cfg); err != nil {
+		return fmt.Errorf("invalid EVM signing vault config: %w", err)
+	}
+	spec, ok := types.ResolveVaultSpec(&cfg, env.VaultID)
+	if !ok || !protocol.IsAccountSignAlgo(spec.SignAlgo) || env.SignAlgo != spec.SignAlgo {
+		return fmt.Errorf("EVM signing vault spec mismatch")
 	}
 
 	vaultData, exists, err := reader.Get(keys.KeyFrostVaultState(chainName, env.VaultID))
@@ -234,9 +250,20 @@ func validateEVMWithdrawSigningRequest(reader ChainStateReader, env *roast.Envel
 	if err := proto.Unmarshal(vaultData, &vault); err != nil {
 		return fmt.Errorf("invalid EVM signing vault state: %w", err)
 	}
+	validVaultStatus := vault.Status == "ACTIVE" || (env.VaultID == 0 && vault.Status == "DRAINING_OUT")
 	if chain.NormalizeChain(vault.Chain) != chainName || vault.VaultId != env.VaultID || vault.KeyEpoch != env.Epoch ||
-		vault.Status != "ACTIVE" || vault.SignAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128 || len(vault.GroupPubkey) != 64 || len(vault.CommitteeMembers) == 0 {
+		!validVaultStatus || vault.SignAlgo != spec.SignAlgo || len(vault.CommitteeMembers) == 0 {
 		return fmt.Errorf("EVM signing vault context mismatch")
+	}
+	switch spec.SignAlgo {
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128:
+		if len(vault.GroupPubkey) != 64 {
+			return fmt.Errorf("EVM V3 signing vault pubkey length mismatch")
+		}
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
+		if _, err := evm.CanonicalEVMSecp256k1PublicKey(vault.GroupPubkey); err != nil {
+			return fmt.Errorf("EVM V4 signing vault pubkey invalid: %w", err)
+		}
 	}
 
 	active, activeExists, err := reader.Get(keys.KeyFrostWithdrawActiveVaultJob(chainName, env.VaultID))
@@ -247,14 +274,17 @@ func validateEVMWithdrawSigningRequest(reader ChainStateReader, env *roast.Envel
 	if err != nil {
 		return fmt.Errorf("rebuild EVM signing intent: %w", err)
 	}
-	if err := validateEVMWithdrawReservation(reader, chainName, job, params); err != nil {
+	if err := validateEVMWithdrawReservation(reader, chainName, &cfg, &vault, job, params); err != nil {
 		return err
 	}
-	chainID, err := readEVMChainID(reader, chainName)
-	if err != nil {
-		return err
+	chainID := cfg.EvmChainId
+	if chainID == 0 {
+		chainID = evm.DefaultChainID(chainName)
 	}
-	canonical, err := evm.NewEVMAdapter(chainName, chainID).BuildWithdrawTemplate(params)
+	if chainID == 0 {
+		return fmt.Errorf("EVM signing chain_id unavailable")
+	}
+	canonical, err := evm.NewEVMAdapterWithAlgo(chainName, chainID, spec.SignAlgo).BuildWithdrawTemplate(params)
 	if err != nil {
 		return fmt.Errorf("build EVM signing intent: %w", err)
 	}
@@ -266,7 +296,7 @@ func validateEVMWithdrawSigningRequest(reader ChainStateReader, env *roast.Envel
 	return nil
 }
 
-func validateEVMWithdrawReservation(reader ChainStateReader, chainName string, job *pb.FrostWithdrawJobState, params chain.WithdrawTemplateParams) error {
+func validateEVMWithdrawReservation(reader ChainStateReader, chainName string, cfg *pb.FrostVaultConfig, vault *pb.FrostVaultState, job *pb.FrostWithdrawJobState, params chain.WithdrawTemplateParams) error {
 	if job == nil || len(job.WithdrawIds) == 0 || len(params.Outputs) != len(job.WithdrawIds) {
 		return fmt.Errorf("EVM signing reservation is missing")
 	}
@@ -279,10 +309,37 @@ func validateEVMWithdrawReservation(reader ChainStateReader, chainName string, j
 		return err
 	}
 	totals := make(map[string]*big.Int)
+	hasSweep, hasNormal := false, false
+	var canonicalSweepTarget string
 	for i, id := range job.WithdrawIds {
 		var state pb.FrostWithdrawState
 		if data := states[stateKeys[i]]; len(data) == 0 || proto.Unmarshal(data, &state) != nil || state.WithdrawId != id || state.JobId != job.JobId || state.Status != "SIGNING" || state.VaultId != job.VaultId {
 			return fmt.Errorf("EVM signing withdrawal reservation scope mismatch")
+		}
+		if state.IsVaultSweep {
+			hasSweep = true
+			if job.VaultId != 0 || vault == nil || vault.Status != "DRAINING_OUT" || state.SweepTargetVaultId != 1 {
+				return fmt.Errorf("EVM vault sweep batch violates draining/target policy")
+			}
+			if canonicalSweepTarget == "" {
+				spec1, ok := types.ResolveVaultSpec(cfg, 1)
+				if !ok || strings.TrimSpace(spec1.VaultRef) == "" {
+					return fmt.Errorf("EVM vault sweep target spec unavailable")
+				}
+				canonicalSweepTarget, err = evm.NormalizeAccountAddress(chainName, spec1.VaultRef, false)
+				if err != nil {
+					return fmt.Errorf("EVM vault sweep target address invalid: %w", err)
+				}
+			}
+			toAddr, err := evm.NormalizeAccountAddress(chainName, state.To, false)
+			if err != nil || toAddr != canonicalSweepTarget {
+				return fmt.Errorf("EVM vault sweep recipient differs from vault 1 ref")
+			}
+		} else {
+			hasNormal = true
+		}
+		if hasSweep && hasNormal {
+			return fmt.Errorf("EVM signing batch mixes vault sweep and normal withdrawals")
 		}
 		amount, err := chain.ParseWithdrawAmount(state.GrossAmount)
 		if err != nil || params.Outputs[i].Amount != amount.String() {
@@ -295,6 +352,9 @@ func validateEVMWithdrawReservation(reader ChainStateReader, chainName string, j
 		if totals[state.Asset].BitLen() > 256 {
 			return fmt.Errorf("EVM signing output amount overflows uint256")
 		}
+	}
+	if !hasSweep && (vault == nil || vault.Status != "ACTIVE") {
+		return fmt.Errorf("EVM non-sweep signing requires ACTIVE vault")
 	}
 	assets := make([]string, 0, len(totals))
 	for asset := range totals {
@@ -335,26 +395,4 @@ func signingGetMany(reader ChainStateReader, stateKeys []string) (map[string][]b
 		}
 	}
 	return out, nil
-}
-
-func readEVMChainID(reader ChainStateReader, chainName string) (uint64, error) {
-	data, exists, err := reader.Get(keys.KeyFrostVaultConfig(chainName, 0))
-	if err != nil {
-		return 0, fmt.Errorf("read EVM signing vault config: %w", err)
-	}
-	if !exists || len(data) == 0 {
-		return 0, fmt.Errorf("EVM signing vault config not found")
-	}
-	var cfg pb.FrostVaultConfig
-	if err := proto.Unmarshal(data, &cfg); err != nil {
-		return 0, fmt.Errorf("invalid EVM signing vault config: %w", err)
-	}
-	if cfg.EvmChainId != 0 {
-		return cfg.EvmChainId, nil
-	}
-	chainID := evm.DefaultChainID(chainName)
-	if chainID == 0 {
-		return 0, fmt.Errorf("EVM signing chain_id unavailable")
-	}
-	return chainID, nil
 }

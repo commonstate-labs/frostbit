@@ -20,11 +20,12 @@ import (
 
                                                               
 type KeyManager struct {
-	mu           sync.RWMutex
-	privateKey   *ecdsa.PrivateKey                                                                   
-	address      string
-	publicKey    []byte
-	blsPublicKey []byte
+	mu             sync.RWMutex
+	privateKey     *ecdsa.PrivateKey                                                                   
+	address        string
+	publicKey      []byte
+	blsPublicKey   []byte
+	bls12381PubKey []byte
 }
 
                                  
@@ -77,14 +78,40 @@ func (km *KeyManager) InitKeyBytes(raw []byte) error {
 		clearKeyInt(d)
 		return err
 	}
+	bls12381Pub, err := GetBLS12381PublicKey(key)
+	if err != nil {
+		clearKeyInt(d)
+		return err
+	}
 	km.mu.Lock()
 	if km.privateKey != nil {
 		clearKeyInt(km.privateKey.D)
 	}
-	km.privateKey, km.publicKey, km.blsPublicKey, km.address = key, public, nil, address
+	clearKeyBytes(km.bls12381PubKey)
+	km.privateKey, km.publicKey, km.blsPublicKey, km.bls12381PubKey, km.address = key, public, nil, bls12381Pub, address
 	km.mu.Unlock()
 	logs.Debug("[KeyManager] InitKey success. Address=%s\n", address)
 	return nil
+}
+
+                                                                             
+func (km *KeyManager) Zeroize() {
+	if km == nil {
+		return
+	}
+	km.mu.Lock()
+	defer km.mu.Unlock()
+	if km.privateKey != nil {
+		clearKeyInt(km.privateKey.D)
+		km.privateKey = nil
+	}
+	clearKeyBytes(km.publicKey)
+	km.publicKey = nil
+	clearKeyBytes(km.blsPublicKey)
+	km.blsPublicKey = nil
+	clearKeyBytes(km.bls12381PubKey)
+	km.bls12381PubKey = nil
+	km.address = ""
 }
 
                                                                          
@@ -203,6 +230,55 @@ func (km *KeyManager) GenerateVRF(height uint64, window int, parent string, node
 	return NewVRFProvider().GenerateVRF(km.privateKey, height, window, parent, nodeID)
 }
 
+                                                                                         
+func (km *KeyManager) GetBLS12381PublicKeyBytes() []byte {
+	if km == nil {
+		return nil
+	}
+	km.mu.RLock()
+	defer km.mu.RUnlock()
+	return append([]byte(nil), km.bls12381PubKey...)
+}
+
+                                                                     
+func (km *KeyManager) SignBLS12381(msg, dst []byte) ([]byte, error) {
+	if km == nil {
+		return nil, fmt.Errorf("private key is not initialized")
+	}
+	km.mu.RLock()
+	defer km.mu.RUnlock()
+	if km.privateKey == nil {
+		return nil, fmt.Errorf("private key is not initialized")
+	}
+	return BLS12381Sign(km.privateKey, msg, dst)
+}
+
+                                                                           
+func (km *KeyManager) SignBLS12381PoP(chainID uint64, hotAddress string) ([]byte, error) {
+	if km == nil {
+		return nil, fmt.Errorf("private key is not initialized")
+	}
+	km.mu.RLock()
+	defer km.mu.RUnlock()
+	if km.privateKey == nil {
+		return nil, fmt.Errorf("private key is not initialized")
+	}
+	return SignBLS12381PoP(km.privateKey, chainID, hotAddress, km.publicKey)
+}
+
+                                                                        
+func (km *KeyManager) GenerateVRFBLS12381(height uint64, window int, parentBlockHash string, nodeID types.NodeID) ([]byte, []byte, error) {
+	if km == nil {
+		return nil, nil, fmt.Errorf("private key is not initialized")
+	}
+	km.mu.RLock()
+	defer km.mu.RUnlock()
+	if km.privateKey == nil {
+		return nil, nil, fmt.Errorf("private key is not initialized")
+	}
+	return NewVRFProvider().GenerateVRFBLS12381(km.privateKey, height, window, parentBlockHash, nodeID)
+}
+
 func (km *KeyManager) SignFrostEnvelope(env *pb.FrostEnvelope) error {
 	if km == nil {
 		return fmt.Errorf("private key is not initialized")
@@ -238,7 +314,8 @@ func clearKeyInt(value *big.Int) {
 	if value == nil {
 		return
 	}
-	clear(value.Bits())
+	words := value.Bits()
+	clear(words[:cap(words)])
 	value.SetInt64(0)
 	runtime.KeepAlive(value)
 }

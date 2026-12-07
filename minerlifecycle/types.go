@@ -33,6 +33,7 @@ type Network struct {
 
 type Account struct {
 	MinerIdentityComplete bool   `json:"miner_identity_complete"`
+	BLS12381Ready         bool   `json:"bls12381_ready"`
 	Exists                bool   `json:"exists"`
 	IsMiner               bool   `json:"is_miner"`
 	Endpoint              string `json:"endpoint,omitempty"`
@@ -95,6 +96,7 @@ type ListItem struct {
 	Address          string `json:"address"`
 	State            string `json:"state"`
 	IsMiner          bool   `json:"is_miner"`
+	BLS12381Ready    bool   `json:"bls12381_ready"`
 	MinerLocked      string `json:"miner_locked"`
 	JoinHeight       string `json:"join_height"`
 	ExitHeight       string `json:"exit_height"`

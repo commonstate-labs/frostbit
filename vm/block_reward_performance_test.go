@@ -40,6 +40,16 @@ func seedBlockRewardPerfDB(t *testing.T, minerCount int, chainID uint64) (*db.Ma
 	if r := protocol.TokenMetadataReceiptValue(chainID); r != "" {
 		seed.Set(keys.KeyTokenMetadataUpgradeReceipt(), []byte(r))
 	}
+	var appliedVer uint64
+	for _, u := range protocol.UpgradeSchedule(chainID) {
+		if u.ActivationHeight <= 25_000_000 {
+			seed.Set(keys.KeyProtocolUpgradeReceipt(u.Version), []byte(protocol.UpgradeReceiptValue(u)))
+			appliedVer = u.Version
+		}
+	}
+	if appliedVer > 0 {
+		seed.Set(keys.KeyProtocolVersion(), []byte(fmt.Sprint(appliedVer)))
+	}
 	miners := make([]string, minerCount)
 	for i := 0; i < minerCount; i++ {
 		addr := fmt.Sprintf("0x10000000000000000000000000000000%08x", i+1)

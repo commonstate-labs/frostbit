@@ -181,4 +181,15 @@ describe('vault deployment preflight', () => {
     await expect(verifyDepositVault({ kind: 'evm', account: payer, provider: { request }, legacy: false }, intent)).resolves.toBeUndefined()
     expect(request).toHaveBeenCalledWith({ method: 'eth_call', params: [{ to: vault, data: DEPOSIT_INTERFACE.encodeFunctionData('dexChainId') }, 'latest'] })
   })
+
+  it('switches seamlessly to a V4 vault_id=1 address while keeping depositNative/depositToken/Deposited ABI identical', () => {
+    const v4Vault = `0x${'88'.repeat(20)}`
+    const v4Info: DepositAddressResponse = { ...info, vault_id: 1, vault_address: v4Vault, authority_protocol: 4 }
+    const v4Intent = buildDepositIntent(v4Info, 'ETH', receiver, token, '250')
+    expect(v4Intent).toMatchObject({ protocol: 2, vaultID: 1, vault: v4Vault })
+    expect(depositCall(v4Intent)).toMatchObject({ vaultAddress: v4Vault, method: 'depositToken(address,uint256,string)' })
+    expect(depositCall({ ...v4Intent, token: ZeroAddress })).toMatchObject({ vaultAddress: v4Vault, method: 'depositNative(string)', value: '250' })
+    const v4Proof = validateDepositReceipt(v4Intent, hash, { transactionHash: hash, status: '0x1', logs: [depositLog({ emitter: v4Vault, vault: v4Vault, amount: '250' })] })
+    expect(depositRequestFields(v4Proof)).toMatchObject({ vaultId: 1, depositProtocol: 2, amount: '250' })
+  })
 })

@@ -7,8 +7,11 @@ import (
 	"strings"
 
 	chainpkg "dex/frost/chain"
+	"dex/frost/chain/evm"
+	"dex/frost/runtime/types"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 
 	"golang.org/x/crypto/sha3"
 	"google.golang.org/protobuf/proto"
@@ -17,11 +20,13 @@ import (
 const defaultEVMWithdrawMethodSignature = "withdrawBatch((bytes32,uint256,address,uint256,uint256,address[],(bytes32,address,address,uint256,uint256)[]),(uint256,uint256,uint256),(uint256,uint256,uint256))"
 
 type withdrawTemplateItem struct {
-	WithdrawID string
-	LiveSeq    uint64
-	Asset      string
-	To         string
-	Gross      string
+	WithdrawID         string
+	LiveSeq            uint64
+	Asset              string
+	To                 string
+	Gross              string
+	IsVaultSweep       bool
+	SweepTargetVaultID uint32
 }
 
                                                                               
@@ -51,6 +56,7 @@ func BuildAccountTemplateParams(
 	items := make([]withdrawTemplateItem, 0, len(withdrawIDs))
 	tokenKeys := make([]string, 0, len(withdrawIDs))
 	tokenSeen := make(map[string]struct{}, len(withdrawIDs))
+	hasSweep, hasNormal := false, false
 	for i, wid := range withdrawIDs {
 		data := withdrawValues[withdrawKeys[i]]
 		if len(data) == 0 {
@@ -62,6 +68,14 @@ func BuildAccountTemplateParams(
 		}
 		if state.WithdrawId != wid || chainpkg.NormalizeChain(state.Chain) != normalizedChain || state.VaultId != vaultID || state.LiveSeq == 0 || strings.TrimSpace(state.To) == "" {
 			return chainpkg.WithdrawTemplateParams{}, 0, fmt.Errorf("withdraw scope mismatch: %s", wid)
+		}
+		if state.IsVaultSweep {
+			hasSweep = true
+		} else {
+			hasNormal = true
+		}
+		if hasSweep && hasNormal {
+			return chainpkg.WithdrawTemplateParams{}, 0, fmt.Errorf("cannot mix vault sweep and normal withdrawals in one batch")
 		}
 		gross, err := chainpkg.ParseWithdrawAmount(state.GrossAmount)
 		if err != nil {
@@ -80,7 +94,10 @@ func BuildAccountTemplateParams(
 		if state.FeeVersion != 1 || state.FeeAmount != fee.String() || state.NetAmount != net.String() || net.Sign() <= 0 {
 			return chainpkg.WithdrawTemplateParams{}, 0, fmt.Errorf("withdraw fee fields mismatch: %s", wid)
 		}
-		items = append(items, withdrawTemplateItem{WithdrawID: wid, LiveSeq: state.LiveSeq, Asset: state.Asset, To: state.To, Gross: gross.String()})
+		items = append(items, withdrawTemplateItem{
+			WithdrawID: wid, LiveSeq: state.LiveSeq, Asset: state.Asset, To: state.To, Gross: gross.String(),
+			IsVaultSweep: state.IsVaultSweep, SweepTargetVaultID: state.SweepTargetVaultId,
+		})
 		if _, ok := tokenSeen[state.Asset]; !ok {
 			tokenSeen[state.Asset] = struct{}{}
 			tokenKeys = append(tokenKeys, keys.KeyToken(state.Asset))
@@ -135,18 +152,55 @@ func BuildAccountTemplateParams(
 		Nonce: items[0].LiveSeq, BatchSeq: batchSeq,
 	}
 	if isEVMAccountChain(normalizedChain) {
-		cfg, err := resolveVaultRefConfig(stateReader, normalizedChain, vaultID)
+		cfg, spec, err := resolveVaultRefConfig(stateReader, normalizedChain, vaultID)
 		if err != nil {
 			return chainpkg.WithdrawTemplateParams{}, 0, err
 		}
-		if cfg.AuthorityProtocol != 3 || cfg.DepositDexChainId == 0 || len(cfg.GuardianPubkey) != 64 {
+		if cfg.DepositDexChainId == 0 {
 			return chainpkg.WithdrawTemplateParams{}, 0, fmt.Errorf("invalid dual-authority protocol config")
 		}
-		params.AuthorityProtocol = 3
+		switch spec.AuthorityProtocol {
+		case protocol.AuthorityProtocolV3:
+			if spec.SignAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128 || len(spec.GuardianPubkey) != 64 {
+				return chainpkg.WithdrawTemplateParams{}, 0, fmt.Errorf("invalid V3 dual-authority protocol config")
+			}
+			params.MethodID = computeMethodID(defaultEVMWithdrawMethodSignature)
+		case protocol.AuthorityProtocolV4:
+			if spec.SignAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM || len(spec.GuardianPubkey) != 32 {
+				return chainpkg.WithdrawTemplateParams{}, 0, fmt.Errorf("invalid V4 dual-authority protocol config")
+			}
+			params.MethodID = evm.WithdrawBatchV4MethodID()
+		default:
+			return chainpkg.WithdrawTemplateParams{}, 0, fmt.Errorf("invalid dual-authority protocol config")
+		}
+		if hasSweep {
+			if vaultID != 0 {
+				return chainpkg.WithdrawTemplateParams{}, 0, fmt.Errorf("vault sweep is only allowed from vault 0")
+			}
+			targetSpec, ok := types.ResolveVaultSpec(cfg, 1)
+			if !ok || strings.TrimSpace(targetSpec.VaultRef) == "" {
+				return chainpkg.WithdrawTemplateParams{}, 0, fmt.Errorf("vault sweep target spec unavailable for %s/1", normalizedChain)
+			}
+			canonicalTarget, err := evm.NormalizeAccountAddress(normalizedChain, targetSpec.VaultRef, false)
+			if err != nil {
+				return chainpkg.WithdrawTemplateParams{}, 0, fmt.Errorf("invalid vault sweep target address: %w", err)
+			}
+			for _, item := range items {
+				if !item.IsVaultSweep || item.SweepTargetVaultID != 1 {
+					return chainpkg.WithdrawTemplateParams{}, 0, fmt.Errorf("invalid vault sweep item %s", item.WithdrawID)
+				}
+				toAddr, err := evm.NormalizeAccountAddress(normalizedChain, item.To, false)
+				if err != nil || toAddr != canonicalTarget {
+					return chainpkg.WithdrawTemplateParams{}, 0, fmt.Errorf("vault sweep recipient mismatch for %s", item.WithdrawID)
+				}
+			}
+		}
+		params.AuthorityProtocol = spec.AuthorityProtocol
 		params.DexChainID = cfg.DepositDexChainId
-		params.GuardianPubkey = append([]byte(nil), cfg.GuardianPubkey...)
-		params.ContractAddr = strings.TrimSpace(cfg.VaultRefs[vaultID])
-		params.MethodID = computeMethodID(defaultEVMWithdrawMethodSignature)
+		params.GuardianPubkey = append([]byte(nil), spec.GuardianPubkey...)
+		params.ContractAddr = strings.TrimSpace(spec.VaultRef)
+	} else if hasSweep {
+		return chainpkg.WithdrawTemplateParams{}, 0, fmt.Errorf("vault sweep unsupported on chain %s", normalizedChain)
 	}
 	return params, items[0].LiveSeq, nil
 }
@@ -185,16 +239,20 @@ func resolveAssetNativeContract(stateReader ChainStateReader, chainName, asset s
 	return strings.TrimSpace(token.NativeContract), nil
 }
 
-func resolveVaultRefConfig(stateReader ChainStateReader, chainName string, vaultID uint32) (*pb.FrostVaultConfig, error) {
+func resolveVaultRefConfig(stateReader ChainStateReader, chainName string, vaultID uint32) (*pb.FrostVaultConfig, *pb.FrostVaultSpec, error) {
 	raw, found, err := stateReader.Get(keys.KeyFrostVaultConfig(chainName, 0))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var cfg pb.FrostVaultConfig
-	if !found || proto.Unmarshal(raw, &cfg) != nil || int(vaultID) >= len(cfg.VaultRefs) || strings.TrimSpace(cfg.VaultRefs[vaultID]) == "" {
-		return nil, fmt.Errorf("vault ref/config unavailable for %s/%d", chainName, vaultID)
+	if !found || proto.Unmarshal(raw, &cfg) != nil {
+		return nil, nil, fmt.Errorf("vault ref/config unavailable for %s/%d", chainName, vaultID)
 	}
-	return &cfg, nil
+	spec, ok := types.ResolveVaultSpec(&cfg, vaultID)
+	if !ok || strings.TrimSpace(spec.VaultRef) == "" {
+		return nil, nil, fmt.Errorf("vault ref/config unavailable for %s/%d", chainName, vaultID)
+	}
+	return &cfg, spec, nil
 }
 
 func computeMethodID(signature string) []byte {

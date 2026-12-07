@@ -217,3 +217,102 @@ func TestSanitize_DefaultStringLimit(t *testing.T) {
 		t.Fatal("expected error for oversized status_text")
 	}
 }
+
+func TestSanitize_FrostVaultSpecBounds(t *testing.T) {
+	valid := &FrostVaultConfig{
+		Chain:      "eth",
+		VaultCount: 2,
+		VaultSpecs: []*FrostVaultSpec{
+			{
+				VaultId:           0,
+				SignAlgo:          SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128,
+				AuthorityProtocol: 3,
+				GuardianPubkey:    make([]byte, 64),
+				VaultRef:          "0x1111111111111111111111111111111111111111",
+				DepositPolicy:     VaultDepositPolicy_VAULT_DEPOSIT_GRACE_ONLY,
+			},
+			{
+				VaultId:           1,
+				SignAlgo:          SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM,
+				AuthorityProtocol: 4,
+				GuardianPubkey:    make([]byte, 32),
+				VaultRef:          "0x2222222222222222222222222222222222222222",
+				DepositPolicy:     VaultDepositPolicy_VAULT_DEPOSIT_OPEN,
+			},
+		},
+	}
+	if err := Sanitize(valid); err != nil {
+		t.Fatalf("valid vault specs rejected: %v", err)
+	}
+	tooMany := proto.Clone(valid).(*FrostVaultConfig)
+	for len(tooMany.VaultSpecs) <= 16 {
+		tooMany.VaultSpecs = append(tooMany.VaultSpecs, &FrostVaultSpec{VaultId: uint32(len(tooMany.VaultSpecs))})
+	}
+	if err := Sanitize(tooMany); !errors.Is(err, ErrDataBloat) {
+		t.Fatalf("oversized vault_specs not rejected: %v", err)
+	}
+	badGuardian := proto.Clone(valid).(*FrostVaultConfig)
+	badGuardian.VaultSpecs[1].GuardianPubkey = make([]byte, 65)
+	if err := Sanitize(badGuardian); !errors.Is(err, ErrDataBloat) {
+		t.Fatalf("oversized guardian_pubkey not rejected: %v", err)
+	}
+	badRef := proto.Clone(valid).(*FrostVaultConfig)
+	badRef.VaultSpecs[1].VaultRef = strings.Repeat("a", 129)
+	if err := Sanitize(badRef); !errors.Is(err, ErrDataBloat) {
+		t.Fatalf("oversized vault_ref not rejected: %v", err)
+	}
+}
+
+func TestSanitize_BLS12381FieldsAndCheckpointDiffCap(t *testing.T) {
+	if SignAlgo_SIGN_ALGO_BLS12381_G2 != 8 || SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM != 7 || SignAlgo_SIGN_ALGO_BLS_BN256_G2 != 2 {
+		t.Fatalf("unexpected SignAlgo enum values")
+	}
+
+	minerOK := &AnyTx{Content: &AnyTx_MinerTx{MinerTx: &MinerTx{
+		Base:              &BaseMessage{TxId: "m1"},
+		Bls12381PublicKey: make([]byte, 96),
+		Bls12381Proof:     make([]byte, 48),
+	}}}
+	if err := Sanitize(minerOK); err != nil {
+		t.Fatalf("valid MinerTx bls12381 fields rejected: %v", err)
+	}
+	minerBadPK := &AnyTx{Content: &AnyTx_MinerTx{MinerTx: &MinerTx{Bls12381PublicKey: make([]byte, 97)}}}
+	if err := Sanitize(minerBadPK); !errors.Is(err, ErrDataBloat) {
+		t.Fatalf("97B MinerTx bls12381_public_key not rejected: %v", err)
+	}
+	minerBadProof := &AnyTx{Content: &AnyTx_MinerTx{MinerTx: &MinerTx{Bls12381Proof: make([]byte, 49)}}}
+	if err := Sanitize(minerBadProof); !errors.Is(err, ErrDataBloat) {
+		t.Fatalf("49B MinerTx bls12381_proof not rejected: %v", err)
+	}
+
+	infoOK := &AnyTx{Content: &AnyTx_MinerInfoTx{MinerInfoTx: &MinerInfoTx{
+		Base:              &BaseMessage{TxId: "mi1"},
+		Bls12381PublicKey: make([]byte, 96),
+		Bls12381Proof:     make([]byte, 48),
+	}}}
+	if err := Sanitize(infoOK); err != nil {
+		t.Fatalf("valid MinerInfoTx bls12381 fields rejected: %v", err)
+	}
+	infoBadPK := &AnyTx{Content: &AnyTx_MinerInfoTx{MinerInfoTx: &MinerInfoTx{Bls12381PublicKey: make([]byte, 97)}}}
+	if err := Sanitize(infoBadPK); !errors.Is(err, ErrDataBloat) {
+		t.Fatalf("97B MinerInfoTx bls12381_public_key not rejected: %v", err)
+	}
+	infoBadProof := &AnyTx{Content: &AnyTx_MinerInfoTx{MinerInfoTx: &MinerInfoTx{Bls12381Proof: make([]byte, 49)}}}
+	if err := Sanitize(infoBadProof); !errors.Is(err, ErrDataBloat) {
+		t.Fatalf("49B MinerInfoTx bls12381_proof not rejected: %v", err)
+	}
+
+	diffs := make([]*CertMinerDiffEntry, 10000)
+	pk96 := make([]byte, 96)
+	for i := range diffs {
+		diffs[i] = &CertMinerDiffEntry{Index: uint32(i), Joined: true, PubKey: pk96}
+	}
+	cert := &CheckpointCertificate{Height: 1000, Diffs: diffs}
+	if err := Sanitize(cert); err != nil {
+		t.Fatalf("10000-entry bridge CheckpointCertificate rejected: %v", err)
+	}
+	cert.Diffs = append(cert.Diffs, &CertMinerDiffEntry{Index: 10000, Joined: true, PubKey: pk96})
+	if err := Sanitize(cert); !errors.Is(err, ErrDataBloat) {
+		t.Fatalf("10001-entry CheckpointCertificate not rejected: %v", err)
+	}
+}

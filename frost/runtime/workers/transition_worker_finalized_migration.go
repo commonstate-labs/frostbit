@@ -12,8 +12,10 @@ import (
 	chainpkg "dex/frost/chain"
 	"dex/frost/chain/btc"
 	"dex/frost/chain/evm"
+	"dex/frost/runtime/types"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 
 	"google.golang.org/protobuf/proto"
@@ -55,6 +57,13 @@ func (w *TransitionWorker) PlanMigrationJobs(ctx context.Context, chainName stri
 		return err
 	}
 	signAlgo := transition.SignAlgo
+	if signAlgo == pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
+		if cfg, cfgErr := w.loadChainVaultConfig(chainName); cfgErr == nil {
+			if spec, ok := types.ResolveVaultSpec(cfg, vaultID); ok && spec.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
+				signAlgo = spec.SignAlgo
+			}
+		}
+	}
 	if signAlgo == pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
 		if chainName == chainpkg.ChainBTC {
 			signAlgo = pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340
@@ -219,8 +228,16 @@ func (w *TransitionWorker) signFinalizedEVMMigration(ctx context.Context, jobID 
 	if err != nil {
 		return err
 	}
-	if int(intent.VaultId) >= len(cfg.VaultRefs) {
+	spec, ok := types.ResolveVaultSpec(cfg, intent.VaultId)
+	if !ok || strings.TrimSpace(spec.VaultRef) == "" {
 		return fmt.Errorf("EVM vault contract not configured")
+	}
+	if !protocol.IsAccountSignAlgo(signAlgo) || signAlgo != spec.SignAlgo {
+		return fmt.Errorf("EVM migration sign algo mismatch")
+	}
+	sigSize := protocol.AccountSignatureSize(signAlgo)
+	if sigSize == 0 {
+		return fmt.Errorf("unsupported EVM migration signature size for %v", signAlgo)
 	}
 	canonical, _, err := evm.CanonicalMigrationTemplate(cfg, intent)
 	if err != nil || !bytes.Equal(canonical.TemplateHash, intent.TemplateHash) || !bytes.Equal(canonical.TemplateData, intent.TemplateData) || len(canonical.SigHashes) != 1 || !bytes.Equal(canonical.SigHashes[0], intent.IntentHash) {
@@ -230,15 +247,15 @@ func (w *TransitionWorker) signFinalizedEVMMigration(ctx context.Context, jobID 
 	if err != nil {
 		return err
 	}
-	signatures, err := exactMigrationSignatures(signed, 1, evm.SchnorrSigWithYSize)
+	signatures, err := exactMigrationSignatures(signed, 1, sigSize)
 	if err != nil {
 		return err
 	}
 	                                                                       
-	                                                                             
+	                                                                            
 	                                                                         
-	if len(signed.GuardianSignatures) != 1 {
-		return fmt.Errorf("missing account migration guardian signature")
+	if len(signed.GuardianSignatures) != 1 || len(signed.GuardianSignatures[0]) != sigSize {
+		return fmt.Errorf("missing or invalid account migration guardian signature")
 	}
 	return w.submitFinalizedMigration(ctx, transition, intent, signatures[0], intent.TemplateHash, intent.TemplateData, nil, nil, nil, signed.GuardianSignatures)
 }

@@ -86,6 +86,8 @@ func loadExpectedContractArtifacts(root string) (map[string]expectedContractArti
 	}{
 		{"SchnorrExampleV3", "contracts/SchnorrVaultV3.sol", filepath.Join("contracts", "SchnorrVaultV3.sol", "SchnorrExampleV3.json")},
 		{"SchnorrExampleTronV3", "contracts/SchnorrVaultV3.sol", filepath.Join("contracts", "SchnorrVaultV3.sol", "SchnorrExampleTronV3.json")},
+		{"SchnorrExampleV4", "contracts/SchnorrVaultV4.sol", filepath.Join("contracts", "SchnorrVaultV4.sol", "SchnorrExampleV4.json")},
+		{"SchnorrExampleTronV4", "contracts/SchnorrVaultV4.sol", filepath.Join("contracts", "SchnorrVaultV4.sol", "SchnorrExampleTronV4.json")},
 	}
 	result := make(map[string]expectedContractArtifact, len(targets))
 	for _, target := range targets {
@@ -193,7 +195,10 @@ func loadExpectedContractArtifacts(root string) (map[string]expectedContractArti
 	if len(result) == 0 {
 		return nil, errors.New("no supported Vault artifact pair")
 	}
-	for _, pair := range [][2]string{{"SchnorrExampleV3", "SchnorrExampleTronV3"}} {
+	for _, pair := range [][2]string{
+		{"SchnorrExampleV3", "SchnorrExampleTronV3"},
+		{"SchnorrExampleV4", "SchnorrExampleTronV4"},
+	} {
 		_, evmPresent := result[pair[0]]
 		_, tronPresent := result[pair[1]]
 		if evmPresent != tronPresent {

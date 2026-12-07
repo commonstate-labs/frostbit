@@ -85,14 +85,15 @@ type NodeConfig struct {
 
                                                                                   
 type PeerInfo struct {
-	Index         int                                                             
-	Address       string
-	RewardAddress string                                                      
-	SecpPublicKey []byte                                              
-	BLSPublicKey  []byte                                      
-	Port          string
-	AdvertiseAddr string
-	IsMiner       bool
+	Index             int                                                             
+	Address           string
+	RewardAddress     string                                                      
+	SecpPublicKey     []byte                                              
+	BLSPublicKey      []byte                                      
+	BLS12381PublicKey []byte                                              
+	Port              string
+	AdvertiseAddr     string
+	IsMiner           bool
 }
 
                                                                               
@@ -177,6 +178,7 @@ func NewNodeLauncher(cfg NodeConfig) (*NodeLauncher, error) {
 	for i, peer := range cfg.GenesisPeers {
 		peer.SecpPublicKey = append([]byte(nil), peer.SecpPublicKey...)
 		peer.BLSPublicKey = append([]byte(nil), peer.BLSPublicKey...)
+		peer.BLS12381PublicKey = append([]byte(nil), peer.BLS12381PublicKey...)
 		peer.Port = ""
 		peer.AdvertiseAddr = ""
 		genesisPeers[i] = peer

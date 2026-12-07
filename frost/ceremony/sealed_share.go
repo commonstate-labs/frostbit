@@ -12,6 +12,7 @@ import (
 	"io"
 	"strings"
 
+	"dex/frost/chain/evm"
 	"dex/pb"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -179,14 +180,23 @@ func ValidateShareMetadata(metadata ShareMetadata) error {
 			return errors.New("BTC group public key must be 32-byte x-only or 33-byte compressed")
 		}
 	case "eth", "bnb", "base", "arb", "trx":
-		if metadata.SignAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128 {
-			return errors.New("account-chain share requires the BN128 signing algorithm")
-		}
-		if len(metadata.GroupPubkey) != 64 || bytes.Equal(metadata.GroupPubkey, make([]byte, 64)) {
-			return errors.New("BN128 group public key must be a non-infinity 64-byte point")
-		}
-		if _, err := new(bn256.G1).Unmarshal(metadata.GroupPubkey); err != nil {
-			return errors.New("invalid BN128 group public key")
+		switch metadata.SignAlgo {
+		case pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128:
+			if len(metadata.GroupPubkey) != 64 || bytes.Equal(metadata.GroupPubkey, make([]byte, 64)) {
+				return errors.New("BN128 group public key must be a non-infinity 64-byte point")
+			}
+			if _, err := new(bn256.G1).Unmarshal(metadata.GroupPubkey); err != nil {
+				return errors.New("invalid BN128 group public key")
+			}
+		case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
+			if len(metadata.GroupPubkey) != 32 && len(metadata.GroupPubkey) != 33 {
+				return errors.New("EVM secp256k1 group public key must be 32-byte x-only or 33-byte compressed")
+			}
+			if _, err := evm.CanonicalEVMSecp256k1PublicKey(metadata.GroupPubkey); err != nil {
+				return errors.New("invalid EVM secp256k1 group public key")
+			}
+		default:
+			return errors.New("account-chain share requires BN128 or EVM secp256k1 signing algorithm")
 		}
 	default:
 		return errors.New("unsupported share chain")
@@ -252,7 +262,7 @@ func validShareScalar(value []byte, algo pb.SignAlgo) bool {
 	}
 	var order []byte
 	switch algo {
-	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340:
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340, pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
 		order = btcec.S256().Params().N.FillBytes(make([]byte, shareScalarSize))
 	case pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128:
 		order = bn256.Order.FillBytes(make([]byte, shareScalarSize))

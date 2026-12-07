@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"dex/frost/core/curve"
+	frostcore "dex/frost/core/frost"
 	"dex/frost/guardian"
 	"dex/utils"
 	"encoding/hex"
@@ -160,6 +161,82 @@ func TestFrostMigrationDetailReturnsVerifiedAccountContractCall(t *testing.T) {
 		response.Account.GuardianRY != new(big.Int).SetBytes(guardianSignature[32:64]).String() ||
 		response.Account.GuardianS != new(big.Int).SetBytes(guardianSignature[64:]).String() {
 		t.Fatalf("guardian signature missing from verified migration detail: %+v", response.Account)
+	}
+}
+
+func TestFrostMigrationDetailReturnsVerifiedV4AccountContractCall(t *testing.T) {
+	secp := curve.NewSecp256k1Group()
+	makeKey := func(scalar int64) (*big.Int, []byte) {
+		k := big.NewInt(scalar)
+		pt := secp.ScalarBaseMult(k)
+		if pt.Y.Bit(0) == 1 {
+			k = new(big.Int).Sub(secp.Order(), k)
+			pt = secp.ScalarBaseMult(k)
+		}
+		px := make([]byte, 32)
+		pt.X.FillBytes(px)
+		return k, px
+	}
+	oldPriv, oldPub := makeKey(11)
+	_, newPub := makeKey(13)
+	guardPriv, guardPub := makeKey(29)
+	const v4Vault = "0x4444444444444444444444444444444444444444"
+	cfg := &pb.FrostVaultConfig{
+		Chain: "eth", VaultCount: 2, EvmChainId: 1, DepositProtocol: 2, DepositDexChainId: 51025,
+		VaultSpecs: []*pb.FrostVaultSpec{
+			{VaultId: 0, SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128, AuthorityProtocol: 3, VaultRef: "0x1111111111111111111111111111111111111111"},
+			{VaultId: 1, SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM, AuthorityProtocol: 4, GuardianPubkey: guardPub, VaultRef: v4Vault, DepositPolicy: pb.VaultDepositPolicy_VAULT_DEPOSIT_OPEN},
+		},
+	}
+	result, _, err := evm.BuildMigrationTemplateV4(evm.MigrationV2Params{
+		AuthorityProtocol: 4, Chain: "eth", ChainID: 1, DexChainID: 51025, ContractAddr: v4Vault,
+		VaultID: 1, OldEpoch: 2, NewEpoch: 3, NewGroupPubkey: newPub, GuardianPubkey: guardPub, FrozenNextBatchSeq: "5",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opSig, err := frostcore.SignSecp256k1EVM(oldPriv, result.SigHashes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	guardSig, err := frostcore.SignSecp256k1EVM(guardPriv, result.SigHashes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	archiveBytes, err := proto.Marshal(&pb.FrostVaultMigrationArchive{
+		State: &pb.FrostVaultMigrationState{
+			MigrationId: "migration-eth-1-3", Chain: "ETH", VaultId: 1, OldEpoch: 2, NewEpoch: 3,
+			AuthorityProtocol: 4, FrozenNextBatchSeq: "5", OldGroupPubkey: oldPub, NewGroupPubkey: newPub,
+			TemplateHash: result.TemplateHash, TemplateData: result.TemplateData, IntentHash: result.SigHashes[0], Status: "SIGNED",
+		},
+		Signature: opSig, GuardianSigs: [][]byte{guardSig}, SignedHeight: 88,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		payload := archiveBytes
+		if req.URL.Path == "/frost/vault/config" {
+			payload, _ = proto.Marshal(cfg)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/x-protobuf"}}, Body: io.NopCloser(bytes.NewReader(payload)), Request: req}, nil
+	})}
+	srv := &server{client: client, timeout: time.Second, defaultNodes: []string{"node.example:6000"}, allowedNodes: map[string]struct{}{"node.example:6000": {}}}
+	recorder := httptest.NewRecorder()
+	srv.handleFrostMigrationDetail(recorder, httptest.NewRequest(http.MethodGet,
+		"/api/frost/vault/migration/detail?node=node.example%3A6000&migration_id=migration-eth-1-3", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var response frostMigrationDetailResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Account == nil || response.Account.AuthorityProtocol != 4 || response.Account.ContractAddress != v4Vault ||
+		response.Account.NewPubkeyX != new(big.Int).SetBytes(newPub).String() || response.Account.NewPubkeyY != "" ||
+		response.Account.SignatureE != new(big.Int).SetBytes(opSig[:32]).String() || response.Account.SignatureS != new(big.Int).SetBytes(opSig[32:64]).String() ||
+		response.Account.GuardianE != new(big.Int).SetBytes(guardSig[:32]).String() || response.Account.GuardianS != new(big.Int).SetBytes(guardSig[32:64]).String() {
+		t.Fatalf("unexpected V4 account migration detail: %+v", response.Account)
 	}
 }
 

@@ -548,44 +548,52 @@ func (h *FrostWithdrawSignedTxHandler) consumeVaultFundsLots(sv StateView, chain
 		}
 		hasLots = true
 
-		rechargeKey := keys.KeyRechargeRequest(requestID)
-		rechargeData, exists, err := sv.Get(rechargeKey)
-		if err != nil {
-			return nil, hasLots, err
-		}
-		if !exists || len(rechargeData) == 0 {
-			afterHead, err := advanceFundsLotHeadStrict(sv, chainName, asset, vaultID)
+		var lotAmount *big.Int
+		if sweepAmount, isSweepLot, sweepErr := parseSweepFundsLotAmount(requestID); isSweepLot {
+			if sweepErr != nil {
+				return nil, hasLots, sweepErr
+			}
+			lotAmount = sweepAmount
+		} else {
+			rechargeKey := keys.KeyRechargeRequest(requestID)
+			rechargeData, exists, err := sv.Get(rechargeKey)
 			if err != nil {
 				return nil, hasLots, err
 			}
-			if afterHead.Height == beforeHead.Height && afterHead.Seq == beforeHead.Seq {
-				break
+			if !exists || len(rechargeData) == 0 {
+				afterHead, err := advanceFundsLotHeadStrict(sv, chainName, asset, vaultID)
+				if err != nil {
+					return nil, hasLots, err
+				}
+				if afterHead.Height == beforeHead.Height && afterHead.Seq == beforeHead.Seq {
+					break
+				}
+				continue
 			}
-			continue
-		}
 
-		var recharge pb.RechargeRequest
-		if err := unmarshalProtoCompat(rechargeData, &recharge); err != nil {
-			afterHead, err := advanceFundsLotHeadStrict(sv, chainName, asset, vaultID)
-			if err != nil {
-				return nil, hasLots, err
+			var recharge pb.RechargeRequest
+			if err := unmarshalProtoCompat(rechargeData, &recharge); err != nil {
+				afterHead, err := advanceFundsLotHeadStrict(sv, chainName, asset, vaultID)
+				if err != nil {
+					return nil, hasLots, err
+				}
+				if afterHead.Height == beforeHead.Height && afterHead.Seq == beforeHead.Seq {
+					break
+				}
+				continue
 			}
-			if afterHead.Height == beforeHead.Height && afterHead.Seq == beforeHead.Seq {
-				break
-			}
-			continue
-		}
 
-		lotAmount, err := ParseBalance(recharge.Amount)
-		if err != nil {
-			afterHead, err := advanceFundsLotHeadStrict(sv, chainName, asset, vaultID)
+			lotAmount, err = ParseBalance(recharge.Amount)
 			if err != nil {
-				return nil, hasLots, err
+				afterHead, err := advanceFundsLotHeadStrict(sv, chainName, asset, vaultID)
+				if err != nil {
+					return nil, hasLots, err
+				}
+				if afterHead.Height == beforeHead.Height && afterHead.Seq == beforeHead.Seq {
+					break
+				}
+				continue
 			}
-			if afterHead.Height == beforeHead.Height && afterHead.Seq == beforeHead.Seq {
-				break
-			}
-			continue
 		}
 		lotAmount, _, err = fundsLotRemainingAmount(sv, chainName, asset, vaultID, beforeHead.Height, beforeHead.Seq, lotAmount)
 		if err != nil {
@@ -631,6 +639,9 @@ func verifySignature(signAlgo pb.SignAlgo, pubKey, msg, sig []byte) (bool, error
 func verifySignatureImpl(signAlgo pb.SignAlgo, pubKey, msg, sig []byte) (valid bool, err error) {
 	if signAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128 {
 		return evm.NewETHAdapter().VerifySignature(pubKey, msg, sig)
+	}
+	if signAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM {
+		return evm.VerifySignatureV4(pubKey, msg, sig)
 	}
 
 	verifyPubKey := pubKey

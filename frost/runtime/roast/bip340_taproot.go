@@ -29,6 +29,17 @@ func deriveSigningPubkeyForTask(signAlgo pb.SignAlgo, groupPubkey, tweak []byte)
 		return canonicalPubkey, new(big.Int).SetBytes(canonicalPubkey[:32]), nil
 	}
 
+	if signAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM {
+		if len(tweak) != 0 {
+			return nil, nil, fmt.Errorf("unexpected tweak for EVM secp256k1 signing")
+		}
+		px, err := evm.CanonicalEVMSecp256k1PublicKey(groupPubkey)
+		if err != nil {
+			return nil, nil, err
+		}
+		return px, new(big.Int).SetBytes(px), nil
+	}
+
 	if signAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340 {
 		groupPubX := big.NewInt(0)
 		switch len(groupPubkey) {
@@ -72,6 +83,24 @@ func deriveTaskSecretShare(signAlgo pb.SignAlgo, groupPubkey, rawShare, tweak []
 		share.Neg(share)
 		share.Mod(share, order)
 		return share, true, false, nil
+	}
+
+	if signAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM {
+		                                                                                                                      
+		if len(tweak) != 0 {
+			return nil, false, false, fmt.Errorf("unexpected tweak for EVM secp256k1 signing")
+		}
+		if _, err := evm.CanonicalEVMSecp256k1PublicKey(groupPubkey); err != nil {
+			return nil, false, false, err
+		}
+		oddY := (len(groupPubkey) == 33 && groupPubkey[0] == 0x03) || (len(groupPubkey) == 64 && groupPubkey[63]&1 == 1)
+		if !oddY {
+			return share, false, false, nil
+		}
+		order := curve.NewSecp256k1Group().Order()
+		normalized := new(big.Int).Sub(order, share)
+		normalized.Mod(normalized, order)
+		return normalized, true, false, nil
 	}
 
 	if signAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340 {

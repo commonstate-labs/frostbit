@@ -160,9 +160,26 @@ func validateRegisteredProposerKey(
 	if account.PublicKeys == nil {
 		return nil, nil, fmt.Errorf("proposer %s has no registered public keys", header.Proposer)
 	}
+	                                                                                       
+	if protocol.BLS12381BlockCryptoActive(pb.GetDefaultChainID(), header.Height) {
+		registered := account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2)]
+		if len(registered) == 0 {
+			return nil, nil, fmt.Errorf("proposer %s has no registered BLS12-381 key", header.Proposer)
+		}
+		if _, err := utils.DecodeCanonicalBLS12381PublicKey(registered); err != nil {
+			return nil, nil, fmt.Errorf("invalid registered BLS12-381 key for proposer %s: %w", header.Proposer, err)
+		}
+		if !bytes.Equal(header.PublicKey, registered) {
+			return nil, nil, fmt.Errorf("block BLS12-381 key does not match proposer %s registered key", header.Proposer)
+		}
+		return account, registered, nil
+	}
 	registered := account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)]
 	if len(registered) == 0 {
 		return nil, nil, fmt.Errorf("proposer %s has no registered BLS key", header.Proposer)
+	}
+	if _, err := utils.DeserializePublicKey(registered); err != nil {
+		return nil, nil, fmt.Errorf("invalid registered BLS key for proposer %s: %w", header.Proposer, err)
 	}
 	if !bytes.Equal(header.PublicKey, registered) {
 		return nil, nil, fmt.Errorf("block BLS key does not match proposer %s registered key", header.Proposer)
@@ -431,20 +448,34 @@ func validateProposerVRF(
 	if err != nil {
 		return err
 	}
-	publicKey, err := utils.DeserializePublicKey(registeredKey)
-	if err != nil {
-		return fmt.Errorf("invalid registered BLS key for proposer %s: %w", block.Header.Proposer, err)
-	}
-	if err := utils.NewVRFProvider().VerifyVRFWithPublicKey(
-		publicKey,
-		block.Header.Height,
-		block.Header.Window,
-		block.Header.ParentID,
-		types.NodeID(block.Header.Proposer),
-		block.Header.VRFProof,
-		block.Header.VRFOutput,
-	); err != nil {
-		return fmt.Errorf("verify proposer %s VRF: %w", block.Header.Proposer, err)
+	if protocol.BLS12381BlockCryptoActive(pb.GetDefaultChainID(), block.Header.Height) {
+		if err := utils.NewVRFProvider().VerifyVRFBLS12381(
+			registeredKey,
+			block.Header.Height,
+			block.Header.Window,
+			block.Header.ParentID,
+			types.NodeID(block.Header.Proposer),
+			block.Header.VRFProof,
+			block.Header.VRFOutput,
+		); err != nil {
+			return fmt.Errorf("verify proposer %s VRF: %w", block.Header.Proposer, err)
+		}
+	} else {
+		publicKey, err := utils.DeserializePublicKey(registeredKey)
+		if err != nil {
+			return fmt.Errorf("invalid registered BLS key for proposer %s: %w", block.Header.Proposer, err)
+		}
+		if err := utils.NewVRFProvider().VerifyVRFWithPublicKey(
+			publicKey,
+			block.Header.Height,
+			block.Header.Window,
+			block.Header.ParentID,
+			types.NodeID(block.Header.Proposer),
+			block.Header.VRFProof,
+			block.Header.VRFOutput,
+		); err != nil {
+			return fmt.Errorf("verify proposer %s VRF: %w", block.Header.Proposer, err)
+		}
 	}
 	if requireEligibility {
 		if err := validateProposalStateAndEligibility(reader, windowConfig, block.Header, account); err != nil {

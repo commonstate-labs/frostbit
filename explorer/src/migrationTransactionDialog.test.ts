@@ -108,4 +108,23 @@ describe('migration transaction dialog', () => {
     expect(text).toContain('first signed withdrawal batch')
     expect(document.querySelector('[data-testid="migration-dual-signature-finalized"]')).toBeNull()
   })
+
+  it('shows V4 secp256k1 handover details with (e, s) dual signatures and x-only newPx', () => {
+    mountDetail({
+      migration_id: 'migration-eth-1-2', chain: 'ETH', vault_id: 1,
+      old_epoch: 1, new_epoch: 2, status: 'SIGNED', intent_height: 100, signed_height: 110,
+      no_funds: false, template_hash: 'hash', raw_size_bytes: 0,
+      account: {
+        authority_protocol: 4, dex_chain_id: '51025', kind: 'evm', chain_id: '1',
+        contract_address: '0x4444444444444444444444444444444444444444', method: 'withdrawBatchWithHandovers',
+        old_pubkey_x: '101', new_pubkey_x: '202', next_epoch: 2,
+        signature_e: '11', signature_s: '22', guardian_e: '33', guardian_s: '44', calldata: '',
+      },
+    })
+    expect(document.body.textContent).toContain('V4 / 51025')
+    expect(document.body.textContent).not.toContain('newPy')
+    expect(document.querySelector('[data-testid="migration-operator-signature"]')?.textContent).toContain('e: 11')
+    expect(document.querySelector('[data-testid="migration-guardian-signature"]')?.textContent).toContain('e: 33')
+    expect(document.querySelector('[data-testid="migration-dual-signature-finalized"]')).not.toBeNull()
+  })
 })

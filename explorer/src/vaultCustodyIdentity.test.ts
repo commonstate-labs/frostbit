@@ -15,6 +15,7 @@ let app: App<Element> | undefined
 let root: HTMLDivElement | undefined
 beforeEach(() => {
   vi.clearAllMocks()
+  history.replaceState(null, '', '#dkg')
   mocks.subscribe.mockImplementation((_topic, _params, callback) => callback([]))
   mocks.activity.mockResolvedValue({ items: [], page: 1, page_size: 6, has_more: false })
 })
@@ -71,5 +72,40 @@ describe('vault custody identity', () => {
     expect(root.querySelector('[data-testid="vault-operator-identity"]')?.textContent).not.toContain('pending-key')
     expect(root.querySelector('[data-testid="vault-dkg-new-key"]')?.textContent).toContain('pending-key')
     expect(mocks.vaults).toHaveBeenCalledTimes(1)
+  })
+
+  it('displays V4 SCHNORR_SECP256K1_EVM identity, deposit policy, and swept_in_balance', async () => {
+    const root = await mountVault({
+      vault_id: 1,
+      sign_algo: 'SIGN_ALGO_SCHNORR_SECP256K1_EVM',
+      authority_protocol: 4,
+      guardian_pubkey: 'v4-guardian-xonly',
+      deposit_policy: 'VAULT_DEPOSIT_OPEN',
+      vault_funds: [{ chain: 'eth', asset: 'ETH.USDT', vault_id: 1, total_balance: '1500000', available_balance: '1500000', swept_in_balance: '1000000' }],
+    })
+    const identity = root.querySelector('[data-testid="vault-guardian-identity"]')!
+    expect(root.querySelector('[data-testid="vault-operator-identity"]')?.textContent).toContain('SIGN_ALGO_SCHNORR_SECP256K1_EVM')
+    expect(identity.textContent).toContain('SECP256K1_EVM')
+    expect(identity.textContent).toContain('V4')
+    expect(identity.textContent).toContain('v4-guardian-xonly')
+    expect(root.querySelector('[data-testid="vault-deposit-policy"]')?.textContent).toContain('VAULT_DEPOSIT_OPEN')
+    expect(root.querySelector('[data-testid="vault-custody-policy"]')?.textContent).toContain('not another threshold committee')
+    expect(root.querySelector('[data-testid="vault-fund-swept-in"]')?.textContent).toContain('Swept in:')
+  })
+
+  it.each(['DRAINING_OUT', 'RETIRED'] as const)('displays legacy V3 %s status with deposit cutoff and sweep heights', async status => {
+    const root = await mountVault({
+      status,
+      authority_protocol: 3,
+      guardian_pubkey: 'v3-guardian',
+      deposit_policy: 'VAULT_DEPOSIT_CLOSED',
+      deposit_cutoff_height: 450,
+      sweep_activate_height: 500,
+    })
+    expect(root.textContent).toContain(status)
+    const policy = root.querySelector('[data-testid="vault-deposit-policy"]')!
+    expect(policy.textContent).toContain('VAULT_DEPOSIT_CLOSED')
+    expect(policy.textContent).toContain('#450')
+    expect(policy.textContent).toContain('#500')
   })
 })

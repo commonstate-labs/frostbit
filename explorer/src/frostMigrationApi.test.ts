@@ -82,4 +82,21 @@ describe('FROST migration artifact API', () => {
     const result = await fetchFrostMigrationDetail('node.example:6000', 'migration-eth-0-2')
     expect(result.account).toMatchObject({ kind: 'evm', chain_id: '1', next_epoch: 2, new_pubkey_x: '3' })
   })
+
+  it('loads a decoded V4 secp256k1 account-chain handover call', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      migration_id: 'migration-eth-1-2', chain: 'ETH', vault_id: 1, old_epoch: 1, new_epoch: 2,
+      status: 'SIGNED', intent_height: 90, signed_height: 100, no_funds: false,
+      template_hash: 'ab', raw_tx_hex: '', raw_size_bytes: 0,
+      account: {
+        kind: 'evm', chain_id: '1', contract_address: '0x4444444444444444444444444444444444444444',
+        authority_protocol: 4, dex_chain_id: '51025', method: 'withdrawBatchWithHandovers',
+        old_pubkey_x: '11', new_pubkey_x: '22', next_epoch: 2,
+        signature_e: '33', signature_s: '44', guardian_e: '55', guardian_s: '66', calldata: '',
+      },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })))
+
+    const result = await fetchFrostMigrationDetail('node.example:6000', 'migration-eth-1-2')
+    expect(result.account).toMatchObject({ authority_protocol: 4, new_pubkey_x: '22', signature_e: '33', guardian_e: '55' })
+  })
 })

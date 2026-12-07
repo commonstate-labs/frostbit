@@ -19,10 +19,14 @@ const (
 	                                                                      
 	                                                                
 	VRFProofSize = BLSSignatureSize
+	                                                                                        
+	VRFBLS12381ProofSize = BLS12381SignatureSize
 	                                                                    
 	VRFOutputSize = sha256.Size
 
-	vrfInputDomain = "dex/consensus-vrf/v1"
+	vrfInputDomain    = "dex/consensus-vrf/v1"
+	vrfInputDomainV2  = "dex/consensus-vrf/v2"
+	vrfOutputDomainV2 = "dex/vrf-output/v2\x00"
 )
 
                                  
@@ -125,6 +129,15 @@ func (v *VRFProvider) constructVRFInput(height uint64, window int, parentBlockHa
 }
 
 func constructVRFInputForChain(chainID, height uint64, window int, parentBlockHash string, nodeID types.NodeID) ([]byte, error) {
+	return constructVRFInputWithDomain(vrfInputDomain, chainID, height, window, parentBlockHash, nodeID)
+}
+
+                                                                                                                                         
+func ConstructVRFInputV2(chainID, height uint64, window int, parentBlockHash string, nodeID types.NodeID) ([]byte, error) {
+	return constructVRFInputWithDomain(vrfInputDomainV2, chainID, height, window, parentBlockHash, nodeID)
+}
+
+func constructVRFInputWithDomain(domain string, chainID, height uint64, window int, parentBlockHash string, nodeID types.NodeID) ([]byte, error) {
 	if window < 0 || uint64(window) > math.MaxUint32 {
 		return nil, fmt.Errorf("invalid VRF window %d", window)
 	}
@@ -137,8 +150,8 @@ func constructVRFInputForChain(chainID, height uint64, window int, parentBlockHa
 		return nil, fmt.Errorf("VRF node ID is too long: %d", len(proposer))
 	}
 
-	preimage := make([]byte, 0, len(vrfInputDomain)+1+8+8+4+4+len(parent)+4+len(proposer))
-	preimage = append(preimage, vrfInputDomain...)
+	preimage := make([]byte, 0, len(domain)+1+8+8+4+4+len(parent)+4+len(proposer))
+	preimage = append(preimage, domain...)
 	preimage = append(preimage, 0)
 	preimage = binary.BigEndian.AppendUint64(preimage, chainID)
 	preimage = binary.BigEndian.AppendUint64(preimage, height)
@@ -150,6 +163,61 @@ func constructVRFInputForChain(chainID, height uint64, window int, parentBlockHa
 
 	digest := sha256.Sum256(preimage)
 	return digest[:], nil
+}
+
+func vrfOutputV2(proof []byte) [sha256.Size]byte {
+	h := sha256.New()
+	_, _ = h.Write([]byte(vrfOutputDomainV2))
+	_, _ = h.Write(proof)
+	var out [sha256.Size]byte
+	h.Sum(out[:0])
+	return out
+}
+
+                                                                                                         
+func (v *VRFProvider) GenerateVRFBLS12381(privateKey *ecdsa.PrivateKey, height uint64, window int, parentBlockHash string, nodeID types.NodeID) ([]byte, []byte, error) {
+	return GenerateVRFBLS12381ForChain(privateKey, pb.GetDefaultChainID(), height, window, parentBlockHash, nodeID)
+}
+
+                                                                                                                                 
+func (v *VRFProvider) VerifyVRFBLS12381(pubKeyBytes []byte, height uint64, window int, parentBlockHash string, nodeID types.NodeID, proof, output []byte) error {
+	return VerifyVRFBLS12381ForChain(pubKeyBytes, pb.GetDefaultChainID(), height, window, parentBlockHash, nodeID, proof, output)
+}
+
+                                                                                                                                               
+func GenerateVRFBLS12381ForChain(privateKey *ecdsa.PrivateKey, chainID, height uint64, window int, parentBlockHash string, nodeID types.NodeID) ([]byte, []byte, error) {
+	if privateKey == nil {
+		return nil, nil, fmt.Errorf("private key is nil")
+	}
+	vrfInput, err := ConstructVRFInputV2(chainID, height, window, parentBlockHash, nodeID)
+	if err != nil {
+		return nil, nil, err
+	}
+	proof, err := BLS12381Sign(privateKey, vrfInput, DSTBLS12381VRF)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to generate BLS12-381 VRF proof: %w", err)
+	}
+	out := vrfOutputV2(proof)
+	return out[:], proof, nil
+}
+
+                                                                                         
+func VerifyVRFBLS12381ForChain(pubKeyBytes []byte, chainID, height uint64, window int, parentBlockHash string, nodeID types.NodeID, proof, output []byte) error {
+	if len(output) != VRFOutputSize {
+		return fmt.Errorf("invalid VRF output length: got %d, want %d", len(output), VRFOutputSize)
+	}
+	vrfInput, err := ConstructVRFInputV2(chainID, height, window, parentBlockHash, nodeID)
+	if err != nil {
+		return err
+	}
+	if err := BLS12381Verify(pubKeyBytes, vrfInput, proof, DSTBLS12381VRF); err != nil {
+		return fmt.Errorf("BLS12-381 VRF proof verification failed: %w", err)
+	}
+	expected := vrfOutputV2(proof)
+	if !bytes.Equal(output, expected[:]) {
+		return fmt.Errorf("VRF output mismatch")
+	}
+	return nil
 }
 
                                                                     

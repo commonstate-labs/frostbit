@@ -20,7 +20,7 @@ func TestUpdateAssetsBindExactNodeAndExplicitNetwork(t *testing.T) {
 	staging, output, network := t.TempDir(), t.TempDir(), t.TempDir()
 	node := []byte("exact node executable")
 	writeTestFile(t, filepath.Join(staging, "dex"), string(node))
-	writeTestFile(t, filepath.Join(network, "genesis.json"), `{"chain_id":51025}`)
+	writeTestFile(t, filepath.Join(network, "genesis.json"), `{"chain_id":51999}`)
 	paths, err := stageUpdateAssets(staging, output, network, "v1.2.3", strings.Repeat("a", 40), "linux", "amd64", "compatible")
 	if err != nil {
 		t.Fatal(err)
@@ -39,8 +39,12 @@ func TestUpdateAssetsBindExactNodeAndExplicitNetwork(t *testing.T) {
 	hash := sha256.Sum256(node)
 	if manifest.Repository != updater.Repository || manifest.Tag != "v1.2.3" || manifest.Version != "v1.2.3" || manifest.Commit != strings.Repeat("a", 40) ||
 		manifest.Asset.SHA256 != hex.EncodeToString(hash[:]) || manifest.Asset.Size != int64(len(node)) || filepath.Base(paths[0]) != manifest.Asset.Name ||
-		len(manifest.ChainIDs) != 1 || manifest.ChainIDs[0] != 51025 || manifest.ProtocolVersion != protocol.CurrentVersion || manifest.DatabaseVersion != updater.DatabaseVersion || !manifest.RollbackSafe {
+		len(manifest.ChainIDs) != 1 || manifest.ChainIDs[0] != 51999 || manifest.ProtocolVersion != protocol.CurrentVersion || manifest.DatabaseVersion != updater.DatabaseVersion || !manifest.RollbackSafe {
 		t.Fatalf("incorrect manifest binding: %+v", manifest)
+	}
+	writeTestFile(t, filepath.Join(network, "genesis.json"), `{"chain_id":51025}`)
+	if _, err := stageUpdateAssets(staging, output, network, "v1.2.3", strings.Repeat("a", 40), "linux", "amd64", "compatible"); err == nil {
+		t.Fatal("compatible mode accepted chain 51025 despite compiled protocol upgrades")
 	}
 	for _, contents := range []string{`{}`, `{"chain_id":0}`, `{"chain_id":`} {
 		writeTestFile(t, filepath.Join(network, "genesis.json"), contents)

@@ -2725,21 +2725,24 @@ func buildFrostWithdrawAvailability(currentHeight, blockSeconds uint64, transiti
                                                                           
                                                                          
 type FrostVaultOverviewItem struct {
-	Chain              string             `json:"chain"`
-	VaultID            uint32             `json:"vault_id"`
-	KeyEpoch           uint64             `json:"key_epoch"`
-	GroupPubkey        string             `json:"group_pubkey,omitempty"`
-	AuthorityProtocol  uint32             `json:"authority_protocol"`
-	GuardianPubkey     string             `json:"guardian_pubkey,omitempty"`
-	SignAlgo           string             `json:"sign_algo"`
-	Status             string             `json:"status"`
-	ActiveSinceHeight  uint64             `json:"active_since_height"`
-	CommitteeMembers   []string           `json:"committee_members"`
-	CommitteeThreshold uint32             `json:"committee_threshold"`
-	VaultRef           string             `json:"vault_ref,omitempty"`
-	ChainID            string             `json:"chain_id,omitempty"`
-	ManagedAssets      []string           `json:"managed_assets,omitempty"`
-	VaultFunds         []DKGVaultFundItem `json:"vault_funds,omitempty"`
+	Chain               string             `json:"chain"`
+	VaultID             uint32             `json:"vault_id"`
+	KeyEpoch            uint64             `json:"key_epoch"`
+	GroupPubkey         string             `json:"group_pubkey,omitempty"`
+	AuthorityProtocol   uint32             `json:"authority_protocol"`
+	GuardianPubkey      string             `json:"guardian_pubkey,omitempty"`
+	SignAlgo            string             `json:"sign_algo"`
+	DepositPolicy       string             `json:"deposit_policy,omitempty"`
+	DepositCutoffHeight uint64             `json:"deposit_cutoff_height,omitempty"`
+	SweepActivateHeight uint64             `json:"sweep_activate_height,omitempty"`
+	Status              string             `json:"status"`
+	ActiveSinceHeight   uint64             `json:"active_since_height"`
+	CommitteeMembers    []string           `json:"committee_members"`
+	CommitteeThreshold  uint32             `json:"committee_threshold"`
+	VaultRef            string             `json:"vault_ref,omitempty"`
+	ChainID             string             `json:"chain_id,omitempty"`
+	ManagedAssets       []string           `json:"managed_assets,omitempty"`
+	VaultFunds          []DKGVaultFundItem `json:"vault_funds,omitempty"`
 }
 
 type DKGVaultFundItem struct {
@@ -2748,6 +2751,7 @@ type DKGVaultFundItem struct {
 	VaultID          uint32 `json:"vault_id"`
 	TotalBalance     string `json:"total_balance,omitempty"`
 	AvailableBalance string `json:"available_balance"`
+	SweptInBalance   string `json:"swept_in_balance,omitempty"`
 }
 
 type VaultActivityItem struct {
@@ -2912,9 +2916,35 @@ func (s *server) fetchLocalFrostVaultFunds(chain string) []DKGVaultFundItem {
 		}
 	}
 	sort.Strings(order)
+	sweepKeys := make([]string, len(order))
+	for i, k := range order {
+		item := byKey[k]
+		sweepKeys[i] = keys.KeyFrostVaultSweepIn(item.Chain, item.Asset, item.VaultID)
+	}
+	sweepByKey := make(map[string]string, len(sweepKeys))
+	if len(sweepKeys) > 0 {
+		for _, nodeDB := range nodeDBs {
+			if nodeDB == nil {
+				continue
+			}
+			vals, err := nodeDB.GetKVs(sweepKeys)
+			if err != nil {
+				continue
+			}
+			for k, raw := range vals {
+				if v := strings.TrimSpace(string(raw)); v != "" {
+					sweepByKey[k] = v
+				}
+			}
+		}
+	}
 	funds := make([]DKGVaultFundItem, 0, len(order))
-	for _, k := range order {
-		funds = append(funds, byKey[k])
+	for i, k := range order {
+		item := byKey[k]
+		if swept := sweepByKey[sweepKeys[i]]; swept != "" {
+			item.SweptInBalance = swept
+		}
+		funds = append(funds, item)
 	}
 	return funds
 }
@@ -3288,17 +3318,44 @@ func (s *server) handleFrostVaults(w http.ResponseWriter, r *http.Request) {
 			item.CommitteeThreshold = uint32(threshold)
 		}
 		if cfg := configs[chainName]; cfg != nil {
-			item.AuthorityProtocol = cfg.AuthorityProtocol
-			item.GuardianPubkey = hex.EncodeToString(cfg.GuardianPubkey)
 			if cfg.EvmChainId != 0 {
 				item.ChainID = strconv.FormatUint(cfg.EvmChainId, 10)
 			}
-			if int(state.VaultId) < len(cfg.VaultRefs) {
-				item.VaultRef = explorerVaultRef(chainName, cfg.VaultRefs[state.VaultId])
+			if spec, ok := resolveExplorerVaultSpec(cfg, state.VaultId); ok {
+				item.AuthorityProtocol = spec.AuthorityProtocol
+				item.GuardianPubkey = hex.EncodeToString(spec.GuardianPubkey)
+				if spec.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
+					item.SignAlgo = spec.SignAlgo.String()
+				}
+				item.DepositPolicy = spec.DepositPolicy.String()
+				item.DepositCutoffHeight = spec.DepositCutoffHeight
+				item.SweepActivateHeight = spec.SweepActivateHeight
+				if strings.TrimSpace(spec.VaultRef) != "" {
+					item.VaultRef = explorerVaultRef(chainName, spec.VaultRef)
+				}
+			} else if len(cfg.VaultSpecs) == 0 {
+				item.AuthorityProtocol = cfg.AuthorityProtocol
+				item.GuardianPubkey = hex.EncodeToString(cfg.GuardianPubkey)
+				if int(state.VaultId) < len(cfg.VaultRefs) {
+					item.VaultRef = explorerVaultRef(chainName, cfg.VaultRefs[state.VaultId])
+				}
 			}
 		}
 		if item.VaultRef == "" && strings.EqualFold(chainName, "btc") {
-			item.VaultRef = s.deriveChainAddresses(ctx, node, chainName, state.GroupPubkey)["btc"]
+			if cfg := configs[chainName]; cfg != nil && len(cfg.GuardianPubkey) > 0 {
+				network := strings.TrimSpace(cfg.BtcNetwork)
+				if network == "" {
+					network = s.localChainConfig(chainName).BTCNetwork
+				}
+				if netParams, err := btcNetParams(network); err == nil {
+					if addr, err := utils.DualCustodyTaprootAddress(state.GroupPubkey, cfg.GuardianPubkey, netParams); err == nil {
+						item.VaultRef = addr
+					}
+				}
+			}
+			if item.VaultRef == "" {
+				item.VaultRef = s.deriveChainAddresses(ctx, node, chainName, state.GroupPubkey)["btc"]
+			}
 		}
 		items = append(items, item)
 	}

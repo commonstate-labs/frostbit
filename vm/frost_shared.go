@@ -38,10 +38,12 @@ const (
 )
 
 const (
-	VaultStatusPending    = "PENDING"
-	VaultStatusKeyReady   = "KEY_READY"
-	VaultStatusActive     = "ACTIVE"
-	VaultStatusDeprecated = "DEPRECATED"
+	VaultStatusPending     = "PENDING"
+	VaultStatusKeyReady    = "KEY_READY"
+	VaultStatusActive      = "ACTIVE"
+	VaultStatusDrainingOut = "DRAINING_OUT"
+	VaultStatusRetired     = "RETIRED"
+	VaultStatusDeprecated  = "DEPRECATED"
 )
 
 func isInCommittee(address string, members []string) bool {

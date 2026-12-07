@@ -27,6 +27,13 @@ func retiredMinerArchiveIdentity(account *pb.Account, address string, read func(
 	if err != nil || derived != address {
 		return false
 	}
+	if bls12381 := account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2)]; len(bls12381) > 0 {
+		if _, err := utils.DecodeCanonicalBLS12381PublicKey(bls12381); err != nil {
+			return false
+		}
+		owner, err := read(keys.KeyMinerBLS12381PublicKeyOwner(bls12381))
+		return err == nil && string(owner) == address
+	}
 	bls := account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)]
 	point, err := utils.DeserializePublicKey(bls)
 	if err != nil {

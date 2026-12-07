@@ -20,14 +20,18 @@ import (
 	"dex/frost/ceremony"
 	"dex/frost/chain/evm"
 	"dex/frost/core/curve"
+	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
+
+	"github.com/btcsuite/btcd/btcec/v2"
 )
 
 const tronMainnetUSDTAddress = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 
 type deploymentReceipt struct {
 	GuardianPX        string          `json:"guardianPx"`
-	GuardianPY        string          `json:"guardianPy"`
+	GuardianPY        string          `json:"guardianPy,omitempty"`
 	AuthorityProtocol uint32          `json:"authorityProtocol,omitempty"`
 	SchemaVersion     uint32          `json:"schemaVersion,omitempty"`
 	Status            string          `json:"status,omitempty"`
@@ -43,8 +47,9 @@ type deploymentReceipt struct {
 	Address           string          `json:"address"`
 	Deployer          string          `json:"deployer"`
 	PX                string          `json:"px"`
-	PY                string          `json:"py"`
-	RawPY             string          `json:"rawPy"`
+	PY                string          `json:"py,omitempty"`
+	RawPY             string          `json:"rawPy,omitempty"`
+	LegacyVault       string          `json:"legacyVault,omitempty"`
 	Protocol          string          `json:"protocol"`
 	CompilerVersion   string          `json:"compilerVersion"`
 	CompilerSettings  json.RawMessage `json:"compilerSettings"`
@@ -347,7 +352,7 @@ func buildGenesisDeploymentStatement(manifest *ceremony.PublicManifest, finalCon
 		deploymentByVault[fmt.Sprintf("%s/%d", deployment.chain, deployment.vaultID)] = deployment
 	}
 	for _, vault := range manifest.Vaults {
-		guardian, err := finalConfig.GuardianPublicKey(vault.Chain)
+		guardian, err := vaultGuardianPublicKey(finalConfig, vault.Chain, vault.SignAlgo)
 		if err != nil {
 			return nil, err
 		}
@@ -368,7 +373,12 @@ func buildGenesisDeploymentStatement(manifest *ceremony.PublicManifest, finalCon
 		if !ok {
 			return nil, fmt.Errorf("missing trusted artifact for %s", deployment.receipt.Contract)
 		}
-		canonicalAuthority, err := evm.CanonicalBN128PublicKey(vault.RawGroupPubkey)
+		var canonicalAuthority []byte
+		if vault.SignAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM {
+			canonicalAuthority, err = evm.CanonicalEVMSecp256k1PublicKey(vault.RawGroupPubkey)
+		} else {
+			canonicalAuthority, err = evm.CanonicalBN128PublicKey(vault.RawGroupPubkey)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -638,12 +648,15 @@ func loadDeploymentReceipts(directory string, manifest *ceremony.PublicManifest,
 		if !ok {
 			return nil, fmt.Errorf("deployment receipt %s does not map to a ceremony vault", filepath.Base(path))
 		}
+		if wantProto := protocol.AuthorityProtocolForAlgo(publicVault.SignAlgo); wantProto == 0 || receipt.AuthorityProtocol != wantProto {
+			return nil, fmt.Errorf("deployment receipt %s: authorityProtocol %d disagrees with ceremony signAlgo %s", filepath.Base(path), receipt.AuthorityProtocol, publicVault.SignAlgo)
+		}
 		address, err := validateDeploymentReceipt(chainName, &receipt, publicVault.RawGroupPubkey)
 		if err != nil {
 			return nil, fmt.Errorf("deployment receipt %s: %w", filepath.Base(path), err)
 		}
 		receiptGuardian, guardianErr := receiptGuardianKey(&receipt)
-		pinnedGuardian, pinErr := frostConfig.GuardianPublicKey(chainName)
+		pinnedGuardian, pinErr := vaultGuardianPublicKey(frostConfig, chainName, publicVault.SignAlgo)
 		if guardianErr != nil || pinErr != nil || !bytes.Equal(receiptGuardian, pinnedGuardian) {
 			return nil, fmt.Errorf("deployment receipt %s: guardian differs from FROST config", filepath.Base(path))
 		}
@@ -682,21 +695,14 @@ func validateDeploymentReceipt(chainName string, receipt *deploymentReceipt, raw
 	if receipt == nil || strings.TrimSpace(receipt.Network) == "" {
 		return "", errors.New("network is required")
 	}
-	wantContract := "SchnorrExampleV3"
-	if chainName == "trx" {
-		wantContract = "SchnorrExampleTronV3"
+	isV4 := receipt.AuthorityProtocol == config.FrostDualCustodyProtocolV4
+	if !isV4 && receipt.AuthorityProtocol != config.FrostDualCustodyProtocol {
+		return "", errors.New("dual custody V3 or V4 with a DEX domain is required")
 	}
-	if receipt.AuthorityProtocol != config.FrostDualCustodyProtocol || receipt.DepositProtocol != unifiedVaultDepositProtocol {
-		return "", errors.New("dual custody V3 with a DEX domain is required")
+	if receipt.DepositProtocol != unifiedVaultDepositProtocol {
+		return "", fmt.Errorf("dual custody V%d with a DEX domain is required", receipt.AuthorityProtocol)
 	}
-	guardianKey, err := receiptGuardianKey(receipt)
-	if err != nil {
-		return "", err
-	}
-	operatorKey, err := evm.CanonicalBN128PublicKey(rawGroupPubkey)
-	if err != nil || bytes.Equal(guardianKey, operatorKey) {
-		return "", errors.New("operator and guardian must be distinct valid keys")
-	}
+	wantContract := expectedVaultContractName(chainName, receipt.AuthorityProtocol)
 	if receipt.Contract != wantContract {
 		return "", fmt.Errorf("contract must be %s", wantContract)
 	}
@@ -707,8 +713,12 @@ func validateDeploymentReceipt(chainName string, receipt *deploymentReceipt, raw
 	} else if receipt.NonstandardToken != "" {
 		return "", errors.New("nonstandardToken is only valid for the TRON vault")
 	}
-	if receipt.Protocol != "DEX_VAULT_MIXED_WITHDRAW_BATCH_V1" {
-		return "", errors.New("deployment protocol is not DEX_VAULT_MIXED_WITHDRAW_BATCH_V1")
+	wantProtocol := "DEX_VAULT_MIXED_WITHDRAW_BATCH_V1"
+	if isV4 {
+		wantProtocol = evm.WithdrawDomainV4String
+	}
+	if receipt.Protocol != wantProtocol {
+		return "", fmt.Errorf("deployment protocol is not %s", wantProtocol)
 	}
 	address, err := evm.NormalizeAccountAddress(chainName, receipt.Address, false)
 	if err != nil {
@@ -732,12 +742,52 @@ func validateDeploymentReceipt(chainName string, receipt *deploymentReceipt, raw
 			return "", fmt.Errorf("%s: %w", name, err)
 		}
 	}
+	guardianKey, err := receiptGuardianKey(receipt)
+	if err != nil {
+		return "", err
+	}
+	if isV4 {
+		if receipt.PY != "" || receipt.RawPY != "" || receipt.GuardianPY != "" {
+			return "", errors.New("V4 receipt must not supply BN128 Y coordinates")
+		}
+		if !isZeroLegacyVault(chainName, receipt.LegacyVault) {
+			return "", errors.New("fresh genesis V4 receipt requires zero legacyVault")
+		}
+		if len(rawGroupPubkey) == btcec.PubKeyBytesLenCompressed {
+			if _, err := btcec.ParsePubKey(rawGroupPubkey); err != nil {
+				return "", fmt.Errorf("invalid ceremony secp256k1 group public key: %w", err)
+			}
+		} else if len(rawGroupPubkey) != 32 {
+			return "", errors.New("ceremony V4 group public key must be a 33-byte compressed or 32-byte x-only secp256k1 point")
+		}
+		operatorKey, err := evm.CanonicalEVMSecp256k1PublicKey(rawGroupPubkey)
+		if err != nil || bytes.Equal(guardianKey, operatorKey) {
+			return "", errors.New("operator and guardian must be distinct valid EVM secp256k1 keys")
+		}
+		receiptX, err := canonicalDecimal(receipt.PX, "px")
+		if err != nil {
+			return "", err
+		}
+		defer receiptX.SetInt64(0)
+		wantX := new(big.Int).SetBytes(operatorKey)
+		defer wantX.SetInt64(0)
+		if receiptX.Cmp(wantX) != 0 {
+			return "", errors.New("deployed V4 authority px does not match canonical secp256k1 x-only key")
+		}
+		return address, nil
+	}
+	if receipt.LegacyVault != "" {
+		return "", errors.New("V3 receipt must not specify legacyVault")
+	}
 	if len(rawGroupPubkey) != 64 {
 		return "", errors.New("ceremony group public key is not a 64-byte BN128 point")
 	}
 	canonical, err := evm.CanonicalBN128PublicKey(rawGroupPubkey)
 	if err != nil {
 		return "", fmt.Errorf("invalid ceremony group public key: %w", err)
+	}
+	if bytes.Equal(guardianKey, canonical) {
+		return "", errors.New("operator and guardian must be distinct valid keys")
 	}
 	x := new(big.Int).SetBytes(rawGroupPubkey[:32])
 	rawY := new(big.Int).SetBytes(rawGroupPubkey[32:])
@@ -848,7 +898,7 @@ func requireNonzeroHash(value string) error {
 	return nil
 }
 
-                                                                          
+                                                                                                                
 func receiptGuardianKey(receipt *deploymentReceipt) ([]byte, error) {
 	if receipt == nil {
 		return nil, errors.New("guardian receipt required")
@@ -856,6 +906,17 @@ func receiptGuardianKey(receipt *deploymentReceipt) ([]byte, error) {
 	x, err := canonicalDecimal(receipt.GuardianPX, "guardianPx")
 	if err != nil || x.BitLen() > 256 {
 		return nil, errors.New("invalid guardianPx")
+	}
+	if receipt.AuthorityProtocol == config.FrostDualCustodyProtocolV4 {
+		if receipt.GuardianPY != "" {
+			return nil, errors.New("V4 guardian receipt must not include guardianPy")
+		}
+		raw := appendUint256(nil, x)
+		canonical, err := evm.CanonicalEVMSecp256k1PublicKey(raw)
+		if err != nil || !bytes.Equal(raw, canonical) {
+			return nil, errors.New("invalid or noncanonical V4 guardian key")
+		}
+		return canonical, nil
 	}
 	y, err := canonicalDecimal(receipt.GuardianPY, "guardianPy")
 	if err != nil || y.BitLen() > 256 {
@@ -868,4 +929,40 @@ func receiptGuardianKey(receipt *deploymentReceipt) ([]byte, error) {
 		return nil, errors.New("invalid or noncanonical guardian key")
 	}
 	return canonical, nil
+}
+
+func vaultGuardianPublicKey(cfg config.FrostConfig, chainName string, algo pb.SignAlgo) ([]byte, error) {
+	if chainName != "btc" && algo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM {
+		key, err := cfg.AccountSecp256k1GuardianPublicKey()
+		if err != nil {
+			return nil, err
+		}
+		if len(key) == 0 {
+			return nil, fmt.Errorf("chain %s V4 requires guardian.accountSecp256k1PublicKey", chainName)
+		}
+		return key, nil
+	}
+	return cfg.GuardianPublicKey(chainName)
+}
+
+func expectedVaultContractName(chainName string, authorityProtocol uint32) string {
+	if authorityProtocol == config.FrostDualCustodyProtocolV4 {
+		if chainName == "trx" {
+			return "SchnorrExampleTronV4"
+		}
+		return "SchnorrExampleV4"
+	}
+	if chainName == "trx" {
+		return "SchnorrExampleTronV3"
+	}
+	return "SchnorrExampleV3"
+}
+
+func isZeroLegacyVault(chainName, raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	normalized, err := evm.NormalizeAccountAddress(chainName, trimmed, true)
+	return err == nil && normalized == "0x0000000000000000000000000000000000000000"
 }

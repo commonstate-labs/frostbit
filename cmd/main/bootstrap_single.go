@@ -7,6 +7,7 @@ import (
 	"dex/keys"
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 	"dex/vm"
 	"fmt"
@@ -39,6 +40,11 @@ func seedTrustedGenesisState(node *NodeInstance, peers []PeerInfo, genesisCfg *c
 	if err := config.ValidateDeposits(frostCfg, node.NetworkChainID); err != nil {
 		return fmt.Errorf("validate unified Vault deposits before state seed: %w", err)
 	}
+	chainID := node.NetworkChainID
+	if chainID == 0 && genesisCfg != nil {
+		chainID = genesisCfg.EffectiveChainID()
+	}
+	genesisAlgo := protocol.CertGenesisSignAlgo(chainID)
 	normalizedPeers := make([]PeerInfo, len(peers))
 	for i, p := range peers {
 		normalizedPeer, err := normalizePeerIdentity(p)
@@ -51,7 +57,11 @@ func seedTrustedGenesisState(node *NodeInstance, peers []PeerInfo, genesisCfg *c
 		if !normalizedPeer.IsMiner {
 			return fmt.Errorf("peer %d is not a genesis validator", p.Index)
 		}
-		if len(normalizedPeer.BLSPublicKey) == 0 {
+		if genesisAlgo == pb.SignAlgo_SIGN_ALGO_BLS12381_G2 {
+			if len(normalizedPeer.BLS12381PublicKey) == 0 {
+				return fmt.Errorf("peer %d miner requires bls12381_public_key for genesis registration", p.Index)
+			}
+		} else if len(normalizedPeer.BLSPublicKey) == 0 {
 			return fmt.Errorf("peer %d miner requires bls_public_key for genesis registration", p.Index)
 		}
 		endpoint, err := trustedGenesisEndpoint(normalizedPeer)
@@ -100,13 +110,23 @@ func seedTrustedGenesisState(node *NodeInstance, peers []PeerInfo, genesisCfg *c
 	logs.RegisterNodeMapping(nodeAdvertiseAddr(node), node.Address)
 	logs.RegisterNodeMapping(node.Address, node.Address)
 
-	                                        
+	                                                                                    
+	                                                                                                                                    
 	blsPubMap := make(map[int][]byte, len(peers))
 	secpPubMap := make(map[int][]byte, len(peers))
 	blsOwners := make(map[string]string, len(peers))
 	for _, p := range peers {
 		secpPubMap[p.Index] = append([]byte(nil), p.SecpPublicKey...)
-		if len(p.BLSPublicKey) > 0 {
+		if genesisAlgo == pb.SignAlgo_SIGN_ALGO_BLS12381_G2 {
+			blsPubMap[p.Index] = append([]byte(nil), p.BLS12381PublicKey...)
+			if p.IsMiner {
+				bindingKey := keys.KeyMinerBLS12381PublicKeyOwner(p.BLS12381PublicKey)
+				if owner, exists := blsOwners[bindingKey]; exists && owner != p.Address {
+					return fmt.Errorf("genesis BLS12-381 public key is shared by %s and %s", owner, p.Address)
+				}
+				blsOwners[bindingKey] = p.Address
+			}
+		} else if len(p.BLSPublicKey) > 0 {
 			blsPubMap[p.Index] = append([]byte(nil), p.BLSPublicKey...)
 			if p.IsMiner {
 				bindingKey := keys.KeyMinerBLSPublicKeyOwner(p.BLSPublicKey)
@@ -156,7 +176,7 @@ func seedTrustedGenesisState(node *NodeInstance, peers []PeerInfo, genesisCfg *c
 			int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX): secpPubMap[p.Index],
 		}
 		if blsBytes, ok := blsPubMap[p.Index]; ok {
-			pubKeys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)] = blsBytes
+			pubKeys[int32(genesisAlgo)] = blsBytes
 		}
 		account := &pb.Account{
 			Address:       p.Address,

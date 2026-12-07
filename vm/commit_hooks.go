@@ -149,10 +149,13 @@ func shouldAutoRetryFailedDkg(ts *pb.VaultTransitionState) bool {
 }
 
 func isRecoverablePendingInitialDkg(vault *pb.FrostVaultState, ts *pb.VaultTransitionState) bool {
-	return vault != nil && ts != nil &&
-		vault.Status == VaultStatusPending && len(vault.GroupPubkey) == 0 &&
-		ts.DkgStatus == DKGStatusFailed && ts.Lifecycle == VaultLifecycleDraining &&
-		len(ts.OldGroupPubkey) == 0 && ts.EpochId == vault.KeyEpoch
+	if vault == nil || ts == nil ||
+		vault.Status != VaultStatusPending || len(vault.GroupPubkey) != 0 ||
+		ts.DkgStatus != DKGStatusFailed || ts.Lifecycle != VaultLifecycleDraining ||
+		len(ts.OldGroupPubkey) != 0 {
+		return false
+	}
+	return ts.EpochId == vault.KeyEpoch || (vault.KeyEpoch == 0 && ts.EpochId == 1)
 }
 
                                                                                 
@@ -281,7 +284,11 @@ func recoverPendingInitialDkg(
 	}
 	signAlgo := ts.SignAlgo
 	if signAlgo == pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
-		signAlgo = cfg.SignAlgo
+		if spec, ok := protocol.ResolveVaultSpec(cfg, ts.VaultId); ok && spec.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
+			signAlgo = spec.SignAlgo
+		} else {
+			signAlgo = cfg.SignAlgo
+		}
 	}
 	retry, err := buildAutoTransitionState(
 		ts.Chain, ts.VaultId, ts.EpochId, nextAttempt,
@@ -503,6 +510,34 @@ func (x *Executor) processLivenessHooks(b *pb.Block, sv StateView) (*pb.FrostAct
 		minerChanged = true
 		stakeChanged = true
 		logs.Info("[VM][Liveness] height=%d reconciled protocol-slashed miner %s", b.Header.Height, address)
+	}
+
+	                                                                                   
+	                                                                                                        
+	                                                                
+	cutoverChanged, err := x.applyBLS12381Cutover(sv, b.Header.Height)
+	if err != nil {
+		if reloader, ok := x.LivenessTracker.(interface{ ReloadFromDBChecked() error }); ok {
+			_ = reloader.ReloadFromDBChecked()
+		}
+		return nil, false, err
+	}
+	if cutoverChanged {
+		minerChanged = true
+		stakeChanged = true
+	}
+
+	                                                                                                      
+	                                                                               
+	cleanupPromotionGate, err := x.installBLS12381PromotionValidator(sv, b.Header.Height)
+	if err != nil {
+		if reloader, ok := x.LivenessTracker.(interface{ ReloadFromDBChecked() error }); ok {
+			_ = reloader.ReloadFromDBChecked()
+		}
+		return nil, false, err
+	}
+	if cleanupPromotionGate != nil {
+		defer cleanupPromotionGate()
 	}
 
 	                                                                              
@@ -1175,7 +1210,11 @@ func (x *Executor) processCertChainHooks(b *pb.Block, sv StateView, checkpointSt
 		logs.Error("[VM][CertChain] checkpoint=%d missing/invalid post-state fingerprint (source=%s len=%d), skip cert cycle", b.Header.Height, stateRootSource, len(checkpointStateRoot))
 		return
 	}
-	activeMiners, err := BuildCertificateActiveMiners(x.LivenessTracker, sv)
+	chainID := x.networkChainID
+	if chainID == 0 {
+		chainID = pb.GetDefaultChainID()
+	}
+	activeMiners, err := BuildCertificateActiveMinersForAlgo(x.LivenessTracker, sv, protocol.CertNextSetSignAlgo(chainID, b.Header.Height))
 	if err != nil {
 		logs.Error("[VM][CertChain] checkpoint=%d cannot freeze strict Active set: %v", b.Header.Height, err)
 		return
@@ -1238,29 +1277,69 @@ func (x *Executor) processFrostAutoTransitions(b *pb.Block, latestTop *pb.FrostA
 	if len(chains) == 0 {
 		return
 	}
-	                                                                        
-	                                                                      
-	stateKeys := make([]string, 0, len(chains))
+	                                                                                                            
+	type chainVaultKey struct {
+		chain   string
+		vaultID uint32
+	}
+	parsedConfigs := make(map[string]*pb.FrostVaultConfig, len(chains))
+	stateKeys := make([]string, 0, len(chains)*2)
 	for _, chain := range chains {
-		stateKeys = append(stateKeys, keys.KeyFrostVaultState(chain, 0))
+		vaultCfgData, ok := configs[keys.KeyFrostVaultConfig(chain, 0)]
+		if !ok || len(vaultCfgData) == 0 {
+			continue
+		}
+		var vaultCfg pb.FrostVaultConfig
+		if err := unmarshalProtoCompat(vaultCfgData, &vaultCfg); err != nil {
+			continue
+		}
+		if err := config.ValidateOnChainVaultCommitteePolicy(&vaultCfg); err != nil {
+			logs.Warn("[VM][AutoTransition] invalid on-chain vault config: chain=%s: %v", chain, err)
+			continue
+		}
+		parsedConfigs[chain] = &vaultCfg
+		for vaultID := uint32(0); vaultID < vaultCfg.VaultCount; vaultID++ {
+			stateKeys = append(stateKeys, keys.KeyFrostVaultState(chain, vaultID))
+		}
 	}
 	states, err := getStateMany(sv, uniqueSortedStateKeys(stateKeys))
 	if err != nil {
 		panic(fmt.Errorf("read FROST term state: %w", err))
 	}
-	transitionKeys := make([]string, 0, len(chains))
-	vaults := make(map[string]*pb.FrostVaultState, len(chains))
+	transitionKeys := make([]string, 0, len(stateKeys))
+	vaults := make(map[chainVaultKey]*pb.FrostVaultState, len(stateKeys))
 	for _, chain := range chains {
-		vault := &pb.FrostVaultState{}
-		if unmarshalProtoCompat(states[keys.KeyFrostVaultState(chain, 0)], vault) != nil || vault.KeyEpoch == 0 {
+		vaultCfg := parsedConfigs[chain]
+		if vaultCfg == nil {
 			continue
 		}
-		vaults[chain] = vault
-		epoch := vault.KeyEpoch + 1
-		if vault.Status == VaultStatusPending && len(vault.GroupPubkey) == 0 {
-			epoch = vault.KeyEpoch
+		for vaultID := uint32(0); vaultID < vaultCfg.VaultCount; vaultID++ {
+			raw := states[keys.KeyFrostVaultState(chain, vaultID)]
+			if len(raw) == 0 {
+				continue
+			}
+			vault := &pb.FrostVaultState{}
+			if unmarshalProtoCompat(raw, vault) != nil {
+				continue
+			}
+			                                                                             
+			if vault.Status == VaultStatusDrainingOut || vault.Status == VaultStatusRetired {
+				continue
+			}
+			isPendingInitial := vault.Status == VaultStatusPending && len(vault.GroupPubkey) == 0
+			if !isPendingInitial && vault.KeyEpoch == 0 {
+				continue
+			}
+			vaults[chainVaultKey{chain: chain, vaultID: vaultID}] = vault
+			epoch := vault.KeyEpoch + 1
+			if isPendingInitial {
+				epoch = vault.KeyEpoch
+				if epoch == 0 {
+					epoch = 1
+				}
+			}
+			transitionKeys = append(transitionKeys, keys.KeyFrostVaultTransition(chain, vaultID, epoch))
 		}
-		transitionKeys = append(transitionKeys, keys.KeyFrostVaultTransition(chain, 0, epoch))
 	}
 	transitions, err := getStateMany(sv, uniqueSortedStateKeys(transitionKeys))
 	if err != nil {
@@ -1286,26 +1365,20 @@ func (x *Executor) processFrostAutoTransitions(b *pb.Block, latestTop *pb.FrostA
 	}
 
 	for _, chain := range chains {
-		vaultCfgData, ok := configs[keys.KeyFrostVaultConfig(chain, 0)]
-		if !ok || len(vaultCfgData) == 0 {
-			continue
-		}
-		var vaultCfg pb.FrostVaultConfig
-		                                                                                                    
-		if err := unmarshalProtoCompat(vaultCfgData, &vaultCfg); err != nil {
-			continue
-		}
-		if err := config.ValidateOnChainVaultCommitteePolicy(&vaultCfg); err != nil {
-			logs.Warn("[VM][AutoTransition] invalid on-chain vault config: chain=%s: %v", chain, err)
+		vaultCfg := parsedConfigs[chain]
+		if vaultCfg == nil {
 			continue
 		}
 
 		                        
 		for vaultID := uint32(0); vaultID < vaultCfg.VaultCount; vaultID++ {
-			                                                              
-			vault := vaults[chain]
-			if vault == nil {
+			vault := vaults[chainVaultKey{chain: chain, vaultID: vaultID}]
+			if vault == nil || vault.Status == VaultStatusDrainingOut || vault.Status == VaultStatusRetired {
 				continue
+			}
+			vaultSignAlgo := vaultCfg.SignAlgo
+			if spec, ok := protocol.ResolveVaultSpec(vaultCfg, vaultID); ok && spec.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
+				vaultSignAlgo = spec.SignAlgo
 			}
 
 			                                                                       
@@ -1314,6 +1387,9 @@ func (x *Executor) processFrostAutoTransitions(b *pb.Block, latestTop *pb.FrostA
 			                                   
 			if vault.Status == VaultStatusPending && len(vault.GroupPubkey) == 0 {
 				initialEpoch := vault.KeyEpoch
+				if initialEpoch == 0 {
+					initialEpoch = 1
+				}
 				transitionKey := keys.KeyFrostVaultTransition(chain, vaultID, initialEpoch)
 				existingData, exists := transitions[transitionKey]
 				if !exists || len(existingData) == 0 {
@@ -1325,7 +1401,7 @@ func (x *Executor) processFrostAutoTransitions(b *pb.Block, latestTop *pb.FrostA
 				}
 				oldSessionID := ts.DkgSessionId
 				recovered, recoverErr := recoverPendingInitialDkg(
-					sv, transitionKey, vault, &ts, top, &vaultCfg, height,
+					sv, transitionKey, vault, &ts, top, vaultCfg, height,
 				)
 				if recoverErr != nil {
 					logs.Debug("[VM][InitialDKGRecovery] remain fail-closed: chain=%s vault=%d epoch=%d attempt=%d n=%d t=%d: %v",
@@ -1382,7 +1458,7 @@ func (x *Executor) processFrostAutoTransitions(b *pb.Block, latestTop *pb.FrostA
 					_ = setTransitionStateSV(sv, transitionKey, &ts)
 					continue
 				}
-				retryCfg := proto.Clone(&vaultCfg).(*pb.FrostVaultConfig)
+				retryCfg := proto.Clone(vaultCfg).(*pb.FrostVaultConfig)
 				retryCfg.CommitteeSize = uint32(plannedSize)
 				excluded := make(map[string]bool, len(ts.DkgDisqualifiedMembers))
 				for _, member := range ts.DkgDisqualifiedMembers {
@@ -1397,7 +1473,7 @@ func (x *Executor) processFrostAutoTransitions(b *pb.Block, latestTop *pb.FrostA
 				newAttempt := ts.DkgAttempt + 1
 				retryState, buildErr := buildAutoTransitionState(
 					chain, vaultID, targetEpoch, newAttempt,
-					vaultCfg.SignAlgo, height+1,
+					vaultSignAlgo, height+1,
 					vault.CommitteeMembers, newCommittee, vault.GroupPubkey,
 					retryCfg,
 				)
@@ -1435,7 +1511,7 @@ func (x *Executor) processFrostAutoTransitions(b *pb.Block, latestTop *pb.FrostA
 				continue
 			}
 			if !strings.EqualFold(chain, "btc") && vault.KeyEpoch > 1 {
-				complete, handoverErr := accountEpochAuthorityReady(sv, chain, vaultID, vault.KeyEpoch, &vaultCfg)
+				complete, handoverErr := accountEpochAuthorityReady(sv, chain, vaultID, vault.KeyEpoch, vaultCfg)
 				if handoverErr != nil || !complete {
 					logs.Warn("[VM][AutoTransition] current account epoch has no completed handover certificate: chain=%s vault=%d epoch=%d: %v", chain, vaultID, vault.KeyEpoch, handoverErr)
 					continue
@@ -1455,12 +1531,12 @@ func (x *Executor) processFrostAutoTransitions(b *pb.Block, latestTop *pb.FrostA
 				continue
 			}
 
-			targetSize, sizeErr := targetVaultCommitteeSize(top, &vaultCfg, currentSize)
+			targetSize, sizeErr := targetVaultCommitteeSize(top, vaultCfg, currentSize)
 			if sizeErr != nil {
 				logs.Warn("[VM][AutoTransition] target size failed: chain=%s vault=%d: %v", chain, vaultID, sizeErr)
 				continue
 			}
-			targetCfg := proto.Clone(&vaultCfg).(*pb.FrostVaultConfig)
+			targetCfg := proto.Clone(vaultCfg).(*pb.FrostVaultConfig)
 			targetCfg.CommitteeSize = uint32(targetSize)
 			newCommittee, committeeErr := expectedTransitionCommitteeFromActiveMiners(top, targetCfg, chain, vaultID, vault.KeyEpoch)
 			if committeeErr != nil {
@@ -1487,7 +1563,7 @@ func (x *Executor) processFrostAutoTransitions(b *pb.Block, latestTop *pb.FrostA
 
 			ts, buildErr := buildAutoTransitionState(
 				chain, vaultID, targetEpoch, 1,
-				vaultCfg.SignAlgo, height+1,
+				vaultSignAlgo, height+1,
 				vault.CommitteeMembers, newCommittee, vault.GroupPubkey,
 				targetCfg,
 			)
@@ -1558,9 +1634,10 @@ func accountEpochHandoverCompleted(sv StateView, chainName string, vaultID uint3
 		return false, fmt.Errorf("permanent handover withdrawal artifact is missing")
 	}
 	record, err := artifact.UnmarshalRecord(recordData)
+	isHandoverCall := len(record.RawTx) >= 4 && (bytes.Equal(record.RawTx[:4], evm.WithdrawBatchWithHandoversMethodID()) || bytes.Equal(record.RawTx[:4], evm.WithdrawBatchWithHandoversV4MethodID()))
 	if err != nil || record.Metadata.ArtifactID != artifactID || record.Metadata.Kind != artifact.KindWithdraw ||
 		!strings.EqualFold(record.Metadata.Chain, chainName) || record.Metadata.VaultID != vaultID || record.Metadata.Epoch != epoch ||
-		record.Metadata.SourceID != jobID || len(record.RawTx) < 4 || !bytes.Equal(record.RawTx[:4], evm.WithdrawBatchWithHandoversMethodID()) {
+		record.Metadata.SourceID != jobID || !isHandoverCall {
 		return false, fmt.Errorf("permanent handover withdrawal artifact scope is invalid")
 	}
 	migrationParent, err := artifact.ResolveAccountMigrationHead(sv.Get, chainName, vaultID, epoch)
@@ -2139,6 +2216,32 @@ func (x *Executor) processFrostDkgTimeouts(b *pb.Block, sv StateView) {
 					ts.Chain, ts.VaultId, ts.EpochId, err)
 			}
 			continue
+		}
+
+		                                                                                                                                           
+		                                                                                                
+		if ts.SignAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM {
+			if missingCommits, commitErr := missingDkgCommitmentDealers(sv, &ts); commitErr == nil && len(missingCommits) == 0 {
+				if _, deriveErr := deriveDkgGroupPubkeyFromCommitments(sv, ts.Chain, ts.VaultId, ts.EpochId, ts.DkgSessionId, ts.NewCommitteeMembers, ts.SignAlgo); deriveErr != nil {
+					cleanupSessionID := ts.DkgSessionId
+					if canRestartDkg(&ts) {
+						resetDkgTransitionForRetry(&ts, b.Header.Height+1)
+					} else {
+						markDkgTransitionDraining(&ts)
+					}
+					if _, cleanErr := cleanupFrostDkgSessionTempState(sv, ts.Chain, ts.VaultId, ts.EpochId, cleanupSessionID); cleanErr != nil {
+						logs.Warn("[VM][DKGTimeout] cleanup invalid-group-key session failed: %v", cleanErr)
+						continue
+					}
+					if setErr := setTransitionStateWithIndex(sv, transitionKey, &ts); setErr != nil {
+						logs.Warn("[VM][DKGTimeout] persist invalid-group-key retry failed: %v", setErr)
+						continue
+					}
+					logs.Warn("[VM][DKGTimeout] V4 aggregate group pubkey invalid (%v); restarted attempt=%d for %s/%d epoch=%d",
+						deriveErr, ts.DkgAttempt, ts.Chain, ts.VaultId, ts.EpochId)
+					continue
+				}
+			}
 		}
 
 		if b.Header.Height > ts.DkgDisputeDeadline+dkgTimeoutRetryGraceBlocks {

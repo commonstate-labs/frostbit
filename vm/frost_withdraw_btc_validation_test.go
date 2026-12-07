@@ -116,7 +116,7 @@ func newBTCWithdrawValidationFixture(t *testing.T) *btcWithdrawValidationFixture
 	utxoData := mustBTCValidationMarshal(t, utxo)
 	base := map[string][]byte{
 		keys.KeyFrostVaultConfig(chain.ChainBTC, 0): mustBTCValidationMarshal(t, &pb.FrostVaultConfig{
-			GuardianPubkey: btcDualTestGuardianPubkey(), Chain: chain.ChainBTC, VaultCount: 1, BtcNetwork: "mainnet", BtcFeeSatsPerVbyte: btcTestFeeRateSatsPerVByte,
+			GuardianPubkey: btcDualTestGuardianPubkey(), Chain: chain.ChainBTC, SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340, VaultCount: vaultID + 1, BtcNetwork: "mainnet", BtcFeeSatsPerVbyte: btcTestFeeRateSatsPerVByte,
 		}),
 		keys.KeyFrostWithdraw(withdrawID): mustBTCValidationMarshal(t, &pb.FrostWithdrawState{
 			WithdrawId: withdrawID, Seq: 1, Chain: chain.ChainBTC, Asset: asset, To: to,
@@ -294,7 +294,7 @@ func TestValidateBTCWithdrawTemplateSplitsBatchFeeInFIFOOrder(t *testing.T) {
 	utxo := &pb.FrostUtxo{Txid: input.TxID, Vout: input.Vout, Amount: strconv.FormatUint(input.Amount, 10), VaultId: vaultID, ScriptPubkey: btcDualTestScript(t)}
 	sv := newMemoryStateView(map[string][]byte{
 		keys.KeyFrostVaultConfig(chain.ChainBTC, 0): mustBTCValidationMarshal(t, &pb.FrostVaultConfig{
-			GuardianPubkey: btcDualTestGuardianPubkey(), Chain: chain.ChainBTC, VaultCount: 1, BtcNetwork: "mainnet", BtcFeeSatsPerVbyte: btcTestFeeRateSatsPerVByte,
+			GuardianPubkey: btcDualTestGuardianPubkey(), Chain: chain.ChainBTC, SignAlgo: pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340, VaultCount: vaultID + 1, BtcNetwork: "mainnet", BtcFeeSatsPerVbyte: btcTestFeeRateSatsPerVByte,
 		}),
 		keys.KeyFrostVaultState(chain.ChainBTC, vaultID): mustBTCValidationMarshal(t, &pb.FrostVaultState{
 			Chain: chain.ChainBTC, VaultId: vaultID, KeyEpoch: keyEpoch, Status: "ACTIVE",

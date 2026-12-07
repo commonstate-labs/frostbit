@@ -552,35 +552,46 @@ func verifyDeploymentStateAtBlock(client *jsonRPCClient, deployment verifiedDepl
 			return errors.New("on-chain dexChainId() does not match the ceremony DEX domain")
 		}
 	}
-	if deployment.receipt.AuthorityProtocol != 3 || deployment.receipt.Contract != artifact.contractName {
+	isV4 := deployment.receipt.AuthorityProtocol == config.FrostDualCustodyProtocolV4
+	if (!isV4 && deployment.receipt.AuthorityProtocol != config.FrostDualCustodyProtocol) || deployment.receipt.Contract != artifact.contractName {
 		return errors.New("Vault authority protocol or trusted contract identity mismatch")
 	}
-	expectedName := "SchnorrExampleV3"
-	if deployment.chain == "trx" {
-		expectedName = "SchnorrExampleTronV3"
-	}
-
+	expectedName := expectedVaultContractName(deployment.chain, deployment.receipt.AuthorityProtocol)
 	if artifact.contractName != expectedName {
 		return errors.New("trusted Vault artifact does not match authority protocol")
 	}
-	if deployment.receipt.AuthorityProtocol == 3 {
-		for signature, expected := range map[string]int64{"AUTHORITY_PROTOCOL()": 3, "MAX_HANDOVERS_PER_CALL()": 8} {
-			value, err := callView(client, deployment.address, signature, blockTag)
-			if err != nil || len(value) != 32 || new(big.Int).SetBytes(value).Cmp(big.NewInt(expected)) != 0 {
-				return fmt.Errorf("on-chain %s does not match V3 authority capability", signature)
-			}
+	for signature, expected := range map[string]int64{"AUTHORITY_PROTOCOL()": int64(deployment.receipt.AuthorityProtocol), "MAX_HANDOVERS_PER_CALL()": 8} {
+		value, err := callView(client, deployment.address, signature, blockTag)
+		if err != nil || len(value) != 32 || new(big.Int).SetBytes(value).Cmp(big.NewInt(expected)) != 0 {
+			return fmt.Errorf("on-chain %s does not match V%d authority capability", signature, deployment.receipt.AuthorityProtocol)
 		}
 	}
 	pointResult, err := callView(client, deployment.address, "P()", blockTag)
-	if err != nil || len(pointResult) != 64 {
-		return errors.New("P() returned an invalid ABI result")
+	wantX, errX := canonicalDecimal(deployment.receipt.PX, "px")
+	if errX != nil {
+		return errors.New("deployment px is invalid")
 	}
-	wantX, _ := canonicalDecimal(deployment.receipt.PX, "px")
-	wantY, _ := canonicalDecimal(deployment.receipt.PY, "py")
 	defer wantX.SetInt64(0)
-	defer wantY.SetInt64(0)
-	if new(big.Int).SetBytes(pointResult[:32]).Cmp(wantX) != 0 || new(big.Int).SetBytes(pointResult[32:]).Cmp(wantY) != 0 {
-		return errors.New("on-chain P() authority does not match the ceremony key")
+	if isV4 {
+		if err != nil || len(pointResult) != 32 {
+			return errors.New("P() returned an invalid V4 ABI result")
+		}
+		if new(big.Int).SetBytes(pointResult).Cmp(wantX) != 0 {
+			return errors.New("on-chain P() authority does not match the ceremony key")
+		}
+		legacyResult, err := callView(client, deployment.address, "legacyVault()", blockTag)
+		if err != nil || len(legacyResult) != 32 || !allZero(legacyResult) {
+			return errors.New("on-chain legacyVault() must be zero for fresh genesis V4 deployment")
+		}
+	} else {
+		if err != nil || len(pointResult) != 64 {
+			return errors.New("P() returned an invalid ABI result")
+		}
+		wantY, _ := canonicalDecimal(deployment.receipt.PY, "py")
+		defer wantY.SetInt64(0)
+		if new(big.Int).SetBytes(pointResult[:32]).Cmp(wantX) != 0 || new(big.Int).SetBytes(pointResult[32:]).Cmp(wantY) != 0 {
+			return errors.New("on-chain P() authority does not match the ceremony key")
+		}
 	}
 	guardianResult, err := callView(client, deployment.address, "G()", blockTag)
 	guardianKey, keyErr := receiptGuardianKey(&deployment.receipt)
@@ -667,6 +678,33 @@ func expectedDeploymentInput(deployment verifiedDeployment, epoch uint64, creati
 		return nil, errors.New("deployment px is not a uint256")
 	}
 	defer px.SetInt64(0)
+	guardian, err := receiptGuardianKey(&deployment.receipt)
+	if err != nil {
+		return nil, err
+	}
+	if deployment.receipt.AuthorityProtocol == config.FrostDualCustodyProtocolV4 {
+		if deployment.receipt.DepositProtocol != unifiedVaultDepositProtocol || deployment.dexChainID == 0 {
+			return nil, errors.New("V4 Vault constructor requires unified deposit protocol and nonzero DEX domain")
+		}
+		if !isZeroLegacyVault(deployment.chain, deployment.receipt.LegacyVault) {
+			return nil, errors.New("fresh genesis V4 Vault constructor requires zero legacyVault")
+		}
+		input := make([]byte, len(creationCode), len(creationCode)+6*32)
+		copy(input, creationCode)
+		input = appendUint256(input, px)
+		input = append(input, guardian...)
+		input = appendUint256(input, new(big.Int).SetUint64(epoch))
+		input = appendUint256(input, new(big.Int).SetUint64(deployment.dexChainID))
+		input = append(input, make([]byte, 32)...)                            
+		if deployment.chain == "trx" {
+			tokenWord, err := tronTokenABIWord(deployment.receipt.NonstandardToken)
+			if err != nil {
+				return nil, err
+			}
+			input = append(input, tokenWord...)
+		}
+		return input, nil
+	}
 	rawY, err := canonicalDecimal(deployment.receipt.RawPY, "rawPy")
 	if err != nil || rawY.BitLen() > 256 {
 		return nil, errors.New("deployment rawPy is not a uint256")
@@ -676,10 +714,6 @@ func expectedDeploymentInput(deployment verifiedDeployment, epoch uint64, creati
 	copy(input, creationCode)
 	input = appendUint256(input, px)
 	input = appendUint256(input, rawY)
-	guardian, err := receiptGuardianKey(&deployment.receipt)
-	if err != nil {
-		return nil, err
-	}
 	input = append(input, guardian...)
 	input = appendUint256(input, new(big.Int).SetUint64(epoch))
 	if deployment.receipt.DepositProtocol == unifiedVaultDepositProtocol {

@@ -42,6 +42,10 @@ func minerCustodyProtectedMembers(sv StateView) (map[string]struct{}, error) {
 		if vault.Chain == "" || key != keys.KeyFrostVaultState(vault.Chain, vault.VaultId) {
 			return nil, fmt.Errorf("serving vault identity mismatch: %s", key)
 		}
+		if vault.Status == VaultStatusRetired {
+			                                                                                                                                 
+			continue
+		}
 		if len(vault.GroupPubkey) > 0 && len(vault.CommitteeMembers) == 0 {
 			return nil, fmt.Errorf("serving vault %s has a key but no custody committee", key)
 		}

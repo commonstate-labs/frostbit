@@ -155,10 +155,10 @@ func verifyFrostGuardianSignatureTx(tx *pb.AnyTx, base *pb.BaseMessage, g *pb.Fr
 	if canonical := tx.GenerateTxID(); canonical != base.TxId {
 		return fmt.Errorf("tx_id mismatch: got %s, canonical %s", base.TxId, canonical)
 	}
-	sigSize := 96
+	isBTC := false
 	switch g.Chain {
 	case "btc":
-		sigSize = 64
+		isBTC = true
 	case "eth", "bnb", "base", "arb", "trx":
 	default:
 		return fmt.Errorf("invalid guardian signature chain: %q", g.Chain)
@@ -167,8 +167,15 @@ func verifyFrostGuardianSignatureTx(tx *pb.AnyTx, base *pb.BaseMessage, g *pb.Fr
 		return fmt.Errorf("invalid guardian signature payload")
 	}
 	for i, sig := range g.Signatures {
-		if len(sig) != sigSize {
-			return fmt.Errorf("invalid guardian signature[%d] length %d, want %d", i, len(sig), sigSize)
+		                                                                                                              
+		if isBTC {
+			if len(sig) != 64 {
+				return fmt.Errorf("invalid guardian signature[%d] length %d, want 64", i, len(sig))
+			}
+			continue
+		}
+		if len(sig) != 64 && len(sig) != 96 {
+			return fmt.Errorf("invalid guardian signature[%d] length %d, want 64 or 96", i, len(sig))
 		}
 	}
 	return nil

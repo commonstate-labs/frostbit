@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 
+	"dex/frost/chain/evm"
 	"dex/frost/core/curve"
 	"dex/pb"
 )
@@ -153,6 +154,11 @@ func ValidateGroupPublicKey(chain string, signAlgo pb.SignAlgo, groupPublicKey [
 	}
 	if _, err := decodePoint(group, groupPublicKey); err != nil {
 		return err
+	}
+	if signAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM {
+		if _, err := evm.CanonicalEVMSecp256k1PublicKey(groupPublicKey); err != nil {
+			return fmt.Errorf("invalid EVM secp256k1 group public key: %w", err)
+		}
 	}
 	return nil
 }
@@ -309,6 +315,11 @@ func validatePublicVaultResult(got *PublicVaultResult, want Vault, epoch uint64,
 	}
 	if _, err := decodePoint(group, got.RawGroupPubkey); err != nil {
 		return fmt.Errorf("invalid public result group key for %s: %w", vaultKey(want.Chain, want.VaultID), err)
+	}
+	if want.SignAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM {
+		if _, err := evm.CanonicalEVMSecp256k1PublicKey(got.RawGroupPubkey); err != nil {
+			return fmt.Errorf("invalid EVM secp256k1 public result group key for %s: %w", vaultKey(want.Chain, want.VaultID), err)
+		}
 	}
 	for i, encoded := range got.AggregateCommitments {
 		if _, err := decodePoint(group, encoded); err != nil {

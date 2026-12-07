@@ -60,6 +60,8 @@ type FrostWithdrawRequest struct {
 	BtcCommittedFee      string                `json:"btc_committed_fee,omitempty"`
 	BtcMaxParts          uint32                `json:"btc_max_parts,omitempty"`
 	BtcNextPartSeq       uint64                `json:"btc_next_part_seq,omitempty"`
+	IsVaultSweep         bool                  `json:"is_vault_sweep,omitempty"`
+	SweepTargetVaultID   uint32                `json:"sweep_target_vault_id,omitempty"`
 }
 
                                                                   
@@ -430,6 +432,8 @@ func marshalWithdrawRequest(req *FrostWithdrawRequest) ([]byte, error) {
 		BtcCommittedFee:      req.BtcCommittedFee,
 		BtcMaxParts:          req.BtcMaxParts,
 		BtcNextPartSeq:       req.BtcNextPartSeq,
+		IsVaultSweep:         req.IsVaultSweep,
+		SweepTargetVaultId:   req.SweepTargetVaultID,
 	}
 	return proto.Marshal(state)
 }
@@ -474,5 +478,7 @@ func unmarshalWithdrawRequest(data []byte) (*FrostWithdrawRequest, error) {
 		BtcCommittedFee:      state.BtcCommittedFee,
 		BtcMaxParts:          state.BtcMaxParts,
 		BtcNextPartSeq:       state.BtcNextPartSeq,
+		IsVaultSweep:         state.IsVaultSweep,
+		SweepTargetVaultID:   state.SweepTargetVaultId,
 	}, nil
 }

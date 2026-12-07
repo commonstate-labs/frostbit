@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
@@ -13,6 +14,7 @@ import (
 	"dex/db"
 	frostrt "dex/frost/runtime"
 	"dex/handlers"
+	"dex/interfaces"
 	"dex/keys"
 	"dex/lifecycle"
 	"dex/liveness"
@@ -37,6 +39,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -128,6 +131,268 @@ func buildCertSignTx(address string, checkpointHeight uint64, signerIndex uint32
 		return nil, err
 	}
 	return tx, nil
+}
+
+                                                                                                                    
+                                                                                                                         
+func signAndVerifyCertDigest(chainID, checkpointHeight uint64, digest, expectedPubBytes []byte, keyMgr *utils.KeyManager) ([]byte, error) {
+	if keyMgr == nil || !keyMgr.HasPrivateKey() {
+		return nil, fmt.Errorf("missing key manager")
+	}
+	switch signerAlgo := protocol.CertSignerSignAlgo(chainID, checkpointHeight); signerAlgo {
+	case pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2:
+		blsSig, err := keyMgr.SignBLS(digest)
+		if err != nil {
+			return nil, fmt.Errorf("sign BN256 checkpoint digest: %w", err)
+		}
+		myPub, err := utils.DeserializePublicKey(expectedPubBytes)
+		if err != nil {
+			return nil, fmt.Errorf("deserialize own BN256 pubKey: %w", err)
+		}
+		if err := utils.BLSVerifySignature(myPub, string(digest), blsSig); err != nil {
+			return nil, fmt.Errorf("pre-verify BN256 signature failed: %w", err)
+		}
+		return blsSig, nil
+	case pb.SignAlgo_SIGN_ALGO_BLS12381_G2:
+		localPK96 := keyMgr.GetBLS12381PublicKeyBytes()
+		if len(localPK96) != utils.BLS12381PublicKeySize {
+			return nil, fmt.Errorf("local BLS12-381 public key unavailable")
+		}
+		if len(expectedPubBytes) == 0 || !bytes.Equal(expectedPubBytes, localPK96) {
+			return nil, fmt.Errorf("pending signer BLS12-381 public key does not match local key")
+		}
+		blsSig, err := keyMgr.SignBLS12381(digest, utils.DSTBLS12381CertChain)
+		if err != nil {
+			return nil, fmt.Errorf("sign BLS12-381 checkpoint digest: %w", err)
+		}
+		if err := utils.BLS12381Verify(localPK96, digest, blsSig, utils.DSTBLS12381CertChain); err != nil {
+			return nil, fmt.Errorf("pre-verify BLS12-381 signature failed: %w", err)
+		}
+		return blsSig, nil
+	default:
+		return nil, fmt.Errorf("unsupported cert signer algorithm: %v", signerAlgo)
+	}
+}
+
+func handleCertDigestReady(
+	chainID uint64,
+	address string,
+	cpHeight uint64,
+	digest []byte,
+	signerIndex uint32,
+	isActive bool,
+	getPendingMiner func(uint64, string) ([]byte, uint32, bool),
+	keyMgr *utils.KeyManager,
+	submitTx func(*pb.AnyTx) error,
+	broadcastTx func(*pb.AnyTx),
+) {
+	if !isActive || submitTx == nil || keyMgr == nil || getPendingMiner == nil {
+		return
+	}
+	myPubBytes, expectedIndex, found := getPendingMiner(cpHeight, address)
+	if !found || expectedIndex != signerIndex {
+		logs.Warn("[CertChain] Auto-sign context disappeared: checkpoint=%d signer=%d", cpHeight, signerIndex)
+		return
+	}
+	blsSig, err := signAndVerifyCertDigest(chainID, cpHeight, digest, myPubBytes, keyMgr)
+	if err != nil {
+		logs.Error("[CertChain] Auto-sign/pre-verify failed (signer=%d cp=%d): %v", signerIndex, cpHeight, err)
+		return
+	}
+	anyTx, signErr := buildCertSignTx(address, cpHeight, signerIndex, digest, blsSig, keyMgr)
+	if signErr != nil {
+		logs.Warn("[CertChain] Auto-sign tx failed: %v", signErr)
+		return
+	}
+	if err := submitTx(anyTx); err != nil {
+		logs.Debug("[CertChain] Auto-submit CertSignTx failed: %v", err)
+	} else {
+		logs.Info("[CertChain] Auto-submitted CertSignTx for checkpoint %d (signer=%d)", cpHeight, signerIndex)
+	}
+	                                                                                                
+	if broadcastTx != nil {
+		broadcastTx(anyTx)
+	}
+}
+
+const bls12381AutoRegisterCooldownBlocks uint64 = 5
+
+func safePreservedMinerEndpoint(raw string) string {
+	ep := strings.TrimSpace(raw)
+	if ep == "" {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(ep)
+	if err != nil {
+		return ""
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
+		return ""
+	}
+	if strings.EqualFold(host, "localhost") {
+		return ""
+	}
+	return ep
+}
+
+                                                                                                           
+func buildBLS12381MinerInfoTx(chainID uint64, account *pb.Account, keyMgr *utils.KeyManager) (*pb.AnyTx, error) {
+	if chainID == 0 || account == nil || keyMgr == nil || !keyMgr.HasPrivateKey() {
+		return nil, fmt.Errorf("missing BLS12-381 auto-register dependencies")
+	}
+	addr := keyMgr.GetAddress()
+	if account.Address != "" && account.Address != addr {
+		return nil, fmt.Errorf("account address %s does not match local key %s", account.Address, addr)
+	}
+	pk96 := keyMgr.GetBLS12381PublicKeyBytes()
+	if len(pk96) != utils.BLS12381PublicKeySize {
+		return nil, fmt.Errorf("local BLS12-381 public key unavailable")
+	}
+	pop, err := keyMgr.SignBLS12381PoP(chainID, addr)
+	if err != nil {
+		return nil, fmt.Errorf("sign BLS12-381 PoP: %w", err)
+	}
+	tx := &pb.AnyTx{Content: &pb.AnyTx_MinerInfoTx{MinerInfoTx: &pb.MinerInfoTx{
+		Base: &pb.BaseMessage{
+			FromAddress: addr,
+			Nonce:       account.Nonce,
+			Fee:         strconv.FormatInt(protocol.MinRuntimeFeeRaw, 10),
+			ChainId:     chainID,
+		},
+		Endpoint:          safePreservedMinerEndpoint(account.Ip),
+		Bls12381PublicKey: pk96,
+		Bls12381Proof:     pop,
+	}}}
+	if _, err := txverify.SignWithKeyManager(tx, keyMgr); err != nil {
+		return nil, fmt.Errorf("sign BLS12-381 MinerInfoTx: %w", err)
+	}
+	return tx, nil
+}
+
+                                                                                                       
+                                                                                         
+type bls12381AutoRegistrar struct {
+	chainID       uint64
+	address       string
+	keyMgr        *utils.KeyManager
+	localPK96     []byte
+	getAccount    func(string) (*pb.Account, error)
+	isMinerInLive func(string) bool
+	submitTx      func(*pb.AnyTx) error
+	broadcastTx   func(*pb.AnyTx)
+
+	done             atomic.Bool
+	mu               sync.Mutex
+	submittedOnce    bool
+	lastSubmitHeight uint64
+}
+
+func newBLS12381AutoRegistrar(
+	chainID uint64,
+	address string,
+	keyMgr *utils.KeyManager,
+	getAccount func(string) (*pb.Account, error),
+	isMinerInLive func(string) bool,
+	submitTx func(*pb.AnyTx) error,
+	broadcastTx func(*pb.AnyTx),
+) *bls12381AutoRegistrar {
+	var pk96 []byte
+	if keyMgr != nil {
+		pk96 = keyMgr.GetBLS12381PublicKeyBytes()
+	}
+	return &bls12381AutoRegistrar{
+		chainID:       chainID,
+		address:       address,
+		keyMgr:        keyMgr,
+		localPK96:     pk96,
+		getAccount:    getAccount,
+		isMinerInLive: isMinerInLive,
+		submitTx:      submitTx,
+		broadcastTx:   broadcastTx,
+	}
+}
+
+func (r *bls12381AutoRegistrar) Done() bool { return r == nil || r.done.Load() }
+
+func finalizedHeightFromEvent(ev interfaces.Event) uint64 {
+	if ev == nil {
+		return 0
+	}
+	switch d := ev.Data().(type) {
+	case *types.Block:
+		if d != nil {
+			return d.Header.Height
+		}
+	case *pb.Block:
+		if d != nil && d.Header != nil {
+			return d.Header.Height
+		}
+	}
+	return 0
+}
+
+func (r *bls12381AutoRegistrar) OnFinalizedEvent(ev interfaces.Event) {
+	if r == nil || r.done.Load() {
+		return
+	}
+	h := finalizedHeightFromEvent(ev)
+	if h == 0 || !protocol.BLS12381PhaseAActive(r.chainID, h) {
+		return
+	}
+	go func() {
+		_, _ = r.TrySubmit(h)
+	}()
+}
+
+                                                                                                              
+func (r *bls12381AutoRegistrar) TrySubmit(finalizedHeight uint64) (bool, error) {
+	if r == nil || r.done.Load() || !protocol.BLS12381PhaseAActive(r.chainID, finalizedHeight) {
+		return false, nil
+	}
+	if r.keyMgr == nil || !r.keyMgr.HasPrivateKey() || len(r.localPK96) != utils.BLS12381PublicKeySize || r.getAccount == nil || r.submitTx == nil {
+		return false, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.done.Load() {
+		return false, nil
+	}
+	account, err := r.getAccount(r.address)
+	if err != nil || account == nil {
+		return false, err
+	}
+	if existing := account.GetPublicKeys().GetKeys()[int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2)]; len(existing) > 0 {
+		if bytes.Equal(existing, r.localPK96) {
+			r.done.Store(true)
+			return false, nil
+		}
+		logs.Error("[BLS12-381] Account %s already bound to a different BLS12-381 public key; stopping auto-register", r.address)
+		r.done.Store(true)
+		return false, fmt.Errorf("account %s bound to a different BLS12-381 public key", r.address)
+	}
+	isMiner := account.IsMiner || (r.isMinerInLive != nil && r.isMinerInLive(r.address))
+	if !isMiner {
+		return false, nil
+	}
+	if r.submittedOnce && finalizedHeight < r.lastSubmitHeight+bls12381AutoRegisterCooldownBlocks {
+		return false, nil
+	}
+	tx, err := buildBLS12381MinerInfoTx(r.chainID, account, r.keyMgr)
+	if err != nil {
+		logs.Warn("[BLS12-381] Build auto-register MinerInfoTx failed: %v", err)
+		return false, err
+	}
+	r.submittedOnce = true
+	r.lastSubmitHeight = finalizedHeight
+	if err := r.submitTx(tx); err != nil {
+		logs.Debug("[BLS12-381] Auto-submit MinerInfoTx failed at height %d: %v", finalizedHeight, err)
+	} else {
+		logs.Info("[BLS12-381] Auto-submitted MinerInfoTx for %s at height %d (nonce=%d)", r.address, finalizedHeight, account.Nonce)
+	}
+	if r.broadcastTx != nil {
+		r.broadcastTx(tx)
+	}
+	return true, nil
 }
 
 func (r *statusCodeRecorder) WriteHeader(code int) {
@@ -379,53 +644,55 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 				certTracker.SetStore(dbManager)
 				exec.CertChainTracker = certTracker
 
-				                                                                               
+				                                                                                                                                                    
 				localTxPool := txPool
 				localKeyMgr := keyMgr
 				localSenderMgr := senderManager
 				localCertTracker := certTracker
+				localDBMgr := dbManager
+				localLiveness := livenessTracker
+				localEventBus := consensusManager.GetEventBus()
+				isObserver := cfg.ExplorerObserver || node.observerReplayFromGenesis
 				node.startCertSigning = func() {
 					certTracker.SetOnDigestReady(node.Address, func(cpHeight uint64, digest []byte, signerIndex uint32, isActive bool) {
-						if !isActive || localTxPool == nil || localKeyMgr == nil {
-							return
-						}
-						blsSig, err := localKeyMgr.SignBLS(digest)
-						if err != nil {
-							logs.Warn("[CertChain] Auto-sign failed: %v", err)
-							return
-						}
-
-						                                                                                               
-						myPubBytes, expectedIndex, found := localCertTracker.GetPendingMinerByAddress(cpHeight, node.Address)
-						if !found || expectedIndex != signerIndex {
-							logs.Warn("[CertChain] Auto-sign context disappeared: checkpoint=%d signer=%d", cpHeight, signerIndex)
-							return
-						}
-						myPub, deserErr := utils.DeserializePublicKey(myPubBytes)
-						if deserErr != nil {
-							logs.Warn("[CertChain] Pre-verify: deserialize own pubKey failed (signer=%d): %v", signerIndex, deserErr)
-							return
-						}
-						if verErr := utils.BLSVerifySignature(myPub, string(digest), blsSig); verErr != nil {
-							logs.Error("[CertChain] Pre-verify failed (signer=%d cp=%d): %v", signerIndex, cpHeight, verErr)
-							return
-						}
-
-						anyTx, signErr := buildCertSignTx(node.Address, cpHeight, signerIndex, digest, blsSig, localKeyMgr)
-						if signErr != nil {
-							logs.Warn("[CertChain] Auto-sign tx failed: %v", signErr)
-							return
-						}
-						if err := localTxPool.SubmitTx(anyTx, "127.0.0.1", nil); err != nil {
-							logs.Debug("[CertChain] Auto-submit CertSignTx failed: %v", err)
-						} else {
-							logs.Info("[CertChain] Auto-submitted CertSignTx for checkpoint %d (signer=%d)", cpHeight, signerIndex)
-						}
-						                                                                                                
-						if localSenderMgr != nil {
-							localSenderMgr.BroadcastTx(anyTx)
-						}
+						handleCertDigestReady(
+							chainID,
+							node.Address,
+							cpHeight,
+							digest,
+							signerIndex,
+							isActive,
+							localCertTracker.GetPendingMinerByAddress,
+							localKeyMgr,
+							func(tx *pb.AnyTx) error {
+								if localTxPool == nil {
+									return fmt.Errorf("txpool unavailable")
+								}
+								return localTxPool.SubmitTx(tx, "127.0.0.1", nil)
+							},
+							func(tx *pb.AnyTx) {
+								if localSenderMgr != nil {
+									localSenderMgr.BroadcastTx(tx)
+								}
+							},
+						)
 					})
+					if !isObserver && localKeyMgr != nil && localKeyMgr.HasPrivateKey() && localEventBus != nil && localTxPool != nil && localDBMgr != nil {
+						registrar := newBLS12381AutoRegistrar(
+							chainID,
+							node.Address,
+							localKeyMgr,
+							localDBMgr.GetAccount,
+							func(addr string) bool { return localLiveness != nil && localLiveness.IsActiveOrProbation(addr) },
+							func(tx *pb.AnyTx) error { return localTxPool.SubmitTx(tx, "127.0.0.1", nil) },
+							func(tx *pb.AnyTx) {
+								if localSenderMgr != nil {
+									localSenderMgr.BroadcastTx(tx)
+								}
+							},
+						)
+						localEventBus.Subscribe(types.EventBlockFinalized, registrar.OnFinalizedEvent)
+					}
 				}
 			}
 		}
@@ -984,7 +1251,12 @@ func bootstrapCertMinerSet(
 		return nil
 	}
 
-	active, err := vm.BuildCertificateActiveMiners(lt, vm.NewStateView(dbm.Get, dbm.Scan))
+	chainID := pb.GetDefaultChainID()
+	if genesisCfg != nil && genesisCfg.EffectiveChainID() != 0 {
+		chainID = genesisCfg.EffectiveChainID()
+	}
+	genesisAlgo := protocol.CertGenesisSignAlgo(chainID)
+	active, err := vm.BuildCertificateActiveMinersForAlgo(lt, vm.NewStateView(dbm.Get, dbm.Scan), genesisAlgo)
 	if err != nil {
 		return fmt.Errorf("derive certificate bootstrap Active set: %w", err)
 	}
@@ -1016,6 +1288,7 @@ func buildTrustedGenesisCertMinerSet(peers []PeerInfo, genesisCfg *config.Genesi
 		return nil, fmt.Errorf("peers.json must contain the complete genesis validator manifest")
 	}
 
+	genesisAlgo := protocol.CertGenesisSignAlgo(genesisCfg.EffectiveChainID())
 	snapshots := make([]certchain.MinerSnapshot, 0, len(peers))
 	for _, configured := range peers {
 		if !configured.IsMiner {
@@ -1028,8 +1301,14 @@ func buildTrustedGenesisCertMinerSet(peers []PeerInfo, genesisCfg *config.Genesi
 		if peer.Index < 0 || uint64(peer.Index) > uint64(^uint32(0)) {
 			return nil, fmt.Errorf("genesis miner index %d is outside uint32 range", peer.Index)
 		}
-		if peer.Address == "" || len(peer.BLSPublicKey) == 0 {
-			return nil, fmt.Errorf("genesis miner %d requires canonical address and BLS public key", peer.Index)
+		var certPubKey []byte
+		if genesisAlgo == pb.SignAlgo_SIGN_ALGO_BLS12381_G2 {
+			certPubKey = peer.BLS12381PublicKey
+		} else {
+			certPubKey = peer.BLSPublicKey
+		}
+		if peer.Address == "" || len(certPubKey) == 0 {
+			return nil, fmt.Errorf("genesis miner %d requires canonical address and %s public key", peer.Index, genesisAlgo.String())
 		}
 
 		stake, err := genesisMinerStake(genesisCfg, peer.Address)
@@ -1041,7 +1320,7 @@ func buildTrustedGenesisCertMinerSet(peers []PeerInfo, genesisCfg *config.Genesi
 		snapshots = append(snapshots, certchain.MinerSnapshot{
 			Index:           uint32(peer.Index),
 			Address:         peer.Address,
-			PubKey:          append([]byte(nil), peer.BLSPublicKey...),
+			PubKey:          append([]byte(nil), certPubKey...),
 			EffectiveWeight: weight,
 		})
 	}

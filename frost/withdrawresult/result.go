@@ -20,6 +20,7 @@ import (
 	"dex/frost/chain/evm"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/txverify"
 
 	"github.com/btcsuite/btcd/wire"
@@ -88,10 +89,18 @@ type Result struct {
 	RequestID          string       `json:"request_id,omitempty"`
 	IsNative           bool         `json:"is_native"`
 	TokenAddress       string       `json:"token_address,omitempty"`
-	VaultAddress       string       `json:"vault_address,omitempty"`
-	Calldata           string       `json:"calldata,omitempty"`
-	IncludesHandover   bool         `json:"includes_handover,omitempty"`
-	RawTxHex           string       `json:"raw_tx_hex,omitempty"`
+	VaultAddress            string       `json:"vault_address,omitempty"`
+	Calldata                string       `json:"calldata,omitempty"`
+	IncludesHandover        bool         `json:"includes_handover,omitempty"`
+	OperatorSigE            string       `json:"operator_sig_e,omitempty"`
+	OperatorSigS            string       `json:"operator_sig_s,omitempty"`
+	GuardianSigE            string       `json:"guardian_sig_e,omitempty"`
+	GuardianSigS            string       `json:"guardian_sig_s,omitempty"`
+	IsVaultSweep            bool         `json:"is_vault_sweep,omitempty"`
+	SweepTargetVaultID      uint32       `json:"sweep_target_vault_id,omitempty"`
+	SweepTargetVaultAddress string       `json:"sweep_target_vault_address,omitempty"`
+	ReceiveSweepCalldata    string       `json:"receive_sweep_calldata,omitempty"`
+	RawTxHex                string       `json:"raw_tx_hex,omitempty"`
 	TxID               string       `json:"txid,omitempty"`
 	Dependencies       []Dependency `json:"dependencies,omitempty"`
 	BatchSeq           string       `json:"batch_seq,omitempty"`
@@ -172,7 +181,8 @@ func resolve(ctx context.Context, get Get, withdrawID, requestTxID string, summa
 		Requester: withdrawal.Requester, SignedTxID: withdrawal.SignedTxId, CancelTxID: withdrawal.CancelTxId,
 		CancelHeight: withdrawal.CancelHeight, Chain: strings.ToUpper(withdrawal.Chain), Asset: withdrawal.Asset,
 		Amount: firstNonEmpty(withdrawal.GrossAmount, withdrawal.Amount), GrossAmount: firstNonEmpty(withdrawal.GrossAmount, withdrawal.Amount), BroadcastFee: withdrawal.FeeAmount,
-		RequestedAmount: firstNonEmpty(withdrawal.GrossAmount, withdrawal.Amount), Receiver: withdrawal.To, VaultID: withdrawal.VaultId, FeeVersion: withdrawal.FeeVersion}
+		RequestedAmount: firstNonEmpty(withdrawal.GrossAmount, withdrawal.Amount), Receiver: withdrawal.To, VaultID: withdrawal.VaultId, FeeVersion: withdrawal.FeeVersion,
+		IsVaultSweep: withdrawal.IsVaultSweep, SweepTargetVaultID: withdrawal.SweepTargetVaultId}
 	if result.BroadcastFee == "" {
 		result.BroadcastFee = "0"
 	}
@@ -401,10 +411,23 @@ func legacyArtifactID(get Get, wd *pb.FrostWithdrawState) ([]byte, error) {
 	} else {
 		var packaged *chain.SignedPackage
 		t, e := evm.FromJSON(job.TemplateData)
-		if e != nil || len(sig.SignedPackageBytes) != 192 {
+		if e != nil {
 			return nil, fail(http.StatusConflict, "invalid dual-custody account package")
 		}
-		packaged, err = evm.NewEVMAdapter(wd.Chain, t.ChainID).PackageSigned(job.TemplateData, [][]byte{sig.SignedPackageBytes[:96]}, [][]byte{sig.SignedPackageBytes[96:]})
+		switch t.AuthorityProtocol {
+		case protocol.AuthorityProtocolV3:
+			if len(sig.SignedPackageBytes) != 192 {
+				return nil, fail(http.StatusConflict, "invalid dual-custody account package")
+			}
+			packaged, err = evm.NewEVMAdapter(wd.Chain, t.ChainID).PackageSigned(job.TemplateData, [][]byte{sig.SignedPackageBytes[:96]}, [][]byte{sig.SignedPackageBytes[96:]})
+		case protocol.AuthorityProtocolV4:
+			if len(sig.SignedPackageBytes) != 128 {
+				return nil, fail(http.StatusConflict, "invalid V4 dual-custody account package")
+			}
+			packaged, err = evm.NewEVMAdapterWithAlgo(wd.Chain, t.ChainID, pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM).PackageSigned(job.TemplateData, [][]byte{sig.SignedPackageBytes[:64]}, [][]byte{sig.SignedPackageBytes[64:]})
+		default:
+			return nil, fail(http.StatusConflict, "invalid dual-custody account package")
+		}
 		if err == nil {
 			raw = packaged.RawTx
 		}
@@ -431,7 +454,8 @@ func fillAccount(get Get, result *Result, cfg *pb.FrostVaultConfig, record *arti
 	default:
 		return fail(http.StatusConflict, "unsupported withdrawal chain")
 	}
-	if cfg.EvmChainId == 0 || int(result.VaultID) >= len(cfg.VaultRefs) {
+	spec, specOK := resolveWithdrawVaultSpec(cfg, result.VaultID)
+	if cfg.EvmChainId == 0 || !specOK || strings.TrimSpace(spec.VaultRef) == "" {
 		return fail(http.StatusConflict, "account vault configuration unavailable")
 	}
 	var token pb.Token
@@ -441,7 +465,7 @@ func fillAccount(get Get, result *Result, cfg *pb.FrostVaultConfig, record *arti
 	if !strings.EqualFold(token.NativeChain, result.Chain) {
 		return fail(http.StatusConflict, "withdrawal asset chain mismatch")
 	}
-	vault, err := evm.NormalizeAccountAddress(result.Chain, cfg.VaultRefs[result.VaultID], false)
+	vault, err := evm.NormalizeAccountAddress(result.Chain, spec.VaultRef, false)
 	if err != nil {
 		return err
 	}
@@ -473,13 +497,14 @@ func fillAccount(get Get, result *Result, cfg *pb.FrostVaultConfig, record *arti
 	if _, err := evm.ParseBatchSeq(template.BatchSeq); err != nil || job.BatchSeq != template.BatchSeq {
 		return fail(http.StatusConflict, "invalid signed account batch sequence")
 	}
-	if template.AuthorityProtocol == 3 {
-		if cfg.AuthorityProtocol != 3 || template.DexChainID == 0 || template.DexChainID != cfg.DepositDexChainId || !bytes.Equal(template.GuardianPubkey, cfg.GuardianPubkey) {
+	switch template.AuthorityProtocol {
+	case protocol.AuthorityProtocolV3, protocol.AuthorityProtocolV4:
+		if spec.AuthorityProtocol != template.AuthorityProtocol || template.DexChainID == 0 || template.DexChainID != cfg.DepositDexChainId || !bytes.Equal(template.GuardianPubkey, spec.GuardianPubkey) {
 			return fail(http.StatusConflict, "signed account authority protocol mismatch")
 		}
-		result.AuthorityProtocol = 3
+		result.AuthorityProtocol = template.AuthorityProtocol
 		result.DexChainID = strconv.FormatUint(template.DexChainID, 10)
-	} else {
+	default:
 		return fail(http.StatusConflict, "unsupported signed account authority protocol")
 	}
 	result.BatchSeq = template.BatchSeq
@@ -520,31 +545,82 @@ func fillAccount(get Get, result *Result, cfg *pb.FrostVaultConfig, record *arti
 		return fail(http.StatusConflict, "signed account batch does not contain the withdrawal")
 	}
 	raw := record.RawTx
-	if len(raw) < 228 {
+	switch template.AuthorityProtocol {
+	case protocol.AuthorityProtocolV3:
+		if len(raw) < 228 {
+			return fail(http.StatusConflict, "signed calldata does not match the withdrawal request")
+		}
+		adapter := evm.NewEVMAdapter(result.Chain, cfg.EvmChainId)
+		withdrawSig := append([]byte(nil), raw[36:132]...)
+		if normal, packageErr := adapter.PackageSigned(job.TemplateData, [][]byte{withdrawSig}, [][]byte{raw[132:228]}); packageErr == nil && bytes.Equal(normal.RawTx, raw) {
+			                  
+		} else {
+			certs, signature, guardianSignature, err := evm.DecodeSignedHandovers(raw)
+			if err != nil {
+				return fail(http.StatusConflict, "invalid V3 withdrawal handover calldata")
+			}
+			for _, cert := range certs {
+				_, expected, err := signedHandover(get, cfg, chain.NormalizeChain(result.Chain), result.VaultID, cert.ToEpoch)
+				if err != nil || cert.FromEpoch != expected.FromEpoch || cert.ToEpoch != expected.ToEpoch || cert.ToEpoch > record.Metadata.Epoch || cert.FrozenNextBatchSeq != expected.FrozenNextBatchSeq || !bytes.Equal(cert.NewGroupPubkey, expected.NewGroupPubkey) || !bytes.Equal(cert.Signature, expected.Signature) || !bytes.Equal(cert.GuardianSignature, expected.GuardianSignature) {
+					return fail(http.StatusConflict, "V3 withdrawal handover differs from permanent authority proof")
+				}
+			}
+			expected, err := adapter.PackageSignedWithHandovers(job.TemplateData, signature, guardianSignature, certs)
+			if err != nil || !bytes.Equal(expected.RawTx, raw) {
+				return fail(http.StatusConflict, "V3 signed calldata does not match the withdrawal request")
+			}
+			result.IncludesHandover = len(certs) != 0
+		}
+	case protocol.AuthorityProtocolV4:
+		adapter := evm.NewEVMAdapterWithAlgo(result.Chain, cfg.EvmChainId, pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM)
+		var opSig, guardSig []byte
+		if decodedOp, decodedGuard, _, decErr := evm.DecodeWithdrawBatchV4Call(raw); decErr == nil {
+			normal, packageErr := adapter.PackageSigned(job.TemplateData, [][]byte{decodedOp}, [][]byte{decodedGuard})
+			if packageErr != nil || !bytes.Equal(normal.RawTx, raw) {
+				return fail(http.StatusConflict, "V4 signed calldata does not match the withdrawal request")
+			}
+			opSig, guardSig = decodedOp, decodedGuard
+		} else {
+			certs, signature, guardianSignature, err := evm.DecodeSignedHandoversV4(raw)
+			if err != nil {
+				return fail(http.StatusConflict, "invalid V4 withdrawal handover calldata")
+			}
+			for _, cert := range certs {
+				_, expected, err := signedHandover(get, cfg, chain.NormalizeChain(result.Chain), result.VaultID, cert.ToEpoch)
+				if err != nil || cert.FromEpoch != expected.FromEpoch || cert.ToEpoch != expected.ToEpoch || cert.ToEpoch > record.Metadata.Epoch || cert.FrozenNextBatchSeq != expected.FrozenNextBatchSeq || !bytes.Equal(cert.NewGroupPubkey, expected.NewGroupPubkey) || !bytes.Equal(cert.Signature, expected.Signature) || !bytes.Equal(cert.GuardianSignature, expected.GuardianSignature) {
+					return fail(http.StatusConflict, "V4 withdrawal handover differs from permanent authority proof")
+				}
+			}
+			expected, err := adapter.PackageSignedWithHandovers(job.TemplateData, signature, guardianSignature, certs)
+			if err != nil || !bytes.Equal(expected.RawTx, raw) {
+				return fail(http.StatusConflict, "V4 signed calldata does not match the withdrawal request")
+			}
+			opSig, guardSig = signature, guardianSignature
+			result.IncludesHandover = len(certs) != 0
+		}
+		result.OperatorSigE = new(big.Int).SetBytes(opSig[:32]).String()
+		result.OperatorSigS = new(big.Int).SetBytes(opSig[32:64]).String()
+		result.GuardianSigE = new(big.Int).SetBytes(guardSig[:32]).String()
+		result.GuardianSigS = new(big.Int).SetBytes(guardSig[32:64]).String()
+	default:
 		return fail(http.StatusConflict, "signed calldata does not match the withdrawal request")
 	}
-	adapter := evm.NewEVMAdapter(result.Chain, cfg.EvmChainId)
-	withdrawSig := append([]byte(nil), raw[36:132]...)
-	if normal, packageErr := adapter.PackageSigned(job.TemplateData, [][]byte{withdrawSig}, [][]byte{raw[132:228]}); packageErr == nil && bytes.Equal(normal.RawTx, raw) {
-		                  
-	} else if template.AuthorityProtocol == 3 {
-		certs, signature, guardianSignature, err := evm.DecodeSignedHandovers(raw)
+	                                                                                                                          
+	if result.IsVaultSweep && template.AuthorityProtocol == protocol.AuthorityProtocolV3 {
+		targetSpec, targetOK := resolveWithdrawVaultSpec(cfg, result.SweepTargetVaultID)
+		if !targetOK || strings.TrimSpace(targetSpec.VaultRef) == "" {
+			return fail(http.StatusConflict, "sweep target vault spec unavailable")
+		}
+		targetAddr, err := evm.NormalizeAccountAddress(result.Chain, targetSpec.VaultRef, false)
 		if err != nil {
-			return fail(http.StatusConflict, "invalid V3 withdrawal handover calldata")
+			return fail(http.StatusConflict, "invalid sweep target vault address")
 		}
-		for _, cert := range certs {
-			_, expected, err := signedHandover(get, cfg, chain.NormalizeChain(result.Chain), result.VaultID, cert.ToEpoch)
-			if err != nil || cert.FromEpoch != expected.FromEpoch || cert.ToEpoch != expected.ToEpoch || cert.ToEpoch > record.Metadata.Epoch || cert.FrozenNextBatchSeq != expected.FrozenNextBatchSeq || !bytes.Equal(cert.NewGroupPubkey, expected.NewGroupPubkey) || !bytes.Equal(cert.Signature, expected.Signature) || !bytes.Equal(cert.GuardianSignature, expected.GuardianSignature) {
-				return fail(http.StatusConflict, "V3 withdrawal handover differs from permanent authority proof")
-			}
+		sweepCall, err := evm.EncodeReceiveSweepFromLegacyVaultCall(raw, template.RewardTokens)
+		if err != nil {
+			return fail(http.StatusConflict, "failed to encode receiveSweepFromLegacyVault calldata")
 		}
-		expected, err := adapter.PackageSignedWithHandovers(job.TemplateData, signature, guardianSignature, certs)
-		if err != nil || !bytes.Equal(expected.RawTx, raw) {
-			return fail(http.StatusConflict, "V3 signed calldata does not match the withdrawal request")
-		}
-		result.IncludesHandover = len(certs) != 0
-	} else {
-		return fail(http.StatusConflict, "signed calldata does not match the withdrawal request")
+		result.SweepTargetVaultAddress = targetAddr
+		result.ReceiveSweepCalldata = "0x" + hex.EncodeToString(sweepCall)
 	}
 	result.ChainID = strconv.FormatUint(cfg.EvmChainId, 10)
 	result.RequestID = "0x" + hex.EncodeToString(keccak([]byte(result.WithdrawID)))

@@ -347,6 +347,10 @@ func adjustNoncePairForBIP340(signAlgo pb.SignAlgo, groupCommit CurvePoint, hidi
 	if hidingNonce == nil || bindingNonce == nil {
 		return hidingNonce, bindingNonce
 	}
+	                                                                                                                    
+	if signAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM {
+		return hidingNonce, bindingNonce
+	}
 	if signAlgo != pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340 {
 		return hidingNonce, bindingNonce
 	}

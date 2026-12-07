@@ -134,3 +134,44 @@ func TestDecodeInitialFrostGroupPubkeysRejectsInvalidPublicData(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeInitialFrostGroupPubkeysEVMV4(t *testing.T) {
+	grp := curve.NewSecp256k1Group()
+	                                                                                                       
+	var oddCompressed []byte
+	for d := int64(2); d < 1000; d++ {
+		pt := grp.ScalarBaseMult(big.NewInt(d))
+		if pt.Y.Bit(0) == 1 {
+			oddCompressed = grp.SerializePoint(pt)
+			break
+		}
+	}
+	if oddCompressed == nil {
+		t.Fatal("failed to find odd-Y secp256k1 key")
+	}
+	cfg := ChainFrostConfig{
+		SignAlgo:            "SCHNORR_SECP256K1_EVM",
+		VaultsPerChain:      1,
+		VaultRefs:           []string{"0x2222222222222222222222222222222222222222"},
+		InitialGroupPubkeys: []string{hex.EncodeToString(oddCompressed)},
+	}
+	got, err := DecodeInitialFrostGroupPubkeys("eth", cfg)
+	if err != nil || len(got) != 1 || !bytes.Equal(got[0], oddCompressed) {
+		t.Fatalf("EVM V4 valid decode failed: got=%x err=%v", got, err)
+	}
+
+	                       
+	gxCompressed := grp.SerializePoint(grp.ScalarBaseMult(big.NewInt(1)))
+	badG := cfg
+	badG.InitialGroupPubkeys = []string{hex.EncodeToString(gxCompressed)}
+	if _, err := DecodeInitialFrostGroupPubkeys("eth", badG); err == nil {
+		t.Fatal("EVM V4 accepted generator G as initialGroupPubkey")
+	}
+
+	                                                         
+	badXOnly := cfg
+	badXOnly.InitialGroupPubkeys = []string{hex.EncodeToString(oddCompressed[1:])}
+	if _, err := DecodeInitialFrostGroupPubkeys("eth", badXOnly); err == nil {
+		t.Fatal("EVM V4 accepted 32-byte x-only initialGroupPubkey")
+	}
+}

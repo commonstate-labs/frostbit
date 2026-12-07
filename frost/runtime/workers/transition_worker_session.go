@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"dex/config"
+	"dex/frost/runtime/types"
 	"dex/keys"
 	"dex/pb"
 	"fmt"
@@ -40,6 +41,12 @@ func (w *TransitionWorker) StartSession(ctx context.Context, chain string, vault
 	sessionID := transition.DkgSessionId
 	if transition.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
 		signAlgo = transition.SignAlgo
+	} else if signAlgo == pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
+		if cfg, cfgErr := w.loadChainVaultConfig(chain); cfgErr == nil {
+			if spec, ok := types.ResolveVaultSpec(cfg, vaultID); ok && spec.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
+				signAlgo = spec.SignAlgo
+			}
+		}
 	}
 	currentHeight := w.GetCurrentHeight()
 	                                                                            

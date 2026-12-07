@@ -11,6 +11,7 @@ import (
 	"dex/frost/chain/evm"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 
 	"github.com/btcsuite/btcd/btcutil"
 )
@@ -112,22 +113,44 @@ func validateEVMWithdrawAdmission(
 	token *pb.Token,
 	destination string,
 ) (string, error) {
-	if cfg.SignAlgo != frostchain.SignAlgoETH {
-		return "", fmt.Errorf("invalid EVM vault signing algorithm")
-	}
 	if cfg.EvmChainId == 0 {
 		return "", fmt.Errorf("missing EVM chain ID for %s", chainName)
 	}
-	if len(cfg.VaultRefs) < int(cfg.VaultCount) {
-		return "", fmt.Errorf("missing EVM vault references for %s", chainName)
-	}
-	vaults := make([]string, cfg.VaultCount)
-	for vaultID := uint32(0); vaultID < cfg.VaultCount; vaultID++ {
-		ref, err := evm.NormalizeAccountAddress(chainName, cfg.VaultRefs[vaultID], false)
-		if err != nil {
-			return "", fmt.Errorf("invalid EVM vault reference %d for %s: %w", vaultID, chainName, err)
+	vaults := make([]string, 0, cfg.VaultCount)
+	if len(cfg.VaultSpecs) > 0 {
+		for vaultID := uint32(0); vaultID < cfg.VaultCount; vaultID++ {
+			spec, ok := protocol.ResolveVaultSpec(cfg, vaultID)
+			if !ok || !protocol.IsAccountSignAlgo(spec.SignAlgo) {
+				return "", fmt.Errorf("invalid EVM vault signing algorithm for %s/%d", chainName, vaultID)
+			}
+			rawRef := strings.TrimSpace(spec.VaultRef)
+			if rawRef == "" {
+				                                                                                                           
+				continue
+			}
+			ref, err := evm.NormalizeAccountAddress(chainName, rawRef, false)
+			if err != nil {
+				return "", fmt.Errorf("invalid EVM vault reference %d for %s: %w", vaultID, chainName, err)
+			}
+			vaults = append(vaults, ref)
 		}
-		vaults[vaultID] = ref
+		if len(vaults) == 0 {
+			return "", fmt.Errorf("missing EVM vault references for %s", chainName)
+		}
+	} else {
+		if !protocol.IsAccountSignAlgo(cfg.SignAlgo) {
+			return "", fmt.Errorf("invalid EVM vault signing algorithm")
+		}
+		if len(cfg.VaultRefs) < int(cfg.VaultCount) {
+			return "", fmt.Errorf("missing EVM vault references for %s", chainName)
+		}
+		for vaultID := uint32(0); vaultID < cfg.VaultCount; vaultID++ {
+			ref, err := evm.NormalizeAccountAddress(chainName, cfg.VaultRefs[vaultID], false)
+			if err != nil {
+				return "", fmt.Errorf("invalid EVM vault reference %d for %s: %w", vaultID, chainName, err)
+			}
+			vaults = append(vaults, ref)
+		}
 	}
 
 	contract := strings.TrimSpace(token.NativeContract)

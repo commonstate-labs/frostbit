@@ -2541,6 +2541,12 @@ func (x *Executor) CommitFinalizedBlock(b *pb.Block) (err error) {
 		tracePrev = cur
 	}
 
+	legacyDrainStart := time.Now()
+	if err := processLegacyV3VaultDrainAndRetire(finalSV, b.Header.Height); err != nil {
+		return fmt.Errorf("legacy V3 vault drain hook failed: %w", err)
+	}
+	blocktrace.Record(b.Header.Height, b.BlockHash, "Executor.hook.frostLegacyV3Drain", time.Since(legacyDrainStart))
+
 	autoStart := time.Now()
 	x.processFrostAutoTransitions(b, latestTop, finalSV)
 	durAutoTrans := time.Since(autoStart)

@@ -64,8 +64,21 @@ const actionFeedback = ref('')
 const transactionHash = ref('')
 
 const targetEpoch = computed(() => detailResult.value?.account?.to_epoch || String(detailResult.value?.account?.next_epoch || '0'))
-const hasGuardianSignature = computed(() => [detailResult.value?.account?.guardian_rx, detailResult.value?.account?.guardian_ry, detailResult.value?.account?.guardian_s].every(value => typeof value === 'string' && /^[1-9]\d*$/.test(value)))
-const hasOperatorSignature = computed(() => [detailResult.value?.account?.signature_rx, detailResult.value?.account?.signature_ry, detailResult.value?.account?.signature_s].every(value => typeof value === 'string' && /^[1-9]\d*$/.test(value)))
+const isDualProtocol = computed(() => detailResult.value?.account?.authority_protocol === 3 || detailResult.value?.account?.authority_protocol === 4)
+const isV4Account = computed(() => detailResult.value?.account?.authority_protocol === 4)
+const positiveDec = (value: unknown) => typeof value === 'string' && /^[1-9]\d*$/.test(value)
+const hasGuardianSignature = computed(() => {
+  const acc = detailResult.value?.account
+  return isV4Account.value
+    ? [acc?.guardian_e, acc?.guardian_s].every(positiveDec)
+    : [acc?.guardian_rx, acc?.guardian_ry, acc?.guardian_s].every(positiveDec)
+})
+const hasOperatorSignature = computed(() => {
+  const acc = detailResult.value?.account
+  return isV4Account.value
+    ? [acc?.signature_e, acc?.signature_s].every(positiveDec)
+    : [acc?.signature_rx, acc?.signature_ry, acc?.signature_s].every(positiveDec)
+})
 const accountKind = computed<ExternalWalletKind | null>(() => detailResult.value?.account?.kind || null)
 const authorityState = computed(() => {
   const detail = detailResult.value
@@ -74,7 +87,10 @@ const authorityState = computed(() => {
   const actual = BigInt(current.epoch)
   const target = BigInt(targetEpoch.value)
   if (actual === target) {
-    return current.publicKeyX === detail.account.new_pubkey_x && current.publicKeyY === detail.account.new_pubkey_y ? 'complete' : 'mismatch'
+    const matched = detail.account.authority_protocol === 4
+      ? current.publicKeyX === detail.account.new_pubkey_x
+      : current.publicKeyX === detail.account.new_pubkey_x && current.publicKeyY === detail.account.new_pubkey_y
+    return matched ? 'complete' : 'mismatch'
   }
   if (actual > target) return 'superseded'
   return 'pending'
@@ -133,6 +149,7 @@ async function readAuthority(selected: ExternalWalletConnection): Promise<Extern
     kind: account.kind,
     chainID: account.chain_id,
     vaultAddress: account.contract_address,
+    authorityProtocol: account.authority_protocol,
   })
 }
 
@@ -200,7 +217,7 @@ async function broadcastBTCMigration() {
           <div>
             <span class="migration-kicker">{{ detail?.chain === 'BTC' ? 'BTC UTXO' : `${detail?.chain || ''} VAULT` }}</span>
             <h3>{{ t('dkg.migrationTxTitle') }}</h3>
-            <p>{{ detail?.account ? t(detail.account.authority_protocol === 3 ? 'dkg.handoverV2Hint' : 'dkg.accountMigrationTxHint') : t('dkg.migrationTxHint') }}</p>
+            <p>{{ detail?.account ? t(isDualProtocol ? 'dkg.handoverV2Hint' : 'dkg.accountMigrationTxHint') : t('dkg.migrationTxHint') }}</p>
           </div>
           <button v-if="!isPage" type="button" class="migration-close" :aria-label="t('dkg.close')" @click="emit('close')">×</button>
         </header>
@@ -279,15 +296,15 @@ async function broadcastBTCMigration() {
                 <div><span>{{ t('dkg.chainId') }}</span><code>{{ detail.account.chain_id }}</code></div>
                 <div><span>{{ t('dkg.contractMethod') }}</span><code>{{ detail.account.method }}</code></div>
                 <div><span>{{ t('dkg.targetEpoch') }}</span><b>{{ targetEpoch }}</b></div>
-                <div v-if="detail.account.authority_protocol === 3"><span>AUTHORITY PROTOCOL / DEX CHAIN</span><code>V3 / {{ detail.account.dex_chain_id }}</code></div>
-                <div v-if="detail.account.authority_protocol === 3"><span>frozenNextBatchSeq</span><code>{{ detail.account.frozen_next_batch_seq }}</code></div>
-                <div v-if="detail.account.authority_protocol === 3 && authority"><span>{{ t('dkg.missingHandovers') }}</span><b>{{ BigInt(targetEpoch) > BigInt(authority.epoch) ? (BigInt(targetEpoch) - BigInt(authority.epoch)).toString() : '0' }}</b></div>
+                <div v-if="isDualProtocol"><span>AUTHORITY PROTOCOL / DEX CHAIN</span><code>V{{ detail.account.authority_protocol }} / {{ detail.account.dex_chain_id }}</code></div>
+                <div v-if="isDualProtocol"><span>frozenNextBatchSeq</span><code>{{ detail.account.frozen_next_batch_seq }}</code></div>
+                <div v-if="isDualProtocol && authority"><span>{{ t('dkg.missingHandovers') }}</span><b>{{ BigInt(targetEpoch) > BigInt(authority.epoch) ? (BigInt(targetEpoch) - BigInt(authority.epoch)).toString() : '0' }}</b></div>
                 <div><span>newPx</span><code>{{ detail.account.new_pubkey_x }}</code></div>
-                <div><span>newPy</span><code>{{ detail.account.new_pubkey_y }}</code></div>
-                <details data-testid="migration-operator-signature"><summary>{{ t('dkg.handoverSignature') }}</summary><code>rx: {{ detail.account.signature_rx }}<br>ry: {{ detail.account.signature_ry }}<br>s: {{ detail.account.signature_s }}</code></details>
-                <details v-if="detail.account.authority_protocol === 3" data-testid="migration-guardian-signature"><summary>{{ t('dkg.guardianSignature') }}</summary><code v-if="hasGuardianSignature">rx: {{ detail.account.guardian_rx }}<br>ry: {{ detail.account.guardian_ry }}<br>s: {{ detail.account.guardian_s }}</code><span v-else>{{ t('dkg.signatureUnavailable') }}</span></details>
+                <div v-if="!isV4Account"><span>newPy</span><code>{{ detail.account.new_pubkey_y }}</code></div>
+                <details data-testid="migration-operator-signature"><summary>{{ t('dkg.handoverSignature') }}</summary><code v-if="isV4Account">e: {{ detail.account.signature_e }}<br>s: {{ detail.account.signature_s }}</code><code v-else>rx: {{ detail.account.signature_rx }}<br>ry: {{ detail.account.signature_ry }}<br>s: {{ detail.account.signature_s }}</code></details>
+                <details v-if="isDualProtocol" data-testid="migration-guardian-signature"><summary>{{ t('dkg.guardianSignature') }}</summary><code v-if="hasGuardianSignature && isV4Account">e: {{ detail.account.guardian_e }}<br>s: {{ detail.account.guardian_s }}</code><code v-else-if="hasGuardianSignature">rx: {{ detail.account.guardian_rx }}<br>ry: {{ detail.account.guardian_ry }}<br>s: {{ detail.account.guardian_s }}</code><span v-else>{{ t('dkg.signatureUnavailable') }}</span></details>
               </div>
-              <p v-if="detail.status === 'SIGNED' && detail.signed_height > 0 && detail.account.authority_protocol === 3 && hasOperatorSignature && hasGuardianSignature" class="migration-safety" data-testid="migration-dual-signature-finalized">{{ t('dkg.dualSignatureFinalized') }}</p>
+              <p v-if="detail.status === 'SIGNED' && detail.signed_height > 0 && isDualProtocol && hasOperatorSignature && hasGuardianSignature" class="migration-safety" data-testid="migration-dual-signature-finalized">{{ t('dkg.dualSignatureFinalized') }}</p>
             </section>
 
             <section class="migration-wallet">
@@ -296,9 +313,9 @@ async function broadcastBTCMigration() {
               <div v-if="connection" class="wallet-authority">
                 <div><span>{{ t('dkg.walletAccount') }}</span><code>{{ connection.account }}</code></div>
                 <div v-if="authority"><span>{{ t('dkg.contractCurrentEpoch') }}</span><b>{{ authority.epoch }}</b></div>
-                <div v-if="authority"><span>{{ t('dkg.contractCurrentKey') }}</span><code>{{ authority.publicKeyX }} / {{ authority.publicKeyY }}</code></div>
+                <div v-if="authority"><span>{{ t('dkg.contractCurrentKey') }}</span><code>{{ isV4Account ? authority.publicKeyX : `${authority.publicKeyX} / ${authority.publicKeyY}` }}</code></div>
               </div>
-			  <p class="migration-safety">{{ t(detail.account.authority_protocol === 3 ? 'dkg.handoverV2Hint' : 'dkg.handoverBatchedHint') }}</p>
+			  <p class="migration-safety">{{ t(isDualProtocol ? 'dkg.handoverV2Hint' : 'dkg.handoverBatchedHint') }}</p>
               <div class="wallet-actions">
                 <button v-if="!connection" type="button" :disabled="actionBusy" @click="connectAccountWallet">
                   {{ actionBusy ? t('dkg.connectingWallet') : t('dkg.connectAndCheck') }}

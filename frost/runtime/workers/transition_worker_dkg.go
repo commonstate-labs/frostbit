@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"dex/frost/chain/evm"
 	"dex/frost/security"
 	"dex/keys"
 	"dex/pb"
@@ -390,6 +391,14 @@ func (w *TransitionWorker) aggregateGroupPubkey(ctx context.Context, session *DK
 		return nil, fmt.Errorf("no AI0 commitments found")
 	}
 	groupPubkey := dkgExec.ComputeGroupPubkey(ai0Points)
+	if len(groupPubkey) == 0 {
+		return nil, fmt.Errorf("computed group pubkey is empty or invalid for sign_algo=%s", session.SignAlgo)
+	}
+	if session.SignAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM {
+		if _, err := evm.CanonicalEVMSecp256k1PublicKey(groupPubkey); err != nil {
+			return nil, fmt.Errorf("dkg group pubkey fails EVM V4 validation: %w", err)
+		}
+	}
 	w.Logger.Debug("[TransitionWorker] aggregate group pubkey result session=%s group_pubkey_fp=%s", session.SessionID, shareFingerprintForLog(groupPubkey))
 	return groupPubkey, nil
 }

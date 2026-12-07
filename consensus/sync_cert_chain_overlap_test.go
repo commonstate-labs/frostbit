@@ -60,14 +60,15 @@ func mustMarshalCertOverlapTest(t *testing.T, cert *pb.CheckpointCertificate) []
 
 func certOverlapTestCertificate(height, prev uint64, blockHash, stateRoot string) *pb.CheckpointCertificate {
 	return &pb.CheckpointCertificate{
-		Height:         height,
-		PrevCheckpoint: prev,
-		BlockHash:      []byte(blockHash),
-		StateRoot:      []byte(stateRoot),
-		MinerCount:     4,
-		SignerCount:    3,
-		Bitmap:         []byte{0x07},
-		AggSig:         []byte("signature-a"),
+		Height:           height,
+		PrevCheckpoint:   prev,
+		BlockHash:        []byte(blockHash),
+		StateRoot:        []byte(stateRoot),
+		MinerCount:       4,
+		SignerCount:      3,
+		CommitteeVersion: certchain.CommitteeVersionWeightedTopStakeV3,
+		Bitmap:           []byte{0x07},
+		AggSig:           []byte("signature-a"),
 	}
 }
 

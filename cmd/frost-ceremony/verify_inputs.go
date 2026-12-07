@@ -14,6 +14,7 @@ import (
 	"dex/config"
 	"dex/frost/ceremony"
 	"dex/frost/chain/evm"
+	"dex/pb"
 	"dex/utils"
 )
 
@@ -109,13 +110,18 @@ func verifyCeremonyDeploymentInputs(basePath, manifestPath, expectedSHA string) 
 		return nil, err
 	}
 	for _, vault := range manifest.Vaults {
-		guardian, err := cfg.GuardianPublicKey(vault.Chain)
+		guardian, err := vaultGuardianPublicKey(cfg, vault.Chain, vault.SignAlgo)
 		if err != nil {
 			return nil, err
 		}
 		if vault.Chain == "btc" {
 			if _, _, _, err := utils.BuildDualCustodyTaproot(vault.RawGroupPubkey, guardian); err != nil {
 				return nil, fmt.Errorf("BTC custody keys: %w", err)
+			}
+		} else if vault.SignAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM {
+			operator, err := evm.CanonicalEVMSecp256k1PublicKey(vault.RawGroupPubkey)
+			if err != nil || bytes.Equal(operator, guardian) {
+				return nil, errors.New("V4 operator and guardian must be distinct valid EVM secp256k1 keys")
 			}
 		} else {
 			operator, err := evm.CanonicalBN128PublicKey(vault.RawGroupPubkey)

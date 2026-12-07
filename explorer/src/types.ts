@@ -419,6 +419,14 @@ export interface WithdrawResult {
   vault_address?: string
   calldata?: string
   includes_handover?: boolean
+  operator_sig_e?: string
+  operator_sig_s?: string
+  guardian_sig_e?: string
+  guardian_sig_s?: string
+  is_vault_sweep?: boolean
+  sweep_target_vault_id?: number
+  sweep_target_vault_address?: string
+  receive_sweep_calldata?: string
   batch_seq?: string
   reward_tokens?: string[]
   items?: WithdrawBatchResultItem[]
@@ -611,6 +619,7 @@ export interface DKGVaultFundItem {
   vault_id: number
   total_balance?: string
   available_balance: string
+  swept_in_balance?: string
 }
 
 export type VaultActivityKind = 'witness' | 'withdraw'
@@ -662,6 +671,9 @@ export interface DKGSession {
   authority_protocol?: number
   guardian_pubkey?: string
   current_group_pubkey?: string
+  deposit_policy?: string
+  deposit_cutoff_height?: number
+  sweep_activate_height?: number
   chain: string
   vault_id: number
   epoch_id: number
@@ -748,6 +760,9 @@ export interface FrostWithdrawAvailabilityResponse {
 export interface FrostVaultOverview {
   authority_protocol?: number
   guardian_pubkey?: string
+  deposit_policy?: string
+  deposit_cutoff_height?: number
+  sweep_activate_height?: number
   chain: string
   chain_id?: string
   vault_id: number

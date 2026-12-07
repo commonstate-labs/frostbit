@@ -35,6 +35,8 @@ func Verify(signAlgo pb.SignAlgo, pubkey, msg, sig []byte) (bool, error) {
 		return VerifyBIP340(pubkey, msg, sig)
 	case pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128:
 		return VerifyBN128(pubkey, msg, sig)
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
+		return VerifySecp256k1EVM(pubkey, msg, sig)
 	case pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1:
 		                                                                                                                                                                                                                                                
 		return false, ErrUnsupportedSignAlgo

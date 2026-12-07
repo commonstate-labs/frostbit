@@ -62,6 +62,8 @@ func parseSignAlgo(raw string) pb.SignAlgo {
 		return pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX
 	case "BLS_BN256_G2":
 		return pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2
+	case "BLS12381_G2":
+		return pb.SignAlgo_SIGN_ALGO_BLS12381_G2
 	case "SCHNORR_SECP256K1_BIP340":
 		return pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340
 	case "SCHNORR_ALT_BN128":

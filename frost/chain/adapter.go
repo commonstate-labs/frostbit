@@ -65,10 +65,51 @@ func IsValidChain(chain string) bool {
                                                 
                                        
 const (
-	SignAlgoBTC = pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340       
-	SignAlgoETH = pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128                  
-	SignAlgoTRX = pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128                                                        
+	SignAlgoBTC   = pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340       
+	SignAlgoETH   = pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128                     
+	SignAlgoTRX   = pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128                                                           
+	SignAlgoEVMV4 = pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM                                   
 )
+
+                                                                          
+func ParseSignAlgo(raw string) pb.SignAlgo {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "SCHNORR_SECP256K1_BIP340", "SIGN_ALGO_SCHNORR_SECP256K1_BIP340":
+		return pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340
+	case "SCHNORR_ALT_BN128", "SIGN_ALGO_SCHNORR_ALT_BN128":
+		return pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128
+	case "SCHNORR_SECP256K1_EVM", "SIGN_ALGO_SCHNORR_SECP256K1_EVM":
+		return pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM
+	case "ECDSA_SECP256K1", "SIGN_ALGO_ECDSA_SECP256K1":
+		return pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1
+	case "ECDSA_SECP256K1_DEX", "SIGN_ALGO_ECDSA_SECP256K1_DEX":
+		return pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX
+	case "BLS_BN256_G2", "SIGN_ALGO_BLS_BN256_G2":
+		return pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2
+	default:
+		return pb.SignAlgo_SIGN_ALGO_UNSPECIFIED
+	}
+}
+
+                                                                
+func SignAlgoName(algo pb.SignAlgo) string {
+	switch algo {
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340:
+		return "SCHNORR_SECP256K1_BIP340"
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128:
+		return "SCHNORR_ALT_BN128"
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
+		return "SCHNORR_SECP256K1_EVM"
+	case pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1:
+		return "ECDSA_SECP256K1"
+	case pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX:
+		return "ECDSA_SECP256K1_DEX"
+	case pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2:
+		return "BLS_BN256_G2"
+	default:
+		return ""
+	}
+}
 
                               
 type WithdrawOutput struct {

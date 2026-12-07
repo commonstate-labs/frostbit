@@ -6,6 +6,7 @@ import (
 	"dex/db"
 	"dex/liveness"
 	"dex/pb"
+	"dex/protocol"
 	statedb "dex/stateDB"
 	"dex/types"
 	"dex/vm"
@@ -135,11 +136,16 @@ func (sm *SyncManager) reloadStatefulTrackersAfterSnapshot(snapshotHeight uint64
 	if cert.Height != snapshotHeight {
 		return fmt.Errorf("checkpoint certificate height %d != snapshot height %d", cert.Height, snapshotHeight)
 	}
-	active, err := vm.BuildCertificateActiveMiners(lt, vm.NewStateView(dbMgr.Get, dbMgr.Scan))
+	chainID := pb.GetDefaultChainID()
+	expectedVersion := protocol.CertExpectedCommitteeVersion(chainID, snapshotHeight)
+	if cert.CommitteeVersion != expectedVersion {
+		return fmt.Errorf("checkpoint certificate version %d != expected V%d at height %d", cert.CommitteeVersion, expectedVersion, snapshotHeight)
+	}
+	active, err := vm.BuildCertificateActiveMinersForAlgo(lt, vm.NewStateView(dbMgr.Get, dbMgr.Scan), protocol.CertNextSetSignAlgo(chainID, snapshotHeight))
 	if err != nil {
 		return fmt.Errorf("derive snapshot Active set at height %d: %w", snapshotHeight, err)
 	}
-	root, err := certchain.ValidatorSetRootFromInterfaces(pb.GetDefaultChainID(), active)
+	root, err := certchain.ValidatorSetRootForVersionFromInterfaces(chainID, expectedVersion, active)
 	if err != nil {
 		return fmt.Errorf("commit snapshot Active set at height %d: %w", snapshotHeight, err)
 	}

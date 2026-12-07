@@ -10,8 +10,10 @@ import (
 	"dex/frost/chain/btc"
 	"dex/frost/chain/evm"
 	"dex/frost/runtime/roast"
+	"dex/frost/runtime/types"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/utils"
 	"google.golang.org/protobuf/proto"
 )
@@ -58,11 +60,19 @@ func validateFinalizedMigrationSigningRequest(reader ChainStateReader, env *roas
 			return fmt.Errorf("invalid migration state: %w", err)
 		}
 	}
-	algo := chain.SignAlgoETH
-	if name == chain.ChainBTC {
-		algo = chain.SignAlgoBTC
+	spec, ok := types.ResolveVaultSpec(&cfg, env.VaultID)
+	if !ok {
+		return fmt.Errorf("migration vault spec unavailable")
 	}
-	if env.SignAlgo != algo || vault.SignAlgo != algo || cfg.SignAlgo != algo || (tr.SignAlgo != algo && tr.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED) {
+	algo := spec.SignAlgo
+	if name == chain.ChainBTC {
+		if algo != chain.SignAlgoBTC {
+			return fmt.Errorf("migration signature algorithm mismatch")
+		}
+	} else if !protocol.IsAccountSignAlgo(algo) {
+		return fmt.Errorf("migration signature algorithm mismatch")
+	}
+	if env.SignAlgo != algo || vault.SignAlgo != algo || (tr.SignAlgo != algo && tr.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED) {
 		return fmt.Errorf("migration signature algorithm mismatch")
 	}
 	if chain.NormalizeChain(tr.Chain) != name || tr.VaultId != env.VaultID || tr.EpochId != epoch || tr.DkgStatus != "KEY_READY" || tr.Lifecycle != "DRAINING" || tr.MigrationStatus != "INTENT_FINALIZED" ||
@@ -83,11 +93,20 @@ func validateFinalizedMigrationSigningRequest(reader ChainStateReader, env *roas
 		}
 		return validateBTCMigrationMessages(reader, env, messages, &intent, &cfg)
 	}
-	if len(env.Tweaks) != 0 || intent.NoFunds || int(env.VaultID) >= len(cfg.VaultRefs) {
+	if len(env.Tweaks) != 0 || intent.NoFunds || strings.TrimSpace(spec.VaultRef) == "" {
 		return fmt.Errorf("invalid account migration signing context")
 	}
-	if _, err := evm.CanonicalBN128PublicKey(intent.OldGroupPubkey); err != nil {
-		return err
+	switch algo {
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128:
+		if _, err := evm.CanonicalBN128PublicKey(intent.OldGroupPubkey); err != nil {
+			return err
+		}
+	case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
+		if _, err := evm.CanonicalEVMSecp256k1PublicKey(intent.OldGroupPubkey); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unsupported account migration sign algo: %v", algo)
 	}
 	canonical, _, err := evm.CanonicalMigrationTemplate(&cfg, &intent)
 	if err != nil || !bytes.Equal(canonical.TemplateHash, intent.TemplateHash) || !bytes.Equal(canonical.TemplateData, intent.TemplateData) || !sameSigningMatrix(canonical.SigHashes, [][]byte{intent.IntentHash}) || !sameSigningMatrix(canonical.SigHashes, messages) {

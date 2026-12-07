@@ -19,7 +19,11 @@ func validateAccountChainRecharge(cfg *pb.FrostVaultConfig, request *pb.WitnessR
 	if request.DepositProtocol != protocol.DepositProtocolVault || request.DepositProtocol != cfg.DepositProtocol {
 		return fmt.Errorf("account-chain recharge protocol does not match the configured receiver-bound entry")
 	}
-	if err := config.ValidateDepositConfig(cfg.Chain, cfg.DepositProtocol, cfg.DepositDexChainId, cfg.VaultRefs); err != nil {
+	spec, ok := protocol.ResolveVaultSpec(cfg, request.VaultId)
+	if !ok || strings.TrimSpace(spec.VaultRef) == "" {
+		return fmt.Errorf("deposit vault is not configured")
+	}
+	if err := config.ValidateDepositConfig(cfg.Chain, cfg.DepositProtocol, cfg.DepositDexChainId, []string{spec.VaultRef}); err != nil {
 		return err
 	}
 	if request.Base.ChainId != cfg.DepositDexChainId {
@@ -27,9 +31,6 @@ func validateAccountChainRecharge(cfg *pb.FrostVaultConfig, request *pb.WitnessR
 	}
 	if !utils.IsDexAddress(request.ReceiverAddress) {
 		return fmt.Errorf("deposit receiver must be a canonical DEX address")
-	}
-	if request.VaultId >= cfg.VaultCount || int(request.VaultId) >= len(cfg.VaultRefs) || cfg.VaultRefs[request.VaultId] == "" {
-		return fmt.Errorf("deposit vault is not configured")
 	}
 	if request.NativeVout != 0 || len(request.NativeScript) != 0 {
 		return fmt.Errorf("account-chain deposits must not contain BTC output fields")

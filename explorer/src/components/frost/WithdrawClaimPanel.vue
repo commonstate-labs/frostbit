@@ -81,9 +81,14 @@ const validated = computed(() => {
   if (!signed.value || !result.value || btcParent.value) return null
   try { return validateWithdrawResult(result.value) } catch { return null }
 })
-const hasDualSignatures = computed(() => result.value?.authority_protocol === 3 &&
-  [validated.value?.operatorSignature, validated.value?.guardianSignature].every(signature =>
-    signature && [signature.rx, signature.ry, signature.s].every(value => value !== '0')))
+const isDualProtocol = computed(() => result.value?.authority_protocol === 3 || result.value?.authority_protocol === 4)
+const hasDualSignatures = computed(() => {
+  const protocol = result.value?.authority_protocol
+  const sigs = [validated.value?.operatorSignature, validated.value?.guardianSignature]
+  if (protocol === 4) return sigs.every(s => Boolean(s?.e && s.e !== '0' && s.s && s.s !== '0'))
+  if (protocol === 3) return sigs.every(s => Boolean(s?.rx && s.ry && s.s && [s.rx, s.ry, s.s].every(v => v !== '0')))
+  return false
+})
 const okxBTCReady = computed(() => externalWalletGateway.bitcoin.canBroadcast(validated.value))
 const externalWalletKind = computed<ExternalWalletKind>(() => validated.value?.kind === 'tron' ? 'tron' : 'evm')
 const externalWalletName = computed(() => externalWalletGateway.wallets.options(externalWalletKind.value).find(option => option.id === externalWalletID.value)?.name || externalWalletID.value)
@@ -673,8 +678,16 @@ function download() {
         </template>
         <template v-else>
           <p>{{ t('withdrawClaim.userPays') }}</p>
-          <p class="claim-warning">{{ t(result.authority_protocol === 3 ? 'withdrawClaim.v2Obligations' : 'withdrawClaim.expiryWarning') }}</p>
-          <p v-if="result.includes_handover" class="claim-warning" data-testid="withdraw-handover-notice">{{ t(result.authority_protocol === 3 ? 'withdrawClaim.v2HandoverProof' : 'withdrawClaim.handoverProof') }}</p>
+          <p class="claim-warning">{{ t(isDualProtocol ? 'withdrawClaim.v2Obligations' : 'withdrawClaim.expiryWarning') }}</p>
+          <p v-if="result.includes_handover" class="claim-warning" data-testid="withdraw-handover-notice">{{ t(isDualProtocol ? 'withdrawClaim.v2HandoverProof' : 'withdrawClaim.handoverProof') }}</p>
+          <div v-if="result.is_vault_sweep && validated.receiveSweepCalldata" class="claim-warning" data-testid="withdraw-sweep-calldata">
+            <p>{{ t('withdrawClaim.sweepBanner', { vaultId: result.sweep_target_vault_id ?? 1 }) }}</p>
+            <dl class="claim-meta">
+              <div v-if="result.sweep_target_vault_address"><dt>{{ t('withdrawClaim.sweepTargetVault') }}</dt><dd><code>{{ result.sweep_target_vault_address }}</code></dd></div>
+            </dl>
+            <textarea readonly class="claim-data" :value="validated.receiveSweepCalldata" :aria-label="t('withdrawClaim.receiveSweepCalldata')" />
+            <div class="claim-actions"><button type="button" class="claim-button" @click="copy(validated.receiveSweepCalldata!)">{{ t('withdrawClaim.copyReceiveSweepCalldata') }}</button></div>
+          </div>
           <details class="claim-details batch-details" open data-testid="withdraw-batch-details">
             <summary>{{ t('withdrawClaim.batchDetails', { seq: validated.batchSeq, count: validated.items?.length || 0 }) }}</summary>
             <p class="claim-help">{{ t('withdrawClaim.batchMixedHint') }}</p>
@@ -709,18 +722,18 @@ function download() {
           <div class="claim-actions">
             <button type="button" class="claim-button" :class="{ 'claim-primary': !connection }" :disabled="busy" @click="connect">{{ t('withdrawClaim.connect', { wallet: externalWalletName }) }}</button>
             <button v-if="connection" type="button" class="claim-button" :disabled="busy || externalChecking" @click="checkExternalExecution()">{{ t('withdrawClaim.checkExternal') }}</button>
-            <button v-if="result.authority_protocol !== 3" type="button" class="claim-button" :class="{ 'claim-primary': connection && !externalPaymentBlocked && !batchSequenceMismatch }" :disabled="busy || !connection || externalPaymentBlocked || batchSequenceMismatch" @click="submit">{{ busy ? t('withdrawClaim.walletBusy') : externalExecution?.state === 'executed' ? t('withdrawClaim.alreadyExecuted') : externalExecution?.state === 'pending' ? t('withdrawClaim.externalPending') : t('withdrawClaim.submit') }}</button>
+            <button v-if="!isDualProtocol" type="button" class="claim-button" :class="{ 'claim-primary': connection && !externalPaymentBlocked && !batchSequenceMismatch }" :disabled="busy || !connection || externalPaymentBlocked || batchSequenceMismatch" @click="submit">{{ busy ? t('withdrawClaim.walletBusy') : externalExecution?.state === 'executed' ? t('withdrawClaim.alreadyExecuted') : externalExecution?.state === 'pending' ? t('withdrawClaim.externalPending') : t('withdrawClaim.submit') }}</button>
           </div>
-          <HandoverClaimActions v-if="result.authority_protocol === 3 && connection && !['executed', 'consumed', 'payment_failed'].includes(externalExecution?.state || '')" :node="props.node || ''" :call="validated" :connection="connection" :fee-limit-t-r-x="feeLimitTRX" @submitted="v2Submitted" @refresh="checkExternalExecution()" />
+          <HandoverClaimActions v-if="isDualProtocol && connection && !['executed', 'consumed', 'payment_failed'].includes(externalExecution?.state || '')" :node="props.node || ''" :call="validated" :connection="connection" :fee-limit-t-r-x="feeLimitTRX" @submitted="v2Submitted" @refresh="checkExternalExecution()" />
           <div v-if="txHash" class="claim-hash">{{ t('withdrawClaim.returnedHash') }} <code>{{ txHash }}</code><div class="claim-actions"><button type="button" class="claim-button" @click="copy(txHash)">{{ t('withdrawClaim.copyHash') }}</button><a v-if="explorerURL" :href="explorerURL" target="_blank" rel="noopener noreferrer">{{ t('withdrawClaim.openExplorer') }}</a></div></div>
           <p class="claim-disclaimer">{{ t('withdrawClaim.walletTracking') }}</p>
           <details class="claim-details"><summary>{{ t('withdrawClaim.signatureDetails') }}</summary>
-            <dl class="claim-meta"><div><dt>{{ t('withdrawClaim.vault') }}</dt><dd><code>{{ result.vault_address }}</code></dd></div><div v-if="result.is_native === false"><dt>{{ t('withdrawClaim.tokenContract') }}</dt><dd><code>{{ result.token_address }}</code></dd></div><div><dt>{{ t('withdrawClaim.epoch') }}</dt><dd>{{ result.epoch }}</dd></div></dl>
+            <dl class="claim-meta"><div><dt>{{ t('withdrawClaim.vault') }}</dt><dd><code>{{ result.vault_address }}</code></dd></div><div v-if="result.is_native === false"><dt>{{ t('withdrawClaim.tokenContract') }}</dt><dd><code>{{ result.token_address }}</code></dd></div><div><dt>{{ t('withdrawClaim.epoch') }}</dt><dd>{{ result.epoch }}</dd></div><div v-if="result.authority_protocol"><dt>{{ t('dkg.authorityProtocol') }}</dt><dd>V{{ result.authority_protocol }}</dd></div></dl>
             <div v-if="hasDualSignatures && validated.operatorSignature && validated.guardianSignature" data-testid="withdraw-dual-signatures">
               <p>{{ t('withdrawClaim.dualSignatureFinalized') }}</p>
               <dl class="claim-meta">
-                <div><dt>{{ t('withdrawClaim.operatorSignature') }}</dt><dd><code>rx: {{ validated.operatorSignature.rx }}<br>ry: {{ validated.operatorSignature.ry }}<br>s: {{ validated.operatorSignature.s }}</code></dd></div>
-                <div><dt>{{ t('withdrawClaim.guardianSignature') }}</dt><dd><code>rx: {{ validated.guardianSignature.rx }}<br>ry: {{ validated.guardianSignature.ry }}<br>s: {{ validated.guardianSignature.s }}</code></dd></div>
+                <div><dt>{{ t('withdrawClaim.operatorSignature') }}</dt><dd><code v-if="result.authority_protocol === 4">e: {{ validated.operatorSignature.e }}<br>s: {{ validated.operatorSignature.s }}</code><code v-else>rx: {{ validated.operatorSignature.rx }}<br>ry: {{ validated.operatorSignature.ry }}<br>s: {{ validated.operatorSignature.s }}</code></dd></div>
+                <div><dt>{{ t('withdrawClaim.guardianSignature') }}</dt><dd><code v-if="result.authority_protocol === 4">e: {{ validated.guardianSignature.e }}<br>s: {{ validated.guardianSignature.s }}</code><code v-else>rx: {{ validated.guardianSignature.rx }}<br>ry: {{ validated.guardianSignature.ry }}<br>s: {{ validated.guardianSignature.s }}</code></dd></div>
                 <div v-if="result.signed_tx_id"><dt>{{ t('withdrawClaim.signedDEXTransaction') }}</dt><dd><code>{{ result.signed_tx_id }}</code></dd></div>
               </dl>
             </div>

@@ -38,8 +38,8 @@ func DecodeInitialFrostGroupPubkeys(chainName string, cfg ChainFrostConfig) ([][
 			return nil, fmt.Errorf("chain btc configured genesis requires SCHNORR_SECP256K1_BIP340")
 		}
 	} else {
-		if cfg.SignAlgo != "SCHNORR_ALT_BN128" {
-			return nil, fmt.Errorf("chain %s configured genesis requires SCHNORR_ALT_BN128", name)
+		if cfg.SignAlgo != "SCHNORR_ALT_BN128" && cfg.SignAlgo != "SCHNORR_SECP256K1_EVM" {
+			return nil, fmt.Errorf("chain %s configured genesis requires SCHNORR_ALT_BN128 or SCHNORR_SECP256K1_EVM", name)
 		}
 		if len(cfg.VaultRefs) != cfg.VaultsPerChain {
 			return nil, fmt.Errorf("chain %s configured vaultRefs count mismatch: have %d want %d", name, len(cfg.VaultRefs), cfg.VaultsPerChain)
@@ -75,6 +75,16 @@ func DecodeInitialFrostGroupPubkeys(chainName string, cfg ChainFrostConfig) ([][
 			                                                                   
 			                                                                   
 			                                                                
+		} else if cfg.SignAlgo == "SCHNORR_SECP256K1_EVM" {
+			if len(pubkey) != btcec.PubKeyBytesLenCompressed {
+				return nil, fmt.Errorf("chain %s initialGroupPubkeys[%d] must be a 33-byte compressed secp256k1 point", name, i)
+			}
+			if _, err := btcec.ParsePubKey(pubkey); err != nil {
+				return nil, fmt.Errorf("chain %s initialGroupPubkeys[%d] is invalid: %w", name, i, err)
+			}
+			if _, err := evm.CanonicalEVMSecp256k1PublicKey(pubkey); err != nil {
+				return nil, fmt.Errorf("chain %s initialGroupPubkeys[%d] fails EVM secp256k1 validation: %w", name, i, err)
+			}
 		} else if _, err := evm.CanonicalBN128PublicKey(pubkey); err != nil {
 			return nil, fmt.Errorf("chain %s initialGroupPubkeys[%d] is not a valid 64-byte BN128 point: %w", name, i, err)
 		}

@@ -268,8 +268,11 @@ func vaultGroup(vault Vault) (curve.Group, error) {
 			return curve.NewSecp256k1Group(), nil
 		}
 	case "eth", "bnb", "base", "arb", "trx":
-		if vault.SignAlgo == pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128 {
+		switch vault.SignAlgo {
+		case pb.SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128:
 			return curve.NewBN256Group(), nil
+		case pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM:
+			return curve.NewSecp256k1Group(), nil
 		}
 	}
 	return nil, fmt.Errorf("unsupported or mismatched chain/signing algorithm for %s", vault.Chain)

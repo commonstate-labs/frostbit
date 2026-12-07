@@ -122,6 +122,9 @@ function vaultOverviewAsSession(vault: FrostVaultOverview): DKGSession {
     authority_protocol: vault.authority_protocol,
     guardian_pubkey: vault.guardian_pubkey,
     current_group_pubkey: vault.group_pubkey,
+    deposit_policy: vault.deposit_policy,
+    deposit_cutoff_height: vault.deposit_cutoff_height,
+    sweep_activate_height: vault.sweep_activate_height,
     trigger_height: vault.active_since_height,
     old_committee_members: [],
     new_committee_members: vault.committee_members || [],
@@ -162,6 +165,9 @@ const displaySessions = computed<DKGSession[]>(() => {
       authority_protocol: vault?.authority_protocol ?? session.authority_protocol,
       guardian_pubkey: vault?.guardian_pubkey ?? session.guardian_pubkey,
       current_group_pubkey: vault?.group_pubkey ?? session.current_group_pubkey,
+      deposit_policy: vault?.deposit_policy ?? session.deposit_policy,
+      deposit_cutoff_height: vault?.deposit_cutoff_height ?? session.deposit_cutoff_height,
+      sweep_activate_height: vault?.sweep_activate_height ?? session.sweep_activate_height,
     })
   })
 
@@ -382,6 +388,21 @@ function getFundDisplayBalance(fund: DKGVaultFundItem): string {
 
 function showCreditedBalance(fund: DKGVaultFundItem): boolean {
   return typeof fund.total_balance === 'string' && fund.total_balance.trim() !== ''
+}
+
+function showSweptInBalance(fund: DKGVaultFundItem): boolean {
+  const swept = fund.swept_in_balance?.trim()
+  return Boolean(swept && swept !== '0')
+}
+
+function isDualCustodyConfigured(session: DKGSession): boolean {
+  return Boolean(session.guardian_pubkey && (session.chain.toUpperCase() === 'BTC' || session.authority_protocol === 3 || session.authority_protocol === 4))
+}
+
+function guardianAlgoLabel(session: DKGSession): string {
+  if (session.chain.toUpperCase() === 'BTC') return 'BIP340'
+  if (session.authority_protocol === 4 || (session.sign_algo || '').toUpperCase().includes('SECP256K1_EVM')) return 'SECP256K1_EVM'
+  return 'BN128'
 }
 
 function truncate(str: string | undefined, start=8, end=8) {
@@ -689,6 +710,7 @@ watch(selectedSession, session => {
                 <span class="vault-fund-amount mono">{{ formatFundAmount(getFundDisplayBalance(fund), fund.asset) }}</span>
                 <span class="vault-fund-caption">{{ t('dkg.availableBalance') }}</span>
                 <span v-if="showCreditedBalance(fund)" class="vault-fund-available">{{ t('dkg.creditedAmount', { amount: formatFundAmount(fund.total_balance, fund.asset) }) }}</span>
+                <span v-if="showSweptInBalance(fund)" class="vault-fund-swept" data-testid="vault-fund-swept-in">{{ t('dkg.sweptInAmount', { amount: formatFundAmount(fund.swept_in_balance, fund.asset) }) }}</span>
               </div>
             </div>
             <div v-else class="asset-empty-state">{{ t('dkg.noVaultFunds') }}</div>
@@ -796,7 +818,7 @@ watch(selectedSession, session => {
                                       
           <div class="vault-details-panel">
             <h4 class="section-title">{{ t('dkg.vaultIdentity') }}</h4>
-            <p class="handover-hint" data-testid="vault-custody-policy">{{ s.guardian_pubkey && (s.chain.toUpperCase() === 'BTC' || s.authority_protocol === 3) ? t('dkg.dualCustodyHint') : t('dkg.guardianUnavailable') }}</p>
+            <p class="handover-hint" data-testid="vault-custody-policy">{{ isDualCustodyConfigured(s) ? t('dkg.dualCustodyHint') : t('dkg.guardianUnavailable') }}</p>
             <div class="identity-grid">
                            
               <div class="id-card" data-testid="vault-operator-identity">
@@ -813,12 +835,17 @@ watch(selectedSession, session => {
                  </div>
               </div>
               <div class="id-card" data-testid="vault-guardian-identity">
-                 <div class="id-head">{{ t('dkg.guardianPubkey') }} <span class="algo-badge">{{ s.chain.toUpperCase() === 'BTC' ? 'BIP340' : 'BN128' }}</span></div>
+                 <div class="id-head">{{ t('dkg.guardianPubkey') }} <span class="algo-badge">{{ guardianAlgoLabel(s) }}</span></div>
                  <div v-if="s.guardian_pubkey" class="id-val mono">{{ s.guardian_pubkey }}
                    <button @click.stop="copyToClipboard(s.guardian_pubkey)" class="copy-tiny" :title="t('dkg.copy')">{{ t('dkg.copy') }}</button>
                  </div>
                  <div v-else class="id-val italic text-gray-500">{{ t('dkg.guardianUnavailable') }}</div>
                  <div class="id-head">{{ t('dkg.authorityProtocol') }}: {{ s.authority_protocol ? `V${s.authority_protocol}` : t('dkg.protocolUnknown') }}</div>
+                 <div v-if="s.deposit_policy" class="id-head" data-testid="vault-deposit-policy">
+                   {{ t('dkg.depositPolicy') }}: {{ s.deposit_policy }}
+                   <span v-if="s.deposit_cutoff_height"> · {{ t('dkg.depositCutoffHeight') }} #{{ s.deposit_cutoff_height }}</span>
+                   <span v-if="s.sweep_activate_height"> · {{ t('dkg.sweepActivateHeight') }} #{{ s.sweep_activate_height }}</span>
+                 </div>
               </div>
                                                                                        
               <div class="id-card" v-if="s.chain_addresses && Object.keys(s.chain_addresses).length > 0">
@@ -1168,7 +1195,8 @@ watch(selectedSession, session => {
 .vault-status-pill.active { background: rgba(16, 185, 129, 0.18); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.35); }
 .vault-status-pill.key_ready { background: rgba(245, 158, 11, 0.18); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.35); }
 .vault-status-pill.pending { background: rgba(100, 116, 139, 0.18); color: #94a3b8; border: 1px solid rgba(100, 116, 139, 0.35); }
-.vault-status-pill.deprecated { background: rgba(239, 68, 68, 0.18); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.35); }
+.vault-status-pill.draining_out { background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4); }
+.vault-status-pill.retired, .vault-status-pill.deprecated { background: rgba(239, 68, 68, 0.18); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.35); }
 .status-glow-label { font-size: 0.6rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #818cf8; }
 .mini-progress-track { width: 72px; height: 3px; background: rgba(255, 255, 255, 0.05); border-radius: 2px; margin: 4px 0 0 auto; overflow: hidden; }
 .mini-progress-fill { height: 100%; transition: width 0.6s; }
@@ -1260,6 +1288,7 @@ watch(selectedSession, session => {
 .vault-fund-amount { font-size: 0.95rem; font-weight: 800; color: #f8fafc; overflow-wrap: anywhere; }
 .vault-fund-caption { font-size: 0.58rem; color: #64748b; text-transform: uppercase; }
 .vault-fund-available { font-size: 0.62rem; color: #fbbf24; overflow-wrap: anywhere; }
+.vault-fund-swept { font-size: 0.62rem; color: #7dd3fc; overflow-wrap: anywhere; }
 .activity-untracked { color: #fbbf24; }
 .section-heading-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .activity-refresh { background: rgba(15, 23, 42, 0.8); border: 1px solid rgba(100, 116, 139, 0.45); color: #cbd5e1; border-radius: 6px; padding: 4px 9px; font-size: 0.62rem; font-weight: 700; cursor: pointer; }

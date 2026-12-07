@@ -382,9 +382,27 @@ func (w *WithdrawWorker) calculateThreshold(chain string, vaultID uint32) (int, 
 	return w.vaultProvider.CalculateThreshold(chain, vaultID)
 }
 
-                                                                                       
-func (w *WithdrawWorker) getSignAlgo(chain string, vaultID uint32) (pb.SignAlgo, error) {
-	switch chain {
+                                                                                                     
+                                                                                                       
+func (w *WithdrawWorker) getSignAlgo(chainName string, vaultID uint32) (pb.SignAlgo, error) {
+	normalized := chain.NormalizeChain(chainName)
+	if w != nil && w.stateReader != nil && normalized != "" {
+		if raw, exists, err := w.stateReader.Get(keys.KeyFrostVaultConfig(normalized, 0)); err == nil && exists && len(raw) > 0 {
+			var cfg pb.FrostVaultConfig
+			if proto.Unmarshal(raw, &cfg) == nil {
+				if spec, ok := runtimeTypes.ResolveVaultSpec(&cfg, vaultID); ok && spec.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
+					return spec.SignAlgo, nil
+				}
+			}
+		}
+		if raw, exists, err := w.stateReader.Get(keys.KeyFrostVaultState(normalized, vaultID)); err == nil && exists && len(raw) > 0 {
+			var state pb.FrostVaultState
+			if proto.Unmarshal(raw, &state) == nil && state.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
+				return state.SignAlgo, nil
+			}
+		}
+	}
+	switch normalized {
 	case "btc":
 		return pb.SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340, nil
 	case "eth", "bnb", "base", "arb", "trx":

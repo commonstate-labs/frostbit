@@ -55,6 +55,9 @@ func (h *FrostWithdrawCancelTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]Wri
 	if withdraw.WithdrawID != withdrawID {
 		return nil, &Receipt{TxID: base.TxId, Status: "FAILED", Error: "withdraw id mismatch"}, errors.New("withdraw id mismatch")
 	}
+	if withdraw.IsVaultSweep {
+		return nil, &Receipt{TxID: base.TxId, Status: "FAILED", Error: "vault sweep withdrawal cannot be cancelled"}, errors.New("vault sweep withdrawal cannot be cancelled")
+	}
 	if withdraw.BtcProtocolVersion == 3 {
 		return h.dryRunBTCIsolationCancel(cancel, withdraw, sv)
 	}
