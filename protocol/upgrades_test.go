@@ -1,6 +1,10 @@
 package protocol
 
-import "testing"
+import (
+	"encoding/hex"
+	"strings"
+	"testing"
+)
 
 func TestCompiledUpgradeSchedulesAreValid(t *testing.T) {
 	upgradeScheduleMu.RLock()
@@ -31,19 +35,45 @@ func TestLocal20EVMFeeUpgradeBoundary(t *testing.T) {
 	}
 }
 
-func TestProduction51025EVMV4Phase1Schedule(t *testing.T) {
+func TestProduction51025EVMV4Schedule(t *testing.T) {
+	if err := ValidateUpgradeSchedule(ProductionChainID); err != nil {
+		t.Fatalf("51025 upgrade schedule invalid: %v", err)
+	}
 	schedule := UpgradeSchedule(ProductionChainID)
-	if len(schedule) != 1 || schedule[0].Version != 2 || schedule[0].ID != UpgradeEVMV4Init ||
-		schedule[0].ActivationHeight != ProductionEVMV4InitActivationHeight {
+	if len(schedule) != 2 ||
+		schedule[0] != (Upgrade{Version: 2, ActivationHeight: 40000, ID: UpgradeEVMV4Init}) ||
+		schedule[1] != (Upgrade{Version: 3, ActivationHeight: 100000, ID: UpgradeEVMV4Activate}) {
 		t.Fatalf("unexpected 51025 upgrade schedule: %+v", schedule)
 	}
 	initCfg, ok := LookupEVMV4InitConfig(ProductionChainID)
-	if !ok || len(initCfg.AccountSecp256k1GuardianPubkey) != 32 {
-		t.Fatalf("51025 EVM V4 init config missing or invalid: ok=%v len=%d", ok, len(initCfg.AccountSecp256k1GuardianPubkey))
+	if !ok || hex.EncodeToString(initCfg.AccountSecp256k1GuardianPubkey) != ProductionEVMV4AccountGuardianPubkeyHex {
+		t.Fatalf("51025 EVM V4 init config missing or invalid: ok=%v pub=%x", ok, initCfg.AccountSecp256k1GuardianPubkey)
+	}
+	actCfg, ok := LookupEVMV4ActivateConfig(ProductionChainID)
+	if !ok || hex.EncodeToString(actCfg.AccountSecp256k1GuardianPubkey) != ProductionEVMV4AccountGuardianPubkeyHex ||
+		actCfg.DepositGraceBlocks != 180 || actCfg.SweepActivateDelayBlocks != 60 || len(actCfg.VaultRefs) != 5 {
+		t.Fatalf("51025 EVM V4 activate config missing or invalid: ok=%v cfg=%+v", ok, actCfg)
+	}
+	seenRefs := make(map[string]string, 5)
+	for _, chain := range []string{"arb", "base", "bnb", "eth", "trx"} {
+		ref := strings.TrimSpace(actCfg.VaultRefs[chain])
+		if ref == "" {
+			t.Fatalf("51025 EVM V4 activate vault ref missing for %s", chain)
+		}
+		norm := strings.ToLower(ref)
+		if prev, dup := seenRefs[norm]; dup {
+			t.Fatalf("51025 EVM V4 activate duplicate vault ref %s between %s and %s", ref, prev, chain)
+		}
+		seenRefs[norm] = chain
 	}
 	if !UpgradePending(ProductionChainID, ProductionEVMV4InitActivationHeight-1, LegacyVersion, UpgradeEVMV4Init) ||
 		UpgradePending(ProductionChainID, ProductionEVMV4InitActivationHeight, LegacyVersion, UpgradeEVMV4Init) {
 		t.Fatal("51025 EVM V4 init pending boundary is inconsistent")
+	}
+	if !UpgradePending(ProductionChainID, 99999, 2, UpgradeEVMV4Activate) ||
+		UpgradePending(ProductionChainID, 100000, 2, UpgradeEVMV4Activate) ||
+		UpgradePending(ProductionChainID, 99999, 3, UpgradeEVMV4Activate) {
+		t.Fatal("51025 EVM V4 activate pending boundary is inconsistent")
 	}
 	for _, height := range []uint64{1, 42599, 42600, 1000000} {
 		if UpgradePending(ProductionChainID, height, LegacyVersion, UpgradeBTCFeeConfigV2) {

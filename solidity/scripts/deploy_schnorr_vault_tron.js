@@ -503,6 +503,24 @@ function constructorBytecode(tronWeb, artifact, px, rawPy, guardianPx, guardianP
   return `${creationCode}${normalizeHex(encoded)}`.toLowerCase();
 }
 
+function constructorBytecodeV4(tronWeb, artifact, px, guardianPx, epoch, dexChainId, legacyVault, nonstandardToken) {
+  const creationCode = normalizeHex(artifact && artifact.bytecode || "");
+  if (!creationCode || creationCode.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(creationCode)) {
+    throw new Error("compiled artifact has invalid creation bytecode");
+  }
+  const legacyHex = normalizeTronAddressHex(tronWeb, legacyVault, "VAULT_LEGACY_VAULT");
+  const tokenHex = normalizeTronAddressHex(tronWeb, nonstandardToken, "VAULT_NONSTANDARD_TOKEN");
+  const domain = asBigInt(dexChainId, "DEX chain ID");
+  if (domain <= 0n || domain > (1n << 64n) - 1n) throw new Error("Vault DEX chain ID must be a nonzero uint64");
+  const initialEpoch = asBigInt(epoch, "V4 VAULT_EPOCH");
+  if (initialEpoch <= 0n || initialEpoch > (1n << 64n) - 1n) throw new Error("V4 VAULT_EPOCH must be a nonzero uint64");
+  const encoded = ethers.AbiCoder.defaultAbiCoder().encode(
+    ["uint256", "uint256", "uint256", "uint256", "address", "address"],
+    [px, guardianPx, initialEpoch, domain, `0x${legacyHex.slice(2)}`, `0x${tokenHex.slice(2)}`],
+  );
+  return `${creationCode}${normalizeHex(encoded)}`.toLowerCase();
+}
+
 function deriveContractAddressHex(txID, ownerHex) {
   if (!/^[0-9a-fA-F]{64}$/.test(txID) || !/^41[0-9a-fA-F]{40}$/.test(ownerHex)) {
     throw new Error("cannot derive contract address from malformed transaction identity");
@@ -512,11 +530,16 @@ function deriveContractAddressHex(txID, ownerHex) {
 }
 
 function expectedDeploymentBytecode(tronWeb, request) {
+  const shared = require("./vault_deployment");
   const name = request.contractName || "SchnorrExampleTronV3";
-  if (!["SchnorrExampleTronV3"].includes(name)) {
+  const protocol = shared.contractProtocol(name);
+  if (!shared.isTronContract(name)) {
     throw new Error("unsupported deployment contract");
   }
   if (request.constructorData !== undefined) throw new Error("Vault constructor data must be derived from DKG parameters");
+  if (protocol === 4) {
+    return constructorBytecodeV4(tronWeb, request.artifact, request.px, request.guardianPx, request.epoch, request.dexChainId, request.legacyVault, request.nonstandardToken);
+  }
   return constructorBytecode(tronWeb, request.artifact, request.px, request.rawPy, request.guardianPx, request.guardianPy, request.epoch, request.dexChainId, request.nonstandardToken);
 }
 
@@ -741,18 +764,37 @@ function parseOptions(env = process.env) {
   if (env.VAULT_TRON_ENERGY_PREVIEW !== undefined && env.VAULT_TRON_ENERGY_PREVIEW !== "" && !["true", "false"].includes(env.VAULT_TRON_ENERGY_PREVIEW)) {
     throw new Error("VAULT_TRON_ENERGY_PREVIEW must be exactly true or false");
   }
+  const shared = require("./vault_deployment");
+  const protocol = shared.authorityProtocol(env.VAULT_AUTHORITY_PROTOCOL);
+  const nonEmpty = value => value !== undefined && value !== null && String(value).trim() !== "";
   const chainId = uint64Env("VAULT_CHAIN_ID", env);
   const dexChainId = uint64Env("VAULT_DEX_CHAIN_ID", env);
   if (dexChainId === 0n) throw new Error("VAULT_DEX_CHAIN_ID must be a nonzero uint64");
   const epoch = uint64Env("VAULT_EPOCH", env);
   const vaultId = uint64Env("VAULT_ID", env);
-  const supplied = resolvePubkey(env);
-  const { px, py, rawPy } = validatePubkey(supplied.px, supplied.py);
   const network = chainId === TRON_MAINNET_CHAIN_ID ? "tron-mainnet" : "tron";
+  let authFields;
+  if (protocol === 4) {
+    if (nonEmpty(env.VAULT_PY)) throw new Error("VAULT_PY is not permitted for V4 (secp256k1 x-only)");
+    if (epoch === 0n) throw new Error("V4 VAULT_EPOCH must be nonzero");
+    let px;
+    if (nonEmpty(env.VAULT_GROUP_PUBKEY)) px = shared.parseSecp256k1GroupPubkey(env.VAULT_GROUP_PUBKEY).px;
+    else if (nonEmpty(env.VAULT_PX)) px = shared.validateSecp256k1XOnlyPubkey(env.VAULT_PX).px;
+    else throw new Error("V4 requires VAULT_GROUP_PUBKEY or VAULT_PX");
+    const { guardianPx } = shared.guardianFromConfig(env, 4);
+    if (guardianPx === px) throw new Error("guardian key must be distinct from operator");
+    const legacyVault = shared.normalizeLegacyVault(env.VAULT_LEGACY_VAULT, true);
+    authFields = { px, guardianPx, legacyVault };
+  } else {
+    if (nonEmpty(env.VAULT_LEGACY_VAULT)) throw new Error("VAULT_LEGACY_VAULT is only valid for V4");
+    const supplied = resolvePubkey(env);
+    const { px, py, rawPy } = validatePubkey(supplied.px, supplied.py);
+    authFields = { px, py, rawPy, ...shared.guardianFromConfig(env, 3) };
+  }
   return {
-    artifactsDir: env.VAULT_ARTIFACTS_DIR === undefined ? undefined : require("./vault_deployment").resolveVaultArtifactsDirectory(env.VAULT_ARTIFACTS_DIR),
-    authorityProtocol: require("./vault_deployment").authorityProtocol(env.VAULT_AUTHORITY_PROTOCOL),
-    network, chainId, dexChainId, epoch, vaultId, px, py, rawPy, ...require("./vault_deployment").guardianFromConfig(env),
+    artifactsDir: env.VAULT_ARTIFACTS_DIR === undefined ? undefined : shared.resolveVaultArtifactsDirectory(env.VAULT_ARTIFACTS_DIR),
+    authorityProtocol: protocol,
+    network, chainId, dexChainId, epoch, vaultId, ...authFields,
     jsonRPCURL: validateRPCURL(requireEnv("TRON_JSON_RPC_URL", env)),
     fullHost: validateRPCURL(requireEnv("TRON_FULL_HOST", env), "TRON_FULL_HOST"),
     recoverTxHash: normalizeRecoveryTxHash(env.VAULT_RECOVER_TX_HASH),
@@ -772,28 +814,40 @@ function parseOptions(env = process.env) {
     energyTimeoutMs: positiveSafeIntegerEnv("VAULT_TRON_ENERGY_TIMEOUT_MS", 900_000, env),
     energyPollMs: positiveSafeIntegerEnv("VAULT_TRON_ENERGY_POLL_MS", 3_000, env),
     allowMainnet: env.VAULT_ALLOW_MAINNET_DEPLOY === "true",
-    output: require("./vault_deployment").resolveVaultOutput(env, network, chainId, dexChainId, vaultId),
+    output: shared.resolveVaultOutput(env, network, chainId, dexChainId, vaultId),
                                                                                    
     get privateKey() { return requireEnv("DEPLOYER_PRIVATE_KEY", env); },
   };
 }
 
 function validateVaultOptions(options) {
-  require("./vault_deployment").authorityProtocol(options.authorityProtocol);
+  const shared = require("./vault_deployment");
+  const protocol = shared.authorityProtocol(options.authorityProtocol);
   for (const name of ["chainId", "dexChainId", "epoch", "vaultId"]) {
     if (typeof options[name] !== "bigint" || options[name] < 0n || options[name] > (1n << 64n) - 1n) {
       throw new Error(`${name} must be a uint64`);
     }
   }
   if (options.dexChainId === 0n) throw new Error("Vault DEX chain ID must be a nonzero uint64");
-  if (require("./vault_deployment").authorityProtocol(options.authorityProtocol) === 3 && options.epoch === 0n) throw new Error("V3 VAULT_EPOCH must be nonzero");
+  if (options.epoch === 0n) throw new Error(`V${protocol} VAULT_EPOCH must be nonzero`);
   if (options.chainId === 0n || options.chainId > 0xffffffffn) throw new Error("TRON chain ID must be a positive uint32");
   const network = options.chainId === TRON_MAINNET_CHAIN_ID ? "tron-mainnet" : "tron";
   if (options.network !== network) throw new Error("TRON network name differs from chain ID");
-  const key = validatePubkey(options.px, options.rawPy);
-  const guardian = validatePubkey(options.guardianPx, options.guardianPy);
-  if (guardian.rawPy !== guardian.py || guardian.px === key.px && guardian.py === key.py) throw new Error("guardian key must be canonical and distinct from operator");
-  if (options.py !== key.py) throw new Error("Vault canonical public key differs from raw DKG point");
+  if (protocol === 4) {
+    if (options.py !== undefined || options.rawPy !== undefined || options.guardianPy !== undefined) {
+      throw new Error("V4 TRON options must not include BN128 Y coordinates");
+    }
+    const key = shared.validateSecp256k1XOnlyPubkey(options.px);
+    const guardian = shared.validateSecp256k1XOnlyPubkey(options.guardianPx);
+    if (guardian.px === key.px) throw new Error("guardian key must be distinct from operator");
+    shared.normalizeLegacyVault(options.legacyVault, true);
+  } else {
+    if (options.legacyVault !== undefined) throw new Error("V3 TRON options must not include legacyVault");
+    const key = validatePubkey(options.px, options.rawPy);
+    const guardian = validatePubkey(options.guardianPx, options.guardianPy);
+    if (guardian.rawPy !== guardian.py || guardian.px === key.px && guardian.py === key.py) throw new Error("guardian key must be canonical and distinct from operator");
+    if (options.py !== key.py) throw new Error("Vault canonical public key differs from raw DKG point");
+  }
   safeInteger(options.feeLimit, "fee limit", { min: 1, max: MAX_VAULT_FEE_LIMIT_SUN });
   safeInteger(options.originEnergyLimit, "origin energy limit", { min: 1, max: MAX_ORIGIN_ENERGY_LIMIT });
   safeInteger(options.timeoutMs, "confirmation timeout", { min: 1 });
@@ -852,7 +906,11 @@ function validateEnergyAuthorization(approved, live, network) {
 async function quoteTronEnergy(options, artifact, tronWeb, deployer, network, dependencies = {}) {
   const { planEnergyPurchase, readEnergyPlan, validatePlan } = require("./tron_energy");
   const callNative = dependencies.nativeRPC || nativeRPC;
-  const creationInput = constructorBytecode(tronWeb, artifact, options.px, options.rawPy, options.guardianPx, options.guardianPy, options.epoch, options.dexChainId, options.nonstandardToken);
+  const creationInput = expectedDeploymentBytecode(tronWeb, {
+    artifact, contractName: artifact.contract,
+    px: options.px, rawPy: options.rawPy, guardianPx: options.guardianPx, guardianPy: options.guardianPy,
+    epoch: options.epoch, dexChainId: options.dexChainId, legacyVault: options.legacyVault, nonstandardToken: options.nonstandardToken,
+  });
   const ownerHex = normalizeTronAddressHex(tronWeb, deployer, "deployer");
   const [estimate, account, resources] = await Promise.all([
     estimateDeploymentEnergy(options, creationInput, ownerHex, callNative),
@@ -911,7 +969,9 @@ async function previewTronEnergyPlan(options, artifact, dependencies = {}) {
                                                                              
 async function deployTronVault(options, artifact, existing, onPending, dependencies = {}) {
   validateVaultOptions(options);
-  if (!artifact || artifact.contract !== require("./vault_deployment").vaultContractName(options.authorityProtocol, true)) throw new Error("expected unified TRON Vault artifact");
+  const shared = require("./vault_deployment");
+  const protocol = shared.authorityProtocol(options.authorityProtocol);
+  if (!artifact || artifact.contract !== shared.vaultContractName(protocol, true)) throw new Error("expected unified TRON Vault artifact");
   const savedHash = existing ? normalizeRecoveryTxHash(existing.txHash) : null;
   const explicitHash = normalizeRecoveryTxHash(options.recoverTxHash);
   if (existing && !savedHash) throw new Error("saved Vault deployment has no transaction hash; refusing a new deployment");
@@ -933,7 +993,7 @@ async function deployTronVault(options, artifact, existing, onPending, dependenc
   });
   const createTronWeb = dependencies.createTronWeb || ((config) => new TronWeb(config));
   const tronWeb = createTronWeb(recoveryHash ? { fullHost: options.fullHost } : { fullHost: options.fullHost, privateKey });
-  const { px, py, rawPy, guardianPx, guardianPy, epoch, dexChainId, nonstandardToken, originEnergyLimit } = options;
+  const { px, py, rawPy, guardianPx, guardianPy, epoch, dexChainId, legacyVault, nonstandardToken, originEnergyLimit } = options;
   let feeLimit = options.feeLimit;
   if (!tronWeb.isAddress(nonstandardToken)) throw new Error("VAULT_NONSTANDARD_TOKEN is not a TRON address");
   let deployer, txHash, address, deployedAt, onchain;
@@ -950,7 +1010,7 @@ async function deployTronVault(options, artifact, existing, onPending, dependenc
   if (options.deployerAddress && !sameTronAddress(tronWeb, deployer, options.deployerAddress)) {
     throw new Error("deployer differs from VAULT_DEPLOYER_ADDRESS");
   }
-  const request = { artifact, contractName: artifact.contract, deployer, px, rawPy, guardianPx, guardianPy, epoch, dexChainId, nonstandardToken, feeLimit, originEnergyLimit };
+  const request = { artifact, contractName: artifact.contract, deployer, px, rawPy, guardianPx, guardianPy, epoch, dexChainId, legacyVault, nonstandardToken, feeLimit, originEnergyLimit };
   if (recoveryHash) {
                                                                                     
     request.feeLimit = onchain.raw_data.fee_limit;
@@ -961,6 +1021,14 @@ async function deployTronVault(options, artifact, existing, onPending, dependenc
     deployedAt = recovered.deployedAt;
     if (existing && !sameTronAddress(tronWeb, address, existing.address)) throw new Error("recovered address differs from saved deployment");
   } else {
+                                                                                                                
+    if (protocol === 4 && shared.tokenHex(legacyVault) !== ethers.ZeroAddress) {
+      const legacyInfo = await tronWeb.trx.getContractInfo(legacyVault);
+      const legacyCode = normalizeHex(legacyInfo && legacyInfo.runtimecode || "");
+      if (!legacyCode || legacyCode.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(legacyCode)) {
+        throw new Error("V4 TRON legacyVault has no deployed contract runtime code");
+      }
+    }
     const quote = await quoteTronEnergy(options, artifact, tronWeb, deployer, identity, dependencies);
     const targetEnergy = BigInt(quote.plan.targetEnergy);
     if (!quote.approved && BigInt(quote.plan.purchaseUnits) > 0n) {
@@ -983,11 +1051,16 @@ async function deployTronVault(options, artifact, existing, onPending, dependenc
     const unsigned = await tronWeb.transactionBuilder.createSmartContract({
       abi: artifact.abi, bytecode: artifact.bytecode, name: artifact.contract,
       feeLimit, callValue: 0, userFeePercentage: 100, originEnergyLimit,
-      parameters: [px.toString(), rawPy.toString(), guardianPx.toString(), guardianPy.toString(), epoch.toString(), dexChainId.toString(), nonstandardToken],
+      parameters: protocol === 4
+        ? [px.toString(), guardianPx.toString(), epoch.toString(), dexChainId.toString(), legacyVault, nonstandardToken]
+        : [px.toString(), rawPy.toString(), guardianPx.toString(), guardianPy.toString(), epoch.toString(), dexChainId.toString(), nonstandardToken],
       blockHeader: identity.blockHeader,
     }, deployer);
     const validated = validateUnsignedCreateSmartContract(tronWeb, unsigned, { ...request, blockHeader: identity.blockHeader, nowMs: now() });
     address = tronWeb.address.fromHex(validated.contractAddressHex);
+    if (protocol === 4 && sameTronAddress(tronWeb, legacyVault, address)) {
+      throw new Error("V4 TRON legacyVault cannot equal derived Vault address");
+    }
     const [account, resources] = await Promise.all([
       callNative(options.fullHost, "wallet/getaccount", { address: deployer, visible: true }),
       callNative(options.fullHost, "wallet/getaccountresource", { address: deployer, visible: true }),
@@ -1014,20 +1087,43 @@ async function deployTronVault(options, artifact, existing, onPending, dependenc
     throw new Error("deployment block differs from saved verification");
   }
   const info = await tronWeb.trx.getContractInfo(address);
-  const expectedRuntime = require("./vault_deployment").expectedVaultRuntime(artifact, dexChainId, nonstandardToken);
+  const expectedRuntime = protocol === 4
+    ? shared.expectedVaultRuntime(artifact, dexChainId, nonstandardToken, { guardianPx, legacyVault })
+    : shared.expectedVaultRuntime(artifact, dexChainId, nonstandardToken);
   const runtimeCode = verifyRuntimeCode(info.runtimecode, expectedRuntime, {});
   const contract = await tronWeb.contract(artifact.abi, address);
-  const [actualP, actualGuardian, actualNonce, actualDomain, actualToken] = await Promise.all([
-    contract.P().call(), contract.G().call(), contract.authorityNonce().call(), contract.dexChainId().call(), contract.nonstandardToken().call(),
-  ]);
-  if (asBigInt(actualGuardian[0],"G.x")!==guardianPx||asBigInt(actualGuardian[1],"G.y")!==guardianPy||asBigInt(actualP[0], "P.x") !== px || asBigInt(actualP[1], "P.y") !== py ||
-      asBigInt(actualNonce, "authorityNonce") !== epoch || asBigInt(actualDomain, "dexChainId") !== dexChainId ||
-      !sameTronAddress(tronWeb, actualToken, nonstandardToken)) {
-    throw new Error("deployed TRON Vault state differs from requested DKG parameters or DEX domain");
-  }
-  if (require("./vault_deployment").authorityProtocol(options.authorityProtocol) === 3) {
-    const [protocol, limit] = await Promise.all([contract.AUTHORITY_PROTOCOL().call(), contract.MAX_HANDOVERS_PER_CALL().call()]);
-    require("./vault_deployment").validateVaultCapabilities(3, protocol, limit);
+  if (protocol === 4) {
+    const [actualP, actualGuardian, actualNonce, actualDomain, actualLegacy, actualToken, actualProto, limit, actualWithdrawDomain, actualHandoverDomain] = await Promise.all([
+      contract.P().call(), contract.G().call(), contract.authorityNonce().call(), contract.dexChainId().call(),
+      contract.legacyVault().call(), contract.nonstandardToken().call(),
+      contract.AUTHORITY_PROTOCOL().call(), contract.MAX_HANDOVERS_PER_CALL().call(),
+      contract.WITHDRAW_DOMAIN().call(), contract.HANDOVER_DOMAIN().call(),
+    ]);
+    const bytes32Hex = (value, label) => {
+      const hex = normalizeHex(typeof value === "string" ? value : (value instanceof Uint8Array ? ethers.hexlify(value) : "")).toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error(`${label} returned invalid bytes32`);
+      return `0x${hex}`;
+    };
+    if (asBigInt(actualP, "P") !== px || asBigInt(actualGuardian, "G") !== guardianPx ||
+        asBigInt(actualNonce, "authorityNonce") !== epoch || asBigInt(actualDomain, "dexChainId") !== dexChainId ||
+        !sameTronAddress(tronWeb, actualLegacy, legacyVault) ||
+        !sameTronAddress(tronWeb, actualToken, nonstandardToken) ||
+        bytes32Hex(actualWithdrawDomain, "WITHDRAW_DOMAIN") !== ethers.keccak256(ethers.toUtf8Bytes(shared.WITHDRAW_PROTOCOL_V4)) ||
+        bytes32Hex(actualHandoverDomain, "HANDOVER_DOMAIN") !== ethers.keccak256(ethers.toUtf8Bytes(shared.HANDOVER_PROTOCOL_V4))) {
+      throw new Error("deployed V4 TRON Vault state or domains differ from requested parameters");
+    }
+    shared.validateVaultCapabilities(4, asBigInt(actualProto, "AUTHORITY_PROTOCOL"), asBigInt(limit, "MAX_HANDOVERS_PER_CALL"));
+  } else {
+    const [actualP, actualGuardian, actualNonce, actualDomain, actualToken] = await Promise.all([
+      contract.P().call(), contract.G().call(), contract.authorityNonce().call(), contract.dexChainId().call(), contract.nonstandardToken().call(),
+    ]);
+    if (asBigInt(actualGuardian[0],"G.x")!==guardianPx||asBigInt(actualGuardian[1],"G.y")!==guardianPy||asBigInt(actualP[0], "P.x") !== px || asBigInt(actualP[1], "P.y") !== py ||
+        asBigInt(actualNonce, "authorityNonce") !== epoch || asBigInt(actualDomain, "dexChainId") !== dexChainId ||
+        !sameTronAddress(tronWeb, actualToken, nonstandardToken)) {
+      throw new Error("deployed TRON Vault state differs from requested DKG parameters or DEX domain");
+    }
+    const [actualProto, limit] = await Promise.all([contract.AUTHORITY_PROTOCOL().call(), contract.MAX_HANDOVERS_PER_CALL().call()]);
+    shared.validateVaultCapabilities(3, actualProto, limit);
   }
   const runtimeCodeHash = ethers.keccak256(runtimeCode);
   if (existing?.runtimeCodeHash && existing.runtimeCodeHash.toLowerCase() !== runtimeCodeHash) throw new Error("Vault runtime hash differs from saved verification");
@@ -1109,6 +1205,8 @@ module.exports = {
   validateDeploymentResources,
   waitForConfirmedReceipt,
   constructorBytecode,
+  constructorBytecodeV4,
+  expectedDeploymentBytecode,
   deriveContractAddressHex,
   validateUnsignedCreateSmartContract,
   validateSignedMatchesUnsigned,

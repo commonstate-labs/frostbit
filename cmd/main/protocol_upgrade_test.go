@@ -54,18 +54,32 @@ func TestProduction51025StartupUpgradeBoundary(t *testing.T) {
 			t.Fatalf("height=%d legacy compatibility=%v err=%v", height, ok, err)
 		}
 	}
-	                                                       
+	                                                           
 	if _, err := validatePersistedProtocolUpgradeState(reader, 51025, protocol.ProductionEVMV4InitActivationHeight); err == nil {
 		t.Fatal("missing 51025 evm-vault-v4-init receipt at activation height was accepted")
 	}
-	                                                                     
+	                                                                                                                     
 	reader.data[keys.KeyProtocolVersion()] = "2"
 	reader.data[keys.KeyProtocolUpgradeReceipt(2)] = protocol.UpgradeReceiptValue(protocol.Upgrade{
 		Version: 2, ActivationHeight: protocol.ProductionEVMV4InitActivationHeight, ID: protocol.UpgradeEVMV4Init,
 	})
-	reader.height = protocol.ProductionEVMV4InitActivationHeight
-	if status, err := validatePersistedProtocolUpgradeState(reader, 51025, reader.height); err != nil || status.Version != 2 || status.Pending != nil {
-		t.Fatalf("post-activation status=%+v err=%v", status, err)
+	wantV3 := protocol.Upgrade{Version: 3, ActivationHeight: protocol.ProductionEVMV4ActivateActivationHeight, ID: protocol.UpgradeEVMV4Activate}
+	for _, height := range []uint64{protocol.ProductionEVMV4InitActivationHeight, protocol.ProductionEVMV4ActivateActivationHeight - 1} {
+		reader.height = height
+		if status, err := validatePersistedProtocolUpgradeState(reader, 51025, reader.height); err != nil || status.Version != 2 || status.Pending == nil || *status.Pending != wantV3 {
+			t.Fatalf("post-v2 height=%d status=%+v err=%v", height, status, err)
+		}
+	}
+	                                                           
+	if _, err := validatePersistedProtocolUpgradeState(reader, 51025, protocol.ProductionEVMV4ActivateActivationHeight); err == nil {
+		t.Fatal("missing 51025 evm-vault-v4-activate receipt at activation height was accepted")
+	}
+	                                                                     
+	reader.data[keys.KeyProtocolVersion()] = "3"
+	reader.data[keys.KeyProtocolUpgradeReceipt(3)] = protocol.UpgradeReceiptValue(wantV3)
+	reader.height = protocol.ProductionEVMV4ActivateActivationHeight
+	if status, err := validatePersistedProtocolUpgradeState(reader, 51025, reader.height); err != nil || status.Version != 3 || status.Pending != nil {
+		t.Fatalf("post-v3 status=%+v err=%v", status, err)
 	}
 }
 

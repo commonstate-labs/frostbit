@@ -31,6 +31,12 @@ const (
 
 	                                                                                                                                
 	ProductionEVMV4InitActivationHeight uint64 = 40000
+	                                                                                                                                                            
+	ProductionEVMV4ActivateActivationHeight uint64 = 100000
+	                                                                                                                     
+	ProductionEVMV4DepositGraceBlocks uint64 = 180
+	                                                                                                                                      
+	ProductionEVMV4SweepActivateDelayBlocks uint64 = 60
 	                                                                                                                      
 	ProductionEVMV4AccountGuardianPubkeyHex = "33b48ce266f6805c7b5602c11bc82bfe63f07c8d10fe68b835641c297e41f586"
 )
@@ -66,7 +72,20 @@ var (
 			AccountSecp256k1GuardianPubkey: mustDecodeHex32(ProductionEVMV4AccountGuardianPubkeyHex),
 		},
 	}
-	compiledEVMV4ActiveCfgs = map[uint64]EVMV4ActivateConfig{}
+	compiledEVMV4ActiveCfgs = map[uint64]EVMV4ActivateConfig{
+		ProductionChainID: {
+			AccountSecp256k1GuardianPubkey: mustDecodeHex32(ProductionEVMV4AccountGuardianPubkeyHex),
+			VaultRefs: map[string]string{
+				"arb":  "0x481C90A2C1644d7CC7a759D7DC2eA164f1eA2Bc9",
+				"base": "0x0B6A545B415BFb16CeaFc34FeFF345cD7bAB9463",
+				"bnb":  "0x999212E730D89e196D3c9c83fDB464EF8ED7E424",
+				"eth":  "0x1Ca300EDbAa68159bc29a87636Cc2713bBe300d1",
+				"trx":  "0x7BDCEaC1B9E42Ed9CACEdC125F65B27d94b45c5A",                                      
+			},
+			DepositGraceBlocks:       ProductionEVMV4DepositGraceBlocks,
+			SweepActivateDelayBlocks: ProductionEVMV4SweepActivateDelayBlocks,
+		},
+	}
 )
 
 func cloneStringMap(in map[string]string) map[string]string {
@@ -178,8 +197,11 @@ type Upgrade struct {
 var (
 	upgradeScheduleMu        sync.RWMutex
 	compiledUpgradeSchedules = map[uint64][]Upgrade{
-		Local20ChainID:    {{Version: 2, ActivationHeight: Local20EVMFeeActivationHeight, ID: UpgradeLocal20EVMFee}},
-		ProductionChainID: {{Version: 2, ActivationHeight: ProductionEVMV4InitActivationHeight, ID: UpgradeEVMV4Init}},
+		Local20ChainID: {{Version: 2, ActivationHeight: Local20EVMFeeActivationHeight, ID: UpgradeLocal20EVMFee}},
+		ProductionChainID: {
+			{Version: 2, ActivationHeight: ProductionEVMV4InitActivationHeight, ID: UpgradeEVMV4Init},
+			{Version: 3, ActivationHeight: ProductionEVMV4ActivateActivationHeight, ID: UpgradeEVMV4Activate},
+		},
 	}
 )
 

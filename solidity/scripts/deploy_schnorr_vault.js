@@ -68,14 +68,39 @@ function checkRebroadcastMode(options, existing) {
   if (MAINNET_IDS.has(options.chainId) && !options.allowMainnet) throw new Error('mainnet rebroadcast requires explicit VAULT_ALLOW_MAINNET_DEPLOY=true');
 }
 
+function deployConstructorArgs(options) {
+  if (deploymentTools.authorityProtocol(options.authorityProtocol) === 4) {
+    return [options.px, options.guardianPx, options.epoch, options.dexChainId, deploymentTools.normalizeLegacyVault(options.legacyVault, false)];
+  }
+  return [options.px, options.rawPy, options.guardianPx, options.guardianPy, options.epoch, options.dexChainId];
+}
+
 function parseOptions(env = process.env, network = env.VAULT_NETWORK || env.HARDHAT_NETWORK || 'hardhat') {
                                                                               
-  const raw = env.VAULT_GROUP_PUBKEY ? normalizeHex(env.VAULT_GROUP_PUBKEY) : null;
-  if (raw !== null && !/^[0-9a-fA-F]{128}$/.test(raw)) throw new Error('VAULT_GROUP_PUBKEY must be 64 bytes hex');
-  const point = validatePubkey(raw ? `0x${raw.slice(0, 64)}` : env.VAULT_PX, raw ? `0x${raw.slice(64)}` : env.VAULT_PY);
+  const protocol = deploymentTools.authorityProtocol(env.VAULT_AUTHORITY_PROTOCOL);
+  const nonEmpty = value => value !== undefined && value !== null && String(value).trim() !== '';
+  let authFields, epoch;
+  if (protocol === 4) {
+    if (nonEmpty(env.VAULT_PY)) throw new Error('VAULT_PY is not permitted for V4 (secp256k1 x-only)');
+    let px;
+    if (nonEmpty(env.VAULT_GROUP_PUBKEY)) px = deploymentTools.parseSecp256k1GroupPubkey(env.VAULT_GROUP_PUBKEY).px;
+    else if (nonEmpty(env.VAULT_PX)) px = deploymentTools.validateSecp256k1XOnlyPubkey(env.VAULT_PX).px;
+    else throw new Error('V4 requires VAULT_GROUP_PUBKEY or VAULT_PX');
+    const { guardianPx } = deploymentTools.guardianFromConfig(env, 4);
+    if (guardianPx === px) throw new Error('guardian key must be distinct from operator');
+    epoch = deploymentTools.uint64(env.VAULT_EPOCH, 'V4 VAULT_EPOCH', true);
+    const legacyVault = deploymentTools.normalizeLegacyVault(env.VAULT_LEGACY_VAULT, false);
+    authFields = { px, guardianPx, legacyVault };
+  } else {
+    if (nonEmpty(env.VAULT_LEGACY_VAULT)) throw new Error('VAULT_LEGACY_VAULT is only valid for V4');
+    const raw = env.VAULT_GROUP_PUBKEY ? normalizeHex(env.VAULT_GROUP_PUBKEY) : null;
+    if (raw !== null && !/^[0-9a-fA-F]{128}$/.test(raw)) throw new Error('VAULT_GROUP_PUBKEY must be 64 bytes hex');
+    const point = validatePubkey(raw ? `0x${raw.slice(0, 64)}` : env.VAULT_PX, raw ? `0x${raw.slice(64)}` : env.VAULT_PY);
+    epoch = deploymentTools.uint64(env.VAULT_EPOCH, 'VAULT_EPOCH');
+    authFields = { ...point, ...deploymentTools.guardianFromConfig(env, 3) };
+  }
   const chainId = deploymentTools.uint64(env.VAULT_CHAIN_ID, 'VAULT_CHAIN_ID', true);
   const dexChainId = deploymentTools.uint64(env.VAULT_DEX_CHAIN_ID, 'VAULT_DEX_CHAIN_ID', true);
-  const epoch = deploymentTools.uint64(env.VAULT_EPOCH, 'VAULT_EPOCH');
   const vaultId = deploymentTools.uint64(env.VAULT_ID, 'VAULT_ID');
   if (NETWORK_IDS[network] !== undefined && chainId !== NETWORK_IDS[network]) throw new Error('requested chain ID differs from the Hardhat network');
   const timeoutMs = Number(env.VAULT_CONFIRM_TIMEOUT_MS || 300000);
@@ -87,7 +112,7 @@ function parseOptions(env = process.env, network = env.VAULT_NETWORK || env.HARD
   const recoverBlockNumber = env.VAULT_RECOVER_BLOCK_NUMBER === undefined ? null : deploymentTools.deploymentBlockNumber(
     Number(deploymentTools.uint64(env.VAULT_RECOVER_BLOCK_NUMBER, 'VAULT_RECOVER_BLOCK_NUMBER', true)), 'VAULT_RECOVER_BLOCK_NUMBER');
   if (env.VAULT_REBROADCAST_TX_FILE !== undefined && !env.VAULT_REBROADCAST_TX_FILE.trim()) throw new Error('VAULT_REBROADCAST_TX_FILE cannot be empty');
-  return { ...point, ...deploymentTools.guardianFromConfig(env), artifactsDir: env.VAULT_ARTIFACTS_DIR === undefined ? undefined : deploymentTools.resolveVaultArtifactsDirectory(env.VAULT_ARTIFACTS_DIR), authorityProtocol: deploymentTools.authorityProtocol(env.VAULT_AUTHORITY_PROTOCOL), network, chainId, dexChainId, epoch, vaultId, timeoutMs, confirmations,
+  return { ...authFields, artifactsDir: env.VAULT_ARTIFACTS_DIR === undefined ? undefined : deploymentTools.resolveVaultArtifactsDirectory(env.VAULT_ARTIFACTS_DIR), authorityProtocol: protocol, network, chainId, dexChainId, epoch, vaultId, timeoutMs, confirmations,
     rpcUrl, recoverBlockNumber, expectedDeployer: expectedDeployerAddress(env.VAULT_DEPLOYER_ADDRESS),
     rebroadcastTxFile: env.VAULT_REBROADCAST_TX_FILE === undefined ? null : path.resolve(env.VAULT_REBROADCAST_TX_FILE),
     output: deploymentTools.resolveVaultOutput(env, network, chainId, dexChainId, vaultId),
@@ -100,7 +125,7 @@ async function validateRebroadcastTransaction(raw, options, artifact, existing) 
   for (const [key, value] of Object.entries(identity)) if (!isDeepStrictEqual(existing[key], value)) throw new Error(`pending journal conflicts with ${key}`);
   if (typeof raw !== 'string' || raw.length > 1024 * 1024 || !/^0x(?:[0-9a-fA-F]{2})+$/.test(raw.trim())) throw new Error('invalid signed transaction file');
   const tx = ethers.Transaction.from(raw.trim());
-  const creation = await new ethers.ContractFactory(artifact.abi, artifact.bytecode).getDeployTransaction(options.px, options.rawPy, options.guardianPx, options.guardianPy, options.epoch, options.dexChainId);
+  const creation = await new ethers.ContractFactory(artifact.abi, artifact.bytecode).getDeployTransaction(...deployConstructorArgs(options));
   const hash = deploymentTools.canonicalTxHash(existing.txHash, identity);
   if (!tx.signature || tx.hash !== hash || tx.chainId !== options.chainId || tx.to !== null || tx.value !== 0n || tx.data !== creation.data ||
       tx.from !== ethers.getAddress(existing.deployer) || (options.recoverTxHash && options.recoverTxHash !== hash)) throw new Error('signed transaction differs from the original pending Vault creation');
@@ -222,6 +247,7 @@ async function deployEvmVault(options, artifact, existing, onPending, dependenci
   try {
   const network = await provider.getNetwork();
   if (network.chainId !== options.chainId) throw new Error(`RPC chain ID ${network.chainId} differs from requested ${options.chainId}`);
+  const protocol = deploymentTools.authorityProtocol(options.authorityProtocol);
   const identity = deploymentTools.vaultIdentity(options, artifact);
   const explicitHash = options.recoverTxHash ? deploymentTools.canonicalTxHash(options.recoverTxHash, identity) : null;
   if (existing && explicitHash && existing.txHash !== explicitHash) throw new Error('recovery transaction differs from the saved deployment');
@@ -230,7 +256,7 @@ async function deployEvmVault(options, artifact, existing, onPending, dependenci
   if (!txHash && recoverBlockNumber !== null) throw new Error('VAULT_RECOVER_BLOCK_NUMBER requires an existing journal or VAULT_RECOVER_TX_HASH');
   if (existing?.status === 'verified' && recoverBlockNumber !== null && existing.blockNumber !== recoverBlockNumber) throw new Error('recovery block differs from verified journal');
   const factory = new ethers.ContractFactory(artifact.abi, artifact.bytecode);
-  const creation = await factory.getDeployTransaction(options.px, options.rawPy, options.guardianPx, options.guardianPy, options.epoch, options.dexChainId);
+  const creation = await factory.getDeployTransaction(...deployConstructorArgs(options));
   let pending = existing;
   let receiptBlockHint = existing?.status === 'verified' ? existing.blockNumber : recoverBlockNumber;
   let searchFromBlock = pending?.searchFromBlock;
@@ -246,12 +272,29 @@ async function deployEvmVault(options, artifact, existing, onPending, dependenci
       try { nonce = await beforeDeadline(provider.getTransactionCount(deployer, 'pending'), Date.now() + Math.min(options.timeoutMs, 8000)); }
       catch (err) { if (/timed?\s*out/i.test(`${err?.message || ''} ${err?.info?.error?.message || ''}`)) nonce = await provider.getTransactionCount(deployer, 'latest'); else throw err; }
     }
+    if (protocol === 4 && identity.legacyVault !== ethers.ZeroAddress) {
+      if (nonce !== undefined && ethers.getAddress(identity.legacyVault) === ethers.getAddress(ethers.getCreateAddress({ from: deployer, nonce }))) {
+        throw new Error('V4 legacyVault cannot equal predicted Vault address');
+      }
+      const legacyCode = await provider.getCode(identity.legacyVault);
+      if (typeof legacyCode !== 'string' || legacyCode === '0x' || legacyCode.length <= 2) {
+        throw new Error('V4 legacyVault has no deployed contract code');
+      }
+    }
     const populated = await signer.populateTransaction({ ...creation, value: 0n, ...(nonce !== undefined ? { nonce } : {}) });
+    if (protocol === 4 && identity.legacyVault !== ethers.ZeroAddress && populated.nonce != null &&
+        ethers.getAddress(identity.legacyVault) === ethers.getAddress(ethers.getCreateAddress({ from: deployer, nonce: populated.nonce }))) {
+      throw new Error('V4 legacyVault cannot equal predicted Vault address');
+    }
     const signed = await signer.signTransaction(populated);
     const parsed = ethers.Transaction.from(signed);
     if (parsed.chainId !== options.chainId || parsed.to !== null || parsed.value !== 0n || parsed.data !== creation.data || parsed.from !== ethers.getAddress(deployer) || parsed.nonce !== populated.nonce) throw new Error('signed deployment transaction differs from requested Vault creation');
+    const predictedAddress = ethers.getCreateAddress({ from: deployer, nonce: parsed.nonce });
+    if (protocol === 4 && identity.legacyVault !== ethers.ZeroAddress && ethers.getAddress(identity.legacyVault) === ethers.getAddress(predictedAddress)) {
+      throw new Error('V4 legacyVault cannot equal predicted Vault address');
+    }
     txHash = ethers.keccak256(signed);
-    pending = { txHash, deployer, address: ethers.getCreateAddress({ from: deployer, nonce: parsed.nonce }), searchFromBlock };
+    pending = { txHash, deployer, address: predictedAddress, searchFromBlock };
     await onPending(pending);
     const broadcast = await provider.broadcastTransaction(signed);
     if (!broadcast || broadcast.hash !== txHash) throw new Error(`deployment ${txHash} broadcast identity mismatch; recover the saved transaction`);
@@ -301,14 +344,28 @@ async function deployEvmVault(options, artifact, existing, onPending, dependenci
   if (!receipt.contractAddress || ethers.getAddress(receipt.contractAddress) !== address ||
       (pending && (ethers.getAddress(pending.address) !== address || ethers.getAddress(pending.deployer) !== ethers.getAddress(transaction.from)))) throw new Error('deployment address or payer differs from the saved transaction');
   const actualCode = await provider.getCode(address);
-  const expectedCode = deploymentTools.expectedVaultRuntime(artifact, options.dexChainId);
+  const expectedCode = protocol === 4
+    ? deploymentTools.expectedVaultRuntime(artifact, options.dexChainId, ethers.ZeroAddress, { guardianPx: options.guardianPx, legacyVault: identity.legacyVault })
+    : deploymentTools.expectedVaultRuntime(artifact, options.dexChainId);
   if (actualCode.toLowerCase() !== expectedCode) throw new Error('deployed Vault runtime or immutable DEX domain differs from artifact');
   const contract = new ethers.Contract(address, artifact.abi, provider);
-  const [point, guardian, epoch, domain] = await Promise.all([contract.P(), contract.G(), contract.authorityNonce(), contract.dexChainId()]);
-  if (guardian[0]!==options.guardianPx||guardian[1]!==options.guardianPy||point[0] !== options.px || point[1] !== options.py || epoch !== options.epoch || domain !== options.dexChainId) throw new Error('deployed Vault authority or DEX domain differs from requested parameters');
-  if (deploymentTools.authorityProtocol(options.authorityProtocol) === 3) {
-    const [protocol, limit] = await Promise.all([contract.AUTHORITY_PROTOCOL(), contract.MAX_HANDOVERS_PER_CALL()]);
-    deploymentTools.validateVaultCapabilities(3, protocol, limit);
+  if (protocol === 4) {
+    const [px, gx, epoch, domain, legacy, actualProto, limit, withdrawDomain, handoverDomain] = await Promise.all([
+      contract.P(), contract.G(), contract.authorityNonce(), contract.dexChainId(), contract.legacyVault(),
+      contract.AUTHORITY_PROTOCOL(), contract.MAX_HANDOVERS_PER_CALL(), contract.WITHDRAW_DOMAIN(), contract.HANDOVER_DOMAIN(),
+    ]);
+    if (px !== options.px || gx !== options.guardianPx || epoch !== options.epoch || domain !== options.dexChainId ||
+        ethers.getAddress(legacy) !== identity.legacyVault ||
+        String(withdrawDomain).toLowerCase() !== ethers.keccak256(ethers.toUtf8Bytes(deploymentTools.WITHDRAW_PROTOCOL_V4)) ||
+        String(handoverDomain).toLowerCase() !== ethers.keccak256(ethers.toUtf8Bytes(deploymentTools.HANDOVER_PROTOCOL_V4))) {
+      throw new Error('deployed V4 Vault state or domains differ from requested parameters');
+    }
+    deploymentTools.validateVaultCapabilities(4, actualProto, limit);
+  } else {
+    const [point, guardian, epoch, domain] = await Promise.all([contract.P(), contract.G(), contract.authorityNonce(), contract.dexChainId()]);
+    if (guardian[0]!==options.guardianPx||guardian[1]!==options.guardianPy||point[0] !== options.px || point[1] !== options.py || epoch !== options.epoch || domain !== options.dexChainId) throw new Error('deployed Vault authority or DEX domain differs from requested parameters');
+    const [actualProto, limit] = await Promise.all([contract.AUTHORITY_PROTOCOL(), contract.MAX_HANDOVERS_PER_CALL()]);
+    deploymentTools.validateVaultCapabilities(3, actualProto, limit);
   }
   const runtimeCodeHash = ethers.keccak256(actualCode);
   if (existing && existing.runtimeCodeHash && existing.runtimeCodeHash !== runtimeCodeHash) throw new Error('runtime hash differs from saved verification');

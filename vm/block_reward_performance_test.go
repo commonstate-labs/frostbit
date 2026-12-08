@@ -159,18 +159,33 @@ func runBlockRewardPerfCase(t *testing.T, manager *db.Manager, miners []string, 
 	return io
 }
 
+func activeUpgradeReceiptCount(chainID, height uint64) int {
+	n := 0
+	for _, u := range protocol.UpgradeSchedule(chainID) {
+		if height >= u.ActivationHeight {
+			n++
+		}
+	}
+	return n
+}
+
 func TestBlockRewardProduction51025RealStateViewPerformance(t *testing.T) {
+	const activeHeight uint64 = 25_000_001
+	extraUpgradeReceipts := activeUpgradeReceiptCount(protocol.ProductionChainID, activeHeight) - activeUpgradeReceiptCount(protocol.Local20ChainID, activeHeight)
+	if extraUpgradeReceipts < 0 {
+		extraUpgradeReceipts = 0
+	}
 	for _, minerCount := range []int{22, 255, 256, 257} {
 		t.Run(fmt.Sprintf("miners_%d", minerCount), func(t *testing.T) {
 			baseMgr, baseMiners, baseSender, baseReceiver := seedBlockRewardPerfDB(t, minerCount, protocol.Local20ChainID)
 			prodMgr, prodMiners, prodSender, prodReceiver := seedBlockRewardPerfDB(t, minerCount, protocol.ProductionChainID)
-			baseline := runBlockRewardPerfCase(t, baseMgr, baseMiners, baseSender, baseReceiver, protocol.Local20ChainID, 25_000_001, true)
-			prodActive := runBlockRewardPerfCase(t, prodMgr, prodMiners, prodSender, prodReceiver, protocol.ProductionChainID, 25_000_001, true)
+			baseline := runBlockRewardPerfCase(t, baseMgr, baseMiners, baseSender, baseReceiver, protocol.Local20ChainID, activeHeight, true)
+			prodActive := runBlockRewardPerfCase(t, prodMgr, prodMiners, prodSender, prodReceiver, protocol.ProductionChainID, activeHeight, true)
 			prodZeroWithFee := runBlockRewardPerfCase(t, prodMgr, prodMiners, prodSender, prodReceiver, protocol.ProductionChainID, 675_000_001, true)
 			prodZeroEmpty := runBlockRewardPerfCase(t, prodMgr, prodMiners, prodSender, prodReceiver, protocol.ProductionChainID, 675_000_001, false)
 
-			if prodActive.scans > baseline.scans || prodActive.batches > baseline.batches || prodActive.gets > baseline.gets || prodActive.writes > baseline.writes {
-				t.Fatalf("51025 active block regressed IO vs baseline: prod=%+v baseline=%+v", prodActive, baseline)
+			if prodActive.scans > baseline.scans || prodActive.batches > baseline.batches || prodActive.batchKeys > baseline.batchKeys || prodActive.gets > baseline.gets+extraUpgradeReceipts || prodActive.writes > baseline.writes {
+				t.Fatalf("51025 active block regressed IO vs baseline (extraUpgradeReceipts=%d): prod=%+v baseline=%+v", extraUpgradeReceipts, prodActive, baseline)
 			}
 			if prodZeroWithFee.gets >= prodActive.gets || prodZeroWithFee.writes >= prodActive.writes {
 				t.Fatalf("51025 zero-reward block with fees should skip FB token read/write: zero=%+v active=%+v", prodZeroWithFee, prodActive)
