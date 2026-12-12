@@ -941,4 +941,52 @@ describe('local20 wallet silent auto-restore and transient disconnect recovery',
     stop2()
     wallet.disconnectLocal20Wallet()
   })
+
+  it('retries eth_signTypedData_v4 once on 4100 after same-account reauth, rejects account switch, and formats 4100 guidance', async () => {
+    const browser = mockWindow()
+    mockStorage()
+    let signAttempt = 0
+    let reauthAccount = firstAccount
+    const prov = controllableProvider()
+    prov.request.mockImplementation(async ({ method }: { method: string }) => {
+      if (method === 'eth_accounts') return [firstAccount]
+      if (method === 'eth_requestAccounts') return [reauthAccount]
+      if (method === 'eth_chainId') return '0xc3c8'
+      if (method === 'eth_signTypedData_v4') {
+        signAttempt++
+        if (signAttempt === 1) throw Object.assign(new Error('Unauthorized'), { code: 4100 })
+        return walletSignature
+      }
+      throw new Error(method)
+    })
+    browser.addEventListener('eip6963:requestProvider', () => {
+      browser.dispatchEvent(new CustomEvent('eip6963:announceProvider', {
+        detail: { info: { rdns: 'io.rabby', name: 'Rabby' }, provider: prov },
+      }))
+    })
+    const fetcher = vi.fn(async (path: string) => Response.json(
+      path === '/api/wallet/action/prepare' ? { nonce: '1', valid_until_height: '250' } : { tx_id: txID },
+    ))
+    vi.stubGlobal('fetch', fetcher)
+
+    const wallet = await import('./local20Wallet')
+    await wallet.connectLocal20Wallet('io.rabby')
+    expect(wallet.getLocal20WalletName('io.rabby')).toBe('Rabby')
+
+                                                                 
+    await expect(wallet.sendLocal20WalletTransaction(node, { type: 'transfer', to: secondAccount, token: feth.address, amount: '1' }))
+      .resolves.toEqual({ txId: txID, tx_id: txID })
+    expect(signAttempt).toBe(2)
+
+                                                                                 
+    signAttempt = 0
+    reauthAccount = secondAccount
+    await expect(wallet.sendLocal20WalletTransaction(node, { type: 'transfer', to: secondAccount, token: feth.address, amount: '1' }))
+      .rejects.toThrow('changed')
+
+                                                                 
+    expect(wallet.local20WalletErrorMessage({ code: 4100 }, true)).toContain('not authorized')
+    expect(wallet.local20WalletErrorMessage({ data: { code: 4100 } }, false)).toContain('尚未授权')
+    wallet.disconnectLocal20Wallet()
+  })
 })

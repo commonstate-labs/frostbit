@@ -1,6 +1,6 @@
 import { FB_ASSET_ID } from '../../shared/assetMetadata.mjs'
 import { afterEach, describe, expect, it } from 'vitest'
-import { detailRouteHref, isValidTxId, normalizeTxId, parseDetailRoute, recordRouteTrail, resolveDetailBackHash, setDetailNodeContext } from './detailRoutes'
+import { detailRouteHref, detailRouteUrl, isValidTxId, normalizeTxId, parseDetailRoute, recordRouteTrail, resolveDetailBackHash, setDetailNodeContext } from './detailRoutes'
 
 afterEach(() => setDetailNodeContext(''))
 describe('independent detail URLs', () => {
@@ -62,5 +62,16 @@ describe('independent detail URLs', () => {
     let capped: string[] = []
     for (let i = 1; i <= 5; i++) capped = recordRouteTrail(capped, `#block/${i}`, 3)
     expect(capped).toEqual(['#block/3', '#block/4', '#block/5'])
+  })
+
+  it('builds absolute shareable detail URLs with normalized tx ids, stripped page query, and explicit-only node params', () => {
+    const rawTx = 'AB'.repeat(32)
+    const lowerTx = `0x${'ab'.repeat(32)}`
+    const loc = { origin: 'https://frostbit.io', pathname: '/', href: 'https://frostbit.io/?utm=1#trading' }
+    expect(detailRouteUrl('tx', rawTx, 'auto', loc)).toBe(`https://frostbit.io/#tx/${lowerTx}`)
+    expect(detailRouteUrl('tx', lowerTx, '192.168.1.34:6000', loc)).toBe(`https://frostbit.io/#tx/${lowerTx}?node=192.168.1.34%3A6000`)
+    expect(detailRouteUrl('tx', 'not-a-tx', 'auto', loc)).toBe('')
+    setDetailNodeContext('auto')
+    expect(detailRouteUrl('tx', lowerTx, undefined, loc)).toBe(`https://frostbit.io/#tx/${lowerTx}`)
   })
 })

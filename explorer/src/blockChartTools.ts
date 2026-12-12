@@ -1,4 +1,5 @@
 import { registerOverlay, registerXAxis, utils, type AxisTick, type Point } from 'klinecharts'
+import { registerPriceLineOverlay } from './blockChartPriceLines'
 
 export const blockMeasureName = 'blockPriceMeasure'
 export const blockTimeXAxisName = 'dex_block_time'
@@ -115,6 +116,7 @@ let registered = false
 export function registerBlockChartTools() {
   if (registered) return
   registered = true
+  registerPriceLineOverlay()
   registerXAxis({
     name: blockTimeXAxisName,
     createTicks: ({ defaultTicks, bounding }) =>

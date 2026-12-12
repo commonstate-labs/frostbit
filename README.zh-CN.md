@@ -8,7 +8,7 @@ FrostBit 是一个完全去中心化的区块链与链上交易系统，特点�
 
 ## 启动节点与挖矿
 
-[v1.0.3](https://github.com/commonstate-labs/frostbit/releases/tag/v1.0.3) 提供 Linux `amd64` 原生发布包（`dex-v1.0.3-linux-amd64.zip`，已内置主网 `Chain ID 51025` 五件套运行配置），以及用于原地升级的单体二进制 `dex-node-v1.0.3-linux-amd64`。现有 `v1.0.2` 节点在高度 `100,000` 之前完全兼容，需在高度 `100,000`（Phase 2 EVM/TVM V4 金库激活）前升级至 `v1.0.3`。Docker 快速部署需另外取得目标网络的镜像摘要。
+[v1.0.4](https://github.com/commonstate-labs/frostbit/releases/tag/v1.0.4) 提供 Linux `amd64` 原生发布包（`dex-v1.0.4-linux-amd64.zip`，已内置主网 `Chain ID 51025` 五件套运行配置），以及用于原地升级的单体二进制 `dex-node-v1.0.4-linux-amd64`。本版本新增 P2P HTTP/3 → TCP/TLS 1.3 自动回退，并一次性排定 Epoch 6 转正保底限额扩容（`2 → 4`）与 BLS12-381 Phase A 公钥自动补登（`H = 103,680`）、BLS12-381 共识/CertChain V4 正式切流（`H = 120,000`），同时包含 `H = 100,000` Phase 2 EVM/TVM V4 金库激活。现有 `v1.0.2`/`v1.0.3` 节点须在高度 `100,000` 之前手动升级至 `v1.0.4`（请同步替换新版 `miner-register`）。Docker 快速部署需另外取得目标网络的镜像摘要。
 
 ### 硬件与质押要求
 
@@ -21,17 +21,17 @@ FrostBit 是一个完全去中心化的区块链与链上交易系统，特点�
 1. **下载并解压发布包**
 
 ```bash
-curl -fLO https://github.com/commonstate-labs/frostbit/releases/download/v1.0.3/dex-v1.0.3-linux-amd64.zip
-unzip dex-v1.0.3-linux-amd64.zip
+curl -fLO https://github.com/commonstate-labs/frostbit/releases/download/v1.0.4/dex-v1.0.4-linux-amd64.zip
+unzip dex-v1.0.4-linux-amd64.zip
 # 若系统未安装 unzip，可直接用 python3 解压：
-# python3 -m zipfile -e dex-v1.0.3-linux-amd64.zip .
+# python3 -m zipfile -e dex-v1.0.4-linux-amd64.zip .
 cd dex
 chmod +x dex explorer frost-ceremony miner-register node-key start-dex-node frostbit-node
 ```
 
 2. **校验主网公开配置（`Chain ID 51025`）并做离线预检**
 
-`dex-v1.0.3-linux-amd64.zip` 已在 `./config/runtime/` 目录内置冻结后的 FrostBit 主网（`Chain ID 51025`）公开 5 件套配置（`config.json`、`genesis.json`、`frost_default.json`、`witness_default.json`、`peers.json`）。创建 `./logs` 并执行离线预检即可（若使用未内置配置的模板包，请先从本仓库 [`config/env/prod/`](config/env/prod/) 获取这 5 个文件放入 `./config/runtime/` 并删除 `CONFIGURATION_REQUIRED`）：
+`dex-v1.0.4-linux-amd64.zip` 已在 `./config/runtime/` 目录内置冻结后的 FrostBit 主网（`Chain ID 51025`）公开 5 件套配置（`config.json`、`genesis.json`、`frost_default.json`、`witness_default.json`、`peers.json`）。创建 `./logs` 并执行离线预检即可（若使用未内置配置的模板包，请先从本仓库 [`config/env/prod/`](config/env/prod/) 获取这 5 个文件放入 `./config/runtime/` 并删除 `CONFIGURATION_REQUIRED`）：
 
 ```bash
 mkdir -p ./logs

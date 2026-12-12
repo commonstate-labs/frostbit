@@ -41,6 +41,10 @@ import {
 import KLineChart from './KLineChart.vue'
 import './tradingLayout.css'
 import MetricHelp from './MetricHelp.vue'
+import { rawPriceToChartNumber } from '../blockChartData'
+import type { ChartPriceLine } from '../blockChartPriceLines'
+import { previewFutureOrderFee } from '../tradingFeePreview'
+import { calcConservativeLiquidationPriceRaw, calcRequiredMarginRaw, mergeProjectedPosition, priceDistanceBps } from '../futuresRiskMath'
 
 const props = defineProps<{
   nodes: string[]
@@ -48,7 +52,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ switchSubTab: [value: 'spot' | 'futures'], selectTx: [txId: string] }>()
 
-                                         
 const { t, locale } = useI18n()
 const selectedNode = ref(props.defaultNode || '')
 const { orderKind, vOrderType } = useOrderHistoryType(selectedNode, 'FutureOrder')
@@ -500,13 +503,14 @@ function calcLiquidationPrice(pos: FuturePosition): string {
     const qty = BigInt(pos.quantity)
     const entry = BigInt(pos.entry_price)
     const margin = BigInt(pos.effective_margin || pos.margin)
-    if (qty <= 0n || entry <= 0n || margin <= 0n) return '0'
-    const marginPerUnit = (margin * PRICE_SCALE) / qty
-    const mmAdjust = entry * maintenanceMarginRateBps() / BPS
-    const result = pos.side === 'LONG'
-      ? entry - marginPerUnit + mmAdjust
-      : entry + marginPerUnit - mmAdjust
-    return result <= 0n ? '0' : result.toString()
+    if (qty <= 0n || entry <= 0n) return '0'
+    return calcConservativeLiquidationPriceRaw({
+      side: pos.side === 'SHORT' ? 'SHORT' : 'LONG',
+      entryPriceRaw: entry,
+      quantityRaw: qty,
+      marginRaw: margin,
+      maintenanceMarginRateBps: maintenanceMarginRateBps(),
+    }).toString()
   } catch { return '0' }
 }
 
@@ -1286,13 +1290,38 @@ async function closePosition(pos: FuturePosition): Promise<boolean> {
   }
 }
 
+const pendingClosePosId = ref('')
+let pendingCloseTimer: ReturnType<typeof setTimeout> | undefined
+function clearPendingClose() {
+  pendingClosePosId.value = ''
+  if (pendingCloseTimer !== undefined) { clearTimeout(pendingCloseTimer); pendingCloseTimer = undefined }
+}
+function requestInlineClose(pos: FuturePosition) {
+  clearPendingClose()
+  pendingClosePosId.value = pos.position_id
+  pendingCloseTimer = setTimeout(() => clearPendingClose(), 5000)
+}
+function closeEstimateText(pos: FuturePosition): string {
+  if (pos.pair !== selectedPair.value || !liveFutureBook.value) return ''
+  const levels = pos.side === 'LONG' ? bidsAgg.value : asksAgg.value
+  if (!levels.length) return ui('对手盘无挂单', 'No book depth')
+  try {
+    const qty = BigInt(pos.quantity)
+    const fill = estimateMarketFill(levels, qty)
+    if (fill.filled <= 0n) return ui('对手盘无挂单', 'No book depth')
+    return `≈${formatPrice(fill.averagePrice.toString())}`
+  } catch { return '' }
+}
+
 async function handleClose(pos: FuturePosition) {
+  clearPendingClose()
   closingId.value = pos.position_id
   closeResult.value = ''
   const ok = await closePosition(pos)
   closingId.value = ''
   if (ok) setTimeout(() => { loadMyPositions(); loadWalletBalances() }, 1500)
 }
+onUnmounted(clearPendingClose)
 
 const cancellingOrderId = ref('')
 const cancelOrderResult = ref('')
@@ -1312,6 +1341,11 @@ async function cancelFutureOrder(order: FutureMyOrder) {
   } finally {
     cancellingOrderId.value = ''
   }
+}
+
+function cancelFutureOrderById(orderId: string) {
+  const target = myOrders.value.find(o => o.order_id === orderId && o.status === 'open')
+  if (target) void cancelFutureOrder(target)
 }
 
 async function handleCloseAll() {
@@ -1565,12 +1599,8 @@ const orderNotionalRaw = computed(() => {
 })
 const requiredMarginRaw = computed(() => {
   const lev = normalizedLeverage()
-  if (isMarketOrder.value) {
-    if (orderAmountRaw.value <= 0n || marketMarkRaw.value <= 0n) return 0n
-    const divisor = PRICE_SCALE * lev
-    return (orderAmountRaw.value * marketMarkRaw.value + divisor - 1n) / divisor
-  }
-  return lev > 0n ? orderNotionalRaw.value / lev : 0n
+  if (isMarketOrder.value) return calcRequiredMarginRaw(orderAmountRaw.value, marketMarkRaw.value, lev)
+  return calcRequiredMarginRaw(orderAmountRaw.value, orderPriceRaw.value, lev)
 })
 const hasEnoughMargin = computed(() => requiredMarginRaw.value <= BigInt(quoteAvailableRaw.value || '0'))
 const orderValidation = computed(() => {
@@ -1593,16 +1623,109 @@ const orderValidation = computed(() => {
   return ''
 })
 
+const sameSideExistingPos = computed(() => {
+  const targetSide = orderSide.value === 'BUY' ? 'LONG' : 'SHORT'
+  return myPositions.value.find(p => p.pair === selectedPair.value && p.side === targetSide)
+})
+
 const estimatedLiqPrice = computed(() => {
   try {
     const price = isMarketOrder.value ? marketFill.value.averagePrice : orderPriceRaw.value
+    const qty = orderAmountRaw.value
     const lev = normalizedLeverage()
     if (price <= 0n || lev <= 0n) return '0'
-    const marginPerUnit = price / lev
-    const mmAdjust = price * maintenanceMarginRateBps() / BPS
-    const result = orderSide.value === 'BUY' ? price - marginPerUnit + mmAdjust : price + marginPerUnit - mmAdjust
-    return result <= 0n ? '0' : result.toString()
+    const effQty = qty > 0n ? qty : PRICE_SCALE
+    const addMargin = qty > 0n ? calcRequiredMarginRaw(qty, price, lev) : calcRequiredMarginRaw(PRICE_SCALE, price, lev)
+    const existing = qty > 0n ? sameSideExistingPos.value : undefined
+    const projected = existing
+      ? mergeProjectedPosition({
+          existingQtyRaw: BigInt(existing.quantity || '0'),
+          existingEntryPriceRaw: BigInt(existing.entry_price || '0'),
+          existingMarginRaw: BigInt(existing.effective_margin || existing.margin || '0'),
+          addQtyRaw: effQty,
+          addPriceRaw: price,
+          addMarginRaw: addMargin,
+        })
+      : { quantityRaw: effQty, entryPriceRaw: price, marginRaw: addMargin }
+    return calcConservativeLiquidationPriceRaw({
+      side: orderSide.value === 'BUY' ? 'LONG' : 'SHORT',
+      entryPriceRaw: projected.entryPriceRaw,
+      quantityRaw: projected.quantityRaw,
+      marginRaw: projected.marginRaw,
+      maintenanceMarginRateBps: maintenanceMarginRateBps(),
+    }).toString()
   } catch { return '0' }
+})
+
+const estimatedLiqDistanceBps = computed(() => {
+  const liq = BigInt(estimatedLiqPrice.value || '0')
+  const ref = marketMarkRaw.value > 0n ? marketMarkRaw.value : (isMarketOrder.value ? marketFill.value.averagePrice : orderPriceRaw.value)
+  return priceDistanceBps(liq, ref)
+})
+
+const futureFeePreview = computed(() => previewFutureOrderFee({
+  side: orderSide.value === 'BUY' ? 'LONG' : 'SHORT',
+  orderKind: isMarketOrder.value ? 'market' : 'limit',
+  priceRaw: isMarketOrder.value ? marketFill.value.averagePrice : orderPriceRaw.value,
+  qtyRaw: orderAmountRaw.value,
+  bestBidRaw: liveFutureBook.value && bestBidRaw.value && /^\d+$/.test(bestBidRaw.value) ? BigInt(bestBidRaw.value) : null,
+  bestAskRaw: liveFutureBook.value && bestAskRaw.value && /^\d+$/.test(bestAskRaw.value) ? BigInt(bestAskRaw.value) : null,
+  quoteToken: quoteAmountToken.value,
+  quoteSymbol: quoteSymbol.value,
+}))
+
+const futureChartPriceLines = computed<ChartPriceLine[]>(() => {
+  if (!wallet.connected || !selectedPair.value) return []
+  const lines: ChartPriceLine[] = []
+  for (const pos of myPositions.value) {
+    if (pos.pair !== selectedPair.value) continue
+    const isLong = pos.side === 'LONG'
+    const entryNum = rawPriceToChartNumber(pos.entry_price, baseAmountToken.value, quoteAmountToken.value)
+    if (entryNum > 0) {
+      lines.push({
+        id: `fut-entry-${pos.position_id}`,
+        kind: 'entry',
+        price: entryNum,
+        label: `${isLong ? ui('多仓均价', 'Long Entry') : ui('空仓均价', 'Short Entry')} ${fmtAmt(pos.quantity, baseAmountToken.value)}`,
+        priceText: formatPrice(pos.entry_price),
+        color: isLong ? '#22c55e' : '#f97316',
+        dashed: false,
+      })
+    }
+    const liqRaw = calcLiquidationPrice(pos)
+    const liqNum = rawPriceToChartNumber(liqRaw, baseAmountToken.value, quoteAmountToken.value)
+    if (liqNum > 0) {
+      lines.push({
+        id: `fut-liq-${pos.position_id}`,
+        kind: 'liq',
+        price: liqNum,
+        label: isLong ? ui('多仓强平', 'Long Liq') : ui('空仓强平', 'Short Liq'),
+        priceText: formatPrice(liqRaw),
+        color: '#ef4444',
+        dashed: true,
+      })
+    }
+  }
+  if (!orderCoverage.value.open_orders_unverified) {
+    for (const o of myOrders.value) {
+      if (o.status !== 'open' || o.pair !== selectedPair.value) continue
+      const priceNum = rawPriceToChartNumber(o.price, baseAmountToken.value, quoteAmountToken.value)
+      if (priceNum <= 0) continue
+      const isBuy = (o.side || '').toUpperCase() === 'BUY'
+      lines.push({
+        id: `fut-order-${o.order_id}`,
+        kind: 'order',
+        price: priceNum,
+        label: `${isBuy ? ui('买单', 'Bid') : ui('卖单', 'Ask')} ${fmtAmt(o.amount, baseAmountToken.value)}`,
+        priceText: formatPrice(o.price),
+        color: isBuy ? '#10b981' : '#f43f5e',
+        dashed: true,
+        orderId: o.order_id,
+        cancelling: cancellingOrderId.value === o.order_id,
+      })
+    }
+  }
+  return lines
 })
 
 const orderSummaryRows = computed(() => [
@@ -1952,6 +2075,8 @@ async function executeOrderSubmit() {
           :quote-token="quoteAmountToken"
           :empty-text="t('trading.waitingActivity')"
           :kline-buckets="klineBuckets"
+          :price-lines="futureChartPriceLines"
+          @cancel-order="cancelFutureOrderById"
         />
       </section>
 
@@ -2105,6 +2230,37 @@ async function executeOrderSubmit() {
         </details>
       </div>
       <div v-if="wallet.connected" class="ticket-actions">
+        <div
+          v-if="selectedPair && estimatedLiqPrice !== '0' && orderPrecisionAvailable && (!isMarketOrder || marketFill.filled > 0n)"
+          class="liq-preview-strip"
+          :class="{ 'is-danger': estimatedLiqDistanceBps !== null && Math.abs(estimatedLiqDistanceBps) <= 200 }"
+          data-testid="future-liq-preview"
+        >
+          <span>{{ sameSideExistingPos && orderAmountRaw > 0n ? ui('预估强平价（含现有仓位）', 'Est. Liq (merged)') : ui('预估强平价', 'Est. Liq Price') }}</span>
+          <b>
+            {{ formatPrice(estimatedLiqPrice) }} {{ quoteSymbol }}
+            <template v-if="estimatedLiqDistanceBps !== null">({{ estimatedLiqDistanceBps >= 0 ? '+' : '' }}{{ (estimatedLiqDistanceBps / 100).toFixed(2) }}%)</template>
+          </b>
+        </div>
+        <div
+          v-if="selectedPair"
+          class="fee-highlight-pill"
+          :class="futureFeePreview.role === 'maker' ? 'is-maker' : (futureFeePreview.role === 'taker_crossing' ? 'is-crossing' : 'is-market')"
+          data-testid="future-fee-highlight"
+        >
+          <template v-if="futureFeePreview.role === 'maker'">
+            <span>{{ ui('挂单 Maker 0% 费率 · 成交倒赚 +0.03%', 'Maker 0% fee · Earn +0.03% rebate') }}</span>
+            <b v-if="futureFeePreview.amountRaw !== null && orderPrecisionAvailable">+{{ fmtAmt(futureFeePreview.amountRaw.toString(), futureFeePreview.assetToken) }} {{ futureFeePreview.assetSymbol }}</b>
+          </template>
+          <template v-else-if="futureFeePreview.role === 'taker_crossing'">
+            <span>{{ ui('当前价穿盘口将立即吃单（0.05%），挂入盘口内可倒赚 +0.03%', 'Crosses book (0.05% taker); rest on book to earn +0.03%') }}</span>
+            <b v-if="futureFeePreview.amountRaw !== null && orderPrecisionAvailable">−{{ fmtAmt(futureFeePreview.amountRaw.toString(), futureFeePreview.assetToken) }} {{ futureFeePreview.assetSymbol }}</b>
+          </template>
+          <template v-else>
+            <span>{{ ui('市价吃单 Taker 0.05%（改用限价挂单可倒赚 +0.03%）', 'Market Taker 0.05% (use Limit Maker to earn +0.03%)') }}</span>
+            <b v-if="futureFeePreview.amountRaw !== null && orderPrecisionAvailable">−{{ fmtAmt(futureFeePreview.amountRaw.toString(), futureFeePreview.assetToken) }} {{ futureFeePreview.assetSymbol }}</b>
+          </template>
+        </div>
         <div v-if="orderValidation" class="form-hint error">{{ orderValidation }}</div>
 
         <button
@@ -2225,8 +2381,14 @@ async function executeOrderSubmit() {
           <div class="pos-card-actions">
             <button class="pos-action-btn add" @click="openMarginModal('add', pos.position_id, pos.pair)">+ {{ t('futures.margin.add') }}</button>
             <button class="pos-action-btn remove" @click="openMarginModal('remove', pos.position_id, pos.pair)">− {{ t('futures.margin.remove') }}</button>
-            <button class="pos-action-btn close" :disabled="closingId === pos.position_id || closeAllLoading" @click="handleClose(pos)">
-              {{ closingId === pos.position_id ? t('futures.positions.closing') : t('futures.positions.close') }}
+            <div v-if="pendingClosePosId === pos.position_id" class="pos-close-inline">
+              <button type="button" class="pos-close-confirm-btn" :disabled="closingId === pos.position_id || closeAllLoading" @click="handleClose(pos)">
+                {{ ui('确认市价全平', 'Confirm Market Close') }}{{ closeEstimateText(pos) ? ` (${closeEstimateText(pos)})` : '' }}
+              </button>
+              <button type="button" class="pos-close-cancel-btn" @click="clearPendingClose">{{ ui('取消', 'Cancel') }}</button>
+            </div>
+            <button v-else type="button" class="pos-action-btn close" :disabled="closingId === pos.position_id || closeAllLoading" @click="requestInlineClose(pos)">
+              {{ closingId === pos.position_id ? t('futures.positions.closing') : ui('市价全平', 'Market Close') }}
             </button>
           </div>
         </div>

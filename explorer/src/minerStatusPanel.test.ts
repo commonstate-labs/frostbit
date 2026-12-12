@@ -150,9 +150,96 @@ describe('miners directory and detail panel', () => {
     expect(mocks.fetchStatus).toHaveBeenCalledTimes(1)
   })
 
+  it('displays probation end heights in list and detail views while omitting unverifiable non-mainnet cases', async () => {
+    const probA = `0x${'11'.repeat(20)}`
+    const probB = `0x${'22'.repeat(20)}`
+                                                                                               
+    mocks.fetchList.mockResolvedValueOnce(listFixture({
+      chain_id: '51025', observed_height: '20000',
+      network: { active_count: 100, probation_count: 2, exiting_count: 0, processed_height: '20000' },
+      items: [
+        { address, state: 'active', is_miner: true, miner_locked: '100000000000', join_height: '10', exit_height: '0', kicked: false, custody_duty_count: 0, has_custody_duty: false },
+        { address: probA, state: 'probation', is_miner: true, miner_locked: '3200000000', join_height: '10000', exit_height: '0', kicked: false, custody_duty_count: 0, has_custody_duty: false },
+        { address: probB, state: 'probation', is_miner: true, miner_locked: '3200000000', join_height: '1000', exit_height: '0', kicked: false, custody_duty_count: 0, has_custody_duty: false },
+      ],
+    }))
+    await mount('#miner_status')
+    const deadlines = Array.from(root.querySelectorAll('[data-testid="probation-deadline"]'), el => el.textContent)
+    expect(deadlines).toEqual([
+      'Probation end #27280 (7280 left)',
+      'Eligible #18280 · awaiting checks/quota',
+    ])
+
+                                                                                 
+    mocks.fetchList.mockResolvedValueOnce(listFixture({
+      chain_id: '50120', observed_height: '1200',
+      network: { active_count: 31, probation_count: 1, exiting_count: 0, processed_height: '1200' },
+      items: [
+        { address: probA, state: 'probation', is_miner: true, miner_locked: '3200000000', join_height: '1190', exit_height: '0', kicked: false, custody_duty_count: 0, has_custody_duty: false },
+      ],
+    }))
+    ;(root.querySelector('[data-testid="miner-list-refresh"]') as HTMLButtonElement).click(); await flush()
+    expect(root.querySelectorAll('[data-testid="probation-deadline"]')).toHaveLength(0)
+
+    mocks.fetchList.mockResolvedValueOnce(listFixture({
+      chain_id: '51025', observed_height: '20000', consistent: false,
+      items: [
+        { address: probA, state: 'probation', is_miner: true, miner_locked: '3200000000', join_height: '10000', exit_height: '0', kicked: false, custody_duty_count: 0, has_custody_duty: false },
+      ],
+    }))
+    ;(root.querySelector('[data-testid="miner-list-refresh"]') as HTMLButtonElement).click(); await flush()
+    expect(root.querySelectorAll('[data-testid="probation-deadline"]')).toHaveLength(0)
+
+                                                                                               
+    mocks.fetchStatus.mockResolvedValueOnce(statusFixture({
+      chain_id: '51025', address: probA, observed_height: '9007199254740993123',
+      account: { exists: true, is_miner: true, endpoint: 'node-p', reward_address: probA, finalized_nonce: '1', miner_locked: '3200000000' },
+      liveness: { state: 'probation', join_height: '9007199254740993000', exit_height: '0', kicked: false },
+      exit: { phase: 'mining', blockers: [] },
+      mining_and_custody_clear: false,
+    }))
+    setHash(`#miner_status/${probA}`); await flush()
+    expect(root.querySelector('[data-testid="detail-join-height"]')?.textContent).toBe('#9007199254740993000')
+    expect(root.querySelector('[data-testid="detail-probation-deadline"]')?.textContent).toContain('#9007199254741010280')
+    expect(root.querySelector('[data-testid="detail-probation-deadline"]')?.textContent).toContain('17157 blocks left')
+  })
+
   it('formats decimal FB strings without float precision loss', () => {
     expect(formatMinerFB('3200000000')).toBe('32')
     expect(formatMinerFB('123456789')).toBe('1.23456789')
     expect(formatMinerFB('bad')).toBe('—')
+  })
+
+  it('displays settled FB earnings in the miner list with exact coverage notes and zero per-row earnings calls', async () => {
+                                                                                                 
+    await mount('#miner_status')
+    expect(Array.from(root.querySelectorAll('[data-testid="miner-settled-earnings"]'), el => el.textContent)).toEqual(['—', '—'])
+    expect(mocks.earnings).not.toHaveBeenCalled()
+
+                                                                                      
+    mocks.fetchList.mockResolvedValueOnce(listFixture({
+      observed_height: '1200',
+      earnings: {
+        available: true, generation: 'gen-1', source_node: 'node-a', first_height: '50',
+        indexed_height: '1198', indexed_block_id: 'block-1198', partial: true, missing_blocks: '3',
+        totals: { [address]: '900719925474099312345678', [other]: '0' },
+      },
+    }))
+    ;(root.querySelector('[data-testid="miner-list-refresh"]') as HTMLButtonElement).click(); await flush()
+    expect(Array.from(root.querySelectorAll('[data-testid="miner-settled-earnings"]'), el => el.textContent)).toEqual([
+      '9007199254740993.12345678 FB',
+      '0 FB',
+    ])
+    expect(root.querySelector('[data-testid="miners-earnings-note"]')?.textContent).toContain('#1198')
+    expect(root.querySelector('[data-testid="miners-earnings-lag"]')?.textContent).toContain('#1200')
+    expect(root.querySelector('[data-testid="miners-earnings-partial"]')?.textContent).toContain('#50')
+    expect(mocks.earnings).not.toHaveBeenCalled()
+
+                                                                                         
+    mocks.fetchList.mockResolvedValueOnce(listFixture({ earnings: { available: false } }))
+    ;(root.querySelector('[data-testid="miner-list-refresh"]') as HTMLButtonElement).click(); await flush()
+    expect(Array.from(root.querySelectorAll('[data-testid="miner-settled-earnings"]'), el => el.textContent)).toEqual(['—', '—'])
+    expect(root.querySelector('[data-testid="miners-earnings-unavailable"]')).not.toBeNull()
+    expect(mocks.earnings).not.toHaveBeenCalled()
   })
 })

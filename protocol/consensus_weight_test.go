@@ -54,3 +54,41 @@ func TestActivationChurnAndExitFreezePolicies(t *testing.T) {
 		t.Fatalf("local20 kicked freeze = %d, want 300", got)
 	}
 }
+
+func TestActivationChurnParamsAtBoundaries(t *testing.T) {
+	if ProductionActivationChurnV2ActivationHeight != 103680 || ProductionActivationChurnV2ActivationHeight%ProductionActivationChurnEpochBlocks != 0 {
+		t.Fatalf("v2 activation height=%d must align to epoch %d (want 103680)", ProductionActivationChurnV2ActivationHeight, ProductionActivationChurnEpochBlocks)
+	}
+	cases := []struct {
+		chainID, height uint64
+		wantEp          uint64
+		wantMin, wantDv int
+	}{
+		{ProductionChainID, 0, 17280, 2, 16},
+		{ProductionChainID, 1, 17280, 2, 16},
+		{ProductionChainID, ProductionActivationChurnV2ActivationHeight - 1, 17280, 2, 16},
+		{ProductionChainID, ProductionActivationChurnV2ActivationHeight, 17280, 4, 16},
+		{ProductionChainID, ProductionActivationChurnV2ActivationHeight + 1, 17280, 4, 16},
+		{ProductionChainID, 120960, 17280, 4, 16},
+		{Local20ChainID, 0, 20, 2, 16},
+		{Local20ChainID, ProductionActivationChurnV2ActivationHeight - 1, 20, 2, 16},
+		{Local20ChainID, ProductionActivationChurnV2ActivationHeight, 20, 2, 16},
+		{Local20ChainID, ProductionActivationChurnV2ActivationHeight + 1, 20, 2, 16},
+		{99999, 0, 0, 0, 0},
+		{99999, ProductionActivationChurnV2ActivationHeight, 0, 0, 0},
+	}
+	for _, tc := range cases {
+		ep, minQ, div := ActivationChurnParamsAt(tc.chainID, tc.height)
+		if ep != tc.wantEp || minQ != tc.wantMin || div != tc.wantDv {
+			t.Fatalf("ActivationChurnParamsAt(%d,%d)=(%d,%d,%d), want (%d,%d,%d)", tc.chainID, tc.height, ep, minQ, div, tc.wantEp, tc.wantMin, tc.wantDv)
+		}
+	}
+	for _, tc := range []struct{ active, v1, v2 int }{{0, 2, 4}, {4, 2, 4}, {47, 2, 4}, {48, 3, 4}, {63, 3, 4}, {64, 4, 4}, {80, 5, 5}} {
+		if got := ActivationChurnQuota(tc.active, DefaultActivationChurnMinQuota, DefaultActivationChurnDivisor); got != tc.v1 {
+			t.Fatalf("v1 quota(%d)=%d want %d", tc.active, got, tc.v1)
+		}
+		if got := ActivationChurnQuota(tc.active, ProductionActivationChurnMinQuotaV2, DefaultActivationChurnDivisor); got != tc.v2 {
+			t.Fatalf("v2 quota(%d)=%d want %d", tc.active, got, tc.v2)
+		}
+	}
+}

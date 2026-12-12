@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({ nodes: vi.fn(), preconnect: vi.fn(), subscribe
 vi.mock('./api', async original => ({ ...(await original<object>()), fetchNodes: mocks.nodes }))
 vi.mock('./useWebSocket', () => ({ preconnect: mocks.preconnect, subscribe: mocks.subscribe, unsubscribe: mocks.unsubscribe }))
 vi.mock('./components/Local20WalletConnector.vue', () => ({ __esModule: true, default: { template: '<span />' } }))
+vi.mock('./components/NetworkStatusPanel.vue', () => ({ __esModule: true, default: { template: '<div />' } }))
+vi.mock('./components/BridgeProgressCapsule.vue', () => ({ __esModule: true, default: { template: '<span />' } }))
 
 let app: App | undefined
 let root: HTMLDivElement

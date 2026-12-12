@@ -85,7 +85,8 @@ func validateInfo(info BinaryInfo) error {
 	if _, e := canonicalVersion(info.Version); e != nil || !digestValid(info.Commit, 20) {
 		return ErrUnknownBaseline
 	}
-	if info.SchemaVersion != SchemaVersion || info.Repository != Repository || info.ChainID == 0 || info.ProtocolVersion == 0 || info.DatabaseVersion == 0 || len(info.UpgradeSchedule) != 0 {
+	if info.SchemaVersion != SchemaVersion || info.Repository != Repository || info.ChainID == 0 || info.ProtocolVersion == 0 || info.DatabaseVersion == 0 ||
+		len(info.UpgradeSchedule) != 0 || info.BLS12381PhaseAStartHeight != 0 || info.BLS12381ActivationHeight != 0 {
 		return fmt.Errorf("node requires coordinated deployment")
 	}
 	return nil

@@ -92,6 +92,20 @@ export interface MinerListItem {
   has_custody_duty: boolean
 }
 
+export type MinerListEarnings =
+  | { available: false }
+  | {
+      available: true
+      generation: string
+      source_node: string
+      first_height: string
+      indexed_height: string
+      indexed_block_id: string
+      partial: boolean
+      missing_blocks: string
+      totals: Record<string, string>
+    }
+
 export interface MinerListResponse {
   schema_version: number
   chain_id: string
@@ -102,10 +116,31 @@ export interface MinerListResponse {
   state: MinerListState
   network?: { active_count: number; probation_count: number; exiting_count?: number; processed_height: string }
   items: MinerListItem[]
+  earnings?: MinerListEarnings
   next_cursor?: string
   has_more: boolean
   scan_truncated: boolean
   error?: string
+}
+
+function validateMinerListEarnings(raw: unknown, items: MinerListItem[]): boolean {
+  if (raw === undefined) return true
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const e = raw as Record<string, unknown>
+  if (typeof e.available !== 'boolean') return false
+  if (!e.available) return e.totals === undefined
+  if (typeof e.generation !== 'string' || !e.generation || e.generation.length > 256
+    || typeof e.source_node !== 'string' || !e.source_node || e.source_node.length > 512
+    || typeof e.indexed_block_id !== 'string' || !e.indexed_block_id || e.indexed_block_id.length > 512
+    || !uint(e.first_height) || !uint(e.indexed_height) || BigInt(e.first_height) > BigInt(e.indexed_height)
+    || typeof e.partial !== 'boolean' || !uint(e.missing_blocks)
+    || !e.totals || typeof e.totals !== 'object' || Array.isArray(e.totals)) return false
+  const totals = e.totals as Record<string, unknown>
+  const allowed = new Set(items.map(item => item.address))
+  for (const addr of allowed) {
+    if (!Object.prototype.hasOwnProperty.call(totals, addr) || !uint(totals[addr])) return false
+  }
+  return Object.keys(totals).every(key => allowed.has(key))
 }
 
 export async function fetchMinerList(
@@ -140,7 +175,58 @@ export async function fetchMinerList(
     || !uint(data.network.processed_height))) {
     throw new Error('Invalid network miner counts')
   }
+  if (!validateMinerListEarnings(data.earnings, data.items)) throw new Error('Invalid miner list earnings')
   return data
+}
+
+export const PRODUCTION_CHAIN_ID = '51025'
+export const PRODUCTION_PROBATION_BLOCKS = 17280n
+export const DEFAULT_PROBATION_WINDOW_FLOOR = 20n
+const NON_PROD_FLOOR_MAX_WEIGHTED_MINERS = 300n
+
+export interface MinerProbationDeadline {
+  endHeight: string
+  probationBlocks: string
+  reached: boolean | null
+  remainingBlocks: string | null
+}
+
+                                                                                 
+                                                                             
+                                                                                
+                                                                              
+export function resolveProbationDeadline(input: {
+  chainId: string
+  joinHeight: string
+  observedHeight?: string
+  network?: { active_count: number; probation_count: number; processed_height?: string } | null
+}): MinerProbationDeadline | null {
+  if (!uint(input.chainId) || input.chainId === '0' || !uint(input.joinHeight)) return null
+  const hasObserved = input.observedHeight !== undefined && input.observedHeight !== ''
+  if (hasObserved && !uint(input.observedHeight)) return null
+
+  let blocks: bigint
+  if (input.chainId === PRODUCTION_CHAIN_ID) {
+    blocks = PRODUCTION_PROBATION_BLOCKS
+  } else {
+    const net = input.network
+    if (!net || !Number.isSafeInteger(net.active_count) || net.active_count < 0
+      || !Number.isSafeInteger(net.probation_count) || net.probation_count < 0) return null
+    if (hasObserved && net.processed_height !== undefined && net.processed_height !== input.observedHeight) return null
+    if (10n * BigInt(net.active_count) + BigInt(net.probation_count) > NON_PROD_FLOOR_MAX_WEIGHTED_MINERS) return null
+    blocks = DEFAULT_PROBATION_WINDOW_FLOOR
+  }
+
+  const end = BigInt(input.joinHeight) + blocks
+  if (!hasObserved) return { endHeight: end.toString(), probationBlocks: blocks.toString(), reached: null, remainingBlocks: null }
+  const observed = BigInt(input.observedHeight!)
+  const reached = observed >= end
+  return {
+    endHeight: end.toString(),
+    probationBlocks: blocks.toString(),
+    reached,
+    remainingBlocks: reached ? '0' : (end - observed).toString(),
+  }
 }
 
                                                             

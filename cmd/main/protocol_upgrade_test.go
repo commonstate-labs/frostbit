@@ -74,12 +74,31 @@ func TestProduction51025StartupUpgradeBoundary(t *testing.T) {
 	if _, err := validatePersistedProtocolUpgradeState(reader, 51025, protocol.ProductionEVMV4ActivateActivationHeight); err == nil {
 		t.Fatal("missing 51025 evm-vault-v4-activate receipt at activation height was accepted")
 	}
-	                                                                     
+	                                                                                                                                         
 	reader.data[keys.KeyProtocolVersion()] = "3"
 	reader.data[keys.KeyProtocolUpgradeReceipt(3)] = protocol.UpgradeReceiptValue(wantV3)
-	reader.height = protocol.ProductionEVMV4ActivateActivationHeight
+	for _, height := range []uint64{protocol.ProductionEVMV4ActivateActivationHeight, protocol.ProductionBLS12381ActivationHeight - 1} {
+		reader.height = height
+		if status, err := validatePersistedProtocolUpgradeState(reader, 51025, reader.height); err != nil || status.Version != 3 || status.Pending != nil {
+			t.Fatalf("post-v3 height=%d status=%+v err=%v", height, status, err)
+		}
+	}
+	reader.data[keys.KeyBLS12381CutoverReceipt()] = protocol.BLS12381CutoverReceiptValue(51025)
+	if _, err := validatePersistedProtocolUpgradeState(reader, 51025, protocol.ProductionBLS12381ActivationHeight-1); err == nil {
+		t.Fatal("early 51025 BLS12-381 cutover receipt before H_cut was accepted")
+	}
+	delete(reader.data, keys.KeyBLS12381CutoverReceipt())
+	if _, err := validatePersistedProtocolUpgradeState(reader, 51025, protocol.ProductionBLS12381ActivationHeight); err == nil {
+		t.Fatal("missing 51025 BLS12-381 cutover receipt at H_cut was accepted")
+	}
+	reader.data[keys.KeyBLS12381CutoverReceipt()] = "chain=51025;height=110000;algo=bls12381_g2;cert_version=4"
+	if _, err := validatePersistedProtocolUpgradeState(reader, 51025, protocol.ProductionBLS12381ActivationHeight); err == nil {
+		t.Fatal("conflicting 51025 BLS12-381 cutover receipt at H_cut was accepted")
+	}
+	reader.data[keys.KeyBLS12381CutoverReceipt()] = protocol.BLS12381CutoverReceiptValue(51025)
+	reader.height = protocol.ProductionBLS12381ActivationHeight
 	if status, err := validatePersistedProtocolUpgradeState(reader, 51025, reader.height); err != nil || status.Version != 3 || status.Pending != nil {
-		t.Fatalf("post-v3 status=%+v err=%v", status, err)
+		t.Fatalf("post-bls12381 status=%+v err=%v", status, err)
 	}
 }
 

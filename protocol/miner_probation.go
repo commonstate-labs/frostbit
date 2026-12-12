@@ -8,10 +8,12 @@ const (
 
 	                                                                          
 	                                                                          
-	ProductionActivationChurnEpochBlocks uint64 = 17280
-	Local20ActivationChurnEpochBlocks    uint64 = 20
-	DefaultActivationChurnMinQuota       int    = 2
-	DefaultActivationChurnDivisor        int    = 16
+	ProductionActivationChurnEpochBlocks        uint64 = 17280
+	Local20ActivationChurnEpochBlocks           uint64 = 20
+	DefaultActivationChurnMinQuota              int    = 2
+	ProductionActivationChurnMinQuotaV2         int    = 4
+	ProductionActivationChurnV2ActivationHeight uint64 = 6 * ProductionActivationChurnEpochBlocks                         
+	DefaultActivationChurnDivisor               int    = 16
 )
 
                                                                            
@@ -24,18 +26,28 @@ func MinerProbationMinBlocks(chainID uint64) uint64 {
 	return 0
 }
 
-                                                                                
-                                                                              
-                                                                      
-func ActivationChurnParams(chainID uint64) (epochBlocks uint64, minQuota, divisor int) {
+                                                                           
+                                                                           
+                                                                            
+func ActivationChurnParamsAt(chainID, height uint64) (epochBlocks uint64, minQuota, divisor int) {
 	switch chainID {
 	case ProductionChainID:
-		return ProductionActivationChurnEpochBlocks, DefaultActivationChurnMinQuota, DefaultActivationChurnDivisor
+		minQ := DefaultActivationChurnMinQuota
+		if height >= ProductionActivationChurnV2ActivationHeight {
+			minQ = ProductionActivationChurnMinQuotaV2
+		}
+		return ProductionActivationChurnEpochBlocks, minQ, DefaultActivationChurnDivisor
 	case Local20ChainID:
 		return Local20ActivationChurnEpochBlocks, DefaultActivationChurnMinQuota, DefaultActivationChurnDivisor
 	default:
 		return 0, 0, 0
 	}
+}
+
+                                                                                 
+                                                         
+func ActivationChurnParams(chainID uint64) (epochBlocks uint64, minQuota, divisor int) {
+	return ActivationChurnParamsAt(chainID, 0)
 }
 
                                                                                

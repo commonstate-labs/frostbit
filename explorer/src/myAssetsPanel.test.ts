@@ -23,6 +23,7 @@ vi.mock('./local20Wallet', async () => {
   return {
     local20ChainId: '0xc3c8',
     local20Wallet: reactive({ address: '', chainId: '0xc3c8', walletId: 'metamask' }),
+    getLocal20WalletName: (id: string) => ({ metamask: 'MetaMask', okx: 'OKX', 'io.rabby': 'Rabby' }[id] ?? id),
     importLocal20Assets: mocks.importLocal20Assets,
     local20WalletErrorMessage: (error: Error) => error.message,
   }

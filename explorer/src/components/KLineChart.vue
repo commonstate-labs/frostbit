@@ -13,6 +13,10 @@ import {
   createBlockTradeMerger, normalizeBlockSnapshot, planBlockChartUpdate,
   type BlockCandle, type BlockSnapshot, type BlockTrade,
 } from '../blockChartData'
+import {
+  dexPriceLineGroupId, planPriceLineOverlayDiff, selectVisiblePriceLines, toPriceLineOverlayCreate,
+  type ChartPriceLine,
+} from '../blockChartPriceLines'
 import { fmtAmt, getDecimals, getKnownDecimals, PRICE_SCALE_DECIMALS } from '../utils'
 
 const props = defineProps<{
@@ -24,12 +28,15 @@ const props = defineProps<{
   quoteToken?: string | number
   emptyText: string
   klineBuckets?: Record<string, BlockSnapshot[]>
+  priceLines?: ChartPriceLine[]
 }>()
+const emit = defineEmits<{ cancelOrder: [orderId: string] }>()
 
 const { locale } = useI18n()
 const ui = (zh: string, en: string) => locale.value === 'zh' ? zh : en
 const chartLocale = computed(() => ui('zh-CN', 'en-US'))
 const buckets = [1, 5, 20, 100]
+const bucketApproxLabel: Record<number, string> = { 1: '~5s', 5: '~25s', 20: '~2m', 100: '~8m' }
 const bucketKey = 'dex.kline.bucketBlocks'
 function storedBucket() {
   try {
@@ -150,6 +157,38 @@ function syncBars() {
   if (update === 'replace' && next.length) drawings.restore(chart)
   drawn = next
   lastBucket = selectedBucket.value
+  syncPriceLines(update === 'replace')
+}
+
+let renderedPriceLines = new Map<string, string>()
+
+function clearPriceLines() {
+  if (chart && renderedPriceLines.size) chart.removeOverlay({ groupId: dexPriceLineGroupId })
+  renderedPriceLines = new Map()
+}
+
+function syncPriceLines(forceReset = false) {
+  if (!chart || !drawn.length) {
+    if (renderedPriceLines.size) clearPriceLines()
+    return
+  }
+  if (forceReset && renderedPriceLines.size) clearPriceLines()
+  const refPrice = drawn[drawn.length - 1]?.bar.close
+  const visible = selectVisiblePriceLines(props.priceLines ?? [], refPrice)
+  const diff = planPriceLineOverlayDiff(renderedPriceLines, visible)
+  for (const id of diff.removeIds) chart.removeOverlay({ id, groupId: dexPriceLineGroupId })
+  for (const line of diff.update) {
+    chart.overrideOverlay({
+      id: line.id,
+      groupId: dexPriceLineGroupId,
+      points: [{ value: line.price }],
+      extendData: line,
+    })
+  }
+  for (const line of diff.create) {
+    chart.createOverlay(toPriceLineOverlayCreate(line, orderId => emit('cancelOrder', orderId)), 'candle_pane')
+  }
+  renderedPriceLines = diff.nextSignatures
 }
 
                                                                                           
@@ -266,6 +305,8 @@ function toggleFullscreen() {
 }
 
 watch([selectedBucket, candles], syncBars)
+watch(() => props.priceLines, () => syncPriceLines(false), { deep: true })
+watch(() => props.marketKey, () => clearPriceLines())
 watch(selectedBucket, (value) => {
   try { localStorage.setItem(bucketKey, String(value)) } catch {                           }
 })
@@ -280,7 +321,10 @@ onBeforeUnmount(() => {
   unmounted = true
   resize?.disconnect()
   document.removeEventListener('fullscreenchange', onFullscreen)
-  if (chart) drawings.detach(chart)
+  if (chart) {
+    clearPriceLines()
+    drawings.detach(chart)
+  }
   widget?.dispose()
   chart = undefined
 })
@@ -297,7 +341,8 @@ onBeforeUnmount(() => {
         <div class="kline-buckets" role="group" :aria-label="ui('每根 K 线的区块数', 'Blocks per candle')">
           <button v-for="bucket in buckets" :key="bucket" type="button"
             :class="{ active: selectedBucket === bucket }" :aria-pressed="selectedBucket === bucket"
-            @click="selectedBucket = bucket">{{ bucket }}{{ ui('块', 'B') }}</button>
+            :title="ui(`每根 K 线聚合 ${bucket} 个区块（按约 5 秒/块估算 ${bucketApproxLabel[bucket]}，空块节能期会拉长）`, `${bucket} blocks per bar (~${bucketApproxLabel[bucket].slice(1)} at ~5s/block; longer during idle blocks)`)"
+            @click="selectedBucket = bucket">{{ bucket }}{{ ui('块', 'B') }}<span class="bucket-approx"> · {{ bucketApproxLabel[bucket] }}</span></button>
         </div>
         <button type="button" class="kline-tool measure" :class="{ active: measuring }"
           :aria-pressed="!!measuring" :disabled="!ready || !candles.length"
@@ -410,6 +455,7 @@ onBeforeUnmount(() => {
   color: #f8fafc;
   background: rgba(99,102,241,0.2);
 }
+.bucket-approx { opacity: 0.72; font-weight: 600; }
 
 .kline-stats {
   display: flex;
@@ -518,6 +564,7 @@ onBeforeUnmount(() => {
   .kline-title-group { grid-area: 1 / 1; }
   .kline-tool.fullscreen { grid-area: 1 / 2; justify-self: end; }
   .kline-buckets { grid-area: 2 / 1; justify-self: start; gap: 2px; }
+  .bucket-approx { display: none; }
   .kline-tool.measure { grid-area: 2 / 2; justify-self: end; }
   .kline-stats { gap: 1px 10px; }
   .kline-stats div { gap: 3px; }

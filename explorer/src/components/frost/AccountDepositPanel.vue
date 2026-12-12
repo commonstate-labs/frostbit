@@ -11,6 +11,7 @@ import { toRawAmt } from '../../utils'
 import { assetMetadata, saveAssetMetadata } from '../../assetMetadata'
 import type { WitnessRequest } from '../../types'
 import { formatRechargeStageProgress } from '../../rechargeStageProgress'
+import { upsertBridgeTask } from '../../bridgeTaskStore'
 import ExternalWalletSelector from './ExternalWalletSelector.vue'
 
 export interface DepositTrackingState {
@@ -207,6 +208,11 @@ async function pollDexByEvent(saved: PendingDeposit, eventIndex: number, context
       retryAllowed.value = false
       dexTrackState.value = 'credited'
       dexStatus.value = t('depositFlow.dexCredited')
+      upsertBridgeTask({
+        id: `dep-${props.chain}-${saved.hash}-${eventIndex}`,
+        kind: 'deposit', chain: props.chain, witnessRequestId: req.request_id, nativeTxHash: saved.hash, depositEventIndex: eventIndex,
+        phase: 'completed',
+      })
       emit('tracked', { requestID: req.request_id, status: req.status, credited: true })
       return
     }
@@ -215,11 +221,21 @@ async function pollDexByEvent(saved: PendingDeposit, eventIndex: number, context
       retryAllowed.value = !recoveryBlocked.value
       dexTrackState.value = 'rejected'
       dexStatus.value = recoveryBlocked.value ? '' : t('depositFlow.dexFailed')
+      upsertBridgeTask({
+        id: `dep-${props.chain}-${saved.hash}-${eventIndex}`,
+        kind: 'deposit', chain: props.chain, witnessRequestId: req.request_id, nativeTxHash: saved.hash, depositEventIndex: eventIndex,
+        phase: 'failed',
+      })
       emit('tracked', { requestID: req.request_id, status: req.status, credited: false })
       return
     }
     dexTrackState.value = 'processing'
     dexStatus.value = t('depositFlow.autoProcessing', { status: dexStageLabel(req.status) })
+    upsertBridgeTask({
+      id: `dep-${props.chain}-${saved.hash}-${eventIndex}`,
+      kind: 'deposit', chain: props.chain, witnessRequestId: req.request_id, nativeTxHash: saved.hash, depositEventIndex: eventIndex,
+      phase: 'witnessing', stageText: req.status,
+    })
     emit('tracked', { requestID: req.request_id, status: req.status, credited: false })
     scheduleNextDexPoll(saved, eventIndex, context, generation, dexBackoffDelayMs(dexPollCount))
   } catch (cause) {

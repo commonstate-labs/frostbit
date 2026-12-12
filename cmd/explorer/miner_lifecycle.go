@@ -40,6 +40,56 @@ func (s *server) invalidateMinerNetworkStatusCache() {
 	s.minerListCache.DeleteFunc(func(key string) bool { return strings.HasPrefix(key, "status|") })
 }
 
+func (s *server) invalidateMinerListCache() {
+	if s == nil || s.minerListCache == nil {
+		return
+	}
+	s.minerListCache.DeleteFunc(func(key string) bool { return strings.HasPrefix(key, "list|") })
+}
+
+type minerListEarningsAvailable struct {
+	Available      bool              `json:"available"`
+	Generation     string            `json:"generation"`
+	SourceNode     string            `json:"source_node"`
+	FirstHeight    string            `json:"first_height"`
+	IndexedHeight  string            `json:"indexed_height"`
+	IndexedBlockID string            `json:"indexed_block_id"`
+	Partial        bool              `json:"partial"`
+	MissingBlocks  string            `json:"missing_blocks"`
+	Totals         map[string]string `json:"totals"`
+}
+
+func (s *server) enrichMinerListEarnings(ctx context.Context, raw []byte, addrs []string) []byte {
+	var envelope map[string]json.RawMessage
+	if json.Unmarshal(raw, &envelope) != nil || envelope == nil {
+		return raw
+	}
+	earningsRaw := json.RawMessage(`{"available":false}`)
+	if s != nil && s.indexDB != nil {
+		if batch, err := s.indexDB.GetMinerFBEarningsBatch(ctx, addrs); err == nil && batch != nil {
+			if b, merr := json.Marshal(minerListEarningsAvailable{
+				Available:      true,
+				Generation:     batch.Generation,
+				SourceNode:     batch.SourceNode,
+				FirstHeight:    batch.FirstHeight,
+				IndexedHeight:  batch.IndexedHeight,
+				IndexedBlockID: batch.IndexedBlockID,
+				Partial:        batch.Partial,
+				MissingBlocks:  batch.MissingBlocks,
+				Totals:         batch.Totals,
+			}); merr == nil {
+				earningsRaw = b
+			}
+		}
+	}
+	envelope["earnings"] = earningsRaw
+	merged, err := json.Marshal(envelope)
+	if err != nil || len(merged) > minerListMaxBodyBytes {
+		return raw
+	}
+	return merged
+}
+
                                                                               
                                                                            
                                                                                     
@@ -196,7 +246,11 @@ func (s *server) handleMinerList(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "configured node is required"})
 		return
 	}
-	cacheKey := fmt.Sprintf("list|%s|%s|%d|%s", node, state, limit, cursor)
+	holderSource := ""
+	if s.indexDB != nil {
+		holderSource = s.indexDB.HolderSource()
+	}
+	cacheKey := fmt.Sprintf("list|%s|%s|%d|%s|%s", node, state, limit, cursor, holderSource)
 	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 	defer cancel()
 	body, err := s.minerListCacheInstance().GetOrLoadWithTTL(ctx, cacheKey, func(loadCtx context.Context) ([]byte, int64, time.Duration, error) {
@@ -231,9 +285,19 @@ func (s *server) handleMinerList(w http.ResponseWriter, r *http.Request) {
 		var parsed struct {
 			Consistent bool   `json:"consistent"`
 			Error      string `json:"error"`
+			Items      []struct {
+				Address string `json:"address"`
+			} `json:"items"`
 		}
 		ttl := time.Duration(0)
 		if json.Unmarshal(raw, &parsed) == nil && parsed.Consistent && parsed.Error == "" {
+			addrs := make([]string, 0, len(parsed.Items))
+			for _, item := range parsed.Items {
+				if minerlifecycle.ValidAddress(item.Address) {
+					addrs = append(addrs, item.Address)
+				}
+			}
+			raw = s.enrichMinerListEarnings(loadCtx, raw, addrs)
 			ttl = minerListCacheTTL
 		}
 		return raw, int64(len(raw)), ttl, nil

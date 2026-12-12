@@ -15,9 +15,21 @@ type bls12381Schedule struct {
 	activationHeight  uint64
 }
 
+const (
+	                                                                                                                            
+	ProductionBLS12381PhaseAStartHeight uint64 = 103680
+	                                                                                                                           
+	ProductionBLS12381ActivationHeight uint64 = 120000
+)
+
 var (
 	bls12381ScheduleMu        sync.RWMutex
-	compiledBLS12381Schedules = map[uint64]bls12381Schedule{}
+	compiledBLS12381Schedules = map[uint64]bls12381Schedule{
+		ProductionChainID: {
+			phaseAStartHeight: ProductionBLS12381PhaseAStartHeight,
+			activationHeight:  ProductionBLS12381ActivationHeight,
+		},
+	}
 )
 
 func lookupBLS12381Schedule(chainID uint64) bls12381Schedule {

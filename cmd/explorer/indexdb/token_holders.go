@@ -179,6 +179,13 @@ func (idb *IndexDB) BindHolderSource(source string) {
 	idb.holderSource = source
 	idb.mu.Unlock()
 }
+
+                                                                       
+func (idb *IndexDB) HolderSource() string {
+	idb.mu.RLock()
+	defer idb.mu.RUnlock()
+	return idb.holderSource
+}
 func setHolderMetadata(batch *IndexBatch, meta *HolderMetadata) error {
 	raw, err := json.Marshal(meta)
 	if err != nil {

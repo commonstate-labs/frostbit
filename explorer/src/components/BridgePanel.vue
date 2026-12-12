@@ -6,7 +6,10 @@ import { useI18n } from 'vue-i18n'
 import { sendWalletTransaction, wallet, walletAvailable } from '../walletStore'
 import { fetchDepositAddress, fetchFrostWithdrawAvailability, fetchRechargeRewards, fetchWalletTransactionReceipt, fetchWithdrawResult, fetchTokens, fetchTxHistory, fetchWitnessRequests, fetchBTCIsolationPolicy, type DepositAddressResponse, type TokenInfo } from '../api'
 import { btcBudgetFields, type BTCIsolationPolicy } from '../btcIsolation'
-import { RECHARGE_ECONOMICS_LAUNCH_V1, type FrostWithdrawChainAvailability, type RechargeRewardAttribution, type RechargeRewardResponse, type TxRecord, type WithdrawResult, type WitnessRequest } from '../types'
+import { RECHARGE_ECONOMICS_LAUNCH_V1, type AccountInfo, type FrostWithdrawChainAvailability, type RechargeRewardAttribution, type RechargeRewardResponse, type TxRecord, type WithdrawResult, type WitnessRequest } from '../types'
+import { upsertBridgeTask } from '../bridgeTaskStore'
+import { evaluateWithdrawRentImpact } from '../rentWarning'
+import { local20WalletActionFeeRaw } from '../local20WalletActions'
 import { fmtAmt, toRawAmt } from '../utils'
 import { assetDisplayLabel, bridgeAssetLabel, formatAssetAmount, registeredAssetMetadata, resolveAssetAddress } from '../assetMetadata'
 import AssetIcon from './AssetIcon.vue'
@@ -1103,6 +1106,17 @@ async function submitRecharge() {
     const res = await sendWalletTransaction(node, txDesc)
     if (!current()) return
     if (proof && proof === routedProof.value && res?.txId) routedRequestID.value = String(res.txId)
+    if (res?.txId) {
+      upsertBridgeTask({
+        id: `dep-${res.txId}`,
+        kind: 'deposit',
+        chain: proof?.intent.chain || rChain.value || '',
+        asset: rTokenAddress.value,
+        witnessRequestId: String(res.txId),
+        nativeTxHash: proof?.hash || rNativeTxHash.value,
+        phase: 'witnessing',
+      })
+    }
     rResult.value = t('bridge.depositBroadcast') + (res?.txId ? t('bridge.txIdSuffix', { id: res.txId }) : '')
     rNativeTxHash.value = ''
   } catch (e: any) { if (current()) rResult.value = t('bridge.errorPrefix') + ': ' + (e.message || e) }
@@ -1116,6 +1130,24 @@ const wAmount = ref('')
 const wLoading = ref(false)
 const wBTCMaxFee = ref('')
 const wBTCMaxParts = ref('')
+const withdrawAccount = ref<AccountInfo | null>(null)
+const withdrawRentWarning = computed(() => {
+  if (!withdrawAccount.value || !selectedWithdrawToken.value) return null
+  const display = String(wAmount.value ?? '').trim()
+  let raw = 0n
+  if (display && /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(display)) {
+    const dec = selectedWithdrawToken.value.decimals ?? 8
+    if ((display.split('.')[1]?.length ?? 0) <= dec) {
+      try { raw = BigInt(toRawAmt(display, dec)) } catch { raw = 0n }
+    }
+  }
+  return evaluateWithdrawRentImpact({
+    account: withdrawAccount.value,
+    tokenAddress: selectedWithdrawToken.value.address,
+    withdrawAmountRaw: raw,
+    runtimeFeeRaw: BigInt(local20WalletActionFeeRaw),
+  })
+})
 function cancelWithdrawSubmission() {
   withdrawController?.abort()
   withdrawController = undefined
@@ -1202,6 +1234,15 @@ async function submitWithdraw() {
     if (res?.txId) {
       submittedSummary.value = summary
       selectedResult.value = { requestTxID: String(res.txId) }
+      upsertBridgeTask({
+        id: `wd-${res.txId}`,
+        kind: 'withdraw',
+        chain: token.native_chain || '',
+        asset: summary.asset,
+        amountText: `${summary.amount} ${summary.asset}`,
+        requestTxId: String(res.txId),
+        phase: 'submitted',
+      })
     }
     wToAddress.value = ''
     wAmount.value = ''
@@ -1521,7 +1562,7 @@ async function submitWithdraw() {
           <strong>{{ withdrawAvailabilityHeadline }}</strong>
           <span v-if="withdrawAvailabilityDetail">{{ withdrawAvailabilityDetail }}</span>
         </div>
-        <WithdrawAvailableBalance :node="node" :token="selectedWithdrawToken" @balances="holdings.balances.value = $event" />
+        <WithdrawAvailableBalance :node="node" :token="selectedWithdrawToken" @balances="holdings.balances.value = $event" @account="withdrawAccount = $event" />
       </div>
 
       <div class="field-group">
@@ -1550,6 +1591,18 @@ async function submitWithdraw() {
 
       <p v-if="!(isBTCWithdraw && btcPolicy?.active)" class="field-note" data-testid="withdraw-batch-rule-hint">{{ t('bridge.withdrawBatchRuleHint', { size: isBTCWithdraw ? 256 : 64, blocks: 100 }) }}</p>
       <p class="field-note amber withdrawal-warning">{{ t('withdrawClaim.requestRisk') }}<template v-if="selectedWithdrawToken?.native_chain?.toUpperCase() !== 'BTC'"> {{ t('withdrawClaim.expiryShort') }}</template></p>
+      <div v-if="withdrawRentWarning" class="withdraw-rent-warning" :class="'is-' + withdrawRentWarning.severity" role="status">
+        <template v-if="withdrawRentWarning.reason === 'lose_exempt_asset'">
+          {{ locale.startsWith('zh')
+            ? `租金提醒：本次提现后将低于创世免租资产门槛，且名义 FB 约为 ${fmtAmt(withdrawRentWarning.projectedNominalFbRaw, 8)} FB（< 10 FB），账户将进入按块收租状态。建议保留 ≥ 10 FB 免租。`
+            : `State Rent notice: withdrawing this drops below the genesis rent-exempt asset threshold with ~${fmtAmt(withdrawRentWarning.projectedNominalFbRaw, 8)} FB (< 10 FB), activating per-block rent. Keep ≥ 10 FB to stay exempt.` }}
+        </template>
+        <template v-else>
+          {{ locale.startsWith('zh')
+            ? `租金提醒：账户名义 FB 预计降至 ${fmtAmt(withdrawRentWarning.projectedNominalFbRaw, 8)} FB（< 10 FB 免租门槛），将按块扣除状态租金。建议留足 10 FB 免租。`
+            : `State Rent notice: nominal FB will drop to ~${fmtAmt(withdrawRentWarning.projectedNominalFbRaw, 8)} FB (below the 10 FB rent-free floor) and accrue per-block rent.` }}
+        </template>
+      </div>
       <button type="button" class="submit-btn amber" @click="submitWithdraw" :disabled="wLoading || !wallet.connected || bridgeTokenLoading || !selectedWithdrawToken || selectedWithdrawBlocked || (Boolean(selectedWithdrawToken?.native_contract) && !withdrawMetadataReady) || !wToAddress.trim() || !wAmount">
         <svg v-if="wLoading" class="spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
         {{ wLoading ? t('bridge.submitting') : t('bridge.submitWithdraw') }}
@@ -1793,6 +1846,9 @@ async function submitWithdraw() {
 .status-chip.failed, .status-chip.fail { background: rgba(239,68,68,0.12); color: #f87171; border-color: rgba(239,68,68,0.3); }
 .status-chip.pending { background: rgba(245,158,11,0.12); color: #fbbf24; border-color: rgba(245,158,11,0.3); }
 .status-chip.cancelled { background: rgba(100,116,139,.14); color: #cbd5e1; border-color: rgba(100,116,139,.3); }
+.withdraw-rent-warning { margin: 8px 0 12px; padding: 9px 11px; border-radius: 8px; font-size: 0.78rem; line-height: 1.45; }
+.withdraw-rent-warning.is-warn { background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.38); color: #fcd34d; }
+.withdraw-rent-warning.is-danger { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; }
 
 @media (max-width: 720px) {
   .form-card { padding: 22px; }

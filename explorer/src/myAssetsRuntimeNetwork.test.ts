@@ -15,7 +15,7 @@ vi.mock('./local20Wallet', async () => {
   const { reactive } = await import('vue')
   return { local20ChainId: '0xc3c8', local20Wallet: reactive({
     address: '0x1111111111111111111111111111111111111111', chainId: '0xc3c8', walletId: 'metamask',
-  }), importLocal20Assets: mocks.importLocal20Assets, local20WalletErrorMessage: (error: Error) => error.message }
+  }), getLocal20WalletName: (id: string) => id === 'metamask' ? 'MetaMask' : id, importLocal20Assets: mocks.importLocal20Assets, local20WalletErrorMessage: (error: Error) => error.message }
 })
 afterEach(() => { vi.unstubAllGlobals() })
 

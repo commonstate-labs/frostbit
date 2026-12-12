@@ -98,7 +98,7 @@ export interface BlockInfo {
 }
 
                                                       
-                                                                                                           
+                                                                                                                  
 export interface OfflineReportInfo {
   index: number
   address?: string

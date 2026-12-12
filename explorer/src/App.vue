@@ -27,7 +27,10 @@ const RecentTxsPanel = defineAsyncComponent(() => import('./components/RecentTxs
 const ReferralPanel = defineAsyncComponent(() => import('./components/ReferralPanel.vue'))
 const UserActivityPanel = defineAsyncComponent(() => import('./components/UserActivityPanel.vue'))
 const CampaignsPanel = defineAsyncComponent(() => import('./components/CampaignsPanel.vue'))
+const BridgeProgressCapsule = defineAsyncComponent(() => import('./components/BridgeProgressCapsule.vue'))
 import { explorerStore, addExplorer, removeExplorer } from './explorerStore'
+import { wallet } from './walletStore'
+import { setBridgeCapsuleContext, stopBridgeTaskPolling } from './bridgeTaskStore'
 import { parseDetailRoute, setDetailNodeContext, recordRouteTrail, resolveDetailBackHash } from './detailRoutes'
 import { formatPageTitle, resolveHtmlLang, type AppTab } from './pageTitle'
 import { txModal, openTxModal, closeTxModal, handleTxLinkClick } from './txModal'
@@ -175,6 +178,9 @@ function selectTab(tab: TabType) {
 function handleNavigateTab(tab: string) {
   if (VALID_TABS.has(tab as TabType)) selectTab(tab as TabType)
 }
+function handleCapsuleNavigate(hash: string) {
+  if (hash) window.location.hash = hash
+}
 async function loadDefaults() {
   const epoch = ++explorerContextEpoch
   explorerContextLoading.value = true
@@ -259,6 +265,11 @@ function onHeaderKeydown(e: KeyboardEvent) {
     morePopoverOpen.value = false
   }
 }
+watch(
+  () => [wallet.address, selectedProtocolNode.value, activeTab.value, explorerStore.current] as const,
+  ([addr, node, tab]) => setBridgeCapsuleContext({ address: addr, node, activeTab: tab }),
+  { immediate: true },
+)
 onMounted(() => {
   window.addEventListener('hashchange', onHashChange)
   window.addEventListener('vite:preloadError', onDetailResourceFailure)
@@ -273,6 +284,7 @@ onMounted(() => {
 onUnmounted(() => {
   appDisposed = true
   explorerContextEpoch++
+  stopBridgeTaskPolling()
   closeTxModal()
   window.removeEventListener('hashchange', onHashChange)
   window.removeEventListener('vite:preloadError', onDetailResourceFailure)
@@ -499,6 +511,8 @@ onUnmounted(() => {
         <span class="mono text-gray-500">#{{ detailRoute?.kind || activeTab }}</span>
       </div>
     </footer>
+
+    <BridgeProgressCapsule @navigate="handleCapsuleNavigate" />
 
     <GlobalTxModal
       v-if="txModal.open"

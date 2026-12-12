@@ -112,7 +112,7 @@ function toggleRound(index: number) {
         <div class="metrics-grid">
            <div class="m-box">
               <span class="m-label">Transactions</span>
-              <span class="m-val">{{ formatNumber(block.tx_count) }}</span>
+              <span class="m-val tx-metric-val">{{ formatNumber(block.tx_count) }}<span v-if="block.tx_count === 0" class="eco-badge" data-testid="block-detail-eco-badge" :title="t('search.ecoModeDesc')">{{ t('search.ecoMode') }}</span></span>
            </div>
            <div class="m-box">
               <span class="m-label">Height</span>
@@ -156,8 +156,8 @@ function toggleRound(index: number) {
           <span v-if="rep.address" class="or-addr mono link" @click="emit('addressClick', rep.address)">
             {{ rep.address }}
           </span>
-          <span v-else class="or-addr-missing">
-            (address unresolved — Explorer needs --node-data-dir to decode)
+          <span v-else class="or-addr-missing" data-testid="offline-report-unresolved">
+            {{ t('search.offlineAddressUnavailable') }}
           </span>
         </div>
       </div>
@@ -224,6 +224,7 @@ function toggleRound(index: number) {
         </table>
         <div v-if="!block.transactions || block.transactions.length === 0" class="empty-state-mini py-20">
            No transactions in this block.
+           <p v-if="block.tx_count === 0" class="eco-note" data-testid="block-detail-eco-note">{{ t('search.ecoModeDesc') }}</p>
         </div>
       </div>
     </section>
@@ -420,6 +421,13 @@ function toggleRound(index: number) {
 .link:hover { color: #6366f1; text-decoration-style: solid; }
 
 .empty-state-mini { text-align: center; padding: 20px 0; color: #334155; }
+.tx-metric-val { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.eco-badge {
+  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.12);
+  color: #6ee7b7; font-size: 0.68rem; font-weight: 600; cursor: help;
+}
+.eco-note { margin: 8px auto 0; max-width: 560px; color: #94a3b8; font-size: 0.78rem; line-height: 1.6; }
 .mono { font-family: 'JetBrains Mono', monospace; }
 @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 .animate-fade-in { animation: fadeIn 0.4s ease-out; }

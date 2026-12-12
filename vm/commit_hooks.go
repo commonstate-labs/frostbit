@@ -386,7 +386,7 @@ func (x *Executor) processLivenessHooks(b *pb.Block, sv StateView) (*pb.FrostAct
 	if x.LivenessTracker == nil || b.Header == nil {
 		return nil, false, nil
 	}
-	if err := x.applyChainProbationPolicy(); err != nil {
+	if err := x.applyChainProbationPolicy(b.Header.Height); err != nil {
 		return nil, false, err
 	}
 	                                                                        
@@ -2487,7 +2487,7 @@ func (x *Executor) processMinerExitUnlocks(b *pb.Block, sv StateView) error {
 	}
 
 	if x.LivenessTracker != nil {
-		if err := x.applyChainProbationPolicy(); err != nil {
+		if err := x.applyChainProbationPolicy(b.Header.Height); err != nil {
 			return err
 		}
 	}

@@ -2,7 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { TokenInfo } from '../../api'
-import type { TokenBalance } from '../../types'
+import type { AccountInfo, TokenBalance } from '../../types'
 import { wallet } from '../../walletStore'
 import { baseHttp } from '../../explorerStore'
 import { assetDisplayLabel } from '../../assetMetadata'
@@ -10,10 +10,14 @@ import { fmtAmt } from '../../utils'
 import { createSubscriptionTimeout, useWebSocket } from '../../useWebSocket'
 
 const props = defineProps<{ node: string; token?: TokenInfo }>()
-const emit = defineEmits<{ (event: 'balances', value: Record<string, TokenBalance> | null): void }>()
+const emit = defineEmits<{
+  (event: 'balances', value: Record<string, TokenBalance> | null): void
+  (event: 'account', value: AccountInfo | null): void
+}>()
 const { t } = useI18n()
 const { subscribe, refreshSubscription, unsubscribe, connected } = useWebSocket()
 const balances = ref<Record<string, TokenBalance> | null>(null)
+const accountSnapshot = ref<AccountInfo | null>(null)
 const loading = ref(false)
 const failed = ref(false)
 let generation = 0
@@ -21,6 +25,7 @@ let listener: ((data: any) => void) | null = null
 const canRead = computed(() => Boolean(props.node && wallet.connected && wallet.address))
 const responseTimeout = createSubscriptionTimeout(() => {
   balances.value = null
+  accountSnapshot.value = null
   loading.value = false
   failed.value = true
 })
@@ -37,7 +42,11 @@ const availableRaw = computed(() => {
 })
 const amount = computed(() => availableRaw.value === null ? '' : fmtAmt(availableRaw.value, props.token?.decimals ?? props.token?.address))
 const assetLabel = computed(() => assetDisplayLabel(props.token?.address) || props.token?.icon_asset || props.token?.symbol || '')
-watch([balances, loading, failed, connected], () => emit('balances', canRead.value && connected.value && !loading.value && !failed.value ? balances.value : null))
+watch([balances, accountSnapshot, loading, failed, connected], () => {
+  const ready = canRead.value && connected.value && !loading.value && !failed.value
+  emit('balances', ready ? balances.value : null)
+  emit('account', ready ? accountSnapshot.value : null)
+})
 
 function stopSubscription() {
   generation++
@@ -49,6 +58,7 @@ function stopSubscription() {
 function startSubscription() {
   stopSubscription()
   balances.value = null
+  accountSnapshot.value = null
   loading.value = false
   failed.value = false
   if (!canRead.value) return
@@ -66,9 +76,11 @@ function startSubscription() {
     if (data?.error || !data?.account || data.account.address !== address ||
         (data.account.balances !== undefined && (!data.account.balances || typeof data.account.balances !== 'object' || Array.isArray(data.account.balances)))) {
       balances.value = null
+      accountSnapshot.value = null
       failed.value = true
       return
     }
+    accountSnapshot.value = data.account
     balances.value = data.account.balances || {}
     failed.value = false
   }

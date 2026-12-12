@@ -62,6 +62,16 @@ export function detailRouteHref(kind: DetailKind, id: string, node = contextNode
   return `#${kind}/${encodeURIComponent(id)}${query}`
 }
 
+export function detailRouteUrl(kind: DetailKind, id: string, node = contextNode, loc?: Pick<Location, 'origin' | 'pathname' | 'href'>): string {
+  const resolvedId = kind === 'tx' ? normalizeTxId(id) : id
+  if (!validID(kind, resolvedId)) return ''
+  const href = detailRouteHref(kind, resolvedId, node)
+  const current = loc ?? (typeof window !== 'undefined' ? window.location : undefined)
+  if (!current) return href
+  if (current.origin && current.origin !== 'null') return `${current.origin}${current.pathname || '/'}${href}`
+  try { return new URL(href, current.href).href } catch { return href }
+}
+
 export function navigateToDetail(kind: DetailKind, id: string, node = contextNode) {
   window.location.hash = detailRouteHref(kind, id, node)
 }

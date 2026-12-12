@@ -30,6 +30,9 @@ import {
   resolveSpotReferencePrice,
   type PriceReferenceSource,
 } from '../limitPriceGuard'
+import { rawPriceToChartNumber } from '../blockChartData'
+import type { ChartPriceLine } from '../blockChartPriceLines'
+import { previewSpotOrderFee } from '../tradingFeePreview'
 import './tradingLayout.css'
 
 const props = defineProps<{
@@ -38,7 +41,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ switchSubTab: [value: 'spot' | 'futures'], selectTx: [txId: string] }>()
 
-                                         
 const { t, locale } = useI18n()
 const selectedNode = ref(props.defaultNode || '')
 const { orderKind, vOrderType } = useOrderHistoryType(selectedNode, 'Order')
@@ -758,6 +760,48 @@ async function cancelOrder(order: MyOrderEntry) {
     cancellingId.value = ''
   }
 }
+
+const spotFeePreview = computed(() => previewSpotOrderFee({
+  side: orderSide.value,
+  orderKind: isMarketOrder.value ? 'market' : 'limit',
+  priceRaw: orderPriceRaw.value,
+  qtyRaw: orderAmountRaw.value,
+  bestBidRaw: bestBidRaw.value && /^\d+$/.test(bestBidRaw.value) ? BigInt(bestBidRaw.value) : null,
+  bestAskRaw: bestAskRaw.value && /^\d+$/.test(bestAskRaw.value) ? BigInt(bestAskRaw.value) : null,
+  baseToken: baseAmountToken.value,
+  quoteToken: quoteAmountToken.value,
+  baseSymbol: baseSymbol.value,
+  quoteSymbol: quoteSymbol.value,
+}))
+
+const spotChartPriceLines = computed<ChartPriceLine[]>(() => {
+  if (!wallet.connected || !selectedPair.value || orderCoverage.value.open_orders_unverified) return []
+  const lines: ChartPriceLine[] = []
+  for (const o of myOrders.value) {
+    if (o.status !== 'open' || o.pair !== selectedPair.value) continue
+    const priceNum = rawPriceToChartNumber(o.price, baseAmountToken.value, quoteAmountToken.value)
+    if (priceNum <= 0) continue
+    const isBuy = (o.side || '').toUpperCase() === 'BUY'
+    const qtyText = fmtAmt(o.amount, baseAmountToken.value)
+    lines.push({
+      id: `spot-order-${o.order_id}`,
+      kind: 'order',
+      price: priceNum,
+      label: `${isBuy ? ui('买', 'Buy') : ui('卖', 'Sell')} ${qtyText}`,
+      priceText: formatOrderBookPrice(o.price),
+      color: isBuy ? '#10b981' : '#ef4444',
+      dashed: true,
+      orderId: o.order_id,
+      cancelling: cancellingId.value === o.order_id,
+    })
+  }
+  return lines
+})
+
+function cancelOrderById(orderId: string) {
+  const target = myOrders.value.find(o => o.order_id === orderId && o.status === 'open')
+  if (target) void cancelOrder(target)
+}
 </script>
 
 
@@ -827,6 +871,8 @@ async function cancelOrder(order: MyOrderEntry) {
           :quote-token="quoteAmountToken"
           :empty-text="t('trading.waitingActivity')"
           :kline-buckets="klineBuckets"
+          :price-lines="spotChartPriceLines"
+          @cancel-order="cancelOrderById"
         />
       </section>
 
@@ -971,6 +1017,25 @@ async function cancelOrder(order: MyOrderEntry) {
         </details>
       </div>
       <div v-if="wallet.connected" class="ticket-actions">
+        <div
+          v-if="selectedPair"
+          class="fee-highlight-pill"
+          :class="spotFeePreview.role === 'maker' ? 'is-maker' : (spotFeePreview.role === 'taker_crossing' ? 'is-crossing' : 'is-market')"
+          data-testid="spot-fee-highlight"
+        >
+          <template v-if="spotFeePreview.role === 'maker'">
+            <span>{{ ui('挂单 Maker 0% 费率 · 成交倒赚 +0.04%', 'Maker 0% fee · Earn +0.04% rebate') }}</span>
+            <b v-if="spotFeePreview.amountRaw !== null && orderPrecisionAvailable">+{{ fmtAmt(spotFeePreview.amountRaw.toString(), spotFeePreview.assetToken) }} {{ spotFeePreview.assetSymbol }}</b>
+          </template>
+          <template v-else-if="spotFeePreview.role === 'taker_crossing'">
+            <span>{{ ui('当前价穿盘口将立即吃单（0.05%），挂入盘口内可倒赚 +0.04%', 'Crosses book (0.05% taker); place inside spread to earn +0.04%') }}</span>
+            <b v-if="spotFeePreview.amountRaw !== null && orderPrecisionAvailable">−{{ fmtAmt(spotFeePreview.amountRaw.toString(), spotFeePreview.assetToken) }} {{ spotFeePreview.assetSymbol }}</b>
+          </template>
+          <template v-else>
+            <span>{{ ui('市价吃单 Taker 0.05%（改用限价挂单可倒赚 +0.04%）', 'Market Taker 0.05% (use Limit Maker to earn +0.04%)') }}</span>
+            <b v-if="spotFeePreview.amountRaw !== null && orderPrecisionAvailable">−{{ fmtAmt(spotFeePreview.amountRaw.toString(), spotFeePreview.assetToken) }} {{ spotFeePreview.assetSymbol }}</b>
+          </template>
+        </div>
         <div v-if="orderValidation" class="form-hint error">{{ orderValidation }}</div>
 
         <button

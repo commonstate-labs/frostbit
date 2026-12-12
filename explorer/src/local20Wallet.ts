@@ -5,7 +5,14 @@ import { activeWalletChainId, activeWalletNetworkName, isLocal20Node, local20Cha
 import { prepareLocal20WitnessRegistration, submitLocal20WitnessRegistration } from './local20WitnessRegistration'
 import { local20WalletActionTypedData, prepareLocal20WalletAction, submitLocal20WalletAction, type WalletTransactionDescription } from './local20WalletActions'
 
-export type Local20WalletID = 'metamask' | 'okx'
+export type Local20WalletID = string
+
+export interface DiscoveredLocal20Wallet {
+  id: Local20WalletID
+  name: string
+  rdns?: string
+  icon?: string
+}
 
 export interface Local20TransactionOptions {
   signal?: AbortSignal
@@ -33,9 +40,9 @@ export interface Local20BatchResult extends Local20BatchProgress {
 
 export { local20ChainId, local20NetworkConfigured } from './local20Network'
 
-export const local20WalletNames = { metamask: 'MetaMask', okx: 'OKX Wallet' } as const
+export const local20WalletNames: Record<string, string> = { metamask: 'MetaMask', okx: 'OKX Wallet', injected: 'Browser Wallet' }
 
-const state = reactive({ address: '', chainId: '', walletId: '' as Local20WalletID | '', busy: false })
+const state = reactive({ address: '', chainId: '', walletId: '' as Local20WalletID, busy: false })
 export const local20Wallet = readonly(state)
 
 type EvmProvider = InjectedProvider & {
@@ -48,7 +55,48 @@ type EvmProvider = InjectedProvider & {
   isPhantom?: boolean
 }
 
-const announcedProviders = new Map<Local20WalletID, EvmProvider>()
+const announcedProviders = new Map<string, EvmProvider>()
+const discoveredMeta = reactive<DiscoveredLocal20Wallet[]>([])
+export const discoveredLocal20Wallets = readonly(discoveredMeta)
+const MAX_WALLET_ICON_BYTES = 65536
+const RASTER_ICON_RE = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i
+const SVG_ICON_RE = /^data:image\/svg\+xml;base64,([A-Za-z0-9+/=]+)$/i
+const UNSAFE_SVG_RE = /<(?:script|foreignobject|iframe|object|embed)\b|javascript:|vbscript:|\son[a-z]+\s*=|href\s*=\s*["']\s*https?:/i
+const SAFE_RDNS_RE = /^[a-z0-9](?:[a-z0-9.-]{0,126}[a-z0-9])?$/i
+const SAFE_WALLET_ID_RE = /^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$/i
+
+export function sanitizeWalletIconDataUri(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > MAX_WALLET_ICON_BYTES) return undefined
+  if (RASTER_ICON_RE.test(trimmed)) return trimmed
+  const svgMatch = SVG_ICON_RE.exec(trimmed)
+  if (!svgMatch) return undefined
+  try {
+    const decoded = atob(svgMatch[1])
+    if (UNSAFE_SVG_RE.test(decoded)) return undefined
+    return trimmed
+  } catch {
+    return undefined
+  }
+}
+
+export function getLocal20WalletName(id: string): string {
+  if (!id) return ''
+  const found = discoveredMeta.find(w => w.id === id)
+  if (found?.name) return found.name
+  return local20WalletNames[id] ?? id
+}
+
+export function getLocal20WalletIcon(id: string): string | undefined {
+  return discoveredMeta.find(w => w.id === id)?.icon
+}
+
+function upsertDiscoveredMeta(entry: DiscoveredLocal20Wallet) {
+  const idx = discoveredMeta.findIndex(w => w.id === entry.id)
+  if (idx >= 0) discoveredMeta[idx] = { ...discoveredMeta[idx], ...entry, icon: entry.icon ?? discoveredMeta[idx].icon }
+  else discoveredMeta.push(entry)
+}
 const STORAGE_KEY = 'dex_local20_wallet_id'
 const RECOVERY_DELAYS_MS = [300, 1000, 2500] as const
 const WAKE_THROTTLE_MS = 1500
@@ -72,7 +120,16 @@ function isProvider(value: unknown): value is EvmProvider {
 }
 
 function isWalletID(value: unknown): value is Local20WalletID {
-  return value === 'metamask' || value === 'okx'
+  return typeof value === 'string' && SAFE_WALLET_ID_RE.test(value)
+}
+
+function normalizeEip6963Id(rdns: unknown): string {
+  if (typeof rdns !== 'string') return ''
+  const clean = rdns.trim().toLowerCase()
+  if (!SAFE_RDNS_RE.test(clean)) return ''
+  if (clean === 'io.metamask') return 'metamask'
+  if (clean === 'com.okx.wallet') return 'okx'
+  return clean
 }
 
 function readStoredWallet(): Local20WalletID | '' {
@@ -103,12 +160,18 @@ export function discoverLocal20Wallets() {
   if (!discoveryStarted) {
     discoveryStarted = true
     window.addEventListener('eip6963:announceProvider', (event: Event) => {
-      const detail = (event as CustomEvent<{ info?: { rdns?: string }; provider?: unknown }>).detail
+      const detail = (event as CustomEvent<{ info?: { rdns?: string; name?: string; icon?: string }; provider?: unknown }>).detail
       if (!isProvider(detail?.provider)) return
-      const rdns = detail.info?.rdns
-      const id: Local20WalletID | '' = rdns === 'io.metamask' ? 'metamask' : rdns === 'com.okx.wallet' ? 'okx' : ''
+      const id = normalizeEip6963Id(detail.info?.rdns)
       if (!id) return
-      announcedProviders.set(id, detail.provider)
+      if (!announcedProviders.has(id)) announcedProviders.set(id, detail.provider)
+      const rawName = typeof detail.info?.name === 'string' ? detail.info.name.trim().slice(0, 48) : ''
+      upsertDiscoveredMeta({
+        id,
+        rdns: detail.info?.rdns?.trim().toLowerCase(),
+        name: local20WalletNames[id] ?? (rawName || id),
+        icon: sanitizeWalletIconDataUri(detail.info?.icon),
+      })
       if (local20NetworkConfigured && recoveryPending && !selectedProvider && !state.busy && preferredWalletId === id) {
         void trySilentRestore(id).then(result => { if (result === 'empty') stopRecovery() })
       }
@@ -117,11 +180,45 @@ export function discoverLocal20Wallets() {
   window.dispatchEvent(new Event('eip6963:requestProvider'))
 }
 
+function findFallbackInjectedProvider(): EvmProvider | undefined {
+  const injected = window.ethereum as EvmProvider | undefined
+  if (!isProvider(injected)) return undefined
+  if (injected === window.okxwallet) return undefined
+  for (const known of announcedProviders.values()) {
+    if (known === injected) return undefined
+  }
+  const candidates = [...new Set(injected.providers ?? [injected])].filter(isProvider)
+  const nonMetaMaskOrOkx = candidates.filter(p => (
+    p !== window.okxwallet && !p.isOkxWallet && !p.isOKXWallet && !Array.from(announcedProviders.values()).includes(p)
+  ))
+  return nonMetaMaskOrOkx.length === 1 && !nonMetaMaskOrOkx[0].isMetaMask ? nonMetaMaskOrOkx[0] : undefined
+}
+
+export function listAvailableLocal20Wallets(): DiscoveredLocal20Wallet[] {
+  discoverLocal20Wallets()
+  const result: DiscoveredLocal20Wallet[] = [
+    { id: 'metamask', name: local20WalletNames.metamask },
+    { id: 'okx', name: local20WalletNames.okx },
+  ]
+  const seen = new Set<string>(['metamask', 'okx'])
+  for (const w of discoveredMeta) {
+    if (seen.has(w.id)) continue
+    seen.add(w.id)
+    result.push({ ...w })
+  }
+  if (!seen.has('injected') && findFallbackInjectedProvider()) {
+    result.push({ id: 'injected', name: local20WalletNames.injected })
+  }
+  return result
+}
+
 function findProvider(id: Local20WalletID): EvmProvider | undefined {
   discoverLocal20Wallets()
   const announced = announcedProviders.get(id)
   if (announced) return announced
   if (id === 'okx') return isProvider(window.okxwallet) ? window.okxwallet : undefined
+  if (id === 'injected') return findFallbackInjectedProvider()
+  if (id !== 'metamask') return undefined
   const injected = window.ethereum as EvmProvider | undefined
   const candidates = [...new Set(injected?.providers ?? [injected])].filter(provider => (
     isProvider(provider) && provider.isMetaMask && provider !== window.okxwallet
@@ -146,18 +243,24 @@ class Local20WalletError extends Error {
 
 function errorCode(error: unknown): number {
   if (!error || typeof error !== 'object') return 0
-  const record = error as { code?: unknown; data?: { originalError?: { code?: unknown } } }
-  return Number(record.data?.originalError?.code ?? record.code ?? 0)
+  const record = error as { code?: unknown; data?: { code?: unknown; originalError?: { code?: unknown } } }
+  return Number(record.data?.originalError?.code ?? record.data?.code ?? record.code ?? 0)
 }
 
 export function local20WalletErrorMessage(error: unknown, english: boolean): string {
-  if (errorCode(error) === 4001) return english ? 'Request cancelled in wallet.' : '已在钱包中取消。'
+  const code = errorCode(error)
+  if (code === 4001) return english ? 'Request cancelled in wallet.' : '已在钱包中取消。'
+  if (code === 4100) {
+    return english
+      ? 'Wallet is not authorized for this account. Unlock or reconnect your wallet and try again.'
+      : '钱包尚未授权当前账户签名，请在钱包扩展中解锁或重新连接后重试。'
+  }
   if (error instanceof Local20WalletError) {
     switch (error.kind) {
       case 'disabled': return english ? 'Wallet transactions are not configured for this Explorer network.' : '当前 Explorer 网络尚未配置钱包交易。'
       case 'busy': return english ? 'Finish the current wallet request first.' : '请先完成当前钱包请求。'
       case 'missing': {
-        const name = error.id ? local20WalletNames[error.id] : ''
+        const name = error.id ? getLocal20WalletName(error.id) : ''
         return english ? `${name} browser extension was not detected.` : `未检测到 ${name} 浏览器扩展。`
       }
       case 'account': return english ? 'Select an Ethereum account in the wallet.' : '请在钱包里选一个以太坊账户。'
@@ -529,6 +632,27 @@ async function withLocal20SigningContext<T>(
   })
 }
 
+async function signTypedDataWithReauth(
+  provider: EvmProvider,
+  address: string,
+  payloadJson: string,
+  assertActive: () => void,
+): Promise<unknown> {
+  try {
+    return await provider.request({ method: 'eth_signTypedData_v4', params: [address, payloadJson] })
+  } catch (err) {
+    if (errorCode(err) !== 4100) throw err
+    assertActive()
+    const authorized = accountOf(await provider.request({ method: 'eth_requestAccounts' }))
+    if (!authorized) throw err
+    if (authorized !== address) throw new Local20WalletError('changed')
+    assertActive()
+    await checkWalletContext(provider, address)
+    assertActive()
+    return provider.request({ method: 'eth_signTypedData_v4', params: [address, payloadJson] })
+  }
+}
+
 export async function registerLocal20Witness(
   node: string,
   address: string,
@@ -544,7 +668,7 @@ export async function registerLocal20Witness(
     assertActive()
     options.onSigning?.()
     assertActive()
-    const signature = await provider.request({ method: 'eth_signTypedData_v4', params: [address, JSON.stringify(typedData)] })
+    const signature = await signTypedDataWithReauth(provider, address, JSON.stringify(typedData), assertActive)
     assertActive()
     await checkWalletContext(provider, address)
     assertActive()
@@ -562,10 +686,9 @@ export async function sendLocal20WalletTransaction(node: string, description: Wa
     assertActive()
     await checkWalletContext(provider, address)
     assertActive()
-    const signature = await provider.request({
-      method: 'eth_signTypedData_v4',
-      params: [address, JSON.stringify(local20WalletActionTypedData(intent))],
-    })
+    const signature = await signTypedDataWithReauth(
+      provider, address, JSON.stringify(local20WalletActionTypedData(intent)), assertActive,
+    )
     assertActive()
     await checkWalletContext(provider, address)
     assertActive()

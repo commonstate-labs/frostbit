@@ -7,9 +7,9 @@ import { fetchTx, fetchTokens } from '../api'
 import { assetDisplayLabel, assetMetadataForAddress, needsAssetIdentity, formatAssetAmount, transactionValueAsset } from '../assetMetadata'
 import TxTypeRenderer from './TxTypeRenderer.vue'
 import WithdrawClaimPanel from './frost/WithdrawClaimPanel.vue'
-import { detailRouteHref } from '../detailRoutes'
+import { detailRouteHref, detailRouteUrl } from '../detailRoutes'
 import { txPendingDiagnostics } from '../txPendingDiagnostics'
-import { Users } from 'lucide-vue-next'
+import { Check, Copy, Link2, Users } from 'lucide-vue-next'
 
 const { t, locale } = useI18n()
 
@@ -131,7 +131,7 @@ watch(() => ({
     void loadTx()
   }
 }, { immediate: true })
-onUnmounted(() => { requestSequence++; requestController?.abort() })
+onUnmounted(() => { requestSequence++; requestController?.abort(); clearCopyFeedback() })
 
                                                                              
                                                                      
@@ -176,9 +176,55 @@ function statusInfo(status?: string) {
   return { class: 'tc-warn', label: t('txDetail.statusPending'), icon: 'clock' }
 }
 
-function copyToClipboard(text: string) {
+type CopyKind = 'hash' | 'url' | 'other'
+const copyState = ref<{ kind: CopyKind; ok: boolean } | null>(null)
+let copyTimer: ReturnType<typeof setTimeout> | undefined
+const txShareUrl = computed(() => detailRouteUrl('tx', currentTx.value?.tx_id || '', props.node))
+const copyStatusAnnouncement = computed(() => {
+  if (!copyState.value) return ''
+  if (!copyState.value.ok) return t('txDetail.copyFailed')
+  return copyState.value.kind === 'url' ? t('txDetail.copiedLink') : t('txDetail.copiedHash')
+})
+function clearCopyFeedback() {
+  if (copyTimer !== undefined) { clearTimeout(copyTimer); copyTimer = undefined }
+  copyState.value = null
+}
+watch(() => currentTx.value?.tx_id, () => clearCopyFeedback())
+
+function copyBtnClass(kind: 'hash' | 'url') {
+  return copyState.value?.kind === kind ? (copyState.value.ok ? 'is-copied' : 'is-failed') : ''
+}
+function copyBtnLabel(kind: 'hash' | 'url') {
+  if (copyState.value?.kind === kind) {
+    if (!copyState.value.ok) return t('txDetail.copyFailed')
+    return kind === 'url' ? t('txDetail.copiedLink') : t('txDetail.copiedHash')
+  }
+  return kind === 'url' ? t('txDetail.copyLink') : t('txDetail.copyHash')
+}
+async function copyToClipboard(text: string, kind: CopyKind = 'other') {
   if (!text) return
-  navigator.clipboard.writeText(text)
+  let ok = false
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      ok = true
+    }
+  } catch {                      }
+  if (!ok && typeof document !== 'undefined') {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.cssText = 'position:fixed;left:-9999px;opacity:0'
+    document.body.appendChild(area)
+    try {
+      area.select()
+      ok = Boolean(document.execCommand?.('copy'))
+    } catch { ok = false }
+    finally { area.remove() }
+  }
+  if (copyTimer !== undefined) clearTimeout(copyTimer)
+  copyState.value = { kind, ok }
+  copyTimer = setTimeout(() => { copyTimer = undefined; copyState.value = null }, 1800)
 }
 
 function handleClose() {
@@ -427,9 +473,21 @@ function evmAmount(amount: string | number | undefined | null): string {
                       {{ statusInfo(currentTx.status).label }}
                     </div>
                   </div>
-                  <div class="tx-id-row" @click="copyToClipboard(currentTx.tx_id || '')">
+                  <div class="tx-id-row">
                     <h1 class="mono">{{ currentTx.tx_id }}</h1>
-                    <svg class="copy-icon" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                    <div class="tx-id-actions">
+                      <button type="button" class="tx-copy-btn" :class="copyBtnClass('hash')" data-testid="tx-copy-hash" :title="t('txDetail.copyHash')" :aria-label="t('txDetail.copyHash')" @click="copyToClipboard(currentTx.tx_id || '', 'hash')">
+                        <Check v-if="copyState?.kind === 'hash' && copyState.ok" :size="13" aria-hidden="true" />
+                        <Copy v-else :size="13" aria-hidden="true" />
+                        <span>{{ copyBtnLabel('hash') }}</span>
+                      </button>
+                      <button v-if="txShareUrl" type="button" class="tx-copy-btn" :class="copyBtnClass('url')" data-testid="tx-copy-url" :title="txShareUrl" :aria-label="t('txDetail.copyLink')" @click="copyToClipboard(txShareUrl, 'url')">
+                        <Check v-if="copyState?.kind === 'url' && copyState.ok" :size="13" aria-hidden="true" />
+                        <Link2 v-else :size="13" aria-hidden="true" />
+                        <span>{{ copyBtnLabel('url') }}</span>
+                      </button>
+                      <span class="sr-only" role="status" aria-live="polite">{{ copyStatusAnnouncement }}</span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -871,9 +929,18 @@ a.v:hover, a.val:hover { text-decoration: underline; }
 .refresh-action:disabled { opacity: 0.5; cursor: wait; }
 .error-body + .refresh-action { margin-top: 16px; }
 
-.tx-id-row { display: flex; align-items: center; gap: 10px; cursor: pointer; transition: opacity 0.2s; }
-.tx-id-row:hover { opacity: 0.7; }
+.tx-id-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; }
 .tx-id-row h1 { margin: 0; font-size: 0.82rem; font-weight: 700; letter-spacing: 0; line-height: 1.35; word-break: break-all; white-space: normal; overflow-wrap: anywhere; }
+.tx-id-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.tx-copy-btn {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.25); background: rgba(51, 65, 85, 0.35); color: #cbd5e1;
+  font-size: 0.72rem; font-weight: 600; line-height: 1.2; cursor: pointer; white-space: nowrap; transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.tx-copy-btn:hover { border-color: #818cf8; color: #e0e7ff; background: rgba(99, 102, 241, 0.16); }
+.tx-copy-btn.is-copied { border-color: rgba(16, 185, 129, 0.5); color: #6ee7b7; background: rgba(16, 185, 129, 0.14); }
+.tx-copy-btn.is-failed { border-color: rgba(245, 158, 11, 0.5); color: #fcd34d; background: rgba(245, 158, 11, 0.14); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .copy-icon { color: #64748b; }
 
 .close-action {

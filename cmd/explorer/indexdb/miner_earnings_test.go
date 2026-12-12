@@ -578,3 +578,106 @@ func BenchmarkMinerEarningsProjection(b *testing.B) {
 		})
 	}
 }
+
+func TestMinerFBEarningsBatchSemanticsAndIOBounds(t *testing.T) {
+	idb := newReadModelTestDB(t)
+	idb.BindHolderSource("source-A")
+	addr := func(i int) string { return fmt.Sprintf("0x%040x", i+1) }
+
+	                                                             
+	var unreadyWork MinerEarningsQueryWork
+	if _, err := idb.getMinerFBEarningsBatch(context.Background(), []string{addr(0)}, &unreadyWork); !errors.Is(err, ErrMinerEarningsUnavailable) {
+		t.Fatalf("unready err=%v want ErrMinerEarningsUnavailable", err)
+	}
+	if unreadyWork.PointReads != 1 || unreadyWork.Batches != 0 || unreadyWork.Scanned != 0 {
+		t.Fatalf("unready work=%+v", unreadyWork)
+	}
+
+	                                                                                      
+	proposer := addr(0)
+	bigReward := "9007199254740993123456"          
+	rewards := make([]queryevents.MinerReward, 0, 240)
+	rewards = append(rewards,
+		earningsReward(proposer, "BLOCK_PROPOSER", assetid.FB, bigReward),
+		earningsReward(proposer, "SPOT_FEE", assetid.FB, "7"),
+		earningsReward(proposer, "SPOT_FEE", "ETH.USDT", "999999"),
+		earningsReward(proposer, "SPOT_FEE", "BTC.BTC", "888888"),
+	)
+	for i := 1; i < 120; i++ {
+		rewards = append(rewards, earningsReward(addr(i), "BLOCK_ACTIVE", assetid.FB, fmt.Sprintf("%d", i*100)))
+	}
+	block5, model5 := earningsTestBlock(t, 5, proposer, rewards...)
+	if err := idb.IndexBlockWithReadModel(block5, model5); err != nil {
+		t.Fatal(err)
+	}
+
+	                                                                                      
+	for _, k := range []int{0, 1, 24, 25, 26, 50} {
+		miners := make([]string, k)
+		for i := 0; i < k; i++ {
+			if i == k-1 && k >= 2 {
+				miners[i] = addr(500)                                           
+			} else {
+				miners[i] = addr(i)
+			}
+		}
+		var work MinerEarningsQueryWork
+		batch, err := idb.getMinerFBEarningsBatch(context.Background(), miners, &work)
+		if err != nil {
+			t.Fatalf("K=%d err=%v", k, err)
+		}
+		wantBatches := 0
+		if k > 0 {
+			wantBatches = 1
+		}
+		if work.PointReads != 1 || work.Batches != wantBatches || work.BatchedReads != k || work.Scanned != 0 {
+			t.Fatalf("K=%d unexpected IO work=%+v (want PointReads=1 Batches=%d BatchedReads=%d Scanned=0)", k, work, wantBatches, k)
+		}
+		if !batch.Partial || batch.FirstHeight != "5" || batch.IndexedHeight != "5" || batch.SourceNode != "source-A" || len(batch.Totals) != k {
+			t.Fatalf("K=%d unexpected meta=%+v", k, batch)
+		}
+		if k > 0 && batch.Totals[proposer] != "9007199254740993123463" {
+			t.Fatalf("K=%d proposer total=%q want 9007199254740993123463", k, batch.Totals[proposer])
+		}
+		if k >= 2 && batch.Totals[addr(500)] != "0" {
+			t.Fatalf("K=%d unrecorded miner total=%q want 0", k, batch.Totals[addr(500)])
+		}
+	}
+
+	                                       
+	var dupWork MinerEarningsQueryWork
+	dupBatch, err := idb.getMinerFBEarningsBatch(context.Background(), []string{proposer, proposer, addr(1)}, &dupWork)
+	if err != nil || dupWork.BatchedReads != 2 || len(dupBatch.Totals) != 2 {
+		t.Fatalf("dedup failed: err=%v work=%+v batch=%+v", err, dupWork, dupBatch)
+	}
+
+	                                            
+	tooMany := make([]string, 51)
+	for i := range tooMany {
+		tooMany[i] = addr(i)
+	}
+	if _, err := idb.GetMinerFBEarningsBatch(context.Background(), tooMany); !errors.Is(err, ErrInvalidMinerEarningsQuery) {
+		t.Fatalf("K=51 err=%v want ErrInvalidMinerEarningsQuery", err)
+	}
+	if _, err := idb.GetMinerFBEarningsBatch(context.Background(), []string{"not-an-address"}); !errors.Is(err, ErrInvalidMinerEarningsQuery) {
+		t.Fatalf("invalid addr err=%v want ErrInvalidMinerEarningsQuery", err)
+	}
+
+	                                                            
+	idb.BindHolderSource("source-B")
+	if _, err := idb.GetMinerFBEarningsBatch(context.Background(), []string{proposer}); !errors.Is(err, ErrMinerEarningsUnavailable) {
+		t.Fatalf("switched source err=%v want ErrMinerEarningsUnavailable", err)
+	}
+
+	                                           
+	idb.BindHolderSource("source-A")
+	b := idb.NewBatch()
+	_ = b.SetBytes(minerAssetKey(proposer, assetid.FB), []byte(`{"asset_id":"FB","total":"-5"}`))
+	if err := b.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	_ = b.Close()
+	if _, err := idb.GetMinerFBEarningsBatch(context.Background(), []string{proposer}); !errors.Is(err, ErrMinerEarningsUnavailable) {
+		t.Fatalf("corrupt record err=%v want ErrMinerEarningsUnavailable", err)
+	}
+}

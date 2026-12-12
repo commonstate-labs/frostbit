@@ -9,21 +9,27 @@ import { shortAddr } from '../walletStore'
 import {
   connectLocal20Wallet,
   disconnectLocal20Wallet,
+  discoveredLocal20Wallets,
+  getLocal20WalletName,
+  listAvailableLocal20Wallets,
   local20ChainId,
   local20Wallet,
   local20WalletErrorMessage,
-  local20WalletNames,
   mountLocal20WalletSession,
+  type DiscoveredLocal20Wallet,
   type Local20WalletID,
 } from '../local20Wallet'
 const emit = defineEmits<{ assets: [] }>()
 const { locale } = useI18n()
 const errorText = ref('')
-const walletIDs: Local20WalletID[] = ['metamask', 'okx']
 const english = computed(() => locale.value === 'en')
+const availableWallets = computed<DiscoveredLocal20Wallet[]>(() => {
+  void discoveredLocal20Wallets.length
+  return listAvailableLocal20Wallets()
+})
 const selectedWallet = computed(() => local20Wallet.address ? local20Wallet.walletId : '')
 const menuLabel = computed(() => selectedWallet.value
-  ? `${local20WalletNames[selectedWallet.value]} · ${local20Wallet.address}`
+  ? `${getLocal20WalletName(selectedWallet.value)} · ${local20Wallet.address}`
   : english.value ? 'Connect wallet' : '连接钱包')
 const assetsLabel = computed(() => english.value ? 'My assets' : '我的资产')
 const switchLabel = computed(() => {
@@ -36,11 +42,11 @@ let stopSession: (() => void) | undefined
 onMounted(() => { stopSession = mountLocal20WalletSession() })
 onUnmounted(() => { stopSession?.(); stopSession = undefined })
 
-function walletLabel(id: Local20WalletID): string {
-  if (id === selectedWallet.value) {
-    return english.value ? `Reconnect ${local20WalletNames[id]}` : `重新连接 ${local20WalletNames[id]}`
+function walletLabel(w: DiscoveredLocal20Wallet): string {
+  if (w.id === selectedWallet.value) {
+    return english.value ? `Reconnect ${w.name}` : `重新连接 ${w.name}`
   }
-  return english.value ? `Connect ${local20WalletNames[id]}` : `连接 ${local20WalletNames[id]}`
+  return english.value ? `Connect ${w.name}` : `连接 ${w.name}`
 }
 
 async function connect(id: Local20WalletID, close: () => void) {
@@ -80,17 +86,17 @@ function disconnect(close: () => void) {
         <code v-if="selectedWallet" class="local-wallet-full-address" dir="ltr">{{ local20Wallet.address }}</code>
         <div class="local-wallet-options">
           <button
-            v-for="id in walletIDs"
-            :key="id"
+            v-for="w in availableWallets"
+            :key="w.id"
             class="local-wallet-control"
             type="button"
-            :aria-label="walletLabel(id)"
-            :title="walletLabel(id)"
-            :aria-current="id === selectedWallet ? 'true' : undefined"
+            :aria-label="walletLabel(w)"
+            :title="walletLabel(w)"
+            :aria-current="w.id === selectedWallet ? 'true' : undefined"
             :disabled="local20Wallet.busy"
-            @click="connect(id, close)"
+            @click="connect(w.id, close)"
           >
-            <Local20WalletLogo :wallet-id="id" />
+            <Local20WalletLogo :wallet-id="w.id" :icon="w.icon" :name="w.name" />
           </button>
           <template v-if="selectedWallet">
             <button class="local-wallet-control" type="button" :aria-label="assetsLabel" :title="assetsLabel" @click="showAssets(close)">

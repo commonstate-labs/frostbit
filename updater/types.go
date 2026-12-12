@@ -26,8 +26,10 @@ type BinaryInfo struct {
 	GOARCH            string             `json:"goarch"`
 	ProtocolVersion   uint64             `json:"protocol_version"`
 	DatabaseVersion   uint64             `json:"database_version"`
-	UpgradeSchedule   []protocol.Upgrade `json:"upgrade_schedule"`
-	AutoUpdateDefault bool               `json:"auto_update_default"`
+	UpgradeSchedule             []protocol.Upgrade `json:"upgrade_schedule"`
+	BLS12381PhaseAStartHeight   uint64             `json:"bls12381_phase_a_start_height,omitempty"`
+	BLS12381ActivationHeight    uint64             `json:"bls12381_activation_height,omitempty"`
+	AutoUpdateDefault           bool               `json:"auto_update_default"`
 }
 
 type Asset struct {

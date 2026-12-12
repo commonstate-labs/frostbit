@@ -114,3 +114,50 @@ it('silently restores saved wallet on mount, shows switch button on wrong chain,
     vi.unstubAllEnvs()
   }
 })
+
+it('discovers third-party EIP-6963 wallets, blocks unsafe SVG/HTTP icons, and connects Rabby', async () => {
+  vi.resetModules()
+  const rabby = mockProvider(alice)
+  const announce = () => {
+    window.dispatchEvent(new CustomEvent('eip6963:announceProvider', {
+      detail: {
+        info: { rdns: 'io.rabby', name: 'Rabby Wallet', icon: 'https://evil.example/logo.png' },
+        provider: rabby,
+      },
+    }))
+  }
+  window.addEventListener('eip6963:requestProvider', announce)
+  const { default: Connector } = await import('./components/Local20WalletConnector.vue')
+  const { disconnectLocal20Wallet, sanitizeWalletIconDataUri } = await import('./local20Wallet')
+
+  expect(sanitizeWalletIconDataUri('https://evil.example/logo.png')).toBeUndefined()
+  expect(sanitizeWalletIconDataUri('javascript:alert(1)')).toBeUndefined()
+  expect(sanitizeWalletIconDataUri(`data:image/svg+xml;base64,${btoa('<svg><script>alert(1)</script></svg>')}`)).toBeUndefined()
+  expect(sanitizeWalletIconDataUri(`data:image/svg+xml;base64,${btoa('<svg onload="alert(1)"></svg>')}`)).toBeUndefined()
+  const validPng = 'data:image/png;base64,iVBORw0KGgo='
+  expect(sanitizeWalletIconDataUri(validPng)).toBe(validPng)
+
+  const app = createApp(Connector)
+  app.use(createI18n({ legacy: false, locale: 'en' }))
+  const root = document.createElement('div')
+  document.body.appendChild(root)
+  app.mount(root)
+  const trigger = root.querySelector<HTMLButtonElement>('.icon-menu-trigger')!
+  try {
+    trigger.click()
+    await nextTick()
+    const rabbyBtn = root.querySelector<HTMLButtonElement>('[aria-label="Connect Rabby Wallet"]')
+    expect(rabbyBtn).not.toBeNull()
+    expect(rabbyBtn!.querySelector('img')).toBeNull()
+    expect(rabbyBtn!.querySelector('.wallet-logo-badge')?.textContent).toBe('R')
+    rabbyBtn!.click()
+    await vi.waitFor(() => expect(trigger.querySelector('.local-wallet-address')?.textContent).toBe('0x111111…111111'))
+    expect(trigger.getAttribute('aria-label')).toBe(`Rabby Wallet · ${alice}`)
+  } finally {
+    window.removeEventListener('eip6963:requestProvider', announce)
+    disconnectLocal20Wallet()
+    app.unmount()
+    root.remove()
+    localStorage.clear()
+  }
+})

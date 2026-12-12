@@ -74,6 +74,10 @@ type server struct {
 	withdrawCacheOnce       sync.Once
 	minerListCache          *boundedTTLCache[[]byte]
 	minerListCacheOnce      sync.Once
+	minerIndexCache         *boundedTTLCache[*minerIndexSnapshot]
+	minerIndexCacheOnce     sync.Once
+	minerIndexEpoch         atomic.Uint64
+	minerIndexNow           func() time.Time
 	summaryCache            *summaryCache
 	withdrawMonitorHeight   atomic.Uint64
 	withdrawRefreshEpoch    atomic.Uint64
@@ -586,8 +590,7 @@ type blockInfo struct {
 }
 
                                                                        
-                                                                                         
-                                                          
+                                                                                                                                             
 type offlineReportInfo struct {
 	Index   uint32 `json:"index"`
 	Address string `json:"address,omitempty"`
@@ -1096,6 +1099,7 @@ func main() {
 		blockSyncer.SetOnBlockDirty(func(dirty indexdb.BlockDirtySet) {
 			srv.markFrostWithdrawMonitorHeight(dirty.Height)
 			srv.invalidateTokenDirectoryForDirty(dirty)
+			srv.invalidateMinerIndexCacheForDirty(dirty)
 			invalidateExplorerKLineCache(dirty)
 			hub.OnBlockDirty(dirty)
 		})
@@ -1779,18 +1783,12 @@ func (s *server) handleBlock(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	                                                  
-	                                                                                              
-	if len(info.OfflineReports) > 0 && s.nodeDB != nil {
-		for i := range info.OfflineReports {
-			idx := uint64(info.OfflineReports[i].Index)
-			if acct, err := s.nodeDB.GetMinerByIndex(idx); err == nil && acct != nil {
-				info.OfflineReports[i].Address = acct.Address
-			}
-		}
+	                                                                                                                        
+	if len(info.OfflineReports) > 0 {
+		s.resolveOfflineReportAddresses(r.Context(), node, hasNode, info.OfflineReports)
 	}
 
-	if r.Method == http.MethodGet && info != nil && info.BlockHash != "" {
+	if r.Method == http.MethodGet && info != nil && info.BlockHash != "" && allOfflineReportsResolved(info.OfflineReports) {
 		w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
 	}
 	writeJSON(w, blockResponse{Block: info})

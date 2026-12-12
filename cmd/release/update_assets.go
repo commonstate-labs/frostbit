@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"dex/certchain"
 	"dex/protocol"
 	"dex/updater"
 )
@@ -100,7 +101,12 @@ func stageUpdateAssets(staging, outputDir, configDir, version, commit, goos, goa
 	if err := protocol.ValidateUpgradeSchedule(network.ChainID); err != nil {
 		return nil, err
 	}
-	if mode == "compatible" && len(protocol.UpgradeSchedule(network.ChainID)) != 0 {
+	if err := protocol.ValidateBLS12381Schedule(network.ChainID, certchain.DefaultConfig().CheckpointInterval); err != nil {
+		return nil, err
+	}
+	hasCompiledUpgrade := len(protocol.UpgradeSchedule(network.ChainID)) != 0 ||
+		protocol.BLS12381PhaseAStartHeight(network.ChainID) != 0 || protocol.BLS12381ActivationHeight(network.ChainID) != 0
+	if mode == "compatible" && hasCompiledUpgrade {
 		return nil, errors.New("compiled protocol upgrades require --upgrade-mode=coordinated")
 	}
 	nodeName := fmt.Sprintf("dex-node-%s-%s-%s", version, goos, goarch)

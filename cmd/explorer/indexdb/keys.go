@@ -201,3 +201,8 @@ func KeyBalanceSnapshot(address string, height uint64) string {
 func KeyBalanceSnapshotPrefix(address string) string {
 	return fmt.Sprintf("bal_snap_%s_", address)
 }
+
+                                                                                                                                    
+func KeyMinerIndex(index uint32) string {
+	return fmt.Sprintf("miner_index_%010d", index)
+}

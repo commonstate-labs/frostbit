@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fetchMinerLifecycle, fetchMinerList } from './minerLifecycle'
+import { fetchMinerLifecycle, fetchMinerList, resolveProbationDeadline } from './minerLifecycle'
 import { explorerStore } from './explorerStore'
 
 const address = `0x${'12'.repeat(20)}`
@@ -77,5 +77,74 @@ describe('miner lifecycle client', () => {
 
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ...payload, items: [{ ...payload.items[0], miner_locked: 100 }] })))
     await expect(fetchMinerList('node-a:6000')).rejects.toThrow('Invalid miner list response')
+
+                                                                                                                           
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ...payload, earnings: { available: false } })))
+    expect((await fetchMinerList('node-a:6000')).earnings).toEqual({ available: false })
+
+    const validEarnings = {
+      available: true, generation: 'gen-1', source_node: 'node-a:6000', first_height: '1',
+      indexed_height: '1234', indexed_block_id: 'block-1234', partial: false, missing_blocks: '0',
+      totals: { [address]: '9007199254740993123456' },
+    }
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ...payload, earnings: validEarnings })))
+    expect((await fetchMinerList('node-a:6000')).earnings).toEqual(validEarnings)
+
+    for (const badEarnings of [
+      { available: 'yes' },
+      { available: false, totals: { [address]: '0' } },
+      { ...validEarnings, totals: {} },                        
+      { ...validEarnings, totals: { [address]: '1', [`0x${'ff'.repeat(20)}`]: '1' } },                   
+      { ...validEarnings, totals: { [address]: '-1' } },
+      { ...validEarnings, first_height: '1235', indexed_height: '1234' },
+      { ...validEarnings, partial: 'false' },
+    ]) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ...payload, earnings: badEarnings })))
+      await expect(fetchMinerList('node-a:6000')).rejects.toThrow('Invalid miner list earnings')
+    }
+  })
+
+  it('resolves exact BigInt probation deadlines on mainnet and small non-mainnet networks', () => {
+                                                                                                                      
+    expect(resolveProbationDeadline({ chainId: '51025', joinHeight: '100', observedHeight: '1000' })).toEqual({
+      endHeight: '17380', probationBlocks: '17280', reached: false, remainingBlocks: '16380',
+    })
+    expect(resolveProbationDeadline({
+      chainId: '51025', joinHeight: '9007199254740993123', observedHeight: '9007199254741010403',
+      network: { active_count: 500, probation_count: 100, processed_height: '9007199254741010403' },
+    })).toEqual({
+      endHeight: '9007199254741010403', probationBlocks: '17280', reached: true, remainingBlocks: '0',
+    })
+    expect(resolveProbationDeadline({ chainId: '51025', joinHeight: '100' })).toEqual({
+      endHeight: '17380', probationBlocks: '17280', reached: null, remainingBlocks: null,
+    })
+
+                                                                                               
+    expect(resolveProbationDeadline({
+      chainId: '50120', joinHeight: '50', observedHeight: '65',
+      network: { active_count: 29, probation_count: 10, processed_height: '65' },
+    })).toEqual({
+      endHeight: '70', probationBlocks: '20', reached: false, remainingBlocks: '5',
+    })
+    expect(resolveProbationDeadline({
+      chainId: '50120', joinHeight: '50', observedHeight: '80',
+      network: { active_count: 30, probation_count: 0, processed_height: '80' },
+    })).toEqual({
+      endHeight: '70', probationBlocks: '20', reached: true, remainingBlocks: '0',
+    })
+    expect(resolveProbationDeadline({
+      chainId: '50120', joinHeight: '50', observedHeight: '65',
+      network: { active_count: 30, probation_count: 1, processed_height: '65' },
+    })).toBeNull()
+    expect(resolveProbationDeadline({ chainId: '50120', joinHeight: '50', observedHeight: '65' })).toBeNull()
+    expect(resolveProbationDeadline({
+      chainId: '50120', joinHeight: '50', observedHeight: '65',
+      network: { active_count: 10, probation_count: 1, processed_height: '64' },
+    })).toBeNull()
+
+                                                 
+    expect(resolveProbationDeadline({ chainId: '0', joinHeight: '10' })).toBeNull()
+    expect(resolveProbationDeadline({ chainId: '51025', joinHeight: 'bad' })).toBeNull()
+    expect(resolveProbationDeadline({ chainId: '51025', joinHeight: '10', observedHeight: 'bad' })).toBeNull()
   })
 })

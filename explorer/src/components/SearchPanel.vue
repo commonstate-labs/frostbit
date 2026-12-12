@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { builtinAssetForAddress, isAssetID } from '../../../shared/assetMetadata.mjs'
 import { normalizeDexAccountAddress } from '../dexAccountAddress'
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Box, Info, Search } from 'lucide-vue-next'
+import { Box, Info, Leaf, Search } from 'lucide-vue-next'
 import { fetchToken, type BlockHeaderInfo, type RecentBlocksResponse } from '../api'
 import { formatBlockReward } from '../blockReward'
 import { detailRouteHref, navigateToDetail } from '../detailRoutes'
@@ -28,7 +28,95 @@ const recentBlocksError = ref(false)
 const numberFormat = computed(() => new Intl.NumberFormat(locale.value))
 const timeFormat = computed(() => new Intl.DateTimeFormat(locale.value, { dateStyle: 'short', timeStyle: 'medium' }))
 
+const ecoPopId = 'recent-blocks-eco-popover'
+const pinnedEcoHeight = ref<number | null>(null)
+const hoveredEcoHeight = ref<number | null>(null)
+const ecoAnchorEl = ref<HTMLElement | null>(null)
+const ecoPopEl = ref<HTMLElement | null>(null)
+const ecoPopStyle = ref<Record<string, string>>({})
+let ecoCloseTimer: ReturnType<typeof setTimeout> | undefined
+const activeEcoHeight = computed(() => pinnedEcoHeight.value ?? hoveredEcoHeight.value)
+
+function clearEcoCloseTimer() {
+  if (ecoCloseTimer !== undefined) { clearTimeout(ecoCloseTimer); ecoCloseTimer = undefined }
+}
+function closeEcoPop(restoreFocus = false) {
+  clearEcoCloseTimer()
+  const anchor = ecoAnchorEl.value
+  pinnedEcoHeight.value = hoveredEcoHeight.value = null
+  ecoAnchorEl.value = null
+  if (restoreFocus) anchor?.focus()
+}
+function scheduleEcoClose() {
+  clearEcoCloseTimer()
+  if (pinnedEcoHeight.value !== null) return
+  ecoCloseTimer = setTimeout(() => {
+    ecoCloseTimer = undefined
+    hoveredEcoHeight.value = null
+    if (pinnedEcoHeight.value === null) ecoAnchorEl.value = null
+  }, 150)
+}
+function onEcoEnter(height: number, e: PointerEvent) {
+  if (e.pointerType !== 'mouse') return
+  clearEcoCloseTimer()
+  if (pinnedEcoHeight.value !== null) return
+  ecoAnchorEl.value = e.currentTarget as HTMLElement | null
+  hoveredEcoHeight.value = height
+}
+function onEcoLeave(e: PointerEvent) { if (e.pointerType === 'mouse') scheduleEcoClose() }
+function onEcoPopEnter(e: PointerEvent) { if (e.pointerType === 'mouse') clearEcoCloseTimer() }
+function onEcoPopLeave(e: PointerEvent) { if (e.pointerType === 'mouse') scheduleEcoClose() }
+function toggleEcoPop(height: number, e: MouseEvent) {
+  clearEcoCloseTimer()
+  if (pinnedEcoHeight.value === height) { closeEcoPop(); return }
+  ecoAnchorEl.value = e.currentTarget as HTMLElement | null
+  pinnedEcoHeight.value = height
+  hoveredEcoHeight.value = null
+}
+async function positionEcoPop() {
+  await nextTick()
+  const anchor = ecoAnchorEl.value, pop = ecoPopEl.value
+  if (!anchor || !pop) return
+  const pad = 8, gap = 8
+  const rect = anchor.getBoundingClientRect()
+  const w = pop.offsetWidth || 280, h = pop.offsetHeight || 110
+  const left = Math.max(pad, Math.min(rect.right - w, window.innerWidth - w - pad))
+  const below = window.innerHeight - rect.bottom - gap - pad
+  const top = h > below && rect.top - gap - pad > below
+    ? Math.max(pad, rect.top - gap - h)
+    : Math.max(pad, Math.min(rect.bottom + gap, window.innerHeight - h - pad))
+  ecoPopStyle.value = { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` }
+}
+
+watch(activeEcoHeight, (height, _prev, onCleanup) => {
+  if (height === null) return
+  void positionEcoPop()
+  const onPointerDown = (e: PointerEvent) => {
+    const target = e.target as Node | null
+    if (!target || ecoPopEl.value?.contains(target) || ecoAnchorEl.value?.contains(target)) return
+    closeEcoPop()
+  }
+  const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') closeEcoPop(true) }
+  const onScroll = (e: Event) => { if (!(e.target instanceof Node && ecoPopEl.value?.contains(e.target))) closeEcoPop() }
+  const onResize = () => closeEcoPop()
+  document.addEventListener('pointerdown', onPointerDown, true)
+  document.addEventListener('keydown', onKeyDown)
+  window.addEventListener('scroll', onScroll, true)
+  window.addEventListener('resize', onResize)
+  onCleanup(() => {
+    document.removeEventListener('pointerdown', onPointerDown, true)
+    document.removeEventListener('keydown', onKeyDown)
+    window.removeEventListener('scroll', onScroll, true)
+    window.removeEventListener('resize', onResize)
+  })
+}, { flush: 'sync' })
+
+watch(recentBlocks, blocks => {
+  if (activeEcoHeight.value !== null && !blocks.some(b => b.height === activeEcoHeight.value && b.tx_count === 0)) closeEcoPop()
+})
+
 watch(() => props.defaultNode, (node, previous) => {
+  closeEcoPop()
   recentBlocks.value = []
   recentBlocksError.value = false
   loadingRecentBlocks.value = Boolean(node)
@@ -50,7 +138,7 @@ watch(() => props.predefinedAddress, (address) => {
   }
 }, { immediate: true })
 
-onUnmounted(() => unsubscribe('recent_blocks', onRecentBlocksPush))
+onUnmounted(() => { closeEcoPop(); unsubscribe('recent_blocks', onRecentBlocksPush) })
 
 function onRecentBlocksPush(data?: RecentBlocksResponse | null) {
   loadingRecentBlocks.value = false
@@ -177,7 +265,21 @@ async function handleSearch() {
             </div>
             <div class="number-cell tx-cell">
               <span class="cell-label">{{ t('search.txCount') }}</span>
-              <span>{{ block.tx_count == null ? '—' : numberFormat.format(block.tx_count) }}</span>
+              <div class="tx-val-wrap">
+                <span>{{ block.tx_count == null ? '—' : numberFormat.format(block.tx_count) }}</span>
+                <button
+                  v-if="block.tx_count === 0"
+                  type="button"
+                  class="eco-badge"
+                  data-testid="eco-mode-badge"
+                  aria-haspopup="dialog"
+                  :aria-expanded="activeEcoHeight === block.height"
+                  :aria-controls="activeEcoHeight === block.height ? ecoPopId : undefined"
+                  @click.stop="toggleEcoPop(block.height, $event)"
+                  @pointerenter="onEcoEnter(block.height, $event)"
+                  @pointerleave="onEcoLeave($event)"
+                ><Leaf :size="11" aria-hidden="true" /><span>{{ t('search.ecoMode') }}</span></button>
+              </div>
             </div>
             <div class="number-cell reward-cell">
               <span class="cell-label" :title="t('search.rewardTip')">{{ t('search.reward') }}</span>
@@ -187,6 +289,27 @@ async function handleSearch() {
         </ol>
       </template>
     </section>
+
+    <Teleport to="body">
+      <div
+        v-if="activeEcoHeight !== null"
+        :id="ecoPopId"
+        ref="ecoPopEl"
+        class="eco-popover"
+        data-testid="eco-mode-popover"
+        role="dialog"
+        :aria-label="t('search.ecoModeTitle')"
+        :style="ecoPopStyle"
+        @pointerenter="onEcoPopEnter($event)"
+        @pointerleave="onEcoPopLeave($event)"
+      >
+        <div class="eco-popover-head">
+          <span class="eco-popover-title"><Leaf :size="13" aria-hidden="true" />{{ t('search.ecoModeTitle') }}</span>
+          <button type="button" class="eco-popover-close" :aria-label="t('search.ecoModeClose')" @click="closeEcoPop(true)">×</button>
+        </div>
+        <p class="eco-popover-desc">{{ t('search.ecoModeDesc') }}</p>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -241,7 +364,7 @@ async function handleSearch() {
 .search-btn:hover { background: #4338ca; }
 
 .blocks-dashboard {
-  --row-columns: minmax(9.5rem, 1fr) minmax(0, 1.55fr) minmax(0, 1fr) minmax(4.25rem, 0.45fr) minmax(7.5rem, 0.7fr);
+  --row-columns: minmax(9.5rem, 1fr) minmax(0, 1.45fr) minmax(0, 1fr) minmax(5.75rem, 0.6fr) minmax(7.5rem, 0.7fr);
   --row-padding: clamp(12px, 2vw, 24px);
   min-width: 0;
   border: 1px solid var(--line);
@@ -339,6 +462,58 @@ async function handleSearch() {
 .fingerprint code { min-width: 0; font-size: inherit; }
 .number-cell { text-align: right; }
 .tx-cell, .block-height, .reward-val { font-variant-numeric: tabular-nums; }
+.tx-val-wrap { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.eco-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.12);
+  color: #6ee7b7;
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.eco-badge:hover, .eco-badge[aria-expanded='true'] {
+  border-color: rgba(52, 211, 153, 0.7);
+  background: rgba(16, 185, 129, 0.22);
+}
+.eco-badge:focus-visible { outline: 2px solid #6ee7b7; outline-offset: 2px; }
+.eco-popover {
+  position: fixed;
+  z-index: 60;
+  width: min(296px, calc(100vw - 16px));
+  padding: 12px 14px;
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  border-radius: 12px;
+  background: #0f1a2c;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
+  color: #e2e8f0;
+  text-align: left;
+}
+.eco-popover-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.eco-popover-title { display: inline-flex; align-items: center; gap: 6px; color: #6ee7b7; font-size: 0.78rem; font-weight: 650; }
+.eco-popover-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.eco-popover-close:hover { background: rgba(148, 163, 184, 0.14); color: #f8fafc; }
+.eco-popover-desc { margin: 0; color: #cbd5e1; font-size: 0.76rem; line-height: 1.55; }
 .reward-label { display: flex; justify-content: flex-end; align-items: center; gap: 5px; }
 .reward-val { color: #fbbf24; font-family: var(--number-font); font-weight: 600; overflow-wrap: anywhere; }
 .reward-unit { color: #fcd78a; font-size: 0.72em; }

@@ -4,10 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, type App, type Component } from 'vue'
 import { createI18n } from 'vue-i18n'
 import TxDetail from './components/TxDetail.vue'
+import BlockDetail from './components/BlockDetail.vue'
 import SearchPanel from './components/SearchPanel.vue'
 import WithdrawDetail from './components/frost/WithdrawDetailModal.vue'
 import MigrationDetail from './components/frost/MigrationTransactionDialog.vue'
 import en from './locales/en'
+import zh from './locales/zh'
 import { setDetailNodeContext } from './detailRoutes'
 import { clearDecimals } from './utils'
 
@@ -20,11 +22,11 @@ vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), render: mocks.mermai
 let app: App<Element> | undefined
 let root: HTMLDivElement
 async function flush() { for (let i = 0; i < 6; i++) { await Promise.resolve(); await nextTick() } }
-function mount(component: Component, props: Record<string, any>) {
+function mount(component: Component, props: Record<string, any>, locale: 'en' | 'zh' = 'en') {
   root = document.createElement('div')
   document.body.appendChild(root)
   app = createApp({ render: () => h(component, props) })
-  app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }))
+  app.use(createI18n({ legacy: false, locale, messages: { en, zh } }))
   app.mount(root)
 }
 function delayed<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(res => { resolve = res }); return { promise, resolve } }
@@ -408,6 +410,124 @@ describe('search navigation', () => {
     expect(Array.from(root.querySelectorAll('.reward-val'), value => value.textContent)).toEqual([
       '1.25000001 FB', '0.00000001 FB', '0 FB', '90,071,992.54740993 FB',
     ])
+  })
+
+  it('marks tx_count === 0 blocks as Eco Mode with a body-teleported popover that does not navigate the row', async () => {
+    vi.useFakeTimers()
+    try {
+      const props = reactive({ nodes: ['node-1', 'node-2'], defaultNode: 'node-1' })
+      mount(SearchPanel, props, 'zh')
+      const push = mocks.subscribe.mock.calls[0]![2]
+      push({ blocks: [
+        { height: 52, tx_count: 3, block_reward: '0' },
+        { height: 51, tx_count: 0, block_reward: '0' },
+        { height: 50, block_reward: '0' },
+      ] })
+      await flush()
+
+      const badges = root.querySelectorAll<HTMLButtonElement>('[data-testid="eco-mode-badge"]')
+      expect(badges).toHaveLength(1)
+      const badge = badges[0]!
+      expect(badge.textContent).toContain('节能模式')
+      expect(badge.hasAttribute('title')).toBe(false)
+      expect(badge.hasAttribute('data-tip')).toBe(false)
+
+                                                                                
+      badge.click(); await flush()
+      expect(window.location.hash).toBe('#search')
+      const pop = document.body.querySelector('[data-testid="eco-mode-popover"]')
+      expect(pop).not.toBeNull()
+      expect(root.querySelector('.blocks-dashboard')?.contains(pop)).toBe(false)
+      expect(pop?.textContent).toContain('保护节点磁盘')
+      expect(badge.getAttribute('aria-expanded')).toBe('true')
+
+                                   
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); await flush()
+      expect(document.body.querySelector('[data-testid="eco-mode-popover"]')).toBeNull()
+
+                                                                                            
+      badge.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' })); await flush()
+      const hoveredPop = document.body.querySelector('[data-testid="eco-mode-popover"]')!
+      expect(hoveredPop).not.toBeNull()
+      badge.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }))
+      await vi.advanceTimersByTimeAsync(100)
+      hoveredPop.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }))
+      await vi.advanceTimersByTimeAsync(200)
+      expect(document.body.querySelector('[data-testid="eco-mode-popover"]')).not.toBeNull()
+      hoveredPop.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }))
+      await vi.advanceTimersByTimeAsync(160); await flush()
+      expect(document.body.querySelector('[data-testid="eco-mode-popover"]')).toBeNull()
+
+                                                           
+      badge.click(); await flush()
+      expect(document.body.querySelector('[data-testid="eco-mode-popover"]')).not.toBeNull()
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); await flush()
+      expect(document.body.querySelector('[data-testid="eco-mode-popover"]')).toBeNull()
+
+                                                                     
+      badge.click(); await flush()
+      expect(document.body.querySelector('[data-testid="eco-mode-popover"]')).not.toBeNull()
+      push({ blocks: [{ height: 53, tx_count: 1, block_reward: '0' }] }); await flush()
+      expect(document.body.querySelector('[data-testid="eco-mode-popover"]')).toBeNull()
+
+                                                      
+      push({ blocks: [{ height: 54, tx_count: 0, block_reward: '0' }] }); await flush()
+      root.querySelector<HTMLButtonElement>('[data-testid="eco-mode-badge"]')!.click(); await flush()
+      expect(document.body.querySelector('[data-testid="eco-mode-popover"]')).not.toBeNull()
+      props.defaultNode = 'node-2'; await flush()
+      expect(document.body.querySelector('[data-testid="eco-mode-popover"]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows lightweight Eco Mode badge and explanation in BlockDetail only when tx_count === 0', async () => {
+    mount(BlockDetail, { block: { height: 70, block_hash: 'h70', tx_count: 0, transactions: [] } })
+    await flush()
+    expect(root.querySelector('[data-testid="block-detail-eco-badge"]')?.textContent).toBe('Eco Mode')
+    expect(root.querySelector('[data-testid="block-detail-eco-note"]')?.textContent).toContain('protect node storage')
+
+    app?.unmount(); app = undefined; document.body.innerHTML = ''
+    mount(BlockDetail, { block: { height: 71, block_hash: 'h71', tx_count: 1, transactions: [] } })
+    await flush()
+    expect(root.querySelector('[data-testid="block-detail-eco-badge"]')).toBeNull()
+    expect(root.querySelector('[data-testid="block-detail-eco-note"]')).toBeNull()
+  })
+
+  it('renders resolved offline report addresses with click navigation and friendly localized fallback without internal flags', async () => {
+    const clicked: string[] = []
+    const addr4 = '0x0000000000000000000000000000000000000004'
+    mount(BlockDetail, {
+      block: {
+        height: 72,
+        block_hash: 'h72',
+        tx_count: 1,
+        transactions: [],
+        offline_reports: [
+          { index: 4, address: addr4 },
+          { index: 8 },
+        ],
+      },
+      onAddressClick: (addr: string) => clicked.push(addr),
+    }, 'zh')
+    await flush()
+
+    const addrEl = root.querySelector<HTMLElement>('.or-addr')
+    expect(addrEl?.textContent?.trim()).toBe(addr4)
+    addrEl!.click()
+    expect(clicked).toEqual([addr4])
+
+    const unresolved = root.querySelector('[data-testid="offline-report-unresolved"]')
+    expect(unresolved?.textContent?.trim()).toBe('矿工地址暂不可解析')
+    expect(root.textContent).not.toContain('--node-data-dir')
+
+    app?.unmount(); app = undefined; document.body.innerHTML = ''
+    mount(BlockDetail, {
+      block: { height: 73, block_hash: 'h73', tx_count: 1, transactions: [], offline_reports: [{ index: 9 }] },
+    }, 'en')
+    await flush()
+    expect(root.querySelector('[data-testid="offline-report-unresolved"]')?.textContent?.trim()).toBe('Address unavailable')
+    expect(root.textContent).not.toContain('--node-data-dir')
   })
 
   it('splits operator and guardian signing nodes in WithdrawDetail without rendering execution trace logs', async () => {

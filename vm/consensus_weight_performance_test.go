@@ -315,3 +315,213 @@ func TestDifferentiatedExitUnlocksAndChurnScaleRegression(t *testing.T) {
 		t.Fatalf("activeCount=%d want 6 (4 genesis + 2 FIFO promoted)", tr.GetActiveCount())
 	}
 }
+
+                                                                         
+                                                                            
+                                                                               
+                                                                             
+func TestActivationChurnV2BoundaryScaleRegression(t *testing.T) {
+	const hAct = protocol.ProductionActivationChurnV2ActivationHeight
+	seedOverlay := func(sv *custodyTimingView, io *custodyTimingIO) {
+		sv.Del(keys.KeyAccount("0xdead000000000000000000000000000000000000"))
+		for i := 0; i < 64; i++ {
+			sv.Set(fmt.Sprintf("v1_overlay_churn_%04d", i), []byte("v"))
+		}
+		io.reset()
+	}
+
+	                                                                                                        
+	for _, n := range []int{255, 256, 257} {
+		t.Run(fmt.Sprintf("Prod51025_N=%d", n), func(t *testing.T) {
+			m, newView := newPerfStateDB(t)
+			if _, err := m.SyncStateUpdates(1, []interface{}{&WriteOp{Key: keys.KeyAccount("0xdead000000000000000000000000000000000000"), Value: []byte("stale")}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.ForceFlush(); err != nil {
+				t.Fatal(err)
+			}
+			cfg := liveness.DefaultConfig()
+			cfg.MinSamples, cfg.MinReporters, cfg.WindowFloor, cfg.WindowCeil = 3, 3, 10, 10
+			tr := liveness.NewTracker(cfg)
+			tr.SetStore(m)
+			exec := &Executor{LivenessTracker: tr, networkChainID: protocol.ProductionChainID}
+
+			svInit, _ := newView(t)
+			for i := 0; i < 4; i++ {
+				if _, err := tr.RegisterMinerAtHeight(svInit, fmt.Sprintf("0x%040x", i+1), protocol.MinMinerStakeRaw, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			probIdxs := make([]uint32, 0, n)
+			for i := 0; i < n; i++ {
+				idx, err := tr.RegisterMinerAtHeight(svInit, fmt.Sprintf("0x%040x", i+1000), protocol.MinMinerStakeRaw, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				probIdxs = append(probIdxs, idx)
+			}
+			reportSlice := probIdxs
+			if len(reportSlice) > protocol.MaxLivenessReportsPerBlock {
+				reportSlice = reportSlice[:protocol.MaxLivenessReportsPerBlock]
+			}
+			for step, h := range []uint64{hAct - 3, hAct - 2} {
+				if err := exec.applyChainProbationPolicy(h); err != nil {
+					t.Fatal(err)
+				}
+				tr.ProcessBlockWithOnlineReporter(svInit, h, fmt.Sprintf("0x%040x", step+1), reportSlice, nil, reportSlice)
+			}
+
+			                                                                       
+			svPre, ioPre := newView(t)
+			seedOverlay(svPre, ioPre)
+			tPre := time.Now()
+			if err := exec.applyChainProbationPolicy(hAct - 1); err != nil {
+				t.Fatal(err)
+			}
+			tr.ProcessBlockWithOnlineReporter(svPre, hAct-1, fmt.Sprintf("0x%040x", 3), reportSlice, nil, reportSlice)
+			durPre := time.Since(tPre)
+			if ioPre.gets != 0 || ioPre.batches != 0 || ioPre.scans != 0 || ioPre.minerWrites != 2 {
+				t.Fatalf("N=%d H=%d IO=(gets=%d batches=%d scans=%d minerWrites=%d) want (0,0,0,2)", n, hAct-1, ioPre.gets, ioPre.batches, ioPre.scans, ioPre.minerWrites)
+			}
+			if ep, used, quota := tr.GetActivationChurnState(); ep != 5 || used != 2 || quota != 2 || tr.GetActiveCount() != 6 {
+				t.Fatalf("N=%d H=%d state=(ep=%d used=%d quota=%d active=%d) want (5,2,2,6)", n, hAct-1, ep, used, quota, tr.GetActiveCount())
+			}
+
+			                                                                        
+			svAct, ioAct := newView(t)
+			seedOverlay(svAct, ioAct)
+			tAct := time.Now()
+			if err := exec.applyChainProbationPolicy(hAct); err != nil {
+				t.Fatal(err)
+			}
+			tr.ProcessBlockWithOnlineReporter(svAct, hAct, fmt.Sprintf("0x%040x", 4), reportSlice, nil, reportSlice)
+			durAct := time.Since(tAct)
+			if ioAct.gets != 0 || ioAct.batches != 0 || ioAct.scans != 0 || ioAct.minerWrites != 4 {
+				t.Fatalf("N=%d H=%d IO=(gets=%d batches=%d scans=%d minerWrites=%d) want (0,0,0,4)", n, hAct, ioAct.gets, ioAct.batches, ioAct.scans, ioAct.minerWrites)
+			}
+			if ep, used, quota := tr.GetActivationChurnState(); ep != 6 || used != 4 || quota != 4 || tr.GetActiveCount() != 10 {
+				t.Fatalf("N=%d H=%d state=(ep=%d used=%d quota=%d active=%d) want (6,4,4,10)", n, hAct, ep, used, quota, tr.GetActiveCount())
+			}
+
+			                                                                            
+			svPost, ioPost := newView(t)
+			seedOverlay(svPost, ioPost)
+			if err := exec.applyChainProbationPolicy(hAct + 1); err != nil {
+				t.Fatal(err)
+			}
+			tr.ProcessBlockWithOnlineReporter(svPost, hAct+1, fmt.Sprintf("0x%040x", 1), reportSlice, nil, reportSlice)
+			if ioPost.gets != 0 || ioPost.batches != 0 || ioPost.scans != 0 || ioPost.minerWrites != 0 || tr.GetActiveCount() != 10 {
+				t.Fatalf("N=%d H=%d IO=(gets=%d batches=%d scans=%d minerWrites=%d) active=%d want (0,0,0,0) active=10",
+					n, hAct+1, ioPost.gets, ioPost.batches, ioPost.scans, ioPost.minerWrites, tr.GetActiveCount())
+			}
+			t.Logf("Prod51025 N=%d H=%d(%s,writes=%d) H=%d(%s,writes=%d) dbReads=0", n, hAct-1, durPre, ioPre.minerWrites, hAct, durAct, ioAct.minerWrites)
+		})
+	}
+
+	                                                                                
+	t.Run("Local20_N=20_IsolatedAt103680", func(t *testing.T) {
+		m, newView := newPerfStateDB(t)
+		cfg := liveness.DefaultConfig()
+		cfg.MinSamples, cfg.MinReporters, cfg.WindowFloor, cfg.WindowCeil = 3, 3, 10, 10
+		tr := liveness.NewTracker(cfg)
+		tr.SetStore(m)
+		exec := &Executor{LivenessTracker: tr, networkChainID: protocol.Local20ChainID}
+
+		svInit, _ := newView(t)
+		for i := 0; i < 4; i++ {
+			if _, err := tr.RegisterMinerAtHeight(svInit, fmt.Sprintf("0x%040x", i+1), protocol.MinMinerStakeRaw, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		probIdxs := make([]uint32, 0, 20)
+		for i := 0; i < 20; i++ {
+			idx, err := tr.RegisterMinerAtHeight(svInit, fmt.Sprintf("0x%040x", i+1000), protocol.MinMinerStakeRaw, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			probIdxs = append(probIdxs, idx)
+		}
+		for step, h := range []uint64{hAct - 2, hAct - 1} {
+			if err := exec.applyChainProbationPolicy(h); err != nil {
+				t.Fatal(err)
+			}
+			tr.ProcessBlockWithOnlineReporter(svInit, h, fmt.Sprintf("0x%040x", step+1), probIdxs, nil, probIdxs)
+		}
+		svAct, ioAct := newView(t)
+		seedOverlay(svAct, ioAct)
+		if err := exec.applyChainProbationPolicy(hAct); err != nil {
+			t.Fatal(err)
+		}
+		tr.ProcessBlockWithOnlineReporter(svAct, hAct, fmt.Sprintf("0x%040x", 3), probIdxs, nil, probIdxs)
+		if ioAct.gets != 0 || ioAct.batches != 0 || ioAct.scans != 0 || ioAct.minerWrites != 2 {
+			t.Fatalf("Local20 H=%d IO=(gets=%d batches=%d scans=%d minerWrites=%d) want (0,0,0,2)", hAct, ioAct.gets, ioAct.batches, ioAct.scans, ioAct.minerWrites)
+		}
+		if _, used, quota := tr.GetActivationChurnState(); used != 2 || quota != 2 || tr.GetActiveCount() != 6 {
+			t.Fatalf("Local20 H=%d used=%d quota=%d active=%d want (2,2,6)", hAct, used, quota, tr.GetActiveCount())
+		}
+	})
+
+	                                                                                               
+	t.Run("EndToEndProcessLivenessHooks_N=257", func(t *testing.T) {
+		m, newView := newPerfStateDB(t)
+		cfg := liveness.DefaultConfig()
+		cfg.MinSamples, cfg.MinReporters, cfg.WindowFloor, cfg.WindowCeil = 3, 3, 10, 10
+		tr := liveness.NewTracker(cfg)
+		tr.SetStore(m)
+		exec := &Executor{LivenessTracker: tr, networkChainID: protocol.ProductionChainID}
+
+		svInit, _ := newView(t)
+		for i := 0; i < 4; i++ {
+			if _, err := tr.RegisterMinerAtHeight(svInit, fmt.Sprintf("0x%040x", i+1), protocol.MinMinerStakeRaw, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		probIdxs := make([]uint32, 0, 257)
+		for i := 0; i < 257; i++ {
+			idx, err := tr.RegisterMinerAtHeight(svInit, fmt.Sprintf("0x%040x", i+1000), protocol.MinMinerStakeRaw, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			probIdxs = append(probIdxs, idx)
+		}
+		reportSlice := probIdxs[:protocol.MaxLivenessReportsPerBlock]
+		for step, h := range []uint64{hAct - 3, hAct - 2} {
+			blk := &pb.Block{Header: &pb.BlockHeader{Height: h, Miner: fmt.Sprintf("0x%040x", step+1), SampledReports: reportSlice, OnlineReports: reportSlice}}
+			if _, _, err := exec.processLivenessHooks(blk, svInit); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		for _, tc := range []struct {
+			height      uint64
+			miner       string
+			wantWrites  int
+			wantActive  int
+			wantQuota   int
+		}{
+			{hAct - 1, fmt.Sprintf("0x%040x", 3), 2, 6, 2},
+			{hAct, fmt.Sprintf("0x%040x", 4), 4, 10, 4},
+			{hAct + 1, fmt.Sprintf("0x%040x", 1), 0, 10, 4},
+		} {
+			sv, io := newView(t)
+			seedOverlay(sv, io)
+			blk := &pb.Block{Header: &pb.BlockHeader{Height: tc.height, Miner: tc.miner, SampledReports: reportSlice, OnlineReports: reportSlice}}
+			t0 := time.Now()
+			if _, _, err := exec.processLivenessHooks(blk, sv); err != nil {
+				t.Fatalf("H=%d processLivenessHooks: %v", tc.height, err)
+			}
+			dur := time.Since(t0)
+			if io.minerWrites != tc.wantWrites || tr.GetActiveCount() != tc.wantActive {
+				t.Fatalf("H=%d minerWrites=%d active=%d want writes=%d active=%d", tc.height, io.minerWrites, tr.GetActiveCount(), tc.wantWrites, tc.wantActive)
+			}
+			if _, _, quota := tr.GetActivationChurnState(); quota != tc.wantQuota {
+				t.Fatalf("H=%d quota=%d want %d", tc.height, quota, tc.wantQuota)
+			}
+			                                                                                 
+			if unpromotedReads := io.readKeys[keys.KeyAccount(fmt.Sprintf("0x%040x", 1200))]; unpromotedReads != 0 {
+				t.Fatalf("H=%d read unpromoted probation account %d times", tc.height, unpromotedReads)
+			}
+			t.Logf("EndToEnd H=%d dur=%s minerWrites=%d active=%d quota=%d gets=%d scans=%d", tc.height, dur, io.minerWrites, tr.GetActiveCount(), tc.wantQuota, io.gets, io.scans)
+		}
+	})
+}

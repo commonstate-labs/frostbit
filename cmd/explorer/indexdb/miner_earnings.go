@@ -117,6 +117,17 @@ type MinerEarningsWork struct{ Rewards, Miners, Assets, Reads, ReadBatches, Writ
 
 type MinerEarningsQueryWork struct{ PointReads, Scanned, Batches, BatchedReads int }
 
+type MinerFBEarningsBatch struct {
+	Generation     string            `json:"generation"`
+	SourceNode     string            `json:"source_node"`
+	FirstHeight    string            `json:"first_height"`
+	IndexedHeight  string            `json:"indexed_height"`
+	IndexedBlockID string            `json:"indexed_block_id"`
+	Partial        bool              `json:"partial"`
+	MissingBlocks  string            `json:"missing_blocks"`
+	Totals         map[string]string `json:"totals"`
+}
+
 func minerStateKey(miner string) string    { return minerEarningsNamespace + "s/" + miner }
 func minerAssetPrefix(miner string) string { return minerEarningsNamespace + "a/" + miner + "/" }
 func minerAssetKey(miner, asset string) string {
@@ -690,4 +701,94 @@ func (idb *IndexDB) getMinerEarningsPage(ctx context.Context, miner, view, heigh
 		return nil, ErrMinerEarningsUnavailable
 	}
 	return page, nil
+}
+
+func canonicalNonNegMinerAmount(value string) bool {
+	if value == "0" {
+		return true
+	}
+	_, ok := canonicalMinerAmount(value)
+	return ok
+}
+
+                                                                           
+                                                                                
+func (idb *IndexDB) GetMinerFBEarningsBatch(ctx context.Context, miners []string) (*MinerFBEarningsBatch, error) {
+	return idb.getMinerFBEarningsBatch(ctx, miners, &MinerEarningsQueryWork{})
+}
+
+func (idb *IndexDB) getMinerFBEarningsBatch(ctx context.Context, miners []string, queryWork *MinerEarningsQueryWork) (*MinerFBEarningsBatch, error) {
+	if len(miners) > minerlifecycle.MaxListLimit {
+		return nil, ErrInvalidMinerEarningsQuery
+	}
+	unique := make([]string, 0, len(miners))
+	seen := make(map[string]struct{}, len(miners))
+	for _, m := range miners {
+		if !minerlifecycle.ValidAddress(m) {
+			return nil, ErrInvalidMinerEarningsQuery
+		}
+		if _, ok := seen[m]; !ok {
+			seen[m] = struct{}{}
+			unique = append(unique, m)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	snapshot := idb.db.NewSnapshot()
+	defer snapshot.Close()
+	queryWork.PointReads++
+	raw, closer, err := snapshot.Get([]byte(minerEarningsMetadataKey))
+	if err != nil {
+		return nil, ErrMinerEarningsUnavailable
+	}
+	metaBytes := append([]byte(nil), raw...)
+	_ = closer.Close()
+	var meta minerEarningsMetadata
+	if json.Unmarshal(metaBytes, &meta) != nil || meta.Version != 1 || meta.Generation == "" || meta.FirstHeight == 0 || meta.IndexedHeight < meta.FirstHeight {
+		return nil, ErrMinerEarningsUnavailable
+	}
+	source := idb.HolderSource()
+	if meta.SourceNode != source {
+		return nil, ErrMinerEarningsUnavailable
+	}
+	totals := make(map[string]string, len(unique))
+	if len(unique) > 0 {
+		wanted := make([]string, len(unique))
+		for i, m := range unique {
+			wanted[i] = minerAssetKey(m, assetid.FB)
+		}
+		var readWork MinerEarningsWork
+		rows, readErr := minerReadMany(snapshot, wanted, &readWork)
+		queryWork.Batches += readWork.ReadBatches
+		queryWork.BatchedReads += readWork.Reads
+		if readErr != nil {
+			return nil, readErr
+		}
+		for _, m := range unique {
+			key := minerAssetKey(m, assetid.FB)
+			if val, ok := rows[key]; ok {
+				var ae MinerAssetEarnings
+				if json.Unmarshal(val, &ae) != nil || ae.AssetID != assetid.FB || !canonicalNonNegMinerAmount(ae.Total) {
+					return nil, ErrMinerEarningsUnavailable
+				}
+				totals[m] = ae.Total
+			} else {
+				totals[m] = "0"
+			}
+		}
+	}
+	if idb.HolderSource() != source {
+		return nil, ErrMinerEarningsUnavailable
+	}
+	return &MinerFBEarningsBatch{
+		Generation:     meta.Generation,
+		SourceNode:     meta.SourceNode,
+		FirstHeight:    strconv.FormatUint(meta.FirstHeight, 10),
+		IndexedHeight:  strconv.FormatUint(meta.IndexedHeight, 10),
+		IndexedBlockID: meta.BlockID,
+		Partial:        meta.FirstHeight > 1 || meta.MissingBlocks > 0,
+		MissingBlocks:  strconv.FormatUint(meta.MissingBlocks, 10),
+		Totals:         totals,
+	}, nil
 }

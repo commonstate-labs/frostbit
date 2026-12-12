@@ -20,8 +20,8 @@ type minerKickedFreezePolicySetter interface {
 
                                                                             
                                                                              
-                                                                 
-func (x *Executor) applyChainProbationPolicy() error {
+                                                                                   
+func (x *Executor) applyChainProbationPolicy(height uint64) error {
 	minimum := protocol.MinerProbationMinBlocks(x.networkChainID)
 	if setter, ok := x.LivenessTracker.(minerProbationPolicySetter); ok {
 		setter.SetProbationMinBlocks(minimum)
@@ -29,7 +29,7 @@ func (x *Executor) applyChainProbationPolicy() error {
 		return fmt.Errorf("liveness tracker cannot apply production probation minimum")
 	}
 
-	epochBlocks, minQuota, divisor := protocol.ActivationChurnParams(x.networkChainID)
+	epochBlocks, minQuota, divisor := protocol.ActivationChurnParamsAt(x.networkChainID, height)
 	if setter, ok := x.LivenessTracker.(minerActivationChurnPolicySetter); ok {
 		setter.SetActivationChurnPolicy(epochBlocks, minQuota, divisor)
 	} else if epochBlocks != 0 {

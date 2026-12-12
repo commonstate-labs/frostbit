@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { FB_ASSET_ID } from '../../../shared/assetMetadata.mjs'
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { normalizeDexAccountAddress } from '../dexAccountAddress'
 import { detailRouteHref } from '../detailRoutes'
 import { local20WalletErrorMessage } from '../local20Wallet'
 import { local20WalletActionFeeRaw } from '../local20WalletActions'
+import { evaluateTransferRentImpact } from '../rentWarning'
+import type { AccountInfo } from '../types'
 import { fmtAmt, toRawAmt } from '../utils'
 import { sendWalletTransaction } from '../walletStore'
 import AssetIcon from './AssetIcon.vue'
 
 const props = defineProps<{
-  node: string; assetId: string; title: string; decimals?: number; balance: string; fbBalance: string; signal: AbortSignal
+  node: string; assetId: string; title: string; decimals?: number; balance: string; fbBalance: string; signal: AbortSignal; account?: AccountInfo | null
 }>()
 const emit = defineEmits<{ close: []; submitted: [] }>()
 const { locale } = useI18n()
@@ -24,6 +26,25 @@ const amount = ref('')
 const phase = ref<'editing' | 'signing' | 'submitting' | 'submitted' | 'unconfirmed'>('editing')
 const error = ref('')
 const txID = ref('')
+
+const rentWarning = computed(() => {
+  if (!props.account) return null
+  const display = amount.value.trim()
+  let sendRaw = 0n
+  if (/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(display)) {
+    const scale = props.decimals ?? 0
+    if ((display.split('.')[1]?.length ?? 0) <= scale) {
+      try { sendRaw = BigInt(toRawAmt(display, scale)) } catch { sendRaw = 0n }
+    }
+  }
+  if (sendRaw <= 0n) return null
+  return evaluateTransferRentImpact({
+    account: props.account,
+    tokenAddress: props.assetId,
+    sendAmountRaw: sendRaw,
+    runtimeFeeRaw: fee,
+  })
+})
 
 onMounted(() => dialog.value?.showModal())
 onBeforeUnmount(() => dialog.value?.close())
@@ -117,6 +138,26 @@ function close() {
       </p>
       <p class="transfer-detail">{{ text('网络手续费', 'Network fee') }} · {{ feeDisplay }}</p>
       <p v-if="assetId !== FB_ASSET_ID" class="transfer-detail">{{ text('若收款账户的名义 FB 为零，你的账户还会向其转入 0.01 FB 作为租金激活余额。', 'If the recipient has zero nominal FB, your account also sends them 0.01 FB to activate their rent balance.') }}</p>
+      <div v-if="rentWarning" class="transfer-rent-warning" :class="'is-' + rentWarning.severity" role="status">
+        <template v-if="rentWarning.reason === 'lose_exempt_asset'">
+          {{ text(
+            `提示：本次转出后将低于创世免租资产门槛，且名义 FB 约为 ${fmtAmt(rentWarning.projectedNominalFbRaw, 8)} FB（< 10 FB），账户将进入按块收租状态。建议保留 ≥ 10 FB 免租。`,
+            `Notice: this transfer drops below the genesis rent-exempt asset threshold with ~${fmtAmt(rentWarning.projectedNominalFbRaw, 8)} FB (< 10 FB), activating per-block State Rent. Keep ≥ 10 FB to stay exempt.`,
+          ) }}
+        </template>
+        <template v-else-if="rentWarning.reason === 'drop_below_exempt'">
+          {{ text(
+            `租金提示：本次转出后名义 FB 预计降至 ${fmtAmt(rentWarning.projectedNominalFbRaw, 8)} FB（低于 10 FB 免租门槛），将开始按块扣除状态租金${rentWarning.approxHours ? `（约可维持 ${rentWarning.approxHours} 小时）` : ''}。建议留足 10 FB 免租。`,
+            `State Rent notice: nominal FB will drop to ~${fmtAmt(rentWarning.projectedNominalFbRaw, 8)} FB (below the 10 FB exempt floor) and accrue per-block rent${rentWarning.approxHours ? ` (~${rentWarning.approxHours}h runway)` : ''}. Keep ≥ 10 FB to stay rent-free.`,
+          ) }}
+        </template>
+        <template v-else>
+          {{ text(
+            `低 FB 提醒：账户当前低于 10 FB 免租线，转出后剩余约 ${fmtAmt(rentWarning.projectedNominalFbRaw, 8)} FB${rentWarning.approxHours ? `（约可维持 ${rentWarning.approxHours} 小时，耗尽后将触发清户回收）` : ''}。`,
+            `Low FB warning: account is below the 10 FB rent-free floor. Remaining ~${fmtAmt(rentWarning.projectedNominalFbRaw, 8)} FB${rentWarning.approxHours ? ` (~${rentWarning.approxHours}h before sweep)` : ''}.`,
+          ) }}
+        </template>
+      </div>
       <p v-if="error" role="alert" class="transfer-error">{{ error }}</p>
       <p v-if="phase === 'signing'" role="status">{{ text('请在钱包中确认转账。', 'Confirm the transfer in your wallet.') }}</p>
       <p v-if="phase === 'submitting'" role="status">{{ text('正在提交转账…', 'Submitting transfer…') }}</p>
@@ -140,6 +181,9 @@ label { display: block; font-weight: 550; margin: 14px 0 5px; }
 input { width: 100%; min-width: 0; border: 1px solid #334762; border-radius: 7px; padding: 9px 10px; color: inherit; background: #0b1221; }
 p { font-size: .88rem; margin-top: 10px; }
 .transfer-error { color: #fda4af; }
+.transfer-rent-warning { margin-top: 10px; padding: 8px 10px; border-radius: 8px; font-size: .82rem; line-height: 1.45; }
+.transfer-rent-warning.is-warn { background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.4); color: #fcd34d; }
+.transfer-rent-warning.is-danger { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; }
 footer { justify-content: flex-end; margin-top: 20px; }
 button { border: 1px solid #334762; border-radius: 7px; padding: 8px 14px; color: inherit; cursor: pointer; }
 .primary-action { background: #1e4978; border-color: #477bb1; }

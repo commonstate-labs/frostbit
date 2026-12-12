@@ -8,7 +8,7 @@ FrostBit is a fully decentralized blockchain and on-chain trading system. It fea
 
 ## Run a node & mine
 
-[v1.0.3](https://github.com/commonstate-labs/frostbit/releases/tag/v1.0.3) provides a native Linux `amd64` bundle (`dex-v1.0.3-linux-amd64.zip`) with the frozen mainnet (`Chain ID 51025`) runtime config pre-bundled, plus a standalone `dex-node-v1.0.3-linux-amd64` binary for in-place upgrades. Existing `v1.0.2` nodes remain compatible until height `100,000` and must upgrade before the Phase 2 EVM/TVM V4 vault activation at height `100,000`. For Docker quick start, obtain the image digest separately from the target network.
+[v1.0.4](https://github.com/commonstate-labs/frostbit/releases/tag/v1.0.4) provides a native Linux `amd64` bundle (`dex-v1.0.4-linux-amd64.zip`) with the frozen mainnet (`Chain ID 51025`) runtime config pre-bundled, plus a standalone `dex-node-v1.0.4-linux-amd64` binary for in-place upgrades. This release adds automatic P2P HTTP/3-to-TCP/TLS 1.3 fallback, schedules the Epoch 6 activation churn quota increase (`2 -> 4`) and BLS12-381 Phase A key registration at height `103,680`, and schedules BLS12-381 consensus/CertChain V4 cutover at height `120,000` (alongside the Phase 2 EVM/TVM V4 vault activation at height `100,000`). Existing `v1.0.2`/`v1.0.3` nodes must upgrade manually before height `100,000` (also replace `miner-register` from the `v1.0.4` bundle). For Docker quick start, obtain the image digest separately from the target network.
 
 ### Requirements
 
@@ -21,17 +21,17 @@ FrostBit is a fully decentralized blockchain and on-chain trading system. It fea
 1. **Download and extract the release archive**
 
 ```bash
-curl -fLO https://github.com/commonstate-labs/frostbit/releases/download/v1.0.3/dex-v1.0.3-linux-amd64.zip
-unzip dex-v1.0.3-linux-amd64.zip
+curl -fLO https://github.com/commonstate-labs/frostbit/releases/download/v1.0.4/dex-v1.0.4-linux-amd64.zip
+unzip dex-v1.0.4-linux-amd64.zip
 # Or without unzip installed:
-# python3 -m zipfile -e dex-v1.0.3-linux-amd64.zip .
+# python3 -m zipfile -e dex-v1.0.4-linux-amd64.zip .
 cd dex
 chmod +x dex explorer frost-ceremony miner-register node-key start-dex-node frostbit-node
 ```
 
 2. **Validate the mainnet configuration (`Chain ID 51025`)**
 
-`dex-v1.0.3-linux-amd64.zip` already includes the frozen public FrostBit mainnet (`Chain ID 51025`) five-file configuration under `./config/runtime/` (`config.json`, `genesis.json`, `frost_default.json`, `witness_default.json`, and `peers.json`). Create `./logs` and run the offline preflight checks (if you are starting from a template bundle without bundled config, copy the five files from [`config/env/prod/`](config/env/prod/) into `./config/runtime/` and remove `CONFIGURATION_REQUIRED` first):
+`dex-v1.0.4-linux-amd64.zip` already includes the frozen public FrostBit mainnet (`Chain ID 51025`) five-file configuration under `./config/runtime/` (`config.json`, `genesis.json`, `frost_default.json`, `witness_default.json`, and `peers.json`). Create `./logs` and run the offline preflight checks (if you are starting from a template bundle without bundled config, copy the five files from [`config/env/prod/`](config/env/prod/) into `./config/runtime/` and remove `CONFIGURATION_REQUIRED` first):
 
 ```bash
 mkdir -p ./logs

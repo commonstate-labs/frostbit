@@ -74,6 +74,13 @@ function chartScales(base: Token, quote: Token) {
   return { price: `e${-priceDecimals}`, volume: `e${-baseDecimals}` }
 }
 
+export function rawPriceToChartNumber(raw: string | bigint | undefined | null, base: Token, quote: Token): number {
+  const s = typeof raw === 'bigint' ? raw.toString() : String(raw ?? '').trim()
+  if (!/^\d+$/.test(s) || s === '0') return 0
+  const n = Number(`${s}${chartScales(base, quote).price}`)
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
 function withBar(candle: RawCandle, scales: ReturnType<typeof chartScales>): BlockCandle {
   return {
     ...candle,

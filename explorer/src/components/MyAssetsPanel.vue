@@ -10,7 +10,8 @@ import { bridgeRechargeHash, bridgeWithdrawHash, isBridgeAssetRouteID } from '..
 import { detailRouteHref } from '../detailRoutes'
 import { baseHttp } from '../explorerStore'
 import { activeWalletChainId, activeWalletNetworkName, isLocal20Node, local20Network } from '../local20Network'
-import { importLocal20Assets, local20ChainId, local20Wallet, local20WalletErrorMessage, type Local20ImportAsset } from '../local20Wallet'
+import { getLocal20WalletName, importLocal20Assets, local20ChainId, local20Wallet, local20WalletErrorMessage, type Local20ImportAsset, type Local20WalletID } from '../local20Wallet'
+import { evaluateAccountRentBanner } from '../rentWarning'
 import type { AccountInfo, TokenBalance } from '../types'
 import { fmtAmt } from '../utils'
 import AssetIcon from './AssetIcon.vue'
@@ -33,10 +34,6 @@ interface ImportAsset {
   image?: string
 }
 
-const wallets = [
-  { id: 'metamask', name: 'MetaMask' },
-  { id: 'okx', name: 'OKX' },
-] as const
 const lockFields = [
   { key: 'miner_locked_balance', zh: '矿工', en: 'Mining' },
   { key: 'witness_locked_balance', zh: '见证', en: 'Witness' },
@@ -53,7 +50,7 @@ const registryError = ref(false)
 const importing = ref(false)
 const importStatus = ref('')
 const importError = ref(false)
-const activeBatch = shallowRef<{ controller: AbortController; walletId: typeof wallets[number]['id'] }>()
+const activeBatch = shallowRef<{ controller: AbortController; walletId: Local20WalletID }>()
 const transfer = shallowRef<{
   assetId: string; title: string; decimals?: number; balance: string; fbBalance: string; controller: AbortController
 }>()
@@ -63,7 +60,12 @@ const isLocalBackend = computed(() => !baseHttp() || baseHttp() === window.locat
 const isLocalNode = computed(() => isLocalBackend.value && isLocal20Node(props.node))
 const onLocalChain = computed(() => local20Wallet.chainId === local20ChainId)
 const canRead = computed(() => isLocalNode.value && onLocalChain.value)
-const connectedWallet = computed(() => wallets.find(wallet => wallet.id === local20Wallet.walletId))
+const connectedWallet = computed(() => {
+  const id = local20Wallet.walletId
+  if (!id || !local20Wallet.address) return undefined
+  return { id, name: getLocal20WalletName(id) }
+})
+const rentBanner = computed(() => evaluateAccountRentBanner(account.value))
 const available = computed(() => account.value && account.value.exists !== false)
 const possiblyTruncated = computed(() => Object.keys(account.value?.balances ?? {}).length >= 100)
 
@@ -222,7 +224,7 @@ async function watchAllAssets() {
   importError.value = false
   importStatus.value = wallet.id === 'metamask'
     ? text('请在 MetaMask 中核对资产清单并确认。', 'Review the asset list and confirm in MetaMask.')
-    : text('正在准备 OKX。请按钱包提示逐项确认。', 'Preparing OKX. Follow the wallet prompts to confirm each asset.')
+    : text(`正在准备 ${wallet.name}。请按钱包提示逐项确认。`, `Preparing ${wallet.name}. Follow the wallet prompts to confirm each asset.`)
   try {
     const result = await importLocal20Assets(wallet.id, assets, {
       signal: controller.signal,
@@ -268,14 +270,14 @@ async function watchAllAssets() {
           :title="text(`一键导入全部资产到 ${connectedWallet.name}`, `Import all assets in ${connectedWallet.name}`)" @click="watchAllAssets">
           <ListPlus :size="17" aria-hidden="true" />
         </button>
-        <button v-if="activeBatch?.walletId === 'okx'" class="asset-button" type="button" :disabled="activeBatch.controller.signal.aborted"
+        <button v-if="activeBatch && activeBatch.walletId !== 'metamask'" class="asset-button" type="button" :disabled="activeBatch.controller.signal.aborted"
           :aria-label="text('停止批量导入', 'Stop batch import')" :title="text('停止批量导入', 'Stop batch import')" @click="stopBatch">
           <Square :size="15" aria-hidden="true" />
         </button>
       </div>
     </header>
 
-    <p v-if="!local20Wallet.address" class="panel-message" role="status">{{ text(`连接 MetaMask 或 OKX 后查看 ${walletNetworkName} 余额。`, `Connect MetaMask or OKX to view your ${walletNetworkName} balances.`) }}</p>
+    <p v-if="!local20Wallet.address" class="panel-message" role="status">{{ text(`连接钱包后查看 ${walletNetworkName} 余额。`, `Connect a wallet to view your ${walletNetworkName} balances.`) }}</p>
     <p v-else-if="!onLocalChain" class="panel-message" role="status">{{ text(`请将钱包切换到 ${walletNetworkName}。`, `Switch your wallet to ${walletNetworkName}.`) }}</p>
     <p v-else-if="!isLocalBackend || (node && !isLocalNode)" class="panel-message" role="status">{{ isLocal20Chain ? text('请选择本机 local20 节点。', 'Select a local20 node on this computer.') : text('请选择已配置的本机节点。', 'Select the configured local node.') }}</p>
     <p v-else-if="!node || loading" class="panel-message" role="status">{{ text('正在读取余额…', 'Loading balances…') }}</p>
@@ -285,6 +287,23 @@ async function watchAllAssets() {
     <p v-if="account && registryError" class="panel-message is-error" role="status">{{ text('暂时无法读取代币导入信息，链内余额仍可查看。', 'Token import information is unavailable. On-chain balances are still shown.') }}</p>
     <p v-if="importStatus" class="panel-message" :class="{ 'is-error': importError }" role="status">{{ importStatus }}</p>
     <p v-if="possiblyTruncated" class="panel-message" role="status">{{ text('节点本次最多返回 100 种余额，列表可能不完整。', 'The node returns up to 100 balances per request. This list may be incomplete.') }}</p>
+    <div v-if="rentBanner && account" class="rent-status-banner" :class="'is-' + rentBanner.severity" role="status">
+      <template v-if="rentBanner.kind === 'exempt'">
+        {{ text(`状态租金：已免租（名义 FB ${fmtAmt(rentBanner.nominalFbRaw, 8)} ≥ 10 FB 门槛）`, `State Rent: Exempt (nominal FB ${fmtAmt(rentBanner.nominalFbRaw, 8)} ≥ 10 FB floor)`) }}
+      </template>
+      <template v-else-if="rentBanner.kind === 'exempt_by_asset'">
+        {{ text(`状态租金：由创世资产免租（当前名义 FB ${fmtAmt(rentBanner.nominalFbRaw, 8)}，若转出免租资产将触发收租）`, `State Rent: Exempt via genesis asset (nominal FB ${fmtAmt(rentBanner.nominalFbRaw, 8)}; moving it activates rent)`) }}
+      </template>
+      <template v-else-if="rentBanner.kind === 'sweeping' || rentBanner.kind === 'needs_funding'">
+        {{ text(`状态租金紧急预警：名义 FB 仅剩 ${fmtAmt(rentBanner.nominalFbRaw, 8)} FB，账户已触发待清理/补缴状态，请尽快补充至 ≥ 10 FB 避免余额被回收！`, `Urgent State Rent warning: nominal FB is ${fmtAmt(rentBanner.nominalFbRaw, 8)} FB. Top up to ≥ 10 FB immediately to prevent account sweep.`) }}
+      </template>
+      <template v-else>
+        {{ text(
+          `状态租金预警：名义 FB ${fmtAmt(rentBanner.nominalFbRaw, 8)} < 10 FB 免租线，正按块收租${rentBanner.blocksRemaining !== undefined ? `（剩余约 ${rentBanner.blocksRemaining} 块 / ~${rentBanner.approxHours} 小时）` : ''}。建议保持 ≥ 10 FB 免租。`,
+          `State Rent warning: nominal FB ${fmtAmt(rentBanner.nominalFbRaw, 8)} is below the 10 FB rent-free floor${rentBanner.blocksRemaining !== undefined ? ` (~${rentBanner.blocksRemaining} blocks / ~${rentBanner.approxHours}h left)` : ''}. Keep ≥ 10 FB to stay exempt.`,
+        ) }}
+      </template>
+    </div>
     <template v-if="rows.length">
       <div class="asset-table" role="table" :aria-label="text(`${walletNetworkName} 资产`, `${walletNetworkName} assets`)">
         <div class="asset-row asset-columns" role="row">
@@ -363,7 +382,7 @@ async function watchAllAssets() {
     </section>
     <AssetTransferDialog v-if="transfer" :asset-id="transfer.assetId" :title="transfer.title" :decimals="transfer.decimals"
       :balance="transfer.balance" :fb-balance="transfer.fbBalance" :node="node" :signal="transfer.controller.signal"
-      @close="closeTransfer" @submitted="reload++" />
+      :account="account" @close="closeTransfer" @submitted="reload++" />
   </section>
 </template>
 
@@ -394,6 +413,10 @@ async function watchAllAssets() {
 .asset-button:disabled { opacity: .55; cursor: default; }
 .panel-message { color: #94a3b8; font-size: .88rem; }
 .panel-message { margin: 0 0 12px; }
+.rent-status-banner { margin: 0 0 12px; padding: 9px 12px; border-radius: 9px; font-size: .84rem; line-height: 1.45; }
+.rent-status-banner.is-ok { background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.28); color: #a7f3d0; }
+.rent-status-banner.is-warn { background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.38); color: #fcd34d; }
+.rent-status-banner.is-danger { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; }
 .is-error { color: #fda4af; }
 .mobile-label, .mobile-action-label { display: none; }
 .deposit-catalog { margin-top: 22px; }

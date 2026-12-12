@@ -531,3 +531,32 @@ func TestManualHigherProtocolBaselineIgnoresUnselectedHistoricalCache(t *testing
 		t.Fatal("old cache overrode coordinated baseline")
 	}
 }
+
+func TestBLS12381ScheduleRequiresCoordinatedDeployment(t *testing.T) {
+	f := newEmbeddedFixture(t)
+	cases := []struct {
+		name            string
+		phaseA, cutover uint64
+	}{
+		{"both", 103680, 120000},
+		{"phaseA_only", 103680, 0},
+		{"cutover_only", 0, 120000},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cur := f.cfg.Info
+			cur.BLS12381PhaseAStartHeight, cur.BLS12381ActivationHeight = tc.phaseA, tc.cutover
+			if err := validateInfo(cur); err == nil {
+				t.Fatal("validateInfo accepted BLS12-381 scheduled baseline")
+			}
+			if err := manifestCompatible(cur, f.manifest); err == nil {
+				t.Fatal("manifestCompatible accepted BLS12-381 scheduled baseline")
+			}
+			cand := f.runner.info
+			cand.BLS12381PhaseAStartHeight, cand.BLS12381ActivationHeight = tc.phaseA, tc.cutover
+			if err := compatible(f.cfg.Info, cand, f.manifest); err == nil {
+				t.Fatal("compatible accepted BLS12-381 scheduled candidate")
+			}
+		})
+	}
+}

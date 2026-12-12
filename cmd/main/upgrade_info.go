@@ -1,6 +1,7 @@
 package main
 
 import (
+	"dex/certchain"
 	"dex/config"
 	"dex/protocol"
 	"dex/updater"
@@ -45,6 +46,9 @@ func readUpgradeInfo(configDir string) (updater.BinaryInfo, error) {
 	if err := protocol.ValidateUpgradeSchedule(chainID); err != nil {
 		return empty, err
 	}
+	if err := protocol.ValidateBLS12381Schedule(chainID, certchain.DefaultConfig().CheckpointInterval); err != nil {
+		return empty, err
+	}
 	schedule := protocol.UpgradeSchedule(chainID)
 	if schedule == nil {
 		schedule = []protocol.Upgrade{}
@@ -54,6 +58,9 @@ func readUpgradeInfo(configDir string) (updater.BinaryInfo, error) {
 		Version: BuildVersion, Commit: BuildCommit, ChainID: chainID,
 		GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
 		ProtocolVersion: protocol.CurrentVersion, DatabaseVersion: updater.DatabaseVersion,
-		UpgradeSchedule: schedule, AutoUpdateDefault: true,
+		UpgradeSchedule:           schedule,
+		BLS12381PhaseAStartHeight: protocol.BLS12381PhaseAStartHeight(chainID),
+		BLS12381ActivationHeight:  protocol.BLS12381ActivationHeight(chainID),
+		AutoUpdateDefault:         true,
 	}, nil
 }

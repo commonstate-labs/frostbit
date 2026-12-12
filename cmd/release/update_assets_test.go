@@ -81,6 +81,28 @@ func TestCoordinatedManifestCannotClaimRollbackSafe(t *testing.T) {
 	}
 }
 
+func TestUpdateAssetsEnforceBLS12381ScheduleGate(t *testing.T) {
+	staging, output, network := t.TempDir(), t.TempDir(), t.TempDir()
+	writeTestFile(t, filepath.Join(staging, "dex"), "binary")
+	writeTestFile(t, filepath.Join(network, "genesis.json"), `{"chain_id":51999}`)
+	commit := strings.Repeat("a", 40)
+
+	restoreValid := protocol.SetBLS12381ScheduleForTest(51999, 100, 200)
+	defer restoreValid()
+	if _, err := stageUpdateAssets(staging, output, network, "v1.2.3", commit, "linux", "amd64", "compatible"); err == nil {
+		t.Fatal("compatible mode accepted chain with compiled BLS12-381 schedule")
+	}
+	if _, err := stageUpdateAssets(staging, output, network, "v1.2.3", commit, "linux", "amd64", "coordinated"); err != nil {
+		t.Fatalf("coordinated mode rejected valid BLS12-381 schedule: %v", err)
+	}
+	restoreValid()
+
+	defer protocol.SetBLS12381ScheduleForTest(51999, 100, 150)()
+	if _, err := stageUpdateAssets(staging, output, network, "v1.2.3", commit, "linux", "amd64", "coordinated"); err == nil {
+		t.Fatal("invalid BLS12-381 schedule accepted by stageUpdateAssets")
+	}
+}
+
 func TestStageFrontendBuildInputsCopiesOnlyRequiredPublicFiles(t *testing.T) {
 	root, workspace := t.TempDir(), t.TempDir()
 	inputs := []string{

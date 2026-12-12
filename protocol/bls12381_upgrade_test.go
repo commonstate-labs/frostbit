@@ -8,7 +8,7 @@ import (
 )
 
 func TestBLS12381DefaultUnconfiguredChains(t *testing.T) {
-	for _, chainID := range []uint64{ProductionChainID, Local20ChainID, 99999} {
+	for _, chainID := range []uint64{Local20ChainID, 99999} {
 		if got := BLS12381PhaseAStartHeight(chainID); got != 0 {
 			t.Fatalf("chain %d phaseA=%d, want 0", chainID, got)
 		}
@@ -33,6 +33,53 @@ func TestBLS12381DefaultUnconfiguredChains(t *testing.T) {
 		if err := ValidateBLS12381Schedule(chainID, 1000); err != nil {
 			t.Fatalf("unconfigured chain %d should validate: %v", chainID, err)
 		}
+	}
+}
+
+func TestProduction51025BLS12381Schedule(t *testing.T) {
+	const cid = ProductionChainID
+	const phaseA, cutover = ProductionBLS12381PhaseAStartHeight, ProductionBLS12381ActivationHeight
+	if phaseA != 103680 || cutover != 120000 {
+		t.Fatalf("unexpected 51025 constants: phaseA=%d cutover=%d", phaseA, cutover)
+	}
+	if phaseA != ProductionActivationChurnV2ActivationHeight {
+		t.Fatalf("51025 phaseA=%d does not align with epoch6=%d", phaseA, ProductionActivationChurnV2ActivationHeight)
+	}
+	if BLS12381PhaseAStartHeight(cid) != phaseA || BLS12381ActivationHeight(cid) != cutover {
+		t.Fatalf("51025 schedule=(%d,%d), want (%d,%d)", BLS12381PhaseAStartHeight(cid), BLS12381ActivationHeight(cid), phaseA, cutover)
+	}
+	if err := ValidateBLS12381Schedule(cid, 100); err != nil {
+		t.Fatalf("51025 schedule failed validation: %v", err)
+	}
+	if CertGenesisSignAlgo(cid) != pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2 {
+		t.Fatal("51025 genesis algo must stay BN256")
+	}
+	const bn, bls = pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2, pb.SignAlgo_SIGN_ALGO_BLS12381_G2
+	checks := []struct {
+		h             uint64
+		phaseA, block bool
+		ver           uint32
+		signer, next  pb.SignAlgo
+	}{
+		{0, false, false, 3, bn, bn},
+		{1, false, false, 3, bn, bn},
+		{phaseA - 1, false, false, 3, bn, bn},
+		{phaseA, true, false, 3, bn, bn},
+		{cutover - 1, true, false, 3, bn, bn},
+		{cutover, true, false, 4, bn, bls},
+		{cutover + 1, true, true, 4, bls, bls},
+		{cutover + 100, true, true, 4, bls, bls},
+	}
+	for _, c := range checks {
+		if BLS12381PhaseAActive(cid, c.h) != c.phaseA || BLS12381BlockCryptoActive(cid, c.h) != c.block ||
+			CertExpectedCommitteeVersion(cid, c.h) != c.ver || CertSignerSignAlgo(cid, c.h) != c.signer || CertNextSetSignAlgo(cid, c.h) != c.next {
+			t.Fatalf("height %d mismatch: phaseA=%v block=%v ver=%d signer=%v next=%v",
+				c.h, BLS12381PhaseAActive(cid, c.h), BLS12381BlockCryptoActive(cid, c.h),
+				CertExpectedCommitteeVersion(cid, c.h), CertSignerSignAlgo(cid, c.h), CertNextSetSignAlgo(cid, c.h))
+		}
+	}
+	if got := BLS12381CutoverReceiptValue(cid); got != "chain=51025;height=120000;algo=bls12381_g2;cert_version=4" {
+		t.Fatalf("unexpected 51025 receipt: %q", got)
 	}
 }
 

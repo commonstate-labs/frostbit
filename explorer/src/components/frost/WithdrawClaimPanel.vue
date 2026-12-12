@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatUnits } from 'ethers'
 import { fetchWalletTransactionReceipt, fetchWithdrawResult, fetchBTCWithdrawPart, fetchFrostWithdrawDetail } from '../../api'
+import { upsertBridgeTask } from '../../bridgeTaskStore'
 import { baseHttp } from '../../explorerStore'
 import { sendWalletTransaction, wallet, walletAvailable } from '../../walletStore'
 import { assetDisplayLabel, assetMetadata, assetMetadataForAddress } from '../../assetMetadata'
@@ -216,6 +217,17 @@ async function checkExternalExecution(selected: ExternalWalletConnection | null 
     const status = await externalWalletGateway.withdrawal.readExecution(selected, call, txHash.value || undefined)
     if (disposed || current !== identity.value || selected !== connection.value) return
     externalExecution.value = status
+    if (status.state === 'executed' && result.value) {
+      upsertBridgeTask({
+        id: result.value.request_tx_id ? `wd-${result.value.request_tx_id}` : `wd-${result.value.withdraw_id}`,
+        kind: 'withdraw',
+        chain: result.value.chain,
+        asset: result.value.asset,
+        withdrawId: result.value.withdraw_id,
+        requestTxId: result.value.request_tx_id,
+        phase: 'completed',
+      })
+    }
     if (status.transactionHash && status.transactionHash.replace(/^0x/i, '').toLowerCase() !== txHash.value.replace(/^0x/i, '').toLowerCase()) saveExternalHash(status.transactionHash)
     saveExternalExecution(status)
     if (status.state === 'pending' || status.state === 'consumed') scheduleExternalPoll()
@@ -259,6 +271,14 @@ async function load() {
       if (receipt.status === 'FAILED') {
         dexReceiptState.value = 'failed'
         error.value = receipt.error || t('withdrawClaim.dexFailed')
+        upsertBridgeTask({
+          id: `wd-${props.requestTxId}`,
+          kind: 'withdraw',
+          chain: result.value?.chain || '',
+          requestTxId: props.requestTxId,
+          phase: 'failed',
+          stageText: receipt.error || 'FAILED',
+        })
         return
       }
       if (!['SUCCESS', 'SUCCEED', 'OK'].includes(receipt.status || '')) {
@@ -286,6 +306,21 @@ async function load() {
     if (!['QUEUED', 'SIGNING', 'SIGNED', 'CANCELLED', 'PARTIALLY_CANCELLED', 'CLAIMED'].includes(next.status)) throw new Error(t('withdrawClaim.invalidResult'))
     if (next.status === 'SIGNED' && !(next.btc_protocol_version === 3 && !next.job_id)) validateWithdrawResult(next)
     result.value = next
+    const capsulePhase = next.status === 'SIGNED'
+      ? (next.chain.toUpperCase() === 'BTC' ? 'signed_btc' : 'ready_to_claim')
+      : next.status === 'CLAIMED' ? 'completed'
+      : next.status === 'CANCELLED' ? 'cancelled'
+      : next.status === 'SIGNING' || next.status === 'PARTIALLY_CANCELLED' ? 'processing'
+      : 'queued'
+    upsertBridgeTask({
+      id: next.request_tx_id ? `wd-${next.request_tx_id}` : `wd-${next.withdraw_id}`,
+      kind: 'withdraw',
+      chain: next.chain,
+      asset: next.asset,
+      withdrawId: next.withdraw_id,
+      requestTxId: next.request_tx_id || props.requestTxId,
+      phase: capsulePhase,
+    })
     restoreExternalHash(next)
     frostSigningFailed.value = false
     if (next.status === 'CANCELLED') {

@@ -52,7 +52,9 @@ func TestUpgradeInfoExitsBeforeSecretsLogsAndDatabase(t *testing.T) {
 	if info.Repository != updater.Repository || info.SchemaVersion != updater.SchemaVersion || !info.AutoUpdateDefault ||
 		info.Version != BuildVersion || info.Commit != BuildCommit || info.ChainID != 51025 ||
 		info.GOOS != runtime.GOOS || info.GOARCH != runtime.GOARCH ||
-		info.ProtocolVersion != protocol.CurrentVersion || info.DatabaseVersion != updater.DatabaseVersion || info.UpgradeSchedule == nil {
+		info.ProtocolVersion != protocol.CurrentVersion || info.DatabaseVersion != updater.DatabaseVersion || info.UpgradeSchedule == nil ||
+		info.BLS12381PhaseAStartHeight != protocol.ProductionBLS12381PhaseAStartHeight ||
+		info.BLS12381ActivationHeight != protocol.ProductionBLS12381ActivationHeight {
 		t.Fatalf("unexpected compatibility info: %+v", info)
 	}
 	entries, err := os.ReadDir(dir)
@@ -75,5 +77,28 @@ func TestUpgradeInfoRequiresExplicitNetworkIdentity(t *testing.T) {
 				t.Fatalf("unidentified network accepted: output=%q, error=%v", output.String(), err)
 			}
 		})
+	}
+}
+
+func TestUpgradeInfoBLS12381ScheduleOmitAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "genesis.json"), []byte(`{"chain_id":50120}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := writeUpgradeInfo(&out, dir); err != nil {
+		t.Fatalf("unscheduled chain failed: %v", err)
+	}
+	if strings.Contains(out.String(), "bls12381_") {
+		t.Fatalf("unscheduled chain emitted bls12381 fields: %s", out.String())
+	}
+	const badChain = uint64(61998)
+	defer protocol.SetBLS12381ScheduleForTest(badChain, 100, 150)()
+	if err := os.WriteFile(filepath.Join(dir, "genesis.json"), []byte(`{"chain_id":61998}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := writeUpgradeInfo(&out, dir); err == nil || out.Len() != 0 {
+		t.Fatalf("invalid BLS12-381 schedule accepted: out=%q err=%v", out.String(), err)
 	}
 }

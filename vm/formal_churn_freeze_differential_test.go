@@ -547,7 +547,7 @@ func TestFormalConsensusHardeningExitFreezeUnionAndDualEntry(t *testing.T) {
 			tracker := liveness.NewTracker(liveness.DefaultConfig())
 			tracker.SetStore(store)
 			exec := &Executor{LivenessTracker: tracker, networkChainID: tc.chainID}
-			if err := exec.applyChainProbationPolicy(); err != nil {
+			if err := exec.applyChainProbationPolicy(exitHeight); err != nil {
 				t.Fatal(err)
 			}
 
@@ -688,4 +688,575 @@ func TestFormalConsensusHardeningExitFreezeUnionAndDualEntry(t *testing.T) {
 			}
 		})
 	}
+}
+
+                                                                                
+                                                                                  
+                                                                                
+
+type formalChurnV2ModelState struct {
+	ChainID               int64
+	Height                int64
+	MinerState            map[int64]int64
+	ActivationEpoch       int64
+	EpochUsed             int64
+	EpochQuota            int64
+	PersistedEpoch        int64
+	PersistedUsed         int64
+	PersistedQuota        int64
+	LastOp                int64
+	LastEligible          map[int64]struct{}
+	LastEffectiveMinQuota int64
+	LastBlockPromoted     map[int64]struct{}
+	LastBlockDeferred     map[int64]struct{}
+}
+
+func decodeFormalChurnV2State(s itftrace.State) (formalChurnV2ModelState, error) {
+	var out formalChurnV2ModelState
+	var err error
+	if out.ChainID, err = s.Int("chainID"); err != nil {
+		return out, err
+	}
+	if out.Height, err = s.Int("height"); err != nil {
+		return out, err
+	}
+	if out.MinerState, err = s.MapIntInt("minerState"); err != nil {
+		return out, err
+	}
+	if out.ActivationEpoch, err = s.Int("activationEpoch"); err != nil {
+		return out, err
+	}
+	if out.EpochUsed, err = s.Int("epochUsed"); err != nil {
+		return out, err
+	}
+	if out.EpochQuota, err = s.Int("epochQuota"); err != nil {
+		return out, err
+	}
+	if out.PersistedEpoch, err = s.Int("persistedEpoch"); err != nil {
+		return out, err
+	}
+	if out.PersistedUsed, err = s.Int("persistedUsed"); err != nil {
+		return out, err
+	}
+	if out.PersistedQuota, err = s.Int("persistedQuota"); err != nil {
+		return out, err
+	}
+	if out.LastOp, err = s.Int("lastOp"); err != nil {
+		return out, err
+	}
+	if out.LastEligible, err = s.SetInts("lastEligible"); err != nil {
+		return out, err
+	}
+	if out.LastEffectiveMinQuota, err = s.Int("lastEffectiveMinQuota"); err != nil {
+		return out, err
+	}
+	if out.LastBlockPromoted, err = s.SetInts("lastBlockPromoted"); err != nil {
+		return out, err
+	}
+	if out.LastBlockDeferred, err = s.SetInts("lastBlockDeferred"); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func newFormalLivenessStateView(store *formalLivenessMemStore) StateView {
+	return NewStateView(
+		func(k string) ([]byte, error) {
+			v, err := store.Get(k)
+			if err == pebble.ErrNotFound {
+				return nil, nil
+			}
+			return v, err
+		},
+		store.Scan,
+	)
+}
+
+func commitFormalLivenessView(store *formalLivenessMemStore, sv StateView) {
+	for _, op := range sv.Diff() {
+		if op.Del {
+			store.Del(op.Key)
+		} else {
+			store.Set(op.Key, op.Value)
+		}
+	}
+}
+
+func TestFormalChurnQuotaV2ITF(t *testing.T) {
+	prodPath := os.Getenv("DEX_FORMAL_ITF_CHURN_V2_PROD")
+	if prodPath == "" {
+		t.Skip("churn V2 ITF env vars are set by formal/formal_churn_quota_v2.ps1")
+	}
+	cases := []struct {
+		name string
+		env  string
+	}{
+		{name: "prod-pre-activation", env: "DEX_FORMAL_ITF_CHURN_V2_PROD"},
+		{name: "prod-boundary-cutover", env: "DEX_FORMAL_ITF_CHURN_V2_BOUNDARY"},
+		{name: "local20-isolation", env: "DEX_FORMAL_ITF_CHURN_V2_LOCAL20"},
+		{name: "other-chain-disabled", env: "DEX_FORMAL_ITF_CHURN_V2_OTHER"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := os.Getenv(tc.env)
+			if p == "" {
+				t.Fatalf("missing required ITF env var %s", tc.env)
+			}
+			replayFormalChurnQuotaV2ITF(t, p)
+		})
+	}
+}
+
+func replayFormalChurnQuotaV2ITF(t *testing.T, path string) {
+	t.Helper()
+	trace, err := itftrace.Load(path)
+	if err != nil {
+		t.Fatalf("load churn V2 ITF %s: %v", path, err)
+	}
+	if len(trace.States) < 2 {
+		t.Fatalf("churn V2 ITF trace too short: %d", len(trace.States))
+	}
+
+	initS, err := decodeFormalChurnV2State(trace.States[0])
+	if err != nil {
+		t.Fatalf("decode state[0]: %v", err)
+	}
+
+	                                                                                                    
+	                                                                                                                
+	const (
+		modelEpochBlocks uint64 = 3
+		modelHActivate   int64  = 6
+		heightShift      uint64 = 3
+	)
+	churnEnabled := initS.ChainID == int64(protocol.ProductionChainID) || initS.ChainID == int64(protocol.Local20ChainID)
+	epochShift := int64(0)
+	if churnEnabled {
+		epochShift = 1
+	}
+
+	bindScaledPolicy := func(tr *liveness.Tracker, modelH int64) int64 {
+		switch initS.ChainID {
+		case int64(protocol.ProductionChainID):
+			minQ := 1
+			if modelH >= modelHActivate {
+				minQ = 2
+			}
+			tr.SetActivationChurnPolicy(modelEpochBlocks, minQ, 2)
+			return int64(minQ)
+		case int64(protocol.Local20ChainID):
+			tr.SetActivationChurnPolicy(modelEpochBlocks, 1, 2)
+			return 1
+		default:
+			tr.SetActivationChurnPolicy(0, 0, 0)
+			return 0
+		}
+	}
+
+	addrs := make([]string, 6)
+	for i := 0; i < 6; i++ {
+		addrs[i] = newMinerTestKey(t).GetAddress()
+	}
+
+	cfg := liveness.DefaultConfig()
+	cfg.MinSamples = 1
+	cfg.MinReporters = 1
+	cfg.WindowFloor = 1
+	cfg.WindowCeil = 1
+
+	store := newFormalLivenessMemStore()
+	tracker := liveness.NewTracker(cfg)
+	tracker.SetStore(store)
+
+	if initS.Height == 0 {
+		for _, i := range []int{0, 1} {
+			if _, err := tracker.RegisterMinerAtHeight(store, addrs[i], protocol.MinMinerStakeRaw, 0); err != nil {
+				t.Fatalf("register active %d: %v", i, err)
+			}
+		}
+		for _, i := range []int{2, 3, 4, 5} {
+			if _, err := tracker.RegisterMinerAtHeight(store, addrs[i], protocol.MinMinerStakeRaw, 1); err != nil {
+				t.Fatalf("register probation %d: %v", i, err)
+			}
+		}
+	} else {
+		                                                                                           
+		activeCnt, probCnt := 0, 0
+		for i := 0; i < 6; i++ {
+			st := liveness.StateProbation
+			joinH := uint64(1)
+			if initS.MinerState[int64(i)] == 2 {
+				st = liveness.StateActive
+				joinH = 0
+				activeCnt++
+			} else {
+				probCnt++
+			}
+			rawM, _ := json.Marshal(&liveness.MinerInfo{
+				Index: uint32(i), Address: addrs[i], State: st,
+				Stake: protocol.MinMinerStakeRaw, MaturedStake: protocol.MinMinerStakeRaw, JoinHeight: joinH,
+			})
+			store.Set(keys.KeyLivenessMiner(uint32(i)), rawM)
+		}
+		rawG, _ := json.Marshal(&liveness.GlobalInfo{
+			NextIndex:            6,
+			ActiveCount:          activeCnt,
+			ProbationCnt:         probCnt,
+			WindowSize:           1,
+			LastProcessedHeight:  uint64(initS.Height) + heightShift,
+			ActivationChurnEpoch: uint64(initS.PersistedEpoch + epochShift),
+			ActivationChurnUsed:  int(initS.PersistedUsed),
+			ActivationChurnQuota: int(initS.PersistedQuota),
+		})
+		store.Set(keys.KeyLivenessGlobal(), rawG)
+		if err := tracker.ReloadFromDBChecked(); err != nil {
+			t.Fatalf("seed ReloadFromDBChecked: %v", err)
+		}
+	}
+	bindScaledPolicy(tracker, initS.Height)
+
+	prev := initS
+	for step := 1; step < len(trace.States); step++ {
+		cur, err := decodeFormalChurnV2State(trace.States[step])
+		if err != nil {
+			t.Fatalf("decode state[%d]: %v", step, err)
+		}
+		goH := uint64(cur.Height) + heightShift
+
+		isBlock := cur.LastOp == 1 && cur.Height == prev.Height+1
+		isRestart := cur.LastOp == 2 && cur.Height == prev.Height && prev.LastOp != 2
+		isStutter := cur.Height == prev.Height && cur.LastOp == prev.LastOp
+
+		switch {
+		case isBlock:
+			gotMinQ := bindScaledPolicy(tracker, cur.Height)
+			if gotMinQ != cur.LastEffectiveMinQuota {
+				t.Fatalf("step %d (h=%d): effectiveMinQuota=%d want=%d", step, cur.Height, gotMinQ, cur.LastEffectiveMinQuota)
+			}
+			sampled := make([]uint32, 0, len(cur.LastEligible))
+			for i := 0; i < 6; i++ {
+				if _, ok := cur.LastEligible[int64(i)]; ok {
+					sampled = append(sampled, uint32(i))
+				}
+			}
+			tracker.ProcessBlockWithOnlineReporter(store, goH, fmt.Sprintf("rep-%d", step), sampled, nil, sampled)
+		case isRestart:
+			if err := tracker.ReloadFromDBChecked(); err != nil {
+				t.Fatalf("step %d: ReloadFromDBChecked: %v", step, err)
+			}
+			bindScaledPolicy(tracker, cur.Height)
+		case isStutter:
+			                                                                                 
+		default:
+			t.Fatalf("step %d: unexpected transition prev=(h=%d,op=%d) cur=(h=%d,op=%d)", step, prev.Height, prev.LastOp, cur.Height, cur.LastOp)
+		}
+
+		                                                                                                           
+		for i := 0; i < 6; i++ {
+			mi := int64(i)
+			gotState := formalLivenessStateToModel(tracker, addrs[i])
+			if gotState != cur.MinerState[mi] {
+				t.Fatalf("step %d (h=%d, op=%d): miner %d state=%d want=%d", step, cur.Height, cur.LastOp, i, gotState, cur.MinerState[mi])
+			}
+			if isBlock {
+				promotedInGo := prev.MinerState[mi] == 1 && gotState == 2
+				_, promotedInModel := cur.LastBlockPromoted[mi]
+				if promotedInGo != promotedInModel {
+					t.Fatalf("step %d (h=%d): miner %d promoted=%v want=%v", step, cur.Height, i, promotedInGo, promotedInModel)
+				}
+				if _, deferredInModel := cur.LastBlockDeferred[mi]; deferredInModel && gotState != 1 {
+					t.Fatalf("step %d (h=%d): deferred miner %d lost Probation (state=%d)", step, cur.Height, i, gotState)
+				}
+			}
+		}
+
+		if cur.Height > 0 {
+			wantEp := uint64(0)
+			if churnEnabled {
+				wantEp = uint64(cur.ActivationEpoch + epochShift)
+			}
+			memEp, memUsed, memQuota := tracker.GetActivationChurnState()
+			if memEp != wantEp || memUsed != int(cur.EpochUsed) || memQuota != int(cur.EpochQuota) {
+				t.Fatalf("step %d (h=%d, op=%d): mem churn=(%d,%d,%d) want=(%d,%d,%d)",
+					step, cur.Height, cur.LastOp, memEp, memUsed, memQuota, wantEp, cur.EpochUsed, cur.EpochQuota)
+			}
+			rawG, err := store.Get(keys.KeyLivenessGlobal())
+			if err != nil {
+				t.Fatalf("step %d: read GlobalInfo: %v", step, err)
+			}
+			var g liveness.GlobalInfo
+			if err := json.Unmarshal(rawG, &g); err != nil {
+				t.Fatalf("step %d: decode GlobalInfo: %v", step, err)
+			}
+			wantPersistedEp := uint64(0)
+			if churnEnabled {
+				wantPersistedEp = uint64(cur.PersistedEpoch + epochShift)
+			}
+			if g.ActivationChurnEpoch != wantPersistedEp || g.ActivationChurnUsed != int(cur.PersistedUsed) || g.ActivationChurnQuota != int(cur.PersistedQuota) {
+				t.Fatalf("step %d (h=%d, op=%d): persisted churn=(%d,%d,%d) want=(%d,%d,%d)",
+					step, cur.Height, cur.LastOp, g.ActivationChurnEpoch, g.ActivationChurnUsed, g.ActivationChurnQuota,
+					wantPersistedEp, cur.PersistedUsed, cur.PersistedQuota)
+			}
+		}
+		prev = cur
+	}
+}
+
+                                                                               
+                                                                             
+                                                                         
+func TestFormalChurnQuotaV2ProtocolMatrix(t *testing.T) {
+	hAct := protocol.ProductionActivationChurnV2ActivationHeight
+	if hAct != 103680 {
+		t.Fatalf("unexpected V2 activation height=%d want 103680", hAct)
+	}
+	if hAct != 6*protocol.ProductionActivationChurnEpochBlocks || hAct%protocol.ProductionActivationChurnEpochBlocks != 0 {
+		t.Fatalf("V2 activation height=%d must align to epoch %d", hAct, protocol.ProductionActivationChurnEpochBlocks)
+	}
+	for _, h := range []uint64{0, 1, 17279, 17280, hAct - 1, hAct, hAct + 1, 120960} {
+		ep, minQ, div := protocol.ActivationChurnParamsAt(protocol.ProductionChainID, h)
+		wantMin := protocol.DefaultActivationChurnMinQuota
+		if h >= hAct {
+			wantMin = protocol.ProductionActivationChurnMinQuotaV2
+		}
+		if ep != protocol.ProductionActivationChurnEpochBlocks || minQ != wantMin || div != protocol.DefaultActivationChurnDivisor {
+			t.Fatalf("51025 at H=%d: got (%d,%d,%d) want (%d,%d,%d)", h, ep, minQ, div, protocol.ProductionActivationChurnEpochBlocks, wantMin, protocol.DefaultActivationChurnDivisor)
+		}
+		epL, minL, divL := protocol.ActivationChurnParamsAt(protocol.Local20ChainID, h)
+		if epL != protocol.Local20ActivationChurnEpochBlocks || minL != protocol.DefaultActivationChurnMinQuota || divL != protocol.DefaultActivationChurnDivisor {
+			t.Fatalf("50120 at H=%d drifted: got (%d,%d,%d)", h, epL, minL, divL)
+		}
+		for _, other := range []uint64{0, 1, 51520, 99999} {
+			if eo, mo, do := protocol.ActivationChurnParamsAt(other, h); eo != 0 || mo != 0 || do != 0 {
+				t.Fatalf("non-target chain %d at H=%d enabled churn: (%d,%d,%d)", other, h, eo, mo, do)
+			}
+		}
+	}
+	for active := 0; active <= 1000; active++ {
+		qV1 := protocol.ActivationChurnQuota(active, protocol.DefaultActivationChurnMinQuota, protocol.DefaultActivationChurnDivisor)
+		qV2 := protocol.ActivationChurnQuota(active, protocol.ProductionActivationChurnMinQuotaV2, protocol.DefaultActivationChurnDivisor)
+		if active < 64 && qV2 != 4 {
+			t.Fatalf("active=%d: V2 quota=%d want 4", active, qV2)
+		}
+		if active == 63 && (qV1 != 3 || qV2 != 4) {
+			t.Fatalf("active=63: got V1=%d V2=%d want 3,4", qV1, qV2)
+		}
+		if active >= 64 && (qV1 != active/16 || qV2 != active/16) {
+			t.Fatalf("active=%d: V1=%d V2=%d want %d", active, qV1, qV2, active/16)
+		}
+	}
+}
+
+                                                                                                  
+                                                                                             
+                                                                         
+                                                                                                           
+                                                                                            
+                                                                        
+                                                                                             
+func TestFormalChurnQuotaV2ProductionBoundaryAndRestart(t *testing.T) {
+	const hAct = protocol.ProductionActivationChurnV2ActivationHeight
+
+	newCfg := func() liveness.Config {
+		cfg := liveness.DefaultConfig()
+		cfg.MinSamples = 1
+		cfg.MinReporters = 1
+		cfg.WindowFloor = 1
+		cfg.WindowCeil = 1
+		return cfg
+	}
+
+	runHookBlock := func(t *testing.T, exec *Executor, store *formalLivenessMemStore, height uint64, reporter string, idxs []uint32) {
+		t.Helper()
+		sv := newFormalLivenessStateView(store)
+		blk := &pb.Block{
+			Header: &pb.BlockHeader{
+				Height:         height,
+				Miner:          reporter,
+				SampledReports: idxs,
+				OnlineReports:  idxs,
+			},
+		}
+		if _, _, err := exec.processLivenessHooks(blk, sv); err != nil {
+			t.Fatalf("processLivenessHooks(H=%d): %v", height, err)
+		}
+		commitFormalLivenessView(store, sv)
+	}
+
+	coldRestart := func(t *testing.T, chainID uint64, store *formalLivenessMemStore) (*liveness.Tracker, *Executor) {
+		t.Helper()
+		tr := liveness.NewTracker(newCfg())
+		tr.SetStore(store)
+		if err := tr.ReloadFromDBChecked(); err != nil {
+			t.Fatalf("ReloadFromDBChecked: %v", err)
+		}
+		return tr, &Executor{LivenessTracker: tr, networkChainID: chainID}
+	}
+
+	t.Run("prod-51025-boundary-and-restart", func(t *testing.T) {
+		store := newFormalLivenessMemStore()
+		tr := liveness.NewTracker(newCfg())
+		tr.SetStore(store)
+		exec := &Executor{LivenessTracker: tr, networkChainID: protocol.ProductionChainID}
+
+		addrs := make([]string, 12)
+		for i := range addrs {
+			km := newMinerTestKey(t)
+			addrs[i] = km.GetAddress()
+			rawAcct, err := MarshalProto(&pb.Account{Address: addrs[i], IsMiner: true, PublicKeys: &pb.PublicKeys{Keys: map[int32][]byte{int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2): km.GetBLS12381PublicKeyBytes()}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			store.Set(keys.KeyAccount(addrs[i]), rawAcct)
+		}
+		for i := 0; i < 4; i++ {
+			if _, err := tr.RegisterMinerAtHeight(store, addrs[i], protocol.MinMinerStakeRaw, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		probIdxs := make([]uint32, 0, 8)
+		for i := 4; i < 12; i++ {
+			idx, err := tr.RegisterMinerAtHeight(store, addrs[i], protocol.MinMinerStakeRaw, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			probIdxs = append(probIdxs, idx)
+		}
+
+		                                                                             
+		runHookBlock(t, exec, store, hAct-2, addrs[0], probIdxs)
+		if ep, used, quota := tr.GetActivationChurnState(); ep != 5 || used != 2 || quota != 2 {
+			t.Fatalf("H=%d churn=(%d,%d,%d) want (5,2,2)", hAct-2, ep, used, quota)
+		}
+		for i := 4; i <= 5; i++ {
+			if liveness.MinerState(tr.GetMinerSnapshot(addrs[i]).State) != liveness.StateActive {
+				t.Fatalf("H=%d: miner %d expected Active (FIFO)", hAct-2, i)
+			}
+		}
+		for i := 6; i < 12; i++ {
+			if liveness.MinerState(tr.GetMinerSnapshot(addrs[i]).State) != liveness.StateProbation {
+				t.Fatalf("H=%d: miner %d expected Probation (V1 cap=2)", hAct-2, i)
+			}
+		}
+
+		                                                                    
+		runHookBlock(t, exec, store, hAct-1, addrs[1], probIdxs)
+		if ep, used, quota := tr.GetActivationChurnState(); ep != 5 || used != 2 || quota != 2 || tr.GetActiveCount() != 6 {
+			t.Fatalf("H=%d state=(ep=%d used=%d quota=%d active=%d) want (5,2,2,6)", hAct-1, ep, used, quota, tr.GetActiveCount())
+		}
+
+		                                                                                                             
+		tr, exec = coldRestart(t, protocol.ProductionChainID, store)
+		runHookBlock(t, exec, store, hAct, addrs[2], probIdxs)
+		if ep, used, quota := tr.GetActivationChurnState(); ep != 6 || used != 4 || quota != 4 || tr.GetActiveCount() != 10 {
+			t.Fatalf("H=%d state=(ep=%d used=%d quota=%d active=%d) want (6,4,4,10)", hAct, ep, used, quota, tr.GetActiveCount())
+		}
+		for i := 6; i <= 9; i++ {
+			if liveness.MinerState(tr.GetMinerSnapshot(addrs[i]).State) != liveness.StateActive {
+				t.Fatalf("H=%d: miner %d expected Active under V2 quota=4 FIFO", hAct, i)
+			}
+		}
+		for i := 10; i < 12; i++ {
+			if liveness.MinerState(tr.GetMinerSnapshot(addrs[i]).State) != liveness.StateProbation {
+				t.Fatalf("H=%d: miner %d expected Probation (deferred beyond V2 quota=4)", hAct, i)
+			}
+		}
+
+		                                                                                                      
+		tr, exec = coldRestart(t, protocol.ProductionChainID, store)
+		runHookBlock(t, exec, store, hAct+1, addrs[3], probIdxs)
+		if ep, used, quota := tr.GetActivationChurnState(); ep != 6 || used != 4 || quota != 4 || tr.GetActiveCount() != 10 {
+			t.Fatalf("H=%d state=(ep=%d used=%d quota=%d active=%d) want (6,4,4,10)", hAct+1, ep, used, quota, tr.GetActiveCount())
+		}
+		for i := 10; i < 12; i++ {
+			if liveness.MinerState(tr.GetMinerSnapshot(addrs[i]).State) != liveness.StateProbation {
+				t.Fatalf("H=%d: deferred miner %d promoted prematurely after restart", hAct+1, i)
+			}
+		}
+
+		                                                                        
+		runHookBlock(t, exec, store, hAct+protocol.ProductionActivationChurnEpochBlocks, addrs[0], probIdxs)
+		if ep, used, quota := tr.GetActivationChurnState(); ep != 7 || used != 2 || quota != 4 || tr.GetActiveCount() != 12 {
+			t.Fatalf("Epoch 7 state=(ep=%d used=%d quota=%d active=%d) want (7,2,4,12)", ep, used, quota, tr.GetActiveCount())
+		}
+	})
+
+	t.Run("local20-50120-isolation-at-103680", func(t *testing.T) {
+		store := newFormalLivenessMemStore()
+		tr := liveness.NewTracker(newCfg())
+		tr.SetStore(store)
+		exec := &Executor{LivenessTracker: tr, networkChainID: protocol.Local20ChainID}
+
+		addrs := make([]string, 10)
+		for i := range addrs {
+			addrs[i] = newMinerTestKey(t).GetAddress()
+		}
+		for i := 0; i < 4; i++ {
+			if _, err := tr.RegisterMinerAtHeight(store, addrs[i], protocol.MinMinerStakeRaw, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		probIdxs := make([]uint32, 0, 6)
+		for i := 4; i < 10; i++ {
+			idx, err := tr.RegisterMinerAtHeight(store, addrs[i], protocol.MinMinerStakeRaw, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			probIdxs = append(probIdxs, idx)
+		}
+
+		                                                      
+		runHookBlock(t, exec, store, hAct-1, addrs[0], probIdxs)
+		if ep, used, quota := tr.GetActivationChurnState(); ep != (hAct-1)/20 || used != 2 || quota != 2 || tr.GetActiveCount() != 6 {
+			t.Fatalf("Local20 H=%d state=(ep=%d used=%d quota=%d active=%d) want (%d,2,2,6)", hAct-1, ep, used, quota, tr.GetActiveCount(), (hAct-1)/20)
+		}
+
+		                                                                                                        
+		tr, exec = coldRestart(t, protocol.Local20ChainID, store)
+		runHookBlock(t, exec, store, hAct, addrs[1], probIdxs)
+		if ep, used, quota := tr.GetActivationChurnState(); ep != hAct/20 || used != 2 || quota != 2 || tr.GetActiveCount() != 8 {
+			t.Fatalf("Local20 H=%d leaked V2 quota: state=(ep=%d used=%d quota=%d active=%d) want (%d,2,2,8)", hAct, ep, used, quota, tr.GetActiveCount(), hAct/20)
+		}
+		if liveness.MinerState(tr.GetMinerSnapshot(addrs[8]).State) != liveness.StateProbation ||
+			liveness.MinerState(tr.GetMinerSnapshot(addrs[9]).State) != liveness.StateProbation {
+			t.Fatalf("Local20 H=%d over-promoted miners 8/9 beyond V1 quota=2", hAct)
+		}
+	})
+
+	t.Run("prod-51025-active64-continuity", func(t *testing.T) {
+		store := newFormalLivenessMemStore()
+		tr := liveness.NewTracker(newCfg())
+		tr.SetStore(store)
+		exec := &Executor{LivenessTracker: tr, networkChainID: protocol.ProductionChainID}
+
+		addrs := make([]string, 70)
+		for i := range addrs {
+			addrs[i] = newMinerTestKey(t).GetAddress()
+		}
+		for i := 0; i < 64; i++ {
+			if _, err := tr.RegisterMinerAtHeight(store, addrs[i], protocol.MinMinerStakeRaw, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		probIdxs := make([]uint32, 0, 6)
+		for i := 64; i < 70; i++ {
+			idx, err := tr.RegisterMinerAtHeight(store, addrs[i], protocol.MinMinerStakeRaw, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			probIdxs = append(probIdxs, idx)
+		}
+
+		                                                                                                  
+		runHookBlock(t, exec, store, hAct-1, addrs[0], probIdxs)
+		if ep, used, quota := tr.GetActivationChurnState(); ep != 5 || used != 4 || quota != 4 || tr.GetActiveCount() != 68 {
+			t.Fatalf("active64 H=%d state=(ep=%d used=%d quota=%d active=%d) want (5,4,4,68)", hAct-1, ep, used, quota, tr.GetActiveCount())
+		}
+
+		                                                                                                          
+		runHookBlock(t, exec, store, hAct, addrs[1], probIdxs)
+		if ep, used, quota := tr.GetActivationChurnState(); ep != 6 || used != 2 || quota != 4 || tr.GetActiveCount() != 70 {
+			t.Fatalf("active64 H=%d state=(ep=%d used=%d quota=%d active=%d) want (6,2,4,70)", hAct, ep, used, quota, tr.GetActiveCount())
+		}
+	})
 }
