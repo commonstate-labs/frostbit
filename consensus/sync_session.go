@@ -89,9 +89,10 @@ type SyncSession struct {
 	FrontierAnchorID     string
 	FrontierTargetHeight uint64
 	FrontierTargetID     string
-	frontierNonce        []byte
-	frontierSupporters   map[types.NodeID]struct{}
-	frontierTried        map[types.NodeID]struct{}
+	frontierNonce             []byte
+	frontierSupporters        map[types.NodeID]struct{}
+	frontierRelayedSupporters map[types.NodeID]struct{}
+	frontierTried             map[types.NodeID]struct{}
 	serviceTried         map[types.NodeID]struct{}
 	FinalizedBlocks      int
 
@@ -288,6 +289,7 @@ func (sm *SyncManager) finishSyncSession(session *SyncSession, err error) {
 	sm.lastSession = cloneSyncSession(session)
 	sm.activeSession = nil
 	if sm.frontierRound != nil && sm.frontierRound.sessionID == session.ID {
+		sm.frontierRound.stopRelayTimerLocked()
 		sm.frontierRound = nil
 	}
 	for requestID, meta := range sm.SyncRequestMeta {

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"dex/logs"
+	"dex/pb"
+	"dex/types"
 	"errors"
 	"fmt"
 	"io"
@@ -29,7 +31,11 @@ func newSendRequest(t *SendTask, method, url string, body io.Reader) (*http.Requ
 	return req, cancel, nil
 }
 
-func postProtobufNoReply(t *SendTask, client *http.Client, op string, path string, payload []byte) (sendErr error) {
+func postProtobufNoReply(t *SendTask, client *http.Client, op string, path string, payload []byte) error {
+	return postProtobufWithOptionalInlineChits(t, client, op, path, payload, nil)
+}
+
+func postProtobufWithOptionalInlineChits(t *SendTask, client *http.Client, op string, path string, payload []byte, onInlineChits func(*pb.Chits)) (sendErr error) {
 	url := fmt.Sprintf("https://%s%s", t.Target, path)
 	req, cancel, err := newSendRequest(t, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
@@ -44,6 +50,9 @@ func postProtobufNoReply(t *SendTask, client *http.Client, op string, path strin
 	if t.NodeAddress != "" {
 		req.Header.Set("X-Node-Address", t.NodeAddress)
 	}
+	if onInlineChits != nil {
+		req.Header.Set(types.HeaderInlineChits, "1")
+	}
 
 	resp, err := client.Do(req)
 	trace.gotResponse(resp)
@@ -56,8 +65,19 @@ func postProtobufNoReply(t *SendTask, client *http.Client, op string, path strin
 		return responseStatusError(resp, op)
 	}
 
-	_, err = readProtobufResponseBodyLimited(resp, op, maxControlResponseBytes)
-	return err
+	body, err := readProtobufResponseBodyLimited(resp, op, maxControlResponseBytes)
+	if err != nil {
+		return err
+	}
+	if onInlineChits != nil && len(body) > 0 && resp.Header.Get(types.HeaderInlineChits) == "1" {
+		var chits pb.Chits
+		if decErr := pb.UnmarshalSanitize(body, &chits); decErr == nil {
+			onInlineChits(&chits)
+		} else {
+			logs.Debug("[%s] ignore malformed inline chits from %s: %v", op, t.Target, decErr)
+		}
+	}
+	return nil
 }
 
                                         
@@ -102,24 +122,22 @@ func doSendChits(t *SendTask, client *http.Client) error {
 	return postProtobufNoReply(t, client, "doSendChits", "/chits", msg.requestData)
 }
 
-                                                     
+                                                                                               
 func doSendPushQuery(t *SendTask, client *http.Client) error {
 	msg, ok := t.Message.(*pushQueryMsg)
 	if !ok {
 		return fmt.Errorf("doSendPushQuery: message is not *pushQueryMsg, got %T", t.Message)
 	}
-	                                                                  
-	return postProtobufNoReply(t, client, "doSendPushQuery", "/pushquery", msg.requestData)
+	return postProtobufWithOptionalInlineChits(t, client, "doSendPushQuery", "/pushquery", msg.requestData, msg.onInlineChits)
 }
 
-                                                     
+                                                                                               
 func doSendPullQuery(t *SendTask, client *http.Client) error {
 	msg, ok := t.Message.(*pullQueryMsg)
 	if !ok {
 		return fmt.Errorf("doSendPullQuery: message is not *pullQueryMsg, got %T", t.Message)
 	}
-	                                                                  
-	return postProtobufNoReply(t, client, "doSendPullQuery", "/pullquery", msg.requestData)
+	return postProtobufWithOptionalInlineChits(t, client, "doSendPullQuery", "/pullquery", msg.requestData, msg.onInlineChits)
 }
 
                                                              

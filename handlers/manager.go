@@ -45,6 +45,12 @@ type HandlerManager struct {
 	acceptedFrontierCache       *acceptedFrontierResponseCache
 	acceptedFrontierLimiterOnce sync.Once
 	acceptedFrontierLimiter     *acceptedFrontierRequesterLimiter
+	relayStateOnce            sync.Once
+	relayState                *queryRelayHandlerState
+	endpointHealOnce          sync.Once
+	endpointHeal              *minerEndpointHandlerState
+	endpointOverrides         *sender.MinerEndpointOverrideStore
+	allowLoopbackEndpointHeal bool
 	                     
 	Stats *stats.Stats
 	                        
@@ -70,6 +76,8 @@ type HandlerManager struct {
 	metricsCachePayload []byte
 	metricsCacheExpiry  time.Time
 	minerLifecycle      minerlifecycle.Service
+	dexVersion          string
+	buildCommit         string
 }
 
                                                             
@@ -94,6 +102,15 @@ func (hm *HandlerManager) EmergencyStop() *lifecycle.EmergencyStop { return hm.e
 
 func (hm *HandlerManager) SetKeyManager(km *utils.KeyManager) {
 	hm.keyMgr = km
+}
+
+                                                                                                
+func (hm *HandlerManager) SetBuildInfo(version, commit string) {
+	if hm == nil {
+		return
+	}
+	hm.dexVersion = sanitizeNodeDexVersion(version)
+	hm.buildCommit = sanitizeNodeBuildCommit(commit)
 }
 
                                                    
@@ -147,6 +164,18 @@ func (hm *HandlerManager) SetFrostMsgHandler(handler FrostMsgHandler) {
 func (hm *HandlerManager) SetPeerGateLiveness(lt interfaces.LivenessTracker) {
 	if hm.peerGate != nil {
 		hm.peerGate.livenessTracker = lt
+	}
+}
+
+                                                                            
+                                                                
+func (hm *HandlerManager) SetMinerEndpointOverrides(store *sender.MinerEndpointOverrideStore) {
+	if hm == nil {
+		return
+	}
+	hm.endpointOverrides = store
+	if hm.peerGate != nil {
+		hm.peerGate.SetMinerEndpointOverrides(store)
 	}
 }
 
@@ -205,10 +234,13 @@ func (hm *HandlerManager) RegisterRoutes(mux *http.ServeMux) {
 	                      
 	bind("/pushquery", hm.HandlePushQuery)
 	bind("/pullquery", hm.HandlePullQuery)
+	bind("/relay/query", hm.HandleQueryRelay)
 	bind("/gossipAnyMsg", hm.HandleBlockGossip)
 	bind("/chits", hm.HandleChits)
 	bind("/heightquery", hm.HandleHeightQuery)
 	bind("/acceptedfrontier", hm.HandleAcceptedFrontier)
+	bind("/miner/endpoint/claim", hm.HandleMinerEndpointClaim)
+	bind("/miner/endpoint/challenge", hm.HandleMinerEndpointChallenge)
 	bind("/statedb/snapshot/shards", hm.HandleStateSnapshotShards)
 	bind("/statedb/checkpoint/files", hm.HandleStateCheckpointFiles)
 	bind("/statedb/checkpoint/chunk", hm.HandleStateCheckpointChunk)

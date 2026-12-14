@@ -29,10 +29,6 @@ func (hm *HandlerManager) HandleAcceptedFrontier(w http.ResponseWriter, r *http.
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if hm.emergency != nil && hm.emergency.IsStopped() {
-		http.Error(w, "emergency stop active", http.StatusServiceUnavailable)
-		return
-	}
 	const maxRequestBytes = int64(16 << 10)
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
 	if err != nil {
@@ -43,26 +39,36 @@ func (hm *HandlerManager) HandleAcceptedFrontier(w http.ResponseWriter, r *http.
 		http.Error(w, "accepted frontier request too large", http.StatusRequestEntityTooLarge)
 		return
 	}
+	encoded, statusCode, errMsg := hm.processAcceptedFrontierBytes(body)
+	if statusCode != http.StatusOK {
+		http.Error(w, errMsg, statusCode)
+		return
+	}
+	writeAcceptedFrontierResponse(w, encoded)
+}
+
+                                                                            
+                                                                                 
+func (hm *HandlerManager) processAcceptedFrontierBytes(body []byte) ([]byte, int, string) {
+	if hm.emergency != nil && hm.emergency.IsStopped() {
+		return nil, http.StatusServiceUnavailable, "emergency stop active"
+	}
 	var req pb.AcceptedFrontierRequest
 	if err := pb.UnmarshalSanitize(body, &req); err != nil {
-		http.Error(w, "invalid accepted frontier request", http.StatusBadRequest)
-		return
+		return nil, http.StatusBadRequest, "invalid accepted frontier request"
 	}
 	cacheKey := acceptedFrontierReplayKey(&req)
 	if encoded, exists := hm.getAcceptedFrontierResponseCache().get(cacheKey); exists {
-		writeAcceptedFrontierResponse(w, encoded)
-		return
+		return encoded, http.StatusOK, ""
 	}
 
 	query, err := consensus.VerifyAcceptedFrontierRequest(&req)
 	if err != nil {
 		hm.Logger.Warn("[AcceptedFrontier] rejected request: %v", err)
-		http.Error(w, "invalid accepted frontier request", http.StatusUnauthorized)
-		return
+		return nil, http.StatusUnauthorized, "invalid accepted frontier request"
 	}
 	if hm.consensusManager == nil || hm.address == "" {
-		http.Error(w, "consensus unavailable", http.StatusServiceUnavailable)
-		return
+		return nil, http.StatusServiceUnavailable, "consensus unavailable"
 	}
 
 	                                                                          
@@ -78,18 +84,15 @@ func (hm *HandlerManager) HandleAcceptedFrontier(w http.ResponseWriter, r *http.
 	})
 	if err != nil {
 		if errors.Is(err, errAcceptedFrontierEmergencyStop) {
-			http.Error(w, "emergency stop active", http.StatusServiceUnavailable)
-			return
+			return nil, http.StatusServiceUnavailable, "emergency stop active"
 		}
 		if errors.Is(err, errAcceptedFrontierRequesterLimited) {
-			http.Error(w, "accepted frontier requester rate limited", http.StatusTooManyRequests)
-			return
+			return nil, http.StatusTooManyRequests, "accepted frontier requester rate limited"
 		}
 		hm.Logger.Warn("[AcceptedFrontier] response build failed: %v", err)
-		http.Error(w, "accepted frontier signing unavailable", http.StatusServiceUnavailable)
-		return
+		return nil, http.StatusServiceUnavailable, "accepted frontier signing unavailable"
 	}
-	writeAcceptedFrontierResponse(w, encoded)
+	return encoded, http.StatusOK, ""
 }
 
 func writeAcceptedFrontierResponse(w http.ResponseWriter, encoded []byte) {

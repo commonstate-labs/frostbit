@@ -2,20 +2,23 @@ package sender
 
 import (
 	"bytes"
+	"context"
 	"dex/pb"
 	"dex/types"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 )
 
 const (
-	maxSyncResponseJSONBytes = int64(256 << 20)
-	maxSyncBlockPayloadBytes = pb.MaxTotalSize
-	maxSyncResponseBundles   = 64
+	maxSyncResponseJSONBytes   = int64(256 << 20)
+	maxSyncBlockPayloadBytes   = pb.MaxTotalSize
+	maxSyncResponseBundles     = 64
+	maxQueryRelayResponseBytes = int64(4 << 10)
 )
 
 func postProtobufAndRead(t *SendTask, client *http.Client, op string, path string, payload []byte) ([]byte, error) {
@@ -23,12 +26,26 @@ func postProtobufAndRead(t *SendTask, client *http.Client, op string, path strin
 }
 
 func postProtobufAndReadLimited(t *SendTask, client *http.Client, op string, path string, payload []byte, maxBytes int64) ([]byte, error) {
+	return postProtobufAndReadLimitedWithContext(context.Background(), t, client, op, path, payload, maxBytes)
+}
+
+func postProtobufAndReadLimitedWithContext(parentCtx context.Context, t *SendTask, client *http.Client, op string, path string, payload []byte, maxBytes int64) ([]byte, error) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	timeout := 30 * time.Second
+	if t != nil && t.Timeout > 0 {
+		timeout = t.Timeout
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, timeout)
+	defer cancel()
+
 	url := fmt.Sprintf("https://%s%s", t.Target, path)
-	req, cancel, err := newSendRequest(t, http.MethodPost, url, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
-	defer cancel()
+	req.Header.Set("Accept-Encoding", "gzip")
 	req.Header.Set("Content-Type", "application/x-protobuf")
 	if t.NodeAddress != "" {
 		req.Header.Set("X-Node-Address", t.NodeAddress)

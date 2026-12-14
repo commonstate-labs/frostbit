@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+
+	"google.golang.org/protobuf/proto"
 )
 
                                            
@@ -40,45 +42,77 @@ func (hm *HandlerManager) HandlePushQuery(w http.ResponseWriter, r *http.Request
 	acceptedStarted := trace.begin("accepted")
 	_, localAccepted := hm.consensusManager.GetLastAccepted()
 	trace.end(pushAccepted, acceptedStarted)
+	wantInline := r.Header.Get(types.HeaderInlineChits) == "1"
 	replayStarted := trace.begin("replay_or_window")
-	reservation := hm.queryReplay.reserveWithToken(pushQuery.Address, pushQuery.RequestedHeight, localAccepted, digest)
+	reservation, cached, status := hm.queryReplay.acquireInline(r.Context(), pushQuery.Address, pushQuery.RequestedHeight, localAccepted, digest)
 	trace.end(pushReplay, replayStarted)
-	if reservation == nil {
+	switch status {
+	case queryReplayWindowRejected, queryReplayDuplicateNoBody:
 		w.WriteHeader(http.StatusOK)
 		return
+	case queryReplayCanceled:
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "Request canceled", http.StatusServiceUnavailable)
+		return
+	case queryReplayHit:
+		if wantInline {
+			writeInlineChitsResponse(w, cached)
+		} else {
+			w.WriteHeader(http.StatusOK)
+		}
+		return
 	}
+	completed := false
+	defer func() {
+		if !completed {
+			hm.queryReplay.release(reservation)
+		}
+	}()
 
 	                                                  
 	senderAddress := pushQuery.Address
-	                                     
-	                      
-	                            
 	adapterStarted := trace.begin("adapter")
 	msg, err := hm.adapter.PushQueryToConsensusMessage(pushQuery, types.NodeID(senderAddress))
 	trace.end(pushAdapter, adapterStarted)
 	if err != nil {
-		hm.queryReplay.release(reservation)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	                                  
-	                                                       
+	if wantInline {
+		if chits, handled := hm.consensusManager.TryHandlePushQueryInline(msg); handled {
+			if chits == nil {
+				hm.queryReplay.completeInline(reservation, nil)
+				completed = true
+				trace.begin("accepted_for_processing")
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			if encoded, marshalErr := proto.Marshal(chits); marshalErr == nil && len(encoded) <= maxInlineChitsCacheBytes {
+				hm.queryReplay.completeInline(reservation, encoded)
+				completed = true
+				trace.begin("accepted_for_processing")
+				writeInlineChitsResponse(w, encoded)
+				return
+			}
+		}
+	}
+
+	                                                                               
 	if rt, ok := hm.consensusManager.Transport.(*consensus.RealTransport); ok {
 		enqueueStarted := trace.begin("enqueue")
 		err := rt.EnqueueReceivedMessage(msg)
 		trace.end(pushEnqueue, enqueueStarted)
 		if err != nil {
-			hm.queryReplay.release(reservation)
 			hm.Logger.Warn("[Handler] Failed to enqueue message: %v", err)
-			                                                               
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, "Service temporarily unavailable", http.StatusServiceUnavailable)
 			return
 		}
 	}
+	hm.queryReplay.completeInline(reservation, nil)
+	completed = true
 
-	                                                        
 	trace.begin("accepted_for_processing")
 	w.WriteHeader(http.StatusOK)
 }

@@ -10,6 +10,14 @@ vi.mock('./api', async original => ({ ...(await original<object>()), fetchNodes:
 vi.mock('./minerLifecycle', async original => ({ ...(await original<object>()), fetchMinerLifecycle: mocks.status, fetchMinerList: mocks.list }))
 vi.mock('./useWebSocket', () => ({ preconnect: mocks.preconnect, subscribe: mocks.subscribe, unsubscribe: mocks.unsubscribe }))
 vi.mock('./components/Local20WalletConnector.vue', () => ({ __esModule: true, default: { template: '<span />' } }))
+vi.mock('./components/DocsCenterPanel.vue', () => ({
+  __esModule: true,
+  default: {
+    emits: ['doc-title'],
+    mounted() { (this as any).$emit('doc-title', window.location.hash === '#docs_center/wallet-setup' ? 'Wallet Setup & Connection' : 'Introduction') },
+    template: '<div data-testid="docs-center" />',
+  },
+}))
 
 let app: App | undefined
 let root: HTMLDivElement
@@ -66,5 +74,35 @@ describe('public network and miner navigation', () => {
     await vi.waitFor(() => expect(root.querySelector('[data-testid="miner-status"]')).not.toBeNull())
     expect(mocks.unsubscribe).toHaveBeenCalledWith('summary', expect.any(Function))
     expect(mocks.unexpectedFetch).not.toHaveBeenCalled()
+  })
+
+  it.each(['', '#', '#unknown'])('defaults bare or invalid root entry (%s) to docs_center even with legacy localStorage tab', async initialHash => {
+    localStorage.setItem('dex_explorer_active_tab', 'assets')
+    await mount(initialHash)
+    await vi.waitFor(() => expect(root.querySelector('[data-testid="docs-center"]')).not.toBeNull())
+    await flush()
+    expect(window.location.hash).toBe('#docs_center')
+    expect(document.title).toBe('Introduction · Docs · FrostBit')
+    expect(mocks.preconnect).not.toHaveBeenCalled()
+    expect(mocks.subscribe).not.toHaveBeenCalled()
+    expect(mocks.unexpectedFetch).not.toHaveBeenCalled()
+  })
+
+  it('preserves docs subpath on load and resets to docs_center when hash is cleared in-page without persisting tab', async () => {
+    await mount('#docs_center/wallet-setup')
+    await vi.waitFor(() => expect(root.querySelector('[data-testid="docs-center"]')).not.toBeNull())
+    await flush()
+    expect(window.location.hash).toBe('#docs_center/wallet-setup')
+    expect(document.title).toBe('Wallet Setup & Connection · Docs · FrostBit')
+
+    const assetsNav = Array.from(root.querySelectorAll<HTMLButtonElement>('.nav-btn')).find(b => b.textContent?.includes('My assets'))!
+    assetsNav.click()
+    await flush()
+    expect(window.location.hash).toBe('#assets')
+    expect(localStorage.getItem('dex_explorer_active_tab')).toBeNull()
+
+    route('')
+    await vi.waitFor(() => expect(root.querySelector('[data-testid="docs-center"]')).not.toBeNull())
+    expect(window.location.hash).toBe('#docs_center')
   })
 })

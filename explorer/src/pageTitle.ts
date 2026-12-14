@@ -5,6 +5,22 @@ export type AppTab =
   | 'recharges' | 'dkg' | 'witness_miner' | 'bridge' | 'recent_txs' | 'tokens'
   | 'referral' | 'activity' | 'docs_center' | 'assets'
 
+export const DEFAULT_TAB: AppTab = 'docs_center'
+
+export const VALID_TABS: ReadonlySet<AppTab> = new Set<AppTab>([
+  'overview', 'miner_status', 'search', 'trading', 'campaigns', 'withdrawals', 'recharges', 'dkg',
+  'witness_miner', 'bridge', 'recent_txs', 'tokens', 'referral', 'activity', 'docs_center', 'assets',
+])
+
+export function parseTabHash(hash: string): AppTab | null {
+  const tab = hash.replace(/^#/, '').split(/[/?#]/)[0] as AppTab
+  return VALID_TABS.has(tab) ? tab : null
+}
+
+export function resolveInitialTab(hash: string): AppTab {
+  return parseTabHash(hash) ?? DEFAULT_TAB
+}
+
 const BRAND = 'FrostBit'
 
 const DETAIL_LABELS: Record<'en' | 'zh', Record<DetailKind, string>> = {

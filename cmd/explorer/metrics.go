@@ -18,8 +18,9 @@ type explorerMetricsSnapshot struct {
 }
 
 type explorerCachesMetrics struct {
-	KLine   boundedCacheStats `json:"kline"`
-	WSTopic boundedCacheStats `json:"ws_topic"`
+	KLine        boundedCacheStats `json:"kline"`
+	WSTopic      boundedCacheStats `json:"ws_topic"`
+	MinerVersion boundedCacheStats `json:"miner_version"`
 }
 
 type explorerRuntimeMetrics struct {
@@ -58,6 +59,9 @@ func (s *server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	if s.wsHub != nil {
 		snap.WS = s.wsHub.Stats()
 		snap.Caches.WSTopic = s.wsHub.TopicCacheStats()
+	}
+	if s.minerVersions != nil {
+		snap.Caches.MinerVersion = s.minerVersions.CacheStats()
 	}
 	if s.indexDB != nil {
 		if h, err := s.indexDB.GetSyncHeight(); err == nil {

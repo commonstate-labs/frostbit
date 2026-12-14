@@ -531,6 +531,8 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 	                                                                                 
 	                                                                                    
 	senderManager := sender.NewSenderManager(dbManager, node.Address, node.ListenAddr, txPool, node.ID, node.Logger, cfg)
+	endpointOverrides := sender.NewMinerEndpointOverrideStore()
+	senderManager.SetMinerEndpointOverrides(endpointOverrides)
 	node.SenderManager = senderManager
 	txPool.SetRebroadcast(senderManager.BroadcastTx)
 	if cfg.ExplorerObserver {
@@ -574,6 +576,7 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 	                                                                          
 	                                                                 
 	consensusManager.SetServicePeerStore(senderManager.ServicePeerStore())
+	consensusManager.SetMinerEndpointOverrides(endpointOverrides)
 	                                                                            
 	                                                                            
 	                         
@@ -718,9 +721,26 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 		return fmt.Errorf("bind guardian network: %w", err)
 	}
 	handlerManager.SetPeerGateLiveness(livenessTracker)
+	handlerManager.SetMinerEndpointOverrides(endpointOverrides)
 	handlerManager.SetKeyManager(keyMgr)
 	handlerManager.SetEmergencyStop(node.Emergency)
 	handlerManager.SetOperatorControlAPI(node.EnableOperatorControlAPI)
+	handlerManager.SetBuildInfo(BuildVersion, BuildCommit)
+
+	                                                                                        
+	if !cfg.ExplorerObserver && !node.observerReplayFromGenesis && keyMgr != nil && keyMgr.HasPrivateKey() {
+		watcher := newEndpointSelfHealWatcher(node.NetworkChainID, node, livenessTracker, cfg.Network.AutoUpdateMinerEndpoint)
+		consensusManager.SetObservedRemoteIPHandler(watcher.ObservePeerReport)
+		watcherCtx, watcherCancel := context.WithCancel(context.Background())
+		prevCancel := node.Cancel
+		node.Cancel = func() {
+			watcherCancel()
+			if prevCancel != nil {
+				prevCancel()
+			}
+		}
+		watcher.Start(watcherCtx)
+	}
 
 	return nil
 }

@@ -58,6 +58,29 @@ func (m *ConsensusNodeManager) SetServicePeerStore(store *servicepeer.Store) {
 	}
 }
 
+                                                                         
+                                               
+func (m *ConsensusNodeManager) SetMinerEndpointOverrides(store *sender.MinerEndpointOverrideStore) {
+	if m == nil {
+		return
+	}
+	m.mu.RLock()
+	transport := m.Transport
+	m.mu.RUnlock()
+	if rt, ok := transport.(*RealTransport); ok {
+		rt.SetMinerEndpointOverrides(store)
+	}
+}
+
+                                                                                
+                                                                     
+func (m *ConsensusNodeManager) SetObservedRemoteIPHandler(fn func(peer types.NodeID, observedIP string)) {
+	if m == nil || m.Node == nil || m.Node.SyncManager == nil {
+		return
+	}
+	m.Node.SyncManager.SetObservedRemoteIPHandler(fn)
+}
+
                                                                                       
                                                            
 func (m *ConsensusNodeManager) SetEmergencyStop(e *lifecycle.EmergencyStop) {
@@ -365,6 +388,67 @@ func (m *ConsensusNodeManager) GetLastAccepted() (string, uint64) {
 	return m.store.GetLastAccepted()
 }
 
+                                                                             
+                                                                
+func (m *ConsensusNodeManager) TryHandlePullQueryInline(msg types.Message) (*pb.Chits, bool) {
+	return m.tryHandleQueryInline(msg, true)
+}
+
+                                                                             
+                                                                
+func (m *ConsensusNodeManager) TryHandlePushQueryInline(msg types.Message) (*pb.Chits, bool) {
+	return m.tryHandleQueryInline(msg, false)
+}
+
+func (m *ConsensusNodeManager) tryHandleQueryInline(msg types.Message, isPull bool) (*pb.Chits, bool) {
+	if m == nil || m.messageHandler == nil || m.adapter == nil {
+		return nil, false
+	}
+	if m.IsPaused() {
+		return nil, true
+	}
+	var (
+		chitMsg *types.Message
+		handled bool
+	)
+	if isPull {
+		chitMsg, handled = m.messageHandler.TryHandlePullQueryInline(msg)
+	} else {
+		chitMsg, handled = m.messageHandler.TryHandlePushQueryInline(msg)
+	}
+	if !handled || chitMsg == nil {
+		return nil, handled
+	}
+	chits := m.adapter.ConsensusMessageToChits(*chitMsg)
+	chits.Requester = string(msg.From)
+	chits.ChainId = pb.GetDefaultChainID()
+	return chits, true
+}
+
+                                                                            
+                                            
+func (m *ConsensusNodeManager) ResolvePeerEndpoint(nodeID types.NodeID) (string, error) {
+	if m == nil {
+		return "", fmt.Errorf("nil consensus manager")
+	}
+	if rt, ok := m.Transport.(*RealTransport); ok && rt != nil {
+		return rt.ResolvePeerEndpoint(nodeID)
+	}
+	return "", fmt.Errorf("peer endpoint resolution unavailable")
+}
+
+                                                                                       
+func (m *ConsensusNodeManager) SignQueryRelay(env *pb.QueryRelayEnvelope) error {
+	if m == nil {
+		return fmt.Errorf("nil consensus manager")
+	}
+	if rt, ok := m.Transport.(*RealTransport); ok && rt != nil {
+		return rt.SignQueryRelay(env)
+	}
+	return fmt.Errorf("query relay signer unavailable")
+}
+
+                                                              
 func (m *ConsensusNodeManager) GetFinalizedBlockID(height uint64) (string, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

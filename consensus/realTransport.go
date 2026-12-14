@@ -2,6 +2,7 @@
 package consensus
 
 import (
+	"bytes"
 	"context"
 	"dex/db"
 	"dex/interfaces"
@@ -20,6 +21,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 )
 
                                                         
@@ -52,8 +55,9 @@ type RealTransport struct {
 	                                                                        
 	                                                                           
 	                                              
-	bootstrapPeers map[types.NodeID]string
-	servicePeers   *servicepeer.Store
+	bootstrapPeers    map[types.NodeID]string
+	servicePeers      *servicepeer.Store
+	endpointOverrides *sender.MinerEndpointOverrideStore
 
 	controlEnqueueTimeoutDrops atomic.Uint64
 	dataEnqueueFullDrops       atomic.Uint64
@@ -72,6 +76,17 @@ func (t *RealTransport) SetServicePeerStore(store *servicepeer.Store) {
 	}
 	t.mu.Lock()
 	t.servicePeers = store
+	t.mu.Unlock()
+}
+
+                                                                            
+                                                                        
+func (t *RealTransport) SetMinerEndpointOverrides(store *sender.MinerEndpointOverrideStore) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.endpointOverrides = store
 	t.mu.Unlock()
 }
 
@@ -373,6 +388,14 @@ func (t *RealTransport) getNodeIP(nodeID types.NodeID) (string, error) {
 	acc, err := t.dbManager.GetAccount(string(nodeID))
 	if err == nil && acc != nil && acc.IsMiner {
 		ip := strings.TrimSpace(acc.Ip)
+		t.mu.RLock()
+		overrides := t.endpointOverrides
+		t.mu.RUnlock()
+		if overrides != nil {
+			if overrideIP, ok := overrides.Resolve(string(nodeID), ip); ok {
+				return overrideIP, nil
+			}
+		}
 		if ip == "" {
 			if endpoint := t.bootstrapEndpoint(nodeID); endpoint != "" {
 				return endpoint, nil
@@ -476,8 +499,10 @@ func (t *RealTransport) sendPreparedPushQuery(
 		pq.Signature = signature
 	}
 
-	                                                                         
-	return t.senderManager.PushQueryWithFailure(targetIP, pq, onFailure)
+	                                                                           
+	return t.senderManager.PushQueryWithCallbacks(targetIP, pq, onFailure, func(chits *pb.Chits) {
+		t.handleInlineChits(target, chits)
+	})
 }
 
                                                                             
@@ -564,10 +589,38 @@ func (t *RealTransport) sendPreparedPullQueryCallbacks(target types.NodeID, targ
 		pq.Signature = signature
 	}
 
-	if notifySuccess {
-		return t.senderManager.PullQueryWithCompletion(targetIP, pq, onResult)
+	onInline := func(chits *pb.Chits) {
+		t.handleInlineChits(target, chits)
 	}
-	return t.senderManager.PullQueryWithFailure(targetIP, pq, onResult)
+	if notifySuccess {
+		return t.senderManager.PullQueryWithCompletionAndInline(targetIP, pq, onResult, onInline)
+	}
+	return t.senderManager.PullQueryWithCallbacks(targetIP, pq, onResult, onInline)
+}
+
+func (t *RealTransport) handleInlineChits(expectedResponder types.NodeID, chits *pb.Chits) {
+	if t == nil || chits == nil || t.paused.Load() == 1 {
+		return
+	}
+	t.mu.RLock()
+	localID := types.NodeID(t.address)
+	t.mu.RUnlock()
+	if localID == "" {
+		localID = t.nodeID
+	}
+	if chits.Address != string(expectedResponder) ||
+		chits.Requester != string(localID) ||
+		chits.ChainId != pb.GetDefaultChainID() ||
+		len(chits.QueryNonce) != SnowmanQueryNonceSize ||
+		len(chits.ChitSignature) == 0 {
+		t.Logger.Debug("[RealTransport] ignore mismatched inline chits responder=%s got=%s requester=%s chain=%d",
+			expectedResponder, chits.Address, chits.Requester, chits.ChainId)
+		return
+	}
+	msg := t.adapter.ChitsToConsensusMessage(chits, expectedResponder)
+	if err := t.EnqueueReceivedMessage(msg); err != nil {
+		t.Logger.Debug("[RealTransport] failed to enqueue inline chits from %s: %v", expectedResponder, err)
+	}
 }
 
 func (t *RealTransport) sendChits(target types.NodeID, targetIP string, msg types.Message) error {
@@ -766,11 +819,12 @@ func (t *RealTransport) sendHeightQuery(to types.NodeID, targetIP string, msg ty
 			return
 		}
 		t.inbox <- types.Message{
-			Type:          types.MsgHeightResponse,
-			From:          to,
-			Height:        resp.LastAcceptedHeight,
-			CurrentHeight: resp.CurrentHeight,
-			RequestID:     msg.RequestID,
+			Type:             types.MsgHeightResponse,
+			From:             to,
+			Height:           resp.LastAcceptedHeight,
+			CurrentHeight:    resp.CurrentHeight,
+			RequestID:        msg.RequestID,
+			ObservedRemoteIP: resp.ObservedRemoteIp,
 		}
 	})
 }
@@ -867,6 +921,217 @@ func (t *RealTransport) SignAcceptedFrontierResponse(query AcceptedFrontierQuery
 		return nil, fmt.Errorf("accepted frontier: responder %s does not match local identity %s", vote.Peer, localID)
 	}
 	return NewSignedAcceptedFrontierResponse(query, vote, localSigner)
+}
+
+                                                                          
+                                                                           
+func (t *RealTransport) ResolvePeerEndpoint(nodeID types.NodeID) (string, error) {
+	return t.getNodeIP(nodeID)
+}
+
+                                                                                        
+func (t *RealTransport) IsRelayCandidateHealthy(peer types.NodeID) bool {
+	if t == nil || t.senderManager == nil || peer == "" {
+		return false
+	}
+	ip, err := t.getNodeIP(peer)
+	if err != nil || ip == "" {
+		return false
+	}
+	return t.senderManager.IsEndpointHealthy(ip)
+}
+
+                                                                                  
+func (t *RealTransport) SignQueryRelay(env *pb.QueryRelayEnvelope) error {
+	if t == nil {
+		return fmt.Errorf("query relay: nil transport")
+	}
+	t.mu.RLock()
+	signer := t.signer
+	t.mu.RUnlock()
+	return SignQueryRelayEnvelope(env, signer)
+}
+
+                                                                             
+                                                                               
+func (t *RealTransport) SendRelayedPullQuery(relay, target types.NodeID, msg types.Message) error {
+	if t == nil || t.senderManager == nil {
+		return fmt.Errorf("relayed pull query: transport unavailable")
+	}
+	if t.paused.Load() == 1 {
+		return fmt.Errorf("relayed pull query: transport paused")
+	}
+	t.mu.RLock()
+	localID := types.NodeID(t.address)
+	localSigner := t.signer
+	t.mu.RUnlock()
+	if localID == "" {
+		localID = t.nodeID
+	}
+	if localSigner == nil {
+		return fmt.Errorf("relayed pull query: signer unavailable")
+	}
+	if relay == "" || target == "" || relay == target || relay == localID || target == localID {
+		return fmt.Errorf("relayed pull query: invalid relay=%s target=%s local=%s", relay, target, localID)
+	}
+	if len(msg.QueryNonce) != SnowmanQueryNonceSize {
+		return fmt.Errorf("relayed pull query: invalid nonce length %d", len(msg.QueryNonce))
+	}
+
+	pq := &pb.PullQuery{
+		RequestId:       msg.RequestID,
+		Address:         string(localID),
+		BlockId:         msg.BlockID,
+		RequestedHeight: msg.Height,
+		VrfSeed:         msg.VRFSeed,
+		SeqId:           msg.SeqID,
+		Responder:       string(target),
+		ChainId:         pb.GetDefaultChainID(),
+		Nonce:           append([]byte(nil), msg.QueryNonce...),
+	}
+	sig, err := localSigner.Sign(ComputePullQueryDigest(pq))
+	if err != nil {
+		return fmt.Errorf("relayed pull query: sign inner pull query: %w", err)
+	}
+	pq.Signature = sig
+	innerBytes, err := proto.Marshal(pq)
+	if err != nil {
+		return fmt.Errorf("relayed pull query: marshal inner pull query: %w", err)
+	}
+
+	env := &pb.QueryRelayEnvelope{
+		Version: QueryRelayVersion,
+		ChainId: pb.GetDefaultChainID(),
+		Kind:    pb.QueryRelayKind_QUERY_RELAY_KIND_PULL_QUERY,
+		Sender:  string(localID),
+		Target:  string(target),
+		Hop:     0,
+		Payload: innerBytes,
+	}
+	if err := SignQueryRelayEnvelope(env, localSigner); err != nil {
+		return err
+	}
+	relayIP, err := t.getNodeIP(relay)
+	if err != nil {
+		return fmt.Errorf("relayed pull query: resolve relay %s: %w", relay, err)
+	}
+	respBytes, err := t.senderManager.SendQueryRelay(t.ctx, relayIP, env, 2*QueryRelayForwardTimeout)
+	if err != nil {
+		return err
+	}
+	if len(respBytes) == 0 {
+		return fmt.Errorf("relayed pull query: empty response from relay %s for target %s", relay, target)
+	}
+	var chits pb.Chits
+	if err := pb.UnmarshalSanitize(respBytes, &chits); err != nil {
+		return fmt.Errorf("relayed pull query: decode chits from relay %s: %w", relay, err)
+	}
+	                                                                       
+	                                                                          
+	                                                  
+	if chits.Address != string(target) ||
+		chits.Requester != string(localID) ||
+		chits.ChainId != pb.GetDefaultChainID() ||
+		chits.RequestId != msg.RequestID ||
+		chits.PreferredBlockAtHeight != msg.Height ||
+		len(chits.QueryNonce) != SnowmanQueryNonceSize ||
+		!bytes.Equal(chits.QueryNonce, msg.QueryNonce) ||
+		len(chits.ChitSignature) == 0 {
+		return fmt.Errorf("relayed pull query: mismatched chits envelope from relay %s for target %s", relay, target)
+	}
+	chitDigest := ComputeChitDigest(ChitDigestContext{
+		ChainID:        pb.GetDefaultChainID(),
+		RequestID:      msg.RequestID,
+		Requester:      string(localID),
+		Responder:      string(target),
+		PreferredBlock: chits.PreferredBlock,
+		QueryHeight:    msg.Height,
+		AcceptedBlock:  chits.AcceptedBlock,
+		AcceptedHeight: chits.AcceptedHeight,
+		VRFSeed:        msg.VRFSeed,
+		SeqID:          msg.SeqID,
+		QueryNonce:     msg.QueryNonce,
+	})
+	if !VerifyChitSignature(string(target), chitDigest, chits.ChitSignature) {
+		return fmt.Errorf("relayed pull query: invalid target signature via relay %s for target %s", relay, target)
+	}
+	return t.EnqueueReceivedMessage(t.adapter.ChitsToConsensusMessage(&chits, target))
+}
+
+                                                                               
+                                                                                  
+                                                                      
+func (t *RealTransport) SendRelayedAcceptedFrontier(relay, target types.NodeID, query AcceptedFrontierQuery, callback func(AcceptedFrontierVote)) error {
+	if t == nil || t.senderManager == nil {
+		return fmt.Errorf("relayed accepted frontier: transport unavailable")
+	}
+	if t.paused.Load() == 1 {
+		return fmt.Errorf("relayed accepted frontier: transport paused")
+	}
+	t.mu.RLock()
+	localID := types.NodeID(t.address)
+	localSigner := t.signer
+	t.mu.RUnlock()
+	if localID == "" {
+		localID = t.nodeID
+	}
+	if localSigner == nil {
+		return fmt.Errorf("relayed accepted frontier: signer unavailable")
+	}
+	if relay == "" || target == "" || relay == target || relay == localID || target == localID {
+		return fmt.Errorf("relayed accepted frontier: invalid relay=%s target=%s local=%s", relay, target, localID)
+	}
+	if query.Requester == "" {
+		query.Requester = localID
+	}
+	if query.Requester != localID {
+		return fmt.Errorf("relayed accepted frontier: requester %s does not match local %s", query.Requester, localID)
+	}
+	innerReq, err := NewSignedAcceptedFrontierRequest(query, localSigner)
+	if err != nil {
+		return err
+	}
+	innerBytes, err := proto.Marshal(innerReq)
+	if err != nil {
+		return fmt.Errorf("relayed accepted frontier: marshal inner request: %w", err)
+	}
+	env := &pb.QueryRelayEnvelope{
+		Version: QueryRelayVersion,
+		ChainId: pb.GetDefaultChainID(),
+		Kind:    pb.QueryRelayKind_QUERY_RELAY_KIND_ACCEPTED_FRONTIER,
+		Sender:  string(localID),
+		Target:  string(target),
+		Hop:     0,
+		Payload: innerBytes,
+	}
+	if err := SignQueryRelayEnvelope(env, localSigner); err != nil {
+		return err
+	}
+	relayIP, err := t.getNodeIP(relay)
+	if err != nil {
+		return fmt.Errorf("relayed accepted frontier: resolve relay %s: %w", relay, err)
+	}
+	respBytes, err := t.senderManager.SendQueryRelay(t.ctx, relayIP, env, 2*QueryRelayForwardTimeout)
+	if err != nil {
+		return err
+	}
+	if len(respBytes) == 0 {
+		return fmt.Errorf("relayed accepted frontier: empty response from relay %s for target %s", relay, target)
+	}
+	var resp pb.AcceptedFrontierResponse
+	if err := pb.UnmarshalSanitize(respBytes, &resp); err != nil {
+		return fmt.Errorf("relayed accepted frontier: decode response from relay %s: %w", relay, err)
+	}
+	                                                                        
+	                                                                           
+	vote, err := VerifyAcceptedFrontierResponse(query, target, &resp)
+	if err != nil {
+		return fmt.Errorf("relayed accepted frontier: reject response via relay %s for target %s: %w", relay, target, err)
+	}
+	if callback != nil {
+		callback(vote)
+	}
+	return nil
 }
 
 func (t *RealTransport) FetchStateSnapshotShards(peer types.NodeID, targetHeight uint64) (*types.StateSnapshotShardsResponse, error) {

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"container/list"
+	"context"
 	"crypto/sha256"
 	"dex/consensus"
 	"dex/pb"
@@ -18,6 +19,17 @@ const (
 	                                                  
 	maxConsensusQueriesPerSender       = 4096
 	maxConsensusQueriesPerSenderHeight = 1024
+	maxInlineChitsCacheBytes           = 1024
+)
+
+type queryReplayStatus int
+
+const (
+	queryReplayWindowRejected queryReplayStatus = iota
+	queryReplayAcquired
+	queryReplayHit
+	queryReplayDuplicateNoBody
+	queryReplayCanceled
 )
 
 type consensusQueryReplayKey struct {
@@ -26,9 +38,13 @@ type consensusQueryReplayKey struct {
 }
 
 type consensusQueryReplayEntry struct {
-	key        consensusQueryReplayKey
-	globalElem *list.Element
-	heightElem *list.Element
+	key         consensusQueryReplayKey
+	globalElem  *list.Element
+	heightElem  *list.Element
+	done        chan struct{}
+	finished    bool
+	released    bool
+	inlineBytes []byte
 }
 
 type consensusQueryReplayReservation struct {
@@ -61,10 +77,7 @@ func (g *consensusQueryReplayGuard) reserve(sender string, height, localAccepted
 }
 
 func (g *consensusQueryReplayGuard) reserveWithToken(sender string, height, localAccepted uint64, digest []byte) *consensusQueryReplayReservation {
-	if sender == "" || len(digest) != sha256.Size {
-		return nil
-	}
-	if !consensusQueryHeightInReplayWindow(height, localAccepted) {
+	if sender == "" || len(digest) != sha256.Size || !consensusQueryHeightInReplayWindow(height, localAccepted) {
 		return nil
 	}
 	var key [sha256.Size]byte
@@ -72,6 +85,64 @@ func (g *consensusQueryReplayGuard) reserveWithToken(sender string, height, loca
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	state, bucket := g.prepareSenderBucketLocked(sender, height, localAccepted)
+	if _, duplicate := bucket.entries[key]; duplicate {
+		return nil
+	}
+	entry := g.insertEntryLocked(state, height, key, true)
+	return &consensusQueryReplayReservation{state: state, entry: entry}
+}
+
+                                                                             
+                                                                             
+                                                                            
+                                                                              
+                        
+func (g *consensusQueryReplayGuard) acquireInline(ctx context.Context, sender string, height, localAccepted uint64, digest []byte) (*consensusQueryReplayReservation, []byte, queryReplayStatus) {
+	if sender == "" || len(digest) != sha256.Size || !consensusQueryHeightInReplayWindow(height, localAccepted) {
+		return nil, nil, queryReplayWindowRejected
+	}
+	var key [sha256.Size]byte
+	copy(key[:], digest)
+
+	for {
+		g.mu.Lock()
+		state, bucket := g.prepareSenderBucketLocked(sender, height, localAccepted)
+		if existing, duplicate := bucket.entries[key]; duplicate {
+			if existing.finished {
+				body := existing.inlineBytes
+				g.mu.Unlock()
+				if len(body) > 0 {
+					return nil, body, queryReplayHit
+				}
+				return nil, nil, queryReplayDuplicateNoBody
+			}
+			done := existing.done
+			g.mu.Unlock()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return nil, nil, queryReplayCanceled
+			}
+			g.mu.Lock()
+			released := existing.released
+			body := existing.inlineBytes
+			g.mu.Unlock()
+			if released {
+				continue
+			}
+			if len(body) > 0 {
+				return nil, body, queryReplayHit
+			}
+			return nil, nil, queryReplayDuplicateNoBody
+		}
+		entry := g.insertEntryLocked(state, height, key, false)
+		g.mu.Unlock()
+		return &consensusQueryReplayReservation{state: state, entry: entry}, nil, queryReplayAcquired
+	}
+}
+
+func (g *consensusQueryReplayGuard) prepareSenderBucketLocked(sender string, height, localAccepted uint64) (*consensusQueryReplaySender, *consensusQueryReplayHeight) {
 	if g.bySender == nil {
 		g.bySender = make(map[string]*consensusQueryReplaySender)
 	}
@@ -98,9 +169,11 @@ func (g *consensusQueryReplayGuard) reserveWithToken(sender string, height, loca
 		}
 		state.seenByHeight[height] = bucket
 	}
-	if _, duplicate := bucket.entries[key]; duplicate {
-		return nil
-	}
+	return state, bucket
+}
+
+func (g *consensusQueryReplayGuard) insertEntryLocked(state *consensusQueryReplaySender, height uint64, key [sha256.Size]byte, finished bool) *consensusQueryReplayEntry {
+	bucket := state.seenByHeight[height]
 	for len(bucket.entries) >= maxConsensusQueriesPerSenderHeight {
 		removeConsensusQueryReplayEntry(state, bucket.order.Front().Value.(*consensusQueryReplayEntry))
 	}
@@ -118,12 +191,36 @@ func (g *consensusQueryReplayGuard) reserveWithToken(sender string, height, loca
 		}
 		state.seenByHeight[height] = bucket
 	}
-	entry := &consensusQueryReplayEntry{key: consensusQueryReplayKey{height: height, digest: key}}
+	entry := &consensusQueryReplayEntry{
+		key:      consensusQueryReplayKey{height: height, digest: key},
+		finished: finished,
+	}
+	if !finished {
+		entry.done = make(chan struct{})
+	}
 	entry.globalElem = state.order.PushBack(entry)
 	entry.heightElem = bucket.order.PushBack(entry)
 	bucket.entries[key] = entry
 	state.total++
-	return &consensusQueryReplayReservation{state: state, entry: entry}
+	return entry
+}
+
+func (g *consensusQueryReplayGuard) completeInline(reservation *consensusQueryReplayReservation, inlineBytes []byte) {
+	if reservation == nil || reservation.entry == nil {
+		return
+	}
+	g.mu.Lock()
+	entry := reservation.entry
+	if !entry.finished {
+		if len(inlineBytes) > 0 && len(inlineBytes) <= maxInlineChitsCacheBytes {
+			entry.inlineBytes = append([]byte(nil), inlineBytes...)
+		}
+		entry.finished = true
+		if entry.done != nil {
+			close(entry.done)
+		}
+	}
+	g.mu.Unlock()
 }
 
 func consensusQueryHeightInReplayWindow(height, localAccepted uint64) bool {
@@ -162,6 +259,13 @@ func (g *consensusQueryReplayGuard) release(reservation *consensusQueryReplayRes
 	defer g.mu.Unlock()
 	state := reservation.state
 	entry := reservation.entry
+	if !entry.finished {
+		entry.released = true
+		entry.finished = true
+		if entry.done != nil {
+			close(entry.done)
+		}
+	}
 	bucket := state.seenByHeight[entry.key.height]
 	if bucket == nil || bucket.entries[entry.key.digest] != entry {
 		return

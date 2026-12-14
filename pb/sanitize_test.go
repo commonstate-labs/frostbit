@@ -316,3 +316,23 @@ func TestSanitize_BLS12381FieldsAndCheckpointDiffCap(t *testing.T) {
 		t.Fatalf("10001-entry CheckpointCertificate not rejected: %v", err)
 	}
 }
+
+func TestSanitize_HeightResponseVersionBounds(t *testing.T) {
+	okResp := &HeightResponse{
+		LastAcceptedHeight: 100,
+		Address:            "0x1111111111111111111111111111111111111111",
+		DexVersion:         strings.Repeat("v", 64),
+		BuildCommit:        strings.Repeat("a", 40),
+	}
+	if err := Sanitize(okResp); err != nil {
+		t.Fatalf("valid HeightResponse rejected: %v", err)
+	}
+	badVer := &HeightResponse{DexVersion: strings.Repeat("v", 65)}
+	if err := Sanitize(badVer); !errors.Is(err, ErrDataBloat) {
+		t.Fatalf("65B dex_version not rejected: %v", err)
+	}
+	badCommit := &HeightResponse{BuildCommit: strings.Repeat("a", 65)}
+	if err := Sanitize(badCommit); !errors.Is(err, ErrDataBloat) {
+		t.Fatalf("65B build_commit not rejected: %v", err)
+	}
+}

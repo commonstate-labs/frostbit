@@ -2,13 +2,9 @@ import { describe, expect, it } from 'vitest'
 import en from './locales/en'
 import zh from './locales/zh'
 import type { DetailKind } from './detailRoutes'
-import { formatDetailShortId, formatPageTitle, resolveHtmlLang, type AppTab } from './pageTitle'
+import { DEFAULT_TAB, VALID_TABS, formatDetailShortId, formatPageTitle, parseTabHash, resolveHtmlLang, resolveInitialTab, type AppTab } from './pageTitle'
 
-const ALL_TABS: AppTab[] = [
-  'overview', 'miner_status', 'search', 'trading', 'campaigns', 'withdrawals',
-  'recharges', 'dkg', 'witness_miner', 'bridge', 'recent_txs', 'tokens',
-  'referral', 'activity', 'docs_center', 'assets',
-]
+const ALL_TABS: AppTab[] = Array.from(VALID_TABS)
 
 const ALL_DETAILS: DetailKind[] = ['tx', 'block', 'address', 'recharge', 'withdraw', 'migration', 'withdraw-part', 'holders', 'asset']
 
@@ -19,6 +15,27 @@ const makeT = (messages: typeof en) => (key: string) => {
 }
 
 describe('pageTitle', () => {
+  it('resolves initial tab from hash only and defaults to docs_center', () => {
+    expect(DEFAULT_TAB).toBe('docs_center')
+    expect(parseTabHash('')).toBeNull()
+    expect(parseTabHash('#')).toBeNull()
+    expect(parseTabHash('#unknown')).toBeNull()
+    expect(parseTabHash('#tx/0xabc')).toBeNull()
+    expect(parseTabHash('#docs_center')).toBe('docs_center')
+    expect(parseTabHash('#docs_center/wallet-setup')).toBe('docs_center')
+    expect(parseTabHash('#bridge/recharge/ETH.USDT')).toBe('bridge')
+    expect(parseTabHash('#campaigns/genesis?ref=1')).toBe('campaigns')
+    expect(parseTabHash('#assets')).toBe('assets')
+
+    expect(resolveInitialTab('')).toBe('docs_center')
+    expect(resolveInitialTab('#')).toBe('docs_center')
+    expect(resolveInitialTab('#unknown')).toBe('docs_center')
+    expect(resolveInitialTab('#tx/0xabc')).toBe('docs_center')
+    expect(resolveInitialTab('#assets')).toBe('assets')
+    expect(resolveInitialTab('#docs_center/wallet-setup')).toBe('docs_center')
+    expect(resolveInitialTab('#bridge/withdraw/FB')).toBe('bridge')
+  })
+
   it('resolves html lang attribute cleanly', () => {
     expect(resolveHtmlLang('en')).toBe('en')
     expect(resolveHtmlLang('zh')).toBe('zh-CN')

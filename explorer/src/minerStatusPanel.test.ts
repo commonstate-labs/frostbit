@@ -242,4 +242,32 @@ describe('miners directory and detail panel', () => {
     expect(root.querySelector('[data-testid="miners-earnings-unavailable"]')).not.toBeNull()
     expect(mocks.earnings).not.toHaveBeenCalled()
   })
+
+  it('displays miner dex_version in list and detail views and falls back to — when absent', async () => {
+    mocks.fetchList.mockResolvedValueOnce(listFixture({
+      items: [
+        { address, state: 'active', is_miner: true, miner_locked: '100000000000', join_height: '10', exit_height: '0', kicked: false, endpoint: '8.8.8.8:19000', dex_version: 'v1.2.3', build_commit: 'abcdef0123', custody_duty_count: 0, has_custody_duty: false },
+        { address: other, state: 'probation', is_miner: true, miner_locked: '3200000000', join_height: '12', exit_height: '0', kicked: false, endpoint: '8.8.4.4:19000', dex_version: 'dev', build_commit: 'deadbeef00', custody_duty_count: 0, has_custody_duty: false },
+        { address: `0x${'33'.repeat(20)}`, state: 'exiting', is_miner: false, miner_locked: '3200000000', join_height: '5', exit_height: '1180', kicked: false, custody_duty_count: 0, has_custody_duty: false },
+      ],
+    }))
+    await mount('#miner_status')
+    const versionCells = Array.from(root.querySelectorAll('[data-testid="miner-version"]'))
+    expect(versionCells.map(el => el.textContent)).toEqual(['v1.2.3', 'dev (deadbee)', '—'])
+    expect(versionCells[0]?.getAttribute('title')).toBe('v1.2.3 (abcdef0)')
+
+                                          
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(mocks.fetchList).toHaveBeenCalledTimes(1)
+
+                                                                      
+    mocks.fetchStatus.mockResolvedValueOnce(statusFixture({ dex_version: 'v1.2.3', build_commit: 'abcdef0123' }))
+    setHash(`#miner_status/${address}`); await flush()
+    expect(root.querySelector('[data-testid="detail-dex-version"]')?.textContent).toBe('v1.2.3')
+    expect(root.querySelector('[data-testid="detail-dex-version"]')?.getAttribute('title')).toBe('v1.2.3 (abcdef0)')
+
+    mocks.fetchStatus.mockResolvedValueOnce(statusFixture({ address: other }))
+    setHash(`#miner_status/${other}`); await flush()
+    expect(root.querySelector('[data-testid="detail-dex-version"]')?.textContent).toBe('—')
+  })
 })

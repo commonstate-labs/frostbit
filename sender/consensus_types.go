@@ -38,12 +38,14 @@ type syncRequestMessage struct {
 
                                       
 type pushQueryMsg struct {
-	requestData []byte
+	requestData   []byte
+	onInlineChits func(*pb.Chits)
 }
 
                                       
 type pullQueryMsg struct {
-	requestData []byte
+	requestData   []byte
+	onInlineChits func(*pb.Chits)
 }
 
                                                

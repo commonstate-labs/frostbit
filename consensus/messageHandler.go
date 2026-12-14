@@ -109,12 +109,24 @@ func (h *MessageHandler) HandleMsg(msg types.Message) {
 	}
 }
 
-func (h *MessageHandler) handlePullQuery(msg types.Message) {
+func (h *MessageHandler) recordQueryReceived() {
 	if h.node != nil {
 		h.node.Stats.Mu.Lock()
 		h.node.Stats.QueriesReceived++
 		h.node.Stats.Mu.Unlock()
 	}
+}
+
+func (h *MessageHandler) recordChitResponded() {
+	if h.node != nil {
+		h.node.Stats.Mu.Lock()
+		h.node.Stats.ChitsResponded++
+		h.node.Stats.Mu.Unlock()
+	}
+}
+
+func (h *MessageHandler) handlePullQuery(msg types.Message) {
+	h.recordQueryReceived()
 	if h.livenessTracker == nil || !h.livenessTracker.IsActive(string(msg.From)) {
 		logs.Debug("[PullQuery] requester %s is not Active; ignoring", msg.From)
 		return
@@ -139,6 +151,159 @@ func (h *MessageHandler) handlePullQuery(msg types.Message) {
 	                                                                                                  
 	                                                                                                  
 	h.sendChits(msg.From, msg.RequestID, msg.Height, msg.VRFSeed, msg.SeqID, msg.QueryNonce)
+}
+
+                                                                               
+                                                                              
+                                                                            
+                                                                    
+func (h *MessageHandler) TryHandlePullQueryInline(msg types.Message) (*types.Message, bool) {
+	if h.isByzantine {
+		h.stats.RecordAPICall(string(msg.Type))
+		h.recordQueryReceived()
+		return nil, true
+	}
+	if h.livenessTracker == nil || !h.livenessTracker.IsActive(string(msg.From)) {
+		h.stats.RecordAPICall(string(msg.Type))
+		h.recordQueryReceived()
+		logs.Debug("[PullQuery] requester %s is not Active; ignoring", msg.From)
+		return nil, true
+	}
+	if msg.BlockID == "" {
+		h.stats.RecordAPICall(string(msg.Type))
+		h.recordQueryReceived()
+		chit, ok := h.buildProbationProbeChitMessage(msg.From, msg.RequestID, msg.Height, msg.VRFSeed, msg.SeqID, msg.QueryNonce)
+		if !ok {
+			return nil, true
+		}
+		h.recordChitResponded()
+		return &chit, true
+	}
+
+	chit, ok, busy := h.buildChitMessage(msg.From, msg.RequestID, msg.Height, msg.VRFSeed, msg.SeqID, msg.QueryNonce, true)
+	if busy {
+		return nil, false
+	}
+	h.stats.RecordAPICall(string(msg.Type))
+	h.recordQueryReceived()
+	_, acceptedHeight := h.store.GetLastAccepted()
+	if msg.Height > acceptedHeight {
+		if _, exists := h.store.Get(msg.BlockID); !exists && h.queryManager != nil {
+			h.queryManager.RequestBlock(msg.BlockID, msg.From)
+		}
+	}
+	if !ok {
+		return nil, true
+	}
+	h.recordChitResponded()
+	return &chit, true
+}
+
+                                                                          
+                                                                               
+                                                                           
+                                                           
+func (h *MessageHandler) TryHandlePushQueryInline(msg types.Message) (*types.Message, bool) {
+	if h.isByzantine {
+		h.stats.RecordAPICall(string(msg.Type))
+		h.recordQueryReceived()
+		return nil, true
+	}
+	if h.livenessTracker == nil || !h.livenessTracker.IsActive(string(msg.From)) {
+		h.stats.RecordAPICall(string(msg.Type))
+		h.recordQueryReceived()
+		logs.Debug("[PushQuery] requester %s is not Active; ignoring", msg.From)
+		return nil, true
+	}
+	if msg.Block == nil {
+		h.stats.RecordAPICall(string(msg.Type))
+		h.recordQueryReceived()
+		return nil, true
+	}
+	if err := validatePushQueryProposerBinding(msg); err != nil {
+		RemoveCachedBlock(msg.Block.ID)
+		h.stats.RecordAPICall(string(msg.Type))
+		h.recordQueryReceived()
+		logs.Warn("[Node %s] Reject PushQuery block %s: %v", h.nodeID, msg.Block.ID, err)
+		return nil, true
+	}
+
+	_, acceptedHeight := h.store.GetLastAccepted()
+	SetBlockCacheAcceptedHeight(acceptedHeight)
+	if IsTooFarFutureHeight(msg.Block.Header.Height, acceptedHeight) {
+		RemoveCachedBlock(msg.Block.ID)
+		logs.Warn("[Node %s] Reject far future PushQuery block %s height=%d accepted=%d window=%d",
+			h.nodeID, msg.Block.ID, msg.Block.Header.Height, acceptedHeight, MaxFutureBlockCacheWindow)
+		return h.finishInlineChit(msg, msg.Block.Header.Height)
+	}
+	if msg.Block.Header.Height <= acceptedHeight {
+		return h.finishInlineChit(msg, msg.Block.Header.Height)
+	}
+
+	if _, exists := h.store.Get(msg.Block.ID); !exists {
+		if tried, _ := tryValidateCandidatePreStateRoot(h.store, msg.Block); !tried {
+			return nil, false
+		}
+		isNew, deferred, err := h.admitLiveBlock(msg.Block)
+		if deferred {
+			logs.Debug("[Node %s] Deferred live PushQuery block %s height=%d window=%d until its local window opens",
+				h.nodeID, msg.Block.ID, msg.Block.Header.Height, msg.Block.Header.Window)
+			return h.finishInlineChit(msg, msg.Block.Header.Height)
+		}
+		if err != nil {
+			if strings.Contains(err.Error(), "block data incomplete") {
+				shortTxs := msg.ShortTxs
+				if len(shortTxs) == 0 {
+					if cached, ok := GetCachedBlock(msg.Block.ID); ok && cached != nil {
+						shortTxs = cached.ShortTxs
+					}
+				}
+				if h.pendingBlockBuffer != nil && len(shortTxs) > 0 {
+					fromNode := types.NodeID(msg.From)
+					requestID := msg.RequestID
+					block := msg.Block
+					h.pendingBlockBuffer.AddPendingBlockForConsensus(
+						block, shortTxs, fromNode, requestID,
+						func(resolvedBlock *types.Block) {
+							if newAdded, _, addErr := h.admitLiveBlock(resolvedBlock); addErr == nil && newAdded {
+								logs.Info("[Node %s] Block %s resolved and added to consensus", h.nodeID, resolvedBlock.ID)
+								h.events.PublishAsync(types.BaseEvent{EventType: types.EventNewBlock, EventData: resolvedBlock})
+							}
+							h.sendChits(fromNode, requestID, resolvedBlock.Header.Height, msg.VRFSeed, msg.SeqID, msg.QueryNonce)
+						},
+					)
+					h.stats.RecordAPICall(string(msg.Type))
+					h.recordQueryReceived()
+					logs.Debug("[Node %s] Block %s has incomplete data, queued for resolution", h.nodeID, msg.Block.ID)
+					return nil, true
+				}
+			}
+			RemoveCachedBlock(msg.Block.ID)
+			if strings.Contains(err.Error(), "parent block") && strings.Contains(err.Error(), "not found") && h.queryManager != nil {
+				h.queryManager.RequestBlock(msg.Block.Header.ParentID, types.NodeID(msg.From))
+			}
+			return h.finishInlineChit(msg, msg.Block.Header.Height)
+		}
+		if isNew {
+			logs.Debug("[Node %s] Received new block %s via PushQuery (window %d)", h.nodeID, msg.Block.ID, msg.Block.Header.Window)
+			h.events.PublishAsync(types.BaseEvent{EventType: types.EventNewBlock, EventData: msg.Block})
+		}
+	}
+	return h.finishInlineChit(msg, msg.Block.Header.Height)
+}
+
+func (h *MessageHandler) finishInlineChit(msg types.Message, queryHeight uint64) (*types.Message, bool) {
+	chit, ok, busy := h.buildChitMessage(msg.From, msg.RequestID, queryHeight, msg.VRFSeed, msg.SeqID, msg.QueryNonce, true)
+	if busy {
+		return nil, false
+	}
+	h.stats.RecordAPICall(string(msg.Type))
+	h.recordQueryReceived()
+	if !ok {
+		return nil, true
+	}
+	h.recordChitResponded()
+	return &chit, true
 }
 
 func (h *MessageHandler) handlePushQuery(msg types.Message) {
@@ -283,87 +448,67 @@ func finalizingPreferenceAt(engine interfaces.ConsensusEngine, height uint64) st
 	return reader.finalizingBlockID(height)
 }
 
-func (h *MessageHandler) sendChits(to types.NodeID, requestID uint32, queryHeight uint64, vrfSeed []byte, seqID uint32, queryNonce []byte) {
-	var preferred string
-	traceResult := "no_membership"
-	if logs.ConsensusTraceEnabled() {
-		started := time.Now()
-		defer func() { traceBuiltChit(h.nodeID, to, requestID, queryHeight, preferred, traceResult, started) }()
+func (h *MessageHandler) validatePreferredCandidate(preferred string, queryHeight uint64, parentID string, nonBlocking bool) (string, bool) {
+	if preferred == "" {
+		return "", false
 	}
+	block, exists := h.store.Get(preferred)
+	if !exists || block == nil || block.ID != preferred || block.Header.Height != queryHeight || block.Header.ParentID != parentID {
+		logs.Debug("[sendChits] Preferred block %s has wrong height/parent, abstaining", preferred)
+		return "", false
+	}
+	var err error
+	if nonBlocking {
+		var tried bool
+		tried, err = tryValidateCandidatePreStateRoot(h.store, block)
+		if !tried {
+			return "", true
+		}
+	} else {
+		err = validateCandidatePreStateRoot(h.store, block)
+	}
+	if err != nil {
+		logs.Warn("[sendChits] Preferred block %s failed pre-state root validation, abstaining: %v", preferred, err)
+		if errors.Is(err, ErrInvalidCandidatePreStateRoot) {
+			invalidateDeterministicCandidate(h.engine, h.store, queryHeight, block.ID)
+		}
+		return "", false
+	}
+	return preferred, false
+}
+
+func (h *MessageHandler) buildChitMessage(to types.NodeID, requestID uint32, queryHeight uint64, vrfSeed []byte, seqID uint32, queryNonce []byte, nonBlocking bool) (types.Message, bool, bool) {
 	if h.livenessTracker == nil || !h.livenessTracker.IsActive(string(h.nodeID)) {
 		logs.Debug("[sendChits] Local address %s has no verified Active membership; abstaining", h.nodeID)
-		return
+		return types.Message{}, false, false
 	}
 	accepted, acceptedHeight := h.store.GetLastAccepted()
+	var preferred string
 
-	                                                           
+	                                                                                                         
 	if queryHeight <= acceptedHeight {
-		                                                                   
-		                                                                 
 		preferred = h.finalizedPreference(queryHeight)
-	} else {
-		                                                                           
-		parent, ok := h.store.GetFinalizedAtHeight(queryHeight - 1)
-		if !ok {
-			                                                   
-			logs.Debug("[sendChits] Parent at height %d not finalized, abstaining for height %d",
-				queryHeight-1, queryHeight)
-			preferred = ""          
+	} else if parent, ok := h.store.GetFinalizedAtHeight(queryHeight - 1); !ok {
+		logs.Debug("[sendChits] Parent at height %d not finalized, abstaining for height %d", queryHeight-1, queryHeight)
+	} else if finalizingPreference := finalizingPreferenceAt(h.engine, queryHeight); finalizingPreference != "" {
+		                                                                                                                
+		block, exists := h.store.Get(finalizingPreference)
+		if exists && block != nil && block.ID == finalizingPreference && block.Header.Height == queryHeight && block.Header.ParentID == parent.ID {
+			preferred = finalizingPreference
 		} else {
-			finalizingPreference := finalizingPreferenceAt(h.engine, queryHeight)
-			if finalizingPreference != "" {
-				                                                                     
-				                                                                    
-				                                                                  
-				                                                                    
-				                                                             
-				preferred = finalizingPreference
-				block, exists := h.store.Get(finalizingPreference)
-				if !exists || block == nil || block.ID != finalizingPreference || block.Header.Height != queryHeight || block.Header.ParentID != parent.ID {
-					logs.Warn("[sendChits] Finalizing preference %s does not match height/parent, abstaining", finalizingPreference)
-					preferred = ""
-				}
-			} else {
-				                              
-				preferred = h.engine.GetPreference(queryHeight)
-
-				                                                               
-				if preferred != "" {
-					block, exists := h.store.Get(preferred)
-					if !exists || block == nil || block.ID != preferred || block.Header.Height != queryHeight || block.Header.ParentID != parent.ID {
-						logs.Debug("[sendChits] Preferred block %s has wrong height/parent, abstaining", preferred)
-						preferred = ""
-					} else if err := validateCandidatePreStateRoot(h.store, block); err != nil {
-						logs.Warn("[sendChits] Preferred block %s failed pre-state root validation, abstaining: %v", preferred, err)
-						if errors.Is(err, ErrInvalidCandidatePreStateRoot) {
-							invalidateDeterministicCandidate(h.engine, h.store, queryHeight, block.ID)
-						}
-						preferred = ""
-					}
-				}
-
-				                                                                     
-				                                                                              
-				                                                   
-				                                                                              
-				                                                                   
-
-				                                                                 
-				                                                                 
-				if preferred == "" {
-					preferred = h.engine.GetPreference(queryHeight)
-					if preferred != "" {
-						block, exists := h.store.Get(preferred)
-						if !exists || block == nil || block.ID != preferred || block.Header.Height != queryHeight || block.Header.ParentID != parent.ID {
-							preferred = ""
-						} else if err := validateCandidatePreStateRoot(h.store, block); err != nil {
-							if errors.Is(err, ErrInvalidCandidatePreStateRoot) {
-								invalidateDeterministicCandidate(h.engine, h.store, queryHeight, block.ID)
-							}
-							preferred = ""
-						}
-					}
-				}
+			logs.Warn("[sendChits] Finalizing preference %s does not match height/parent, abstaining", finalizingPreference)
+		}
+	} else {
+		var busy bool
+		preferred, busy = h.validatePreferredCandidate(h.engine.GetPreference(queryHeight), queryHeight, parent.ID, nonBlocking)
+		if busy {
+			return types.Message{}, false, true
+		}
+		                                                                        
+		if preferred == "" {
+			preferred, busy = h.validatePreferredCandidate(h.engine.GetPreference(queryHeight), queryHeight, parent.ID, nonBlocking)
+			if busy {
+				return types.Message{}, false, true
 			}
 		}
 	}
@@ -388,7 +533,6 @@ func (h *MessageHandler) sendChits(to types.NodeID, requestID uint32, queryHeigh
 		QueryNonce:     queryNonce,
 	}
 
-	                                                             
 	var chitSig []byte
 	if len(vrfSeed) > 0 && len(queryNonce) == SnowmanQueryNonceSize {
 		chitSig = computeChitSignature(h.signer, context)
@@ -397,33 +541,43 @@ func (h *MessageHandler) sendChits(to types.NodeID, requestID uint32, queryHeigh
 	logs.Debug("[sendChits] to=%s req=%d h=%d preferred=%v accepted=%v hasSig=%v",
 		to, requestID, queryHeight, preferred, accepted, len(chitSig) > 0)
 
-	traceResult = "submitted"
-	if err := h.transport.Send(to, types.Message{
-		Type: types.MsgChits, From: h.nodeID, RequestID: requestID,
+	return types.Message{
+		Type:              types.MsgChits,
+		From:              h.nodeID,
+		RequestID:         requestID,
 		PreferredID:       preferred,
 		PreferredIDHeight: queryHeight,
-		AcceptedID:        accepted, AcceptedHeight: acceptedHeight,
-		ChitSignature: chitSig,
-		QueryNonce:    append([]byte(nil), queryNonce...),
-	}); err != nil {
+		AcceptedID:        accepted,
+		AcceptedHeight:    acceptedHeight,
+		ChitSignature:     chitSig,
+		QueryNonce:        append([]byte(nil), queryNonce...),
+	}, true, false
+}
+
+func (h *MessageHandler) sendChits(to types.NodeID, requestID uint32, queryHeight uint64, vrfSeed []byte, seqID uint32, queryNonce []byte) {
+	var preferred string
+	traceResult := "no_membership"
+	if logs.ConsensusTraceEnabled() {
+		started := time.Now()
+		defer func() { traceBuiltChit(h.nodeID, to, requestID, queryHeight, preferred, traceResult, started) }()
+	}
+	msg, ok, _ := h.buildChitMessage(to, requestID, queryHeight, vrfSeed, seqID, queryNonce, false)
+	if !ok {
+		return
+	}
+	preferred = msg.PreferredID
+	traceResult = "submitted"
+	if err := h.transport.Send(to, msg); err != nil {
 		traceResult = "send_rejected"
 	}
-
-	                                  
-	if h.node != nil {
-		h.node.Stats.Mu.Lock()
-		h.node.Stats.ChitsResponded++
-		h.node.Stats.Mu.Unlock()
-	}
+	h.recordChitResponded()
 }
 
                                                                                
-                                                                            
-                                                                             
-                  
-func (h *MessageHandler) sendProbationProbeChit(to types.NodeID, requestID uint32, queryHeight uint64, vrfSeed []byte, seqID uint32, queryNonce []byte) {
+                                                                              
+func (h *MessageHandler) buildProbationProbeChitMessage(to types.NodeID, requestID uint32, queryHeight uint64, vrfSeed []byte, seqID uint32, queryNonce []byte) (types.Message, bool) {
 	if h.livenessTracker == nil || !h.livenessTracker.IsActiveOrProbation(string(h.nodeID)) {
-		return
+		return types.Message{}, false
 	}
 	accepted, acceptedHeight := h.store.GetLastAccepted()
 	context := ChitDigestContext{
@@ -444,9 +598,9 @@ func (h *MessageHandler) sendProbationProbeChit(to types.NodeID, requestID uint3
 		chitSig = computeChitSignature(h.signer, context)
 	}
 	if len(chitSig) == 0 {
-		return
+		return types.Message{}, false
 	}
-	if err := h.transport.Send(to, types.Message{
+	return types.Message{
 		Type:              types.MsgChits,
 		From:              h.nodeID,
 		RequestID:         requestID,
@@ -456,10 +610,16 @@ func (h *MessageHandler) sendProbationProbeChit(to types.NodeID, requestID uint3
 		AcceptedHeight:    acceptedHeight,
 		ChitSignature:     chitSig,
 		QueryNonce:        append([]byte(nil), queryNonce...),
-	}); err == nil && h.node != nil {
-		h.node.Stats.Mu.Lock()
-		h.node.Stats.ChitsResponded++
-		h.node.Stats.Mu.Unlock()
+	}, true
+}
+
+func (h *MessageHandler) sendProbationProbeChit(to types.NodeID, requestID uint32, queryHeight uint64, vrfSeed []byte, seqID uint32, queryNonce []byte) {
+	msg, ok := h.buildProbationProbeChitMessage(to, requestID, queryHeight, vrfSeed, seqID, queryNonce)
+	if !ok {
+		return
+	}
+	if err := h.transport.Send(to, msg); err == nil {
+		h.recordChitResponded()
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -108,6 +109,11 @@ const (
 	                                                                               
 	maxLivenessPollSessions = 64
 	maxLivenessGraceWindow  = 1500 * time.Millisecond
+
+	                                           
+	maxRelayedTargetsPerPoll  = 2
+	maxRelayAttemptsPerTarget = 2
+	maxQueryRelayDelay        = 600 * time.Millisecond
 )
 
                                                                                              
@@ -187,6 +193,24 @@ type Poll struct {
 	realRespondedPeers    sync.Map
 	localSendFailedPeers  sync.Map
 	remoteSendFailedPeers sync.Map
+
+	relayMu      sync.Mutex
+	relayStarted map[types.NodeID]struct{}
+	relayTimer   *time.Timer
+	closed       atomic.Bool
+}
+
+func (p *Poll) stopRelay() {
+	if p == nil {
+		return
+	}
+	p.closed.Store(true)
+	p.relayMu.Lock()
+	if p.relayTimer != nil {
+		p.relayTimer.Stop()
+		p.relayTimer = nil
+	}
+	p.relayMu.Unlock()
 }
 
 type livenessPollSession struct {
@@ -614,6 +638,16 @@ func (qm *QueryManager) issueQuerySerial() bool {
 	} else {
 		qm.transport.Broadcast(msg, peers)
 	}
+	if _, supportsRelay := qm.transport.(QueryRelayTransport); supportsRelay {
+		delay := qm.queryRelayDelay()
+		poll.relayMu.Lock()
+		if !poll.closed.Load() {
+			poll.relayTimer = time.AfterFunc(delay, func() {
+				qm.triggerSlowPollRelays(poll)
+			})
+		}
+		poll.relayMu.Unlock()
+	}
 	if qm.node != nil {
 		qm.node.Stats.Mu.Lock()
 		qm.node.Stats.QueriesSent++
@@ -648,12 +682,213 @@ func (qm *QueryManager) handleQuerySendFailure(requestID uint32, peer types.Node
 		qm.recordLateLivenessSendFailure(requestID, peer, err)
 		return
 	}
+	if _, alreadySettled := poll.respondedPeers.Load(peer); alreadySettled {
+		return
+	}
+	if sender.IsRemoteUnreachableSendError(err) && qm.tryStartPollRelay(poll, peer, true) {
+		return
+	}
 	if _, alreadySettled := poll.respondedPeers.LoadOrStore(peer, struct{}{}); alreadySettled {
 		return
 	}
 	logs.Debug("[QueryManager] Query send failed request=%d peer=%s; settling sampled slots as abstentions: %v",
 		requestID, peer, err)
 	qm.engine.SubmitChit(peer, poll.queryKey, "", nil)
+}
+
+func (qm *QueryManager) queryTimeout() time.Duration {
+	if qm != nil && qm.config != nil && qm.config.QueryTimeout > 0 {
+		return qm.config.QueryTimeout
+	}
+	return 4 * time.Second
+}
+
+func (qm *QueryManager) queryRelayDelay() time.Duration {
+	delay := qm.queryTimeout() / 3
+	if delay > maxQueryRelayDelay {
+		delay = maxQueryRelayDelay
+	}
+	if delay <= 0 {
+		delay = 200 * time.Millisecond
+	}
+	return delay
+}
+
+func (qm *QueryManager) tryStartPollRelay(poll *Poll, target types.NodeID, settleAbstainOnExhaust bool) bool {
+	if qm == nil || poll == nil || poll.closed.Load() {
+		return false
+	}
+	relayTransport, ok := qm.transport.(QueryRelayTransport)
+	if !ok || relayTransport == nil {
+		return false
+	}
+	if settleAbstainOnExhaust && !poll.startTime.IsZero() && time.Since(poll.startTime) >= qm.queryTimeout()/2 {
+		return false
+	}
+	if _, settled := poll.respondedPeers.Load(target); settled {
+		return false
+	}
+	relays := qm.selectPollRelayCandidates(poll, target, relayTransport, maxRelayAttemptsPerTarget)
+	if len(relays) == 0 {
+		return false
+	}
+	poll.relayMu.Lock()
+	if poll.closed.Load() {
+		poll.relayMu.Unlock()
+		return false
+	}
+	if poll.relayStarted == nil {
+		poll.relayStarted = make(map[types.NodeID]struct{}, maxRelayedTargetsPerPoll)
+	}
+	if _, started := poll.relayStarted[target]; started || len(poll.relayStarted) >= maxRelayedTargetsPerPoll {
+		poll.relayMu.Unlock()
+		return false
+	}
+	poll.relayStarted[target] = struct{}{}
+	poll.relayMu.Unlock()
+
+	go qm.runPullQueryRelay(poll, target, relays, relayTransport, settleAbstainOnExhaust)
+	return true
+}
+
+func (qm *QueryManager) triggerSlowPollRelays(poll *Poll) {
+	if qm == nil || poll == nil || poll.closed.Load() {
+		return
+	}
+	if current, active := qm.activePolls.Load(poll.requestID); !active || current != poll {
+		return
+	}
+	if _, ok := qm.transport.(QueryRelayTransport); !ok {
+		return
+	}
+	candidates := make([]types.NodeID, 0, len(poll.sampledPeers))
+	for _, peer := range poll.sampledPeers {
+		if _, done := poll.respondedPeers.Load(peer); done {
+			continue
+		}
+		candidates = append(candidates, peer)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		wi, wj := poll.sampleWeights[candidates[i]], poll.sampleWeights[candidates[j]]
+		if wi != wj {
+			return wi > wj
+		}
+		return candidates[i] < candidates[j]
+	})
+	for _, target := range candidates {
+		poll.relayMu.Lock()
+		full := len(poll.relayStarted) >= maxRelayedTargetsPerPoll
+		poll.relayMu.Unlock()
+		if full || poll.closed.Load() {
+			break
+		}
+		qm.tryStartPollRelay(poll, target, false)
+	}
+}
+
+func (qm *QueryManager) selectPollRelayCandidates(poll *Poll, target types.NodeID, relayTransport QueryRelayTransport, limit int) []types.NodeID {
+	if limit <= 0 {
+		return nil
+	}
+	seen := map[types.NodeID]struct{}{qm.nodeID: {}, target: {}}
+	out := make([]types.NodeID, 0, limit)
+	appendTier := func(tier []types.NodeID) {
+		if len(out) >= limit || len(tier) == 0 {
+			return
+		}
+		filtered := make([]types.NodeID, 0, len(tier))
+		for _, p := range tier {
+			if p == "" {
+				continue
+			}
+			if _, dup := seen[p]; dup {
+				continue
+			}
+			if qm.livenessTracker != nil && !qm.livenessTracker.IsActive(string(p)) {
+				continue
+			}
+			if !relayTransport.IsRelayCandidateHealthy(p) {
+				continue
+			}
+			seen[p] = struct{}{}
+			filtered = append(filtered, p)
+		}
+		if len(filtered) == 0 {
+			return
+		}
+		sort.Slice(filtered, func(i, j int) bool { return filtered[i] < filtered[j] })
+		offset := int(poll.requestID) % len(filtered)
+		for i := 0; i < len(filtered) && len(out) < limit; i++ {
+			out = append(out, filtered[(offset+i)%len(filtered)])
+		}
+	}
+
+	                                                                      
+	var liveResponders []types.NodeID
+	poll.realRespondedPeers.Range(func(k, _ interface{}) bool {
+		if p, ok := k.(types.NodeID); ok {
+			liveResponders = append(liveResponders, p)
+		}
+		return true
+	})
+	appendTier(liveResponders)
+	                                                           
+	var otherSampled []types.NodeID
+	for _, p := range poll.sampledPeers {
+		if _, failed := poll.remoteSendFailedPeers.Load(p); !failed {
+			otherSampled = append(otherSampled, p)
+		}
+	}
+	appendTier(otherSampled)
+	                                                 
+	if len(out) < limit {
+		appendTier(qm.transport.GetAllPeers(qm.nodeID))
+	}
+	return out
+}
+
+func (qm *QueryManager) runPullQueryRelay(poll *Poll, target types.NodeID, relays []types.NodeID, relayTransport QueryRelayTransport, settleAbstainOnExhaust bool) {
+	pullMsg := types.Message{
+		Type:       types.MsgPullQuery,
+		From:       qm.nodeID,
+		RequestID:  poll.requestID,
+		BlockID:    poll.blockID,
+		Height:     poll.height,
+		VRFSeed:    poll.vrfSeed,
+		SeqID:      poll.seqID,
+		QueryNonce: append([]byte(nil), poll.queryNonce...),
+	}
+	for _, relay := range relays {
+		if poll.closed.Load() {
+			return
+		}
+		if _, settled := poll.respondedPeers.Load(target); settled {
+			return
+		}
+		if err := relayTransport.SendRelayedPullQuery(relay, target, pullMsg); err == nil {
+			logs.Debug("[QueryManager] Relayed PullQuery succeeded request=%d target=%s via relay=%s",
+				poll.requestID, target, relay)
+			return
+		} else {
+			logs.Debug("[QueryManager] Relayed PullQuery failed request=%d target=%s via relay=%s: %v",
+				poll.requestID, target, relay, err)
+		}
+	}
+	if !settleAbstainOnExhaust || poll.closed.Load() {
+		return
+	}
+	if current, active := qm.activePolls.Load(poll.requestID); !active || current != poll {
+		return
+	}
+	if _, alreadySettled := poll.respondedPeers.LoadOrStore(target, struct{}{}); alreadySettled {
+		return
+	}
+	logs.Debug("[QueryManager] Relay attempts exhausted request=%d peer=%s; settling sampled slots as abstentions",
+		poll.requestID, target)
+	qm.engine.SubmitChit(target, poll.queryKey, "", nil)
 }
 
 func (qm *QueryManager) issueProbationProbe(height uint64, vrfSeed []byte, seqID uint32, pollParams ConsensusPollParams) {
@@ -1497,6 +1732,7 @@ func (qm *QueryManager) discardPollsByQueryKeys(keys []string) {
 		poll, ok := v.(*Poll)
 		if ok {
 			if _, discard := keySet[poll.queryKey]; discard {
+				poll.stopRelay()
 				qm.activePolls.Delete(k)
 			}
 		}
@@ -1788,6 +2024,7 @@ func (qm *QueryManager) cleanupPollsByQueryKeys(keys []string, reason string) {
 				session.mu.Unlock()
 				return true
 			}
+			p.stopRelay()
 			                                                                           
 			var immediate *pollLivenessSnapshot
 			session.mu.Lock()
@@ -1821,6 +2058,7 @@ func (qm *QueryManager) cleanupPollsByQueryKeys(keys []string, reason string) {
 		}
 
 		if qm.activePolls.CompareAndDelete(k, p) {
+			p.stopRelay()
 			realResp = snapshotPollNodeSet(&p.realRespondedPeers)
 			localFail = snapshotPollNodeSet(&p.localSendFailedPeers)
 			polls = append(polls, pollLivenessSnapshot{

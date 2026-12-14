@@ -106,7 +106,8 @@ func defaultPeerGateConfigBase() PeerGateConfig {
 		PathRateLimits: map[string]float64{
 			                                   
 			"/pushquery": 5000, "/pullquery": 5000, "/gossipAnyMsg": 5000, "/chits": 5000,
-			"/heightquery": 2000, "/acceptedfrontier": 2000, "/statedb/snapshot/shards": 500,
+			"/heightquery": 2000, "/acceptedfrontier": 2000, "/relay/query": 200,
+			"/miner/endpoint/claim": 20, "/miner/endpoint/challenge": 40, "/statedb/snapshot/shards": 500,
 			"/statedb/checkpoint/files": 500, "/statedb/checkpoint/chunk": 200,
 			"/pendingblocks": 1000, "/frostmsg": 5000,
 			                        
@@ -286,7 +287,8 @@ type NetworkConfig struct {
 	MaxNodes        int          
 	DefaultNumNodes int          
 	ByzantineNodes  int        
-	AdvertiseHost   string `json:"advertise_host,omitempty"`                                                       
+	AdvertiseHost           string `json:"advertise_host,omitempty"`                                                       
+	AutoUpdateMinerEndpoint bool   `json:"auto_update_miner_endpoint,omitempty"`
 
 	                  
 	PeerSampleSize     int      
@@ -516,7 +518,8 @@ func defaultConfigBase() *Config {
 			MaxNodes:           100,
 			DefaultNumNodes:    20,
 			ByzantineNodes:     0,
-			AdvertiseHost:      "127.0.0.1",
+			AdvertiseHost:           "127.0.0.1",
+			AutoUpdateMinerEndpoint: true,
 			PeerSampleSize:     10,
 			RandomMinerCount:   3,
 			BroadcastPeerCount: 5,

@@ -26,6 +26,8 @@ export interface MinerLifecycleStatus {
   pending: { available: boolean; next_nonce: string; finalized_nonce: string; count: number; full: boolean }
   mining_and_custody_clear: boolean
   other_roles_checked: boolean
+  dex_version?: string
+  build_commit?: string
   receipt?: { tx_id: string; state: string; status?: string; block_height?: string; error?: string }
   warnings: string[]
   error?: string
@@ -35,6 +37,8 @@ export function isMinerAddress(value: string): boolean { return /^0x[0-9a-f]{40}
 export function isMinerTxID(value: string): boolean { return /^0x[0-9a-fA-F]{64}$/.test(value) }
 const uint = (value: unknown): value is string => typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value)
 const optionalUint = (value: unknown) => value === undefined || uint(value)
+const optionalDexVersion = (value: unknown) => value === undefined || (typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(value))
+const optionalBuildCommit = (value: unknown) => value === undefined || (typeof value === 'string' && /^[0-9a-f]{7,40}$/.test(value))
 
 export async function fetchMinerLifecycle(node: string, address = '', options: { signal?: AbortSignal; txID?: string } = {}): Promise<MinerLifecycleStatus> {
   if (address && !isMinerAddress(address)) throw new Error('Invalid miner hot address')
@@ -57,7 +61,8 @@ export async function fetchMinerLifecycle(node: string, address = '', options: {
     || !data.exit.blockers.every(reason => reason && typeof reason.code === 'string' && typeof reason.message === 'string')
     || !data.custody.duties.every(duty => duty && typeof duty.kind === 'string' && typeof duty.chain === 'string'
       && uint(duty.vault_id) && uint(duty.epoch_id) && optionalUint(duty.review_height) && typeof duty.status === 'string'
-      && typeof duty.blocks_exit === 'boolean' && typeof duty.protects_stake === 'boolean')) {
+      && typeof duty.blocks_exit === 'boolean' && typeof duty.protects_stake === 'boolean')
+    || !optionalDexVersion(data.dex_version) || !optionalBuildCommit(data.build_commit)) {
     throw new Error('Invalid miner status response')
   }
   if (data.consistent && (!uint(data.observed_height) || !uint(data.account.finalized_nonce) || !uint(data.account.miner_locked))) {
@@ -88,6 +93,8 @@ export interface MinerListItem {
   kicked: boolean
   endpoint?: string
   reward_address?: string
+  dex_version?: string
+  build_commit?: string
   custody_duty_count: number
   has_custody_duty: boolean
 }
@@ -165,7 +172,8 @@ export async function fetchMinerList(
       && typeof item.is_miner === 'boolean' && typeof item.kicked === 'boolean'
       && uint(item.miner_locked) && uint(item.join_height) && uint(item.exit_height)
       && Number.isSafeInteger(item.custody_duty_count) && item.custody_duty_count >= 0
-      && typeof item.has_custody_duty === 'boolean')) {
+      && typeof item.has_custody_duty === 'boolean'
+      && optionalDexVersion(item.dex_version) && optionalBuildCommit(item.build_commit))) {
     throw new Error('Invalid miner list response')
   }
   if (data.consistent && !uint(data.observed_height)) throw new Error('Invalid finalized miner list state')
@@ -236,6 +244,12 @@ export function formatMinerFB(raw: string): string {
   const whole = padded.slice(0, -8)
   const fraction = padded.slice(-8).replace(/0+$/, '')
   return fraction ? `${whole}.${fraction}` : whole
+}
+
+export function formatMinerVersion(version?: string, commit?: string): string {
+  if (!version) return '—'
+  if (version === 'dev' && commit) return `dev (${commit.slice(0, 7)})`
+  return version
 }
 
                                                                             

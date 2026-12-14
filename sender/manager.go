@@ -1,6 +1,7 @@
 package sender
 
 import (
+	"context"
 	"dex/config"
 	"dex/db"
 	"dex/logs"
@@ -12,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -62,8 +64,30 @@ type SenderManager struct {
 	                                                                                           
 	                                                                                                             
 	                                                                                                                         
-	minerIPMu    sync.RWMutex
-	minerIPCache map[string]string
+	minerIPMu         sync.RWMutex
+	minerIPCache      map[string]string
+	endpointOverrides *MinerEndpointOverrideStore
+}
+
+                                                                         
+                                                                         
+func (sm *SenderManager) SetMinerEndpointOverrides(store *MinerEndpointOverrideStore) {
+	if sm == nil {
+		return
+	}
+	sm.endpointOverrides = store
+	if sm.SendQueue != nil {
+		sm.SendQueue.endpointOverrides = store
+	}
+}
+
+                                                                        
+                                                              
+func (sm *SenderManager) ClearEndpointHealth(endpoint string) {
+	if sm == nil || sm.SendQueue == nil || sm.SendQueue.peerHealth == nil || endpoint == "" {
+		return
+	}
+	sm.SendQueue.peerHealth.recordResult(endpoint, nil)
 }
 
                                                                            
@@ -171,6 +195,17 @@ func (sm *SenderManager) SetMinerIP(address, ip string) {
 func (sm *SenderManager) LookupMinerIP(address string) string {
 	if sm == nil || address == "" {
 		return ""
+	}
+	if sm.endpointOverrides != nil && sm.endpointOverrides.Len() > 0 {
+		chainIP := ""
+		if sm.dbManager != nil {
+			if acc, err := sm.dbManager.GetAccount(address); err == nil && acc != nil {
+				chainIP = strings.TrimSpace(acc.Ip)
+			}
+		}
+		if ep, ok := sm.endpointOverrides.Resolve(address, chainIP); ok {
+			return ep
+		}
 	}
 	sm.minerIPMu.RLock()
 	ip, ok := sm.minerIPCache[address]
@@ -487,6 +522,10 @@ func (sm *SenderManager) PushQuery(peerAddr string, pq *pb.PushQuery) {
                                                                                
                                                         
 func (sm *SenderManager) PushQueryWithFailure(peerAddr string, pq *pb.PushQuery, onFailure func(error)) error {
+	return sm.PushQueryWithCallbacks(peerAddr, pq, onFailure, nil)
+}
+
+func (sm *SenderManager) PushQueryWithCallbacks(peerAddr string, pq *pb.PushQuery, onFailure func(error), onInlineChits func(*pb.Chits)) error {
 	                                         
 	pq.Address = sm.address                               
 	data, err := proto.Marshal(pq)
@@ -510,7 +549,7 @@ func (sm *SenderManager) PushQueryWithFailure(peerAddr string, pq *pb.PushQuery,
 		return err
 	}
 
-	msg := &pushQueryMsg{requestData: data}
+	msg := &pushQueryMsg{requestData: data, onInlineChits: onInlineChits}
 	task := &SendTask{
 		Target:         ip,
 		Message:        msg,
@@ -536,13 +575,21 @@ func (sm *SenderManager) PullQuery(peerAddr string, pq *pb.PullQuery) {
 }
 
 func (sm *SenderManager) PullQueryWithFailure(peerAddr string, pq *pb.PullQuery, onFailure func(error)) error {
-	return sm.pullQueryWithCallbacks(peerAddr, pq, onFailure, nil)
+	return sm.pullQueryWithCallbacks(peerAddr, pq, onFailure, nil, nil)
+}
+
+func (sm *SenderManager) PullQueryWithCallbacks(peerAddr string, pq *pb.PullQuery, onFailure func(error), onInlineChits func(*pb.Chits)) error {
+	return sm.pullQueryWithCallbacks(peerAddr, pq, onFailure, nil, onInlineChits)
 }
 
                                                                             
                                                                               
                                                                                
 func (sm *SenderManager) PullQueryWithCompletion(peerAddr string, pq *pb.PullQuery, onComplete func(error)) error {
+	return sm.PullQueryWithCompletionAndInline(peerAddr, pq, onComplete, nil)
+}
+
+func (sm *SenderManager) PullQueryWithCompletionAndInline(peerAddr string, pq *pb.PullQuery, onComplete func(error), onInlineChits func(*pb.Chits)) error {
 	var once sync.Once
 	complete := func(err error) {
 		once.Do(func() {
@@ -551,10 +598,10 @@ func (sm *SenderManager) PullQueryWithCompletion(peerAddr string, pq *pb.PullQue
 			}
 		})
 	}
-	return sm.pullQueryWithCallbacks(peerAddr, pq, complete, func() { complete(nil) })
+	return sm.pullQueryWithCallbacks(peerAddr, pq, complete, func() { complete(nil) }, onInlineChits)
 }
 
-func (sm *SenderManager) pullQueryWithCallbacks(peerAddr string, pq *pb.PullQuery, onFailure func(error), onDone func()) error {
+func (sm *SenderManager) pullQueryWithCallbacks(peerAddr string, pq *pb.PullQuery, onFailure func(error), onDone func(), onInlineChits func(*pb.Chits)) error {
 	data, err := proto.Marshal(pq)
 	if err != nil {
 		logs.Debug("[PullQuery] marshal fail: %v", err)
@@ -576,7 +623,7 @@ func (sm *SenderManager) pullQueryWithCallbacks(peerAddr string, pq *pb.PullQuer
 		return err
 	}
 
-	msg := &pullQueryMsg{requestData: data}
+	msg := &pullQueryMsg{requestData: data, onInlineChits: onInlineChits}
 	task := &SendTask{
 		Target:         ip,
 		Message:        msg,
@@ -814,6 +861,139 @@ func (sm *SenderManager) SendAcceptedFrontier(targetAddress string, req *pb.Acce
 		return fmt.Errorf("accepted frontier request to %s was not admitted to send queue", targetAddress)
 	}
 	return nil
+}
+
+                                                                               
+func (sm *SenderManager) SetHTTPClient(client *http.Client) {
+	if sm == nil || client == nil {
+		return
+	}
+	sm.httpClient = client
+	if sm.SendQueue != nil {
+		sm.SendQueue.httpClient = client
+	}
+}
+
+                                                                                       
+func (sm *SenderManager) IsEndpointHealthy(targetIP string) bool {
+	if sm == nil || sm.SendQueue == nil || sm.SendQueue.peerHealth == nil || targetIP == "" {
+		return true
+	}
+	return !sm.SendQueue.peerHealth.shouldSkipAtEnqueue(targetIP, time.Now())
+}
+
+                                                                             
+                                                                
+func (sm *SenderManager) SendQueryRelay(ctx context.Context, targetAddress string, env *pb.QueryRelayEnvelope, timeout time.Duration) ([]byte, error) {
+	if sm == nil || env == nil {
+		return nil, fmt.Errorf("query relay: nil sender manager or envelope")
+	}
+	ip, err := sm.AddressToIP(targetAddress)
+	if err != nil || ip == "" {
+		if err == nil {
+			err = fmt.Errorf("empty resolved target endpoint")
+		}
+		return nil, fmt.Errorf("query relay resolve %s: %w", targetAddress, err)
+	}
+	payload, err := proto.Marshal(env)
+	if err != nil {
+		return nil, fmt.Errorf("query relay marshal: %w", err)
+	}
+	if timeout <= 0 {
+		timeout = sm.controlTaskTimeout()
+	}
+	var client *http.Client
+	if sm.SendQueue != nil && sm.SendQueue.httpClient != nil {
+		client = sm.SendQueue.httpClient
+	}
+	if client == nil {
+		client = sm.syncReadClient(ip, "/relay/query")
+	}
+	if client == nil {
+		return nil, fmt.Errorf("query relay: no http client available")
+	}
+	task := &SendTask{Target: ip, NodeAddress: sm.address, Timeout: timeout}
+	return postProtobufAndReadLimitedWithContext(ctx, task, client, "SendQueryRelay", "/relay/query", payload, maxQueryRelayResponseBytes)
+}
+
+func (sm *SenderManager) directHTTPClient(targetIP, path string) *http.Client {
+	if sm == nil {
+		return nil
+	}
+	if sm.SendQueue != nil && sm.SendQueue.httpClient != nil {
+		return sm.SendQueue.httpClient
+	}
+	if sm.httpClient != nil {
+		return sm.httpClient
+	}
+	return sm.syncReadClient(targetIP, path)
+}
+
+                                                                                
+                                                    
+func (sm *SenderManager) ProbeHeightEndpoint(ctx context.Context, endpoint string, timeout time.Duration) (*pb.HeightResponse, error) {
+	if sm == nil || endpoint == "" {
+		return nil, fmt.Errorf("probe height: empty endpoint")
+	}
+	client := sm.directHTTPClient(endpoint, "/heightquery")
+	if client == nil {
+		return nil, fmt.Errorf("probe height: no http client")
+	}
+	body, err := postProtobufAndReadLimitedWithContext(ctx, &SendTask{Target: endpoint, NodeAddress: sm.address, Timeout: timeout}, client, "ProbeHeightEndpoint", "/heightquery", nil, maxControlResponseBytes)
+	if err != nil {
+		return nil, err
+	}
+	var resp pb.HeightResponse
+	if err := pb.UnmarshalSanitize(body, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+                                                                              
+func (sm *SenderManager) SendMinerEndpointClaim(ctx context.Context, targetEndpoint string, claim *pb.MinerEndpointClaim, timeout time.Duration) error {
+	if sm == nil || claim == nil || targetEndpoint == "" {
+		return fmt.Errorf("endpoint claim: invalid args")
+	}
+	ip, err := sm.AddressToIP(targetEndpoint)
+	if err != nil || ip == "" {
+		return fmt.Errorf("endpoint claim resolve %s: %w", targetEndpoint, err)
+	}
+	client := sm.directHTTPClient(ip, "/miner/endpoint/claim")
+	if client == nil {
+		return fmt.Errorf("endpoint claim: no http client")
+	}
+	payload, err := proto.Marshal(claim)
+	if err != nil {
+		return err
+	}
+	_, err = postProtobufAndReadLimitedWithContext(ctx, &SendTask{Target: ip, NodeAddress: sm.address, Timeout: timeout}, client, "SendMinerEndpointClaim", "/miner/endpoint/claim", payload, maxControlResponseBytes)
+	return err
+}
+
+                                                                           
+                                                      
+func (sm *SenderManager) SendMinerEndpointChallenge(ctx context.Context, claimedEndpoint string, ch *pb.MinerEndpointChallenge, timeout time.Duration) (*pb.MinerEndpointChallengeResponse, error) {
+	if sm == nil || ch == nil || claimedEndpoint == "" {
+		return nil, fmt.Errorf("endpoint challenge: invalid args")
+	}
+	client := sm.directHTTPClient(claimedEndpoint, "/miner/endpoint/challenge")
+	if client == nil {
+		return nil, fmt.Errorf("endpoint challenge: no http client")
+	}
+	payload, err := proto.Marshal(ch)
+	if err != nil {
+		return nil, err
+	}
+	body, err := postProtobufAndReadLimitedWithContext(ctx, &SendTask{Target: claimedEndpoint, NodeAddress: sm.address, Timeout: timeout}, client, "SendMinerEndpointChallenge", "/miner/endpoint/challenge", payload, maxQueryRelayResponseBytes)
+	if err != nil {
+		return nil, err
+	}
+	var resp pb.MinerEndpointChallengeResponse
+	if err := pb.UnmarshalSanitize(body, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
 }
 
                                                                                  

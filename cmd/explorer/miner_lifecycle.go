@@ -59,10 +59,21 @@ type minerListEarningsAvailable struct {
 	Totals         map[string]string `json:"totals"`
 }
 
-func (s *server) enrichMinerListEarnings(ctx context.Context, raw []byte, addrs []string) []byte {
+type minerListItemRef struct {
+	Address  string `json:"address"`
+	Endpoint string `json:"endpoint"`
+}
+
+func (s *server) enrichMinerListPayload(ctx context.Context, raw []byte, items []minerListItemRef) []byte {
 	var envelope map[string]json.RawMessage
 	if json.Unmarshal(raw, &envelope) != nil || envelope == nil {
 		return raw
+	}
+	addrs := make([]string, 0, len(items))
+	for _, item := range items {
+		if minerlifecycle.ValidAddress(item.Address) {
+			addrs = append(addrs, item.Address)
+		}
 	}
 	earningsRaw := json.RawMessage(`{"available":false}`)
 	if s != nil && s.indexDB != nil {
@@ -83,6 +94,82 @@ func (s *server) enrichMinerListEarnings(ctx context.Context, raw []byte, addrs 
 		}
 	}
 	envelope["earnings"] = earningsRaw
+	if s != nil && s.minerVersions != nil && len(items) > 0 {
+		var rawItems []map[string]json.RawMessage
+		if json.Unmarshal(envelope["items"], &rawItems) == nil && len(rawItems) == len(items) {
+			changed := false
+			for i, item := range items {
+				if !minerlifecycle.ValidAddress(item.Address) || rawItems[i] == nil {
+					continue
+				}
+				info, ok := s.minerVersions.LookupOrEnqueue(item.Address, item.Endpoint)
+				if !ok {
+					continue
+				}
+				if vb, err := json.Marshal(info.DexVersion); err == nil {
+					rawItems[i]["dex_version"] = vb
+					changed = true
+				}
+				if info.BuildCommit != "" {
+					if cb, err := json.Marshal(info.BuildCommit); err == nil {
+						rawItems[i]["build_commit"] = cb
+					}
+				}
+			}
+			if changed {
+				if encodedItems, err := json.Marshal(rawItems); err == nil {
+					envelope["items"] = encodedItems
+				}
+			}
+		}
+	}
+	merged, err := json.Marshal(envelope)
+	if err != nil || len(merged) > minerListMaxBodyBytes {
+		return raw
+	}
+	return merged
+}
+
+func (s *server) enrichMinerStatusVersion(raw []byte) []byte {
+	if s == nil || s.minerVersions == nil {
+		return raw
+	}
+	var parsed struct {
+		Address    string `json:"address"`
+		Consistent bool   `json:"consistent"`
+		Error      string `json:"error"`
+		Account    struct {
+			IsMiner  bool   `json:"is_miner"`
+			Endpoint string `json:"endpoint"`
+		} `json:"account"`
+		Liveness json.RawMessage `json:"liveness"`
+		Exit     struct {
+			Phase string `json:"phase"`
+		} `json:"exit"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil || !parsed.Consistent || parsed.Error != "" || !minerlifecycle.ValidAddress(parsed.Address) {
+		return raw
+	}
+	hasLiveness := len(parsed.Liveness) > 0 && strings.TrimSpace(string(parsed.Liveness)) != "null"
+	if !parsed.Account.IsMiner && !hasLiveness && parsed.Exit.Phase != "exit_pending" {
+		return raw
+	}
+	info, ok := s.minerVersions.LookupOrEnqueue(parsed.Address, parsed.Account.Endpoint)
+	if !ok {
+		return raw
+	}
+	var envelope map[string]json.RawMessage
+	if json.Unmarshal(raw, &envelope) != nil || envelope == nil {
+		return raw
+	}
+	if vb, err := json.Marshal(info.DexVersion); err == nil {
+		envelope["dex_version"] = vb
+	}
+	if info.BuildCommit != "" {
+		if cb, err := json.Marshal(info.BuildCommit); err == nil {
+			envelope["build_commit"] = cb
+		}
+	}
 	merged, err := json.Marshal(envelope)
 	if err != nil || len(merged) > minerListMaxBodyBytes {
 		return raw
@@ -194,7 +281,30 @@ func (s *server) handleMinerLifecycle(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]string{"error": "configured node unavailable"})
 		return
 	}
-	writeBoundedNodeResponse(w, resp)
+	if address == "" || s.minerVersions == nil {
+		writeBoundedNodeResponse(w, resp)
+		return
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, minerListMaxBodyBytes+1))
+	if err != nil {
+		writeJSONStatus(w, http.StatusBadGateway, map[string]string{"error": "failed to read node response"})
+		return
+	}
+	if len(raw) > minerListMaxBodyBytes {
+		writeJSONStatus(w, http.StatusBadGateway, map[string]string{"error": "node response exceeds limit"})
+		return
+	}
+	if resp.StatusCode == http.StatusOK {
+		raw = s.enrichMinerStatusVersion(raw)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	} else {
+		w.Header().Set("Content-Type", "application/json")
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(raw)
 }
 
 type minerListFetchError struct {
@@ -283,21 +393,13 @@ func (s *server) handleMinerList(w http.ResponseWriter, r *http.Request) {
 			return nil, 0, 0, &minerListFetchError{status: status, msg: "configured node unavailable"}
 		}
 		var parsed struct {
-			Consistent bool   `json:"consistent"`
-			Error      string `json:"error"`
-			Items      []struct {
-				Address string `json:"address"`
-			} `json:"items"`
+			Consistent bool               `json:"consistent"`
+			Error      string             `json:"error"`
+			Items      []minerListItemRef `json:"items"`
 		}
 		ttl := time.Duration(0)
 		if json.Unmarshal(raw, &parsed) == nil && parsed.Consistent && parsed.Error == "" {
-			addrs := make([]string, 0, len(parsed.Items))
-			for _, item := range parsed.Items {
-				if minerlifecycle.ValidAddress(item.Address) {
-					addrs = append(addrs, item.Address)
-				}
-			}
-			raw = s.enrichMinerListEarnings(loadCtx, raw, addrs)
+			raw = s.enrichMinerListPayload(loadCtx, raw, parsed.Items)
 			ttl = minerListCacheTTL
 		}
 		return raw, int64(len(raw)), ttl, nil

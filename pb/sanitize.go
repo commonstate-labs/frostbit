@@ -129,6 +129,30 @@ var overrides = map[string]fieldLimit{
 	"pb.MinerInfoTx.bls12381_public_key": {maxBytes: 96},
 	"pb.MinerInfoTx.bls12381_proof":      {maxBytes: 48},
 	"pb.CheckpointCertificate.diffs":     {maxRepeated: 10000},
+	                                                                
+	"pb.HeightResponse.dex_version":                     {maxBytes: 64},
+	"pb.HeightResponse.build_commit":                    {maxBytes: 64},
+	"pb.HeightResponse.observed_remote_ip":              {maxBytes: 64},
+	                                      
+	"pb.QueryRelayEnvelope.sender":                      {maxBytes: 128},
+	"pb.QueryRelayEnvelope.target":                      {maxBytes: 128},
+	"pb.QueryRelayEnvelope.payload":                     {maxBytes: 4096},
+	"pb.QueryRelayEnvelope.signature":                   {maxBytes: 128},
+	                                 
+	"pb.MinerEndpointClaim.miner_address":               {maxBytes: 128},
+	"pb.MinerEndpointClaim.new_endpoint":                {maxBytes: 64},
+	"pb.MinerEndpointClaim.chain_endpoint":              {maxBytes: 256},
+	"pb.MinerEndpointClaim.signature":                   {maxBytes: 128},
+	"pb.MinerEndpointChallenge.challenger":              {maxBytes: 128},
+	"pb.MinerEndpointChallenge.miner_address":           {maxBytes: 128},
+	"pb.MinerEndpointChallenge.target_endpoint":         {maxBytes: 64},
+	"pb.MinerEndpointChallenge.nonce":                   {maxBytes: 32},
+	"pb.MinerEndpointChallenge.signature":               {maxBytes: 128},
+	"pb.MinerEndpointChallengeResponse.challenger":      {maxBytes: 128},
+	"pb.MinerEndpointChallengeResponse.miner_address":   {maxBytes: 128},
+	"pb.MinerEndpointChallengeResponse.target_endpoint": {maxBytes: 64},
+	"pb.MinerEndpointChallengeResponse.nonce":           {maxBytes: 32},
+	"pb.MinerEndpointChallengeResponse.signature":       {maxBytes: 128},
 }
 
 var ErrDataBloat = errors.New("data bloat rejected")

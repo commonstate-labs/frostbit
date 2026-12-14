@@ -74,12 +74,27 @@ type frontierRound struct {
 	k         int
 	alpha     int
 
-	sampled       map[types.NodeID]struct{}
-	sampleWeights map[types.NodeID]int
-	dispatched    map[types.NodeID]struct{}
-	responses     map[types.NodeID]AcceptedFrontierVote
-	supporters    map[types.NodeID]struct{}
-	targetID      string
+	sampled        map[types.NodeID]struct{}
+	sampleWeights  map[types.NodeID]int
+	dispatched     map[types.NodeID]struct{}
+	responses      map[types.NodeID]AcceptedFrontierVote
+	supporters     map[types.NodeID]struct{}
+	targetID       string
+	relayTargets   map[types.NodeID]struct{}
+	relaySucceeded map[types.NodeID]struct{}
+	relayTimer     *time.Timer
+	closed         bool
+}
+
+func (r *frontierRound) stopRelayTimerLocked() {
+	if r == nil {
+		return
+	}
+	r.closed = true
+	if r.relayTimer != nil {
+		r.relayTimer.Stop()
+		r.relayTimer = nil
+	}
 }
 
 func computeFrontierSampleSeed(anchorHeight uint64, anchorID string, targetHeight uint64, nonce []byte) []byte {
@@ -299,10 +314,12 @@ func (sm *SyncManager) execFrontierStage(session *SyncSession) *SyncError {
 		light:         session.Light,
 		k:             frontierK,
 		alpha:         frontierAlpha,
-		sampled:       seen,
-		sampleWeights: sampleWeights,
-		responses:     make(map[types.NodeID]AcceptedFrontierVote, len(uniquePeers)),
-		supporters:    make(map[types.NodeID]struct{}),
+		sampled:        seen,
+		sampleWeights:  sampleWeights,
+		responses:      make(map[types.NodeID]AcceptedFrontierVote, len(uniquePeers)),
+		supporters:     make(map[types.NodeID]struct{}),
+		relayTargets:   make(map[types.NodeID]struct{}, maxRelayedTargetsPerPoll),
+		relaySucceeded: make(map[types.NodeID]struct{}, maxRelayedTargetsPerPoll),
 	}
 
 	sm.Mu.Lock()
@@ -314,6 +331,9 @@ func (sm *SyncManager) execFrontierStage(session *SyncSession) *SyncError {
 		sm.Mu.Unlock()
 		return nil
 	}
+	if sm.frontierRound != nil {
+		sm.frontierRound.stopRelayTimerLocked()
+	}
 	sm.frontierRound = round
 	session.FrontierAnchorHeight = anchorHeight
 	session.FrontierAnchorID = anchorID
@@ -321,6 +341,7 @@ func (sm *SyncManager) execFrontierStage(session *SyncSession) *SyncError {
 	session.FrontierTargetID = ""
 	session.frontierNonce = append(session.frontierNonce[:0], nonce...)
 	session.frontierSupporters = nil
+	session.frontierRelayedSupporters = nil
 	session.frontierTried = nil
 	session.serviceTried = nil
 	session.LastUpdated = time.Now()
@@ -328,6 +349,7 @@ func (sm *SyncManager) execFrontierStage(session *SyncSession) *SyncError {
 
 	dispatchedPeers := make(map[types.NodeID]struct{}, len(uniquePeers))
 	dispatchedWeight := 0
+	var directFailed []types.NodeID
 	var dispatchMu sync.Mutex
 	dispatchReady := false
 	dispatchCanceled := false
@@ -356,11 +378,45 @@ func (sm *SyncManager) execFrontierStage(session *SyncSession) *SyncError {
 		}); err != nil {
 			sm.Logger.Debug("[SyncFrontier] query dispatch failed peer=%s anchor=%d target=%d: %v",
 				peer, anchorHeight, targetHeight, err)
+			directFailed = append(directFailed, peer)
 			continue
 		}
 		dispatchedPeers[peer] = struct{}{}
 		dispatchedWeight += sampleWeights[peer]
 	}
+
+	                                                                         
+	                                                                           
+	type immediateFrontierRelay struct {
+		target types.NodeID
+		relays []types.NodeID
+	}
+	var immediateRelays []immediateFrontierRelay
+	if relayTransport, ok := sm.transport.(QueryRelayTransport); ok && relayTransport != nil && len(directFailed) > 0 {
+		sort.Slice(directFailed, func(i, j int) bool {
+			wi, wj := sampleWeights[directFailed[i]], sampleWeights[directFailed[j]]
+			if wi != wj {
+				return wi > wj
+			}
+			return directFailed[i] < directFailed[j]
+		})
+		for _, peer := range directFailed {
+			if len(immediateRelays) >= maxRelayedTargetsPerPoll {
+				break
+			}
+			if sm.isPeerBanned(peer) {
+				continue
+			}
+			relays := sm.selectFrontierRelayCandidates(round, peer, relayTransport, maxRelayAttemptsPerTarget)
+			if len(relays) == 0 {
+				continue
+			}
+			dispatchedPeers[peer] = struct{}{}
+			dispatchedWeight += sampleWeights[peer]
+			immediateRelays = append(immediateRelays, immediateFrontierRelay{target: peer, relays: relays})
+		}
+	}
+
 	dispatched := len(dispatchedPeers)
 	                                                                            
 	                                                                         
@@ -372,6 +428,7 @@ func (sm *SyncManager) execFrontierStage(session *SyncSession) *SyncError {
 		dispatchMu.Unlock()
 		sm.Mu.Lock()
 		if sm.frontierRound == round {
+			round.stopRelayTimerLocked()
 			sm.frontierRound = nil
 		}
 		sm.Mu.Unlock()
@@ -381,6 +438,7 @@ func (sm *SyncManager) execFrontierStage(session *SyncSession) *SyncError {
 	sm.Mu.Lock()
 	if sm.frontierRound != round || sm.activeSession != session || session.Stage != SyncStageFrontier {
 		if sm.frontierRound == round {
+			round.stopRelayTimerLocked()
 			sm.frontierRound = nil
 		}
 		sm.Mu.Unlock()
@@ -391,10 +449,25 @@ func (sm *SyncManager) execFrontierStage(session *SyncSession) *SyncError {
 		return &SyncError{Stage: SyncStageFrontier, Kind: SyncErrTransient, Message: "frontier session changed during dispatch"}
 	}
 	round.dispatched = dispatchedPeers
+	for _, job := range immediateRelays {
+		round.relayTargets[job.target] = struct{}{}
+	}
 	                                                                     
 	                                                                           
 	round.startedAt = time.Now()
 	session.LastUpdated = round.startedAt
+	if relayTransport, ok := sm.transport.(QueryRelayTransport); ok && relayTransport != nil {
+		delay := sm.frontierPollTimeout() / 3
+		if delay > maxQueryRelayDelay {
+			delay = maxQueryRelayDelay
+		}
+		if delay <= 0 {
+			delay = 200 * time.Millisecond
+		}
+		round.relayTimer = time.AfterFunc(delay, func() {
+			sm.triggerSlowFrontierRelays(round, relayTransport)
+		})
+	}
 	sm.Mu.Unlock()
 	dispatchMu.Lock()
 	dispatchReady = true
@@ -405,10 +478,181 @@ func (sm *SyncManager) execFrontierStage(session *SyncSession) *SyncError {
 		vote := vote
 		go sm.HandleAcceptedFrontierVote(vote)
 	}
+	if relayTransport, ok := sm.transport.(QueryRelayTransport); ok && relayTransport != nil {
+		for _, job := range immediateRelays {
+			job := job
+			go sm.runFrontierRelay(round, job.target, job.relays, relayTransport)
+		}
+	}
 	sm.Logger.Info("[SyncFrontier] session=%d poll anchor=%d/%s target=%d K=%d Alpha=%d sampled=%d dispatched=%d dispatch_failed=%d light=%t",
 		session.ID, anchorHeight, anchorID, targetHeight, round.k, round.alpha,
 		len(uniquePeers), dispatched, len(uniquePeers)-dispatched, session.Light)
 	return nil
+}
+
+func (sm *SyncManager) triggerSlowFrontierRelays(round *frontierRound, relayTransport QueryRelayTransport) {
+	if sm == nil || round == nil || relayTransport == nil {
+		return
+	}
+	type relayJob struct {
+		target types.NodeID
+		relays []types.NodeID
+	}
+	var jobs []relayJob
+	sm.Mu.Lock()
+	if sm.frontierRound != round || round.closed {
+		sm.Mu.Unlock()
+		return
+	}
+	remainingSlots := maxRelayedTargetsPerPoll - len(round.relayTargets)
+	if remainingSlots <= 0 {
+		sm.Mu.Unlock()
+		return
+	}
+	pending := make([]types.NodeID, 0, len(round.dispatched))
+	for peer := range round.dispatched {
+		if _, done := round.responses[peer]; done {
+			continue
+		}
+		if _, already := round.relayTargets[peer]; already {
+			continue
+		}
+		if sm.isPeerBanned(peer) {
+			continue
+		}
+		pending = append(pending, peer)
+	}
+	sort.Slice(pending, func(i, j int) bool {
+		wi, wj := round.sampleWeights[pending[i]], round.sampleWeights[pending[j]]
+		if wi != wj {
+			return wi > wj
+		}
+		return pending[i] < pending[j]
+	})
+	for _, peer := range pending {
+		if len(jobs) >= remainingSlots {
+			break
+		}
+		relays := sm.selectFrontierRelayCandidatesLocked(round, peer, relayTransport, maxRelayAttemptsPerTarget)
+		if len(relays) == 0 {
+			continue
+		}
+		round.relayTargets[peer] = struct{}{}
+		jobs = append(jobs, relayJob{target: peer, relays: relays})
+	}
+	sm.Mu.Unlock()
+	for _, job := range jobs {
+		job := job
+		go sm.runFrontierRelay(round, job.target, job.relays, relayTransport)
+	}
+}
+
+func (sm *SyncManager) selectFrontierRelayCandidates(round *frontierRound, target types.NodeID, relayTransport QueryRelayTransport, limit int) []types.NodeID {
+	sm.Mu.RLock()
+	defer sm.Mu.RUnlock()
+	return sm.selectFrontierRelayCandidatesLocked(round, target, relayTransport, limit)
+}
+
+func (sm *SyncManager) selectFrontierRelayCandidatesLocked(round *frontierRound, target types.NodeID, relayTransport QueryRelayTransport, limit int) []types.NodeID {
+	if limit <= 0 || round == nil {
+		return nil
+	}
+	seen := map[types.NodeID]struct{}{sm.nodeID: {}, target: {}}
+	out := make([]types.NodeID, 0, limit)
+	appendTier := func(tier []types.NodeID) {
+		if len(out) >= limit || len(tier) == 0 {
+			return
+		}
+		filtered := make([]types.NodeID, 0, len(tier))
+		for _, p := range tier {
+			if p == "" {
+				continue
+			}
+			if _, dup := seen[p]; dup {
+				continue
+			}
+			if sm.isPeerBanned(p) {
+				continue
+			}
+			if sm.livenessTracker != nil && !sm.livenessTracker.IsActive(string(p)) {
+				continue
+			}
+			if !relayTransport.IsRelayCandidateHealthy(p) {
+				continue
+			}
+			seen[p] = struct{}{}
+			filtered = append(filtered, p)
+		}
+		if len(filtered) == 0 {
+			return
+		}
+		sort.Slice(filtered, func(i, j int) bool { return filtered[i] < filtered[j] })
+		offset := int(round.sessionID) % len(filtered)
+		for i := 0; i < len(filtered) && len(out) < limit; i++ {
+			out = append(out, filtered[(offset+i)%len(filtered)])
+		}
+	}
+
+	var responded []types.NodeID
+	for p := range round.responses {
+		responded = append(responded, p)
+	}
+	appendTier(responded)
+	var sampled []types.NodeID
+	for p := range round.sampled {
+		sampled = append(sampled, p)
+	}
+	appendTier(sampled)
+	if len(out) < limit && sm.transport != nil {
+		appendTier(sm.transport.GetAllPeers(sm.nodeID))
+	}
+	return out
+}
+
+func (sm *SyncManager) runFrontierRelay(round *frontierRound, target types.NodeID, relays []types.NodeID, relayTransport QueryRelayTransport) {
+	if sm == nil || round == nil || relayTransport == nil || sm.isPeerBanned(target) {
+		return
+	}
+	expectedDigest := ComputeAcceptedFrontierRequestDigest(round.query)
+	for _, relay := range relays {
+		sm.Mu.RLock()
+		active := sm.frontierRound == round && !round.closed
+		_, responded := round.responses[target]
+		expired := !round.startedAt.IsZero() && time.Since(round.startedAt) > sm.frontierPollTimeout()
+		sm.Mu.RUnlock()
+		if !active || responded || expired || sm.isPeerBanned(target) {
+			return
+		}
+		var verifiedVote *AcceptedFrontierVote
+		err := relayTransport.SendRelayedAcceptedFrontier(relay, target, round.query, func(vote AcceptedFrontierVote) {
+			if vote.Peer == "" {
+				vote.Peer = target
+			}
+			                                                                     
+			                                                                      
+			                                         
+			if vote.Peer != target ||
+				len(vote.RequestDigest) != len(expectedDigest) ||
+				subtle.ConstantTimeCompare(vote.RequestDigest, expectedDigest) != 1 ||
+				vote.TargetHeight != round.query.TargetHeight ||
+				validateAcceptedFrontierVote(round.query, vote) != nil ||
+				!VerifyChitSignature(string(target), ComputeAcceptedFrontierDigest(round.query, vote), vote.Signature) {
+				return
+			}
+			v := vote
+			verifiedVote = &v
+		})
+		if err == nil && verifiedVote != nil {
+			sm.Mu.Lock()
+			if sm.frontierRound == round && !round.closed {
+				round.relaySucceeded[target] = struct{}{}
+			}
+			sm.Mu.Unlock()
+			go sm.HandleAcceptedFrontierVote(*verifiedVote)
+			return
+		}
+		sm.Logger.Debug("[SyncFrontier] relayed query failed target=%s via relay=%s: %v", target, relay, err)
+	}
 }
 
                                                                           
@@ -502,6 +746,7 @@ func (sm *SyncManager) HandleAcceptedFrontierVote(vote AcceptedFrontierVote) {
 
 	if transition.decision == frontierVoteConflict {
 		quorumSession = sm.activeSession
+		round.stopRelayTimerLocked()
 		sm.frontierRound = nil
 		conflictErr = fmt.Errorf("accepted frontier conflicts with local finalized anchor at height %d: local=%s mismatch_support=%d observed=%v",
 			round.query.AnchorHeight, round.query.AnchorBlockID, transition.conflictTotal, transition.conflictReport)
@@ -515,6 +760,12 @@ func (sm *SyncManager) HandleAcceptedFrontierVote(vote AcceptedFrontierVote) {
 			for _, peer := range transition.supporters {
 				supporters[peer] = struct{}{}
 			}
+			relayed := make(map[types.NodeID]struct{}, len(round.relaySucceeded))
+			for peer := range round.relaySucceeded {
+				if _, ok := supporters[peer]; ok {
+					relayed[peer] = struct{}{}
+				}
+			}
 			round.supporters = supporters
 			round.targetID = transition.targetID
 			quorumSession.FrontierAnchorHeight = round.query.AnchorHeight
@@ -527,9 +778,11 @@ func (sm *SyncManager) HandleAcceptedFrontierVote(vote AcceptedFrontierVote) {
 			}
 			quorumSession.PeerAcceptedHeight = trustedHeight
 			quorumSession.frontierSupporters = supporters
+			quorumSession.frontierRelayedSupporters = relayed
 			quorumSession.frontierTried = make(map[types.NodeID]struct{})
 			quorumSession.serviceTried = make(map[types.NodeID]struct{})
 			quorumSession.LastUpdated = time.Now()
+			round.stopRelayTimerLocked()
 			sm.frontierRound = nil
 		}
 	}
@@ -696,6 +949,7 @@ func (sm *SyncManager) closeFrontierRoundWithoutQuorumLocked(round *frontierRoun
 	oldTarget := round.query.TargetHeight
 	if session.Light {
 		session.LastUpdated = now
+		round.stopRelayTimerLocked()
 		sm.frontierRound = nil
 		return session, errLightFrontierNotReady, 0, 0
 	}
@@ -704,11 +958,13 @@ func (sm *SyncManager) closeFrontierRoundWithoutQuorumLocked(round *frontierRoun
 		session.PeerAcceptedHeight = lower
 		session.StageRetries = 0
 		session.LastUpdated = now
+		round.stopRelayTimerLocked()
 		sm.frontierRound = nil
 		return session, nil, oldTarget, lower
 	}
 	session.StageRetries++
 	session.LastUpdated = now
+	round.stopRelayTimerLocked()
 	sm.frontierRound = nil
 	if session.StageRetries > maxStageRetries {
 		return session, fmt.Errorf("accepted-frontier poll ended without quorum after %d attempts", session.StageRetries), 0, 0
@@ -790,7 +1046,14 @@ func (sm *SyncManager) nextFrontierSupporter(session *SyncSession) (types.NodeID
 		}
 		peers = append(peers, peer)
 	}
-	sort.Slice(peers, func(i, j int) bool { return peers[i] < peers[j] })
+	sort.Slice(peers, func(i, j int) bool {
+		_, ri := session.frontierRelayedSupporters[peers[i]]
+		_, rj := session.frontierRelayedSupporters[peers[j]]
+		if ri != rj {
+			return !ri                                                
+		}
+		return peers[i] < peers[j]
+	})
 	if len(peers) == 0 {
 		return "", false
 	}
@@ -1168,6 +1431,7 @@ func (sm *SyncManager) continueAfterFrontierBatch(session *SyncSession, finalize
 			s.TargetHeight = sm.frontierTarget(acceptedHeight, heightHint, false)
 			s.FrontierTargetID = ""
 			s.frontierSupporters = nil
+			s.frontierRelayedSupporters = nil
 			s.frontierTried = nil
 			s.serviceTried = nil
 		})

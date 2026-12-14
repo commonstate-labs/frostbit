@@ -20,6 +20,10 @@ type candidatePreStateValidator interface {
 	ValidateCandidatePreStateRoot(block *types.Block) error
 }
 
+type tryCandidatePreStateValidator interface {
+	TryValidateCandidatePreStateRoot(block *types.Block) (tried bool, err error)
+}
+
 type candidateDiscarder interface {
 	DiscardCandidate(height uint64, blockID string) bool
 }
@@ -34,6 +38,13 @@ func validateCandidatePreStateRoot(store interfaces.BlockStore, block *types.Blo
 		return nil
 	}
 	return validator.ValidateCandidatePreStateRoot(block)
+}
+
+func tryValidateCandidatePreStateRoot(store interfaces.BlockStore, block *types.Block) (bool, error) {
+	if validator, ok := store.(tryCandidatePreStateValidator); ok {
+		return validator.TryValidateCandidatePreStateRoot(block)
+	}
+	return true, validateCandidatePreStateRoot(store, block)
 }
 
 func invalidateDeterministicCandidate(engine interfaces.ConsensusEngine, store interfaces.BlockStore, height uint64, blockID string) {
@@ -70,6 +81,28 @@ func (s *RealBlockStore) ValidateCandidatePreStateRoot(block *types.Block) error
 	s.finalizeMu.Lock()
 	defer s.finalizeMu.Unlock()
 	return s.validateCandidatePreStateRootLocked(block)
+}
+
+                                                                              
+                                                                              
+                                                                             
+func (s *RealBlockStore) TryValidateCandidatePreStateRoot(block *types.Block) (bool, error) {
+	if block == nil {
+		return true, fmt.Errorf("%w: nil block", ErrInvalidCandidatePreStateRoot)
+	}
+	s.mu.RLock()
+	currentChild := s.lastAccepted != nil &&
+		block.Header.Height == s.lastAcceptedHeight+1 &&
+		block.Header.ParentID == s.lastAccepted.ID
+	s.mu.RUnlock()
+	if !currentChild {
+		return true, nil
+	}
+	if !s.finalizeMu.TryLock() {
+		return false, nil
+	}
+	defer s.finalizeMu.Unlock()
+	return true, s.validateCandidatePreStateRootLocked(block)
 }
 
                                                                             

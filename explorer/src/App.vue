@@ -32,7 +32,7 @@ import { explorerStore, addExplorer, removeExplorer } from './explorerStore'
 import { wallet } from './walletStore'
 import { setBridgeCapsuleContext, stopBridgeTaskPolling } from './bridgeTaskStore'
 import { parseDetailRoute, setDetailNodeContext, recordRouteTrail, resolveDetailBackHash } from './detailRoutes'
-import { formatPageTitle, resolveHtmlLang, type AppTab } from './pageTitle'
+import { DEFAULT_TAB, VALID_TABS, formatPageTitle, parseTabHash, resolveHtmlLang, resolveInitialTab, type AppTab } from './pageTitle'
 import { txModal, openTxModal, closeTxModal, handleTxLinkClick } from './txModal'
 import { readBridgeAssetRoute } from './bridgeRechargeRoute'
 import { parseCampaignRoute } from './campaigns'
@@ -58,22 +58,8 @@ function handleAddExplorer() {
 
 type TabType = AppTab
 
-const VALID_TABS: ReadonlySet<TabType> = new Set<TabType>([
-  'overview', 'miner_status', 'search', 'trading', 'campaigns', 'withdrawals', 'recharges', 'dkg',
-  'witness_miner', 'bridge', 'recent_txs', 'tokens', 'referral', 'activity', 'docs_center',
-  'assets',
-])
-
-function readInitialTab(): TabType {
-  const h = (typeof window !== 'undefined' ? window.location.hash.slice(1).split('?')[0].split('/')[0] : '') as TabType
-  if (VALID_TABS.has(h)) return h
-  const saved = (typeof localStorage !== 'undefined' ? localStorage.getItem('dex_explorer_active_tab') : null) as TabType | null
-  if (saved && VALID_TABS.has(saved)) return saved
-  return 'assets'
-}
-
              
-const activeTab = ref<TabType>(readInitialTab())
+const activeTab = ref<TabType>(resolveInitialTab(typeof window !== 'undefined' ? window.location.hash : ''))
 const bridgeRoute = ref(readBridgeAssetRoute(window.location.hash))
 const campaignRouteId = ref(parseCampaignRoute(window.location.hash).campaignId)
 const detailRoute = ref(parseDetailRoute(window.location.hash))
@@ -210,8 +196,7 @@ watch(() => explorerStore.current, () => {
   void loadDefaults()
 })
 watch(activeTab, tab => {
-  try { localStorage.setItem('dex_explorer_active_tab', tab) } catch {}
-  if (!detailRoute.value && window.location.hash.slice(1).split('?')[0].split('/')[0] !== tab) history.replaceState(null, '', '#' + tab)
+  if (!detailRoute.value && parseTabHash(window.location.hash) !== tab) history.replaceState(null, '', '#' + tab)
 })
 watch(() => [detailRoute.value, txModal.open] as const, ([route, open]) => {
   if (!route && !open) detailResourceFailed.value = false
@@ -235,8 +220,16 @@ function onHashChange() {
   campaignRouteId.value = parseCampaignRoute(hash).campaignId
   detailRoute.value = parseDetailRoute(hash)
   if (detailRoute.value) return
-  const h = hash.slice(1).split('?')[0].split('/')[0] as TabType
-  if (VALID_TABS.has(h) && h !== activeTab.value) activeTab.value = h
+  const h = parseTabHash(hash)
+  if (h) {
+    if (h !== activeTab.value) activeTab.value = h
+  } else if (!hash || hash === '#') {
+    activeTab.value = DEFAULT_TAB
+    const nextHash = '#' + DEFAULT_TAB
+    history.replaceState(null, '', nextHash)
+    lastHandledHash = nextHash
+    routeTrail.value = recordRouteTrail(routeTrail.value, nextHash)
+  }
 }
 
 const explorerPopoverOpen = ref(false)
@@ -276,7 +269,7 @@ onMounted(() => {
   document.addEventListener('click', closeHeaderPopovers)
   document.addEventListener('keydown', onHeaderKeydown)
   document.addEventListener('click', handleTxLinkClick, true)
-  if (!window.location.hash) history.replaceState(null, '', '#' + activeTab.value)
+  if (!detailRoute.value && !parseTabHash(window.location.hash)) history.replaceState(null, '', '#' + activeTab.value)
   onHashChange()
   if (!detailRoute.value && activeTab.value === 'overview') preconnect()
   void loadDefaults()

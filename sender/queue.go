@@ -118,6 +118,7 @@ type SendQueue struct {
 	sendError           atomic.Uint64
 	sendTimeout         atomic.Uint64
 	healthSkipped       atomic.Uint64
+	endpointOverrides   *MinerEndpointOverrideStore
 	peerHealth          *peerHealthTracker
 }
 
@@ -420,6 +421,9 @@ func (sq *SendQueue) recordPeerHealthResult(task *SendTask, err error) {
 		return
 	}
 	sq.peerHealth.recordResult(task.Target, err)
+	if sq.endpointOverrides != nil {
+		sq.endpointOverrides.RecordSendResult(task.Target, err)
+	}
 }
 
 func (sq *SendQueue) maxInflightPerTarget(queueType string) int {

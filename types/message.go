@@ -36,6 +36,10 @@ const (
 	MsgHeightQuery    = "MsgHeightQuery"
 	MsgHeightResponse = "MsgHeightResponse"
 	MsgFrost          = "MsgFrost"                      
+
+	                                                                           
+	                                                       
+	HeaderInlineChits = "X-Dex-Inline-Chits"
 )
 
                      
@@ -78,7 +82,8 @@ type Message struct {
 	SyncFailed bool
 	SyncError  string
 	                   
-	CurrentHeight uint64
+	CurrentHeight    uint64
+	ObservedRemoteIP string                                                 
 
 	            
 	FrostPayload []byte                                 

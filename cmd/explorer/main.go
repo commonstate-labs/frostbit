@@ -74,6 +74,7 @@ type server struct {
 	withdrawCacheOnce       sync.Once
 	minerListCache          *boundedTTLCache[[]byte]
 	minerListCacheOnce      sync.Once
+	minerVersions           *minerVersionProber
 	minerIndexCache         *boundedTTLCache[*minerIndexSnapshot]
 	minerIndexCacheOnce     sync.Once
 	minerIndexEpoch         atomic.Uint64
@@ -1006,8 +1007,6 @@ func main() {
 		allowedNodes[n] = struct{}{}
 	}
 	gateway := newNodeGateway(client, defaultNodes, *maxNodeConcurrent)
-	gateway.StartHealthProbe(explorerDefaultHealthProbeInterval)
-	defer gateway.Stop()
 	if blockSyncer != nil && syncNodeAddr != "" {
 		                                                                 
 		                                                        
@@ -1080,6 +1079,15 @@ func main() {
 		walletDeployment: walletDeployment,
 	}
 	defer srv.recentBlocks.stopLocalReads()
+	minerVersions := newMinerVersionProber(srv.invalidateMinerListCache)
+	srv.minerVersions = minerVersions
+	minerVersions.Start()
+	defer minerVersions.Stop()
+	gateway.SetOnHeightProbe(func(node string, hr *pb.HeightResponse) {
+		minerVersions.RecordObserved(hr.GetAddress(), node, hr.GetDexVersion(), hr.GetBuildCommit())
+	})
+	gateway.StartHealthProbe(explorerDefaultHealthProbeInterval)
+	defer gateway.Stop()
 	if walletDeployment != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 		err := srv.verifyWalletDeployment(ctx)

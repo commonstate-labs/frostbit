@@ -15,8 +15,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -89,9 +87,10 @@ type nodeGateway struct {
 	maxResponseBytes int64
 	serviceToken     string
 
-	healthMu sync.RWMutex
-	health   map[string]*nodeHealthState
-	rr       atomic.Uint64
+	healthMu      sync.RWMutex
+	health        map[string]*nodeHealthState
+	onHeightProbe func(node string, resp *pb.HeightResponse)
+	rr            atomic.Uint64
 
 	probeOnce sync.Once
 	stopOnce  sync.Once
@@ -614,6 +613,17 @@ func (g *nodeGateway) Do(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+                                                                              
+                                                 
+func (g *nodeGateway) SetOnHeightProbe(fn func(node string, resp *pb.HeightResponse)) {
+	if g == nil {
+		return
+	}
+	g.healthMu.Lock()
+	g.onHeightProbe = fn
+	g.healthMu.Unlock()
+}
+
                                                                                 
                                                                                
 func (g *nodeGateway) StartHealthProbe(interval time.Duration) {
@@ -710,7 +720,7 @@ func (g *nodeGateway) probeSingleNode(parent context.Context, node string) {
 		return
 	}
 	var hr pb.HeightResponse
-	if err := proto.Unmarshal(raw, &hr); err != nil {
+	if err := pb.UnmarshalSanitize(raw, &hr); err != nil {
 		g.recordProbeFailure(node, err.Error())
 		return
 	}
@@ -723,7 +733,11 @@ func (g *nodeGateway) probeSingleNode(parent context.Context, node string) {
 		st.lastOK = time.Now()
 		st.lastErr = ""
 	}
+	onHeightProbe := g.onHeightProbe
 	g.healthMu.Unlock()
+	if onHeightProbe != nil {
+		onHeightProbe(node, &hr)
+	}
 }
 
 func (g *nodeGateway) recordProbeFailure(node, reason string) {

@@ -1172,6 +1172,55 @@ func (GovProposalStatus) EnumDescriptor() ([]byte, []int) {
 	return file_pb_data_proto_rawDescGZIP(), []int{20}
 }
 
+type QueryRelayKind int32
+
+const (
+	QueryRelayKind_QUERY_RELAY_KIND_UNSPECIFIED       QueryRelayKind = 0
+	QueryRelayKind_QUERY_RELAY_KIND_PULL_QUERY        QueryRelayKind = 1
+	QueryRelayKind_QUERY_RELAY_KIND_ACCEPTED_FRONTIER QueryRelayKind = 2
+)
+
+                                      
+var (
+	QueryRelayKind_name = map[int32]string{
+		0: "QUERY_RELAY_KIND_UNSPECIFIED",
+		1: "QUERY_RELAY_KIND_PULL_QUERY",
+		2: "QUERY_RELAY_KIND_ACCEPTED_FRONTIER",
+	}
+	QueryRelayKind_value = map[string]int32{
+		"QUERY_RELAY_KIND_UNSPECIFIED":       0,
+		"QUERY_RELAY_KIND_PULL_QUERY":        1,
+		"QUERY_RELAY_KIND_ACCEPTED_FRONTIER": 2,
+	}
+)
+
+func (x QueryRelayKind) Enum() *QueryRelayKind {
+	p := new(QueryRelayKind)
+	*p = x
+	return p
+}
+
+func (x QueryRelayKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (QueryRelayKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_pb_data_proto_enumTypes[21].Descriptor()
+}
+
+func (QueryRelayKind) Type() protoreflect.EnumType {
+	return &file_pb_data_proto_enumTypes[21]
+}
+
+func (x QueryRelayKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+                                                     
+func (QueryRelayKind) EnumDescriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{21}
+}
+
                                                                          
 type TokenMetadata struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -6069,6 +6118,10 @@ type HeightResponse struct {
 	IsSyncing        bool   `protobuf:"varint,6,opt,name=is_syncing,json=isSyncing,proto3" json:"is_syncing,omitempty"`                                                   
 	SyncTargetHeight uint64 `protobuf:"varint,7,opt,name=sync_target_height,json=syncTargetHeight,proto3" json:"sync_target_height,omitempty"`                                                          
 	IsSnapshotSync   bool   `protobuf:"varint,8,opt,name=is_snapshot_sync,json=isSnapshotSync,proto3" json:"is_snapshot_sync,omitempty"`                                  
+	                                                                                          
+	DexVersion       string `protobuf:"bytes,9,opt,name=dex_version,json=dexVersion,proto3" json:"dex_version,omitempty"`
+	BuildCommit      string `protobuf:"bytes,10,opt,name=build_commit,json=buildCommit,proto3" json:"build_commit,omitempty"`
+	ObservedRemoteIp string `protobuf:"bytes,11,opt,name=observed_remote_ip,json=observedRemoteIp,proto3" json:"observed_remote_ip,omitempty"`                                                                          
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -6157,6 +6210,27 @@ func (x *HeightResponse) GetIsSnapshotSync() bool {
 		return x.IsSnapshotSync
 	}
 	return false
+}
+
+func (x *HeightResponse) GetDexVersion() string {
+	if x != nil {
+		return x.DexVersion
+	}
+	return ""
+}
+
+func (x *HeightResponse) GetBuildCommit() string {
+	if x != nil {
+		return x.BuildCommit
+	}
+	return ""
+}
+
+func (x *HeightResponse) GetObservedRemoteIp() string {
+	if x != nil {
+		return x.ObservedRemoteIp
+	}
+	return ""
 }
 
 type AcceptedFrontierRequest struct {
@@ -16362,6 +16436,398 @@ func (x *GovVoteRecord) GetTxId() string {
 	return ""
 }
 
+type QueryRelayEnvelope struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Version       uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`                               
+	ChainId       uint64                 `protobuf:"varint,2,opt,name=chain_id,json=chainId,proto3" json:"chain_id,omitempty"`                    
+	Kind          QueryRelayKind         `protobuf:"varint,3,opt,name=kind,proto3,enum=pb.QueryRelayKind" json:"kind,omitempty"`                                  
+	Sender        string                 `protobuf:"bytes,4,opt,name=sender,proto3" json:"sender,omitempty"`                                                                                                         
+	Target        string                 `protobuf:"bytes,5,opt,name=target,proto3" json:"target,omitempty"`                                                        
+	Hop           uint32                 `protobuf:"varint,6,opt,name=hop,proto3" json:"hop,omitempty"`                                                                   
+	Payload       []byte                 `protobuf:"bytes,7,opt,name=payload,proto3" json:"payload,omitempty"`                                                                                               
+	Signature     []byte                 `protobuf:"bytes,8,opt,name=signature,proto3" json:"signature,omitempty"`                                                                         
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryRelayEnvelope) Reset() {
+	*x = QueryRelayEnvelope{}
+	mi := &file_pb_data_proto_msgTypes[161]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryRelayEnvelope) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryRelayEnvelope) ProtoMessage() {}
+
+func (x *QueryRelayEnvelope) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[161]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                      
+func (*QueryRelayEnvelope) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{161}
+}
+
+func (x *QueryRelayEnvelope) GetVersion() uint32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *QueryRelayEnvelope) GetChainId() uint64 {
+	if x != nil {
+		return x.ChainId
+	}
+	return 0
+}
+
+func (x *QueryRelayEnvelope) GetKind() QueryRelayKind {
+	if x != nil {
+		return x.Kind
+	}
+	return QueryRelayKind_QUERY_RELAY_KIND_UNSPECIFIED
+}
+
+func (x *QueryRelayEnvelope) GetSender() string {
+	if x != nil {
+		return x.Sender
+	}
+	return ""
+}
+
+func (x *QueryRelayEnvelope) GetTarget() string {
+	if x != nil {
+		return x.Target
+	}
+	return ""
+}
+
+func (x *QueryRelayEnvelope) GetHop() uint32 {
+	if x != nil {
+		return x.Hop
+	}
+	return 0
+}
+
+func (x *QueryRelayEnvelope) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *QueryRelayEnvelope) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+type MinerEndpointClaim struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Version       uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`                                              
+	ChainId       uint64                 `protobuf:"varint,2,opt,name=chain_id,json=chainId,proto3" json:"chain_id,omitempty"`                                   
+	MinerAddress  string                 `protobuf:"bytes,3,opt,name=miner_address,json=minerAddress,proto3" json:"miner_address,omitempty"`                                    
+	NewEndpoint   string                 `protobuf:"bytes,4,opt,name=new_endpoint,json=newEndpoint,proto3" json:"new_endpoint,omitempty"`                                             
+	ChainEndpoint string                 `protobuf:"bytes,5,opt,name=chain_endpoint,json=chainEndpoint,proto3" json:"chain_endpoint,omitempty"`                                                               
+	Sequence      uint64                 `protobuf:"varint,6,opt,name=sequence,proto3" json:"sequence,omitempty"`                                                       
+	Signature     []byte                 `protobuf:"bytes,7,opt,name=signature,proto3" json:"signature,omitempty"`                                                                                          
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MinerEndpointClaim) Reset() {
+	*x = MinerEndpointClaim{}
+	mi := &file_pb_data_proto_msgTypes[162]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MinerEndpointClaim) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MinerEndpointClaim) ProtoMessage() {}
+
+func (x *MinerEndpointClaim) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[162]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                      
+func (*MinerEndpointClaim) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{162}
+}
+
+func (x *MinerEndpointClaim) GetVersion() uint32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *MinerEndpointClaim) GetChainId() uint64 {
+	if x != nil {
+		return x.ChainId
+	}
+	return 0
+}
+
+func (x *MinerEndpointClaim) GetMinerAddress() string {
+	if x != nil {
+		return x.MinerAddress
+	}
+	return ""
+}
+
+func (x *MinerEndpointClaim) GetNewEndpoint() string {
+	if x != nil {
+		return x.NewEndpoint
+	}
+	return ""
+}
+
+func (x *MinerEndpointClaim) GetChainEndpoint() string {
+	if x != nil {
+		return x.ChainEndpoint
+	}
+	return ""
+}
+
+func (x *MinerEndpointClaim) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *MinerEndpointClaim) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+type MinerEndpointChallenge struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Version        uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`                                                 
+	ChainId        uint64                 `protobuf:"varint,2,opt,name=chain_id,json=chainId,proto3" json:"chain_id,omitempty"`                                      
+	Challenger     string                 `protobuf:"bytes,3,opt,name=challenger,proto3" json:"challenger,omitempty"`                                                                   
+	MinerAddress   string                 `protobuf:"bytes,4,opt,name=miner_address,json=minerAddress,proto3" json:"miner_address,omitempty"`                               
+	TargetEndpoint string                 `protobuf:"bytes,5,opt,name=target_endpoint,json=targetEndpoint,proto3" json:"target_endpoint,omitempty"`                                   
+	Sequence       uint64                 `protobuf:"varint,6,opt,name=sequence,proto3" json:"sequence,omitempty"`                                                                   
+	Nonce          []byte                 `protobuf:"bytes,7,opt,name=nonce,proto3" json:"nonce,omitempty"`                                                                           
+	Signature      []byte                 `protobuf:"bytes,8,opt,name=signature,proto3" json:"signature,omitempty"`                                                                         
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *MinerEndpointChallenge) Reset() {
+	*x = MinerEndpointChallenge{}
+	mi := &file_pb_data_proto_msgTypes[163]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MinerEndpointChallenge) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MinerEndpointChallenge) ProtoMessage() {}
+
+func (x *MinerEndpointChallenge) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[163]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                          
+func (*MinerEndpointChallenge) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{163}
+}
+
+func (x *MinerEndpointChallenge) GetVersion() uint32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *MinerEndpointChallenge) GetChainId() uint64 {
+	if x != nil {
+		return x.ChainId
+	}
+	return 0
+}
+
+func (x *MinerEndpointChallenge) GetChallenger() string {
+	if x != nil {
+		return x.Challenger
+	}
+	return ""
+}
+
+func (x *MinerEndpointChallenge) GetMinerAddress() string {
+	if x != nil {
+		return x.MinerAddress
+	}
+	return ""
+}
+
+func (x *MinerEndpointChallenge) GetTargetEndpoint() string {
+	if x != nil {
+		return x.TargetEndpoint
+	}
+	return ""
+}
+
+func (x *MinerEndpointChallenge) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *MinerEndpointChallenge) GetNonce() []byte {
+	if x != nil {
+		return x.Nonce
+	}
+	return nil
+}
+
+func (x *MinerEndpointChallenge) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+type MinerEndpointChallengeResponse struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Version        uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`                                                 
+	ChainId        uint64                 `protobuf:"varint,2,opt,name=chain_id,json=chainId,proto3" json:"chain_id,omitempty"`                                      
+	Challenger     string                 `protobuf:"bytes,3,opt,name=challenger,proto3" json:"challenger,omitempty"`                                        
+	MinerAddress   string                 `protobuf:"bytes,4,opt,name=miner_address,json=minerAddress,proto3" json:"miner_address,omitempty"`                
+	TargetEndpoint string                 `protobuf:"bytes,5,opt,name=target_endpoint,json=targetEndpoint,proto3" json:"target_endpoint,omitempty"`          
+	Sequence       uint64                 `protobuf:"varint,6,opt,name=sequence,proto3" json:"sequence,omitempty"`                                           
+	Nonce          []byte                 `protobuf:"bytes,7,opt,name=nonce,proto3" json:"nonce,omitempty"`                                                                  
+	Signature      []byte                 `protobuf:"bytes,8,opt,name=signature,proto3" json:"signature,omitempty"`                                                                                                   
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *MinerEndpointChallengeResponse) Reset() {
+	*x = MinerEndpointChallengeResponse{}
+	mi := &file_pb_data_proto_msgTypes[164]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MinerEndpointChallengeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MinerEndpointChallengeResponse) ProtoMessage() {}
+
+func (x *MinerEndpointChallengeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[164]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                                  
+func (*MinerEndpointChallengeResponse) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{164}
+}
+
+func (x *MinerEndpointChallengeResponse) GetVersion() uint32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *MinerEndpointChallengeResponse) GetChainId() uint64 {
+	if x != nil {
+		return x.ChainId
+	}
+	return 0
+}
+
+func (x *MinerEndpointChallengeResponse) GetChallenger() string {
+	if x != nil {
+		return x.Challenger
+	}
+	return ""
+}
+
+func (x *MinerEndpointChallengeResponse) GetMinerAddress() string {
+	if x != nil {
+		return x.MinerAddress
+	}
+	return ""
+}
+
+func (x *MinerEndpointChallengeResponse) GetTargetEndpoint() string {
+	if x != nil {
+		return x.TargetEndpoint
+	}
+	return ""
+}
+
+func (x *MinerEndpointChallengeResponse) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *MinerEndpointChallengeResponse) GetNonce() []byte {
+	if x != nil {
+		return x.Nonce
+	}
+	return nil
+}
+
+func (x *MinerEndpointChallengeResponse) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
 var File_pb_data_proto protoreflect.FileDescriptor
 
 const file_pb_data_proto_rawDesc = "" +
@@ -16796,7 +17262,7 @@ const file_pb_data_proto_rawDesc = "" +
 	"\trequester\x18\x0e \x01(\tR\trequester\x12\x19\n" +
 	"\bchain_id\x18\x0f \x01(\x04R\achainId\x12\x1f\n" +
 	"\vquery_nonce\x18\x10 \x01(\fR\n" +
-	"queryNonceJ\x04\b\t\x10\x0e\"\xd3\x02\n" +
+	"queryNonceJ\x04\b\t\x10\x0e\"\xc5\x03\n" +
 	"\x0eHeightResponse\x12.\n" +
 	"\x12LastAcceptedHeight\x18\x01 \x01(\x04R\x12LastAcceptedHeight\x12$\n" +
 	"\rCurrentHeight\x18\x02 \x01(\x04R\rCurrentHeight\x12\x18\n" +
@@ -16806,7 +17272,12 @@ const file_pb_data_proto_rawDesc = "" +
 	"\n" +
 	"is_syncing\x18\x06 \x01(\bR\tisSyncing\x12,\n" +
 	"\x12sync_target_height\x18\a \x01(\x04R\x10syncTargetHeight\x12(\n" +
-	"\x10is_snapshot_sync\x18\b \x01(\bR\x0eisSnapshotSync\"\xe2\x02\n" +
+	"\x10is_snapshot_sync\x18\b \x01(\bR\x0eisSnapshotSync\x12\x1f\n" +
+	"\vdex_version\x18\t \x01(\tR\n" +
+	"dexVersion\x12!\n" +
+	"\fbuild_commit\x18\n" +
+	" \x01(\tR\vbuildCommit\x12,\n" +
+	"\x12observed_remote_ip\x18\v \x01(\tR\x10observedRemoteIp\"\xe2\x02\n" +
 	"\x17AcceptedFrontierRequest\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x12\x19\n" +
 	"\bchain_id\x18\x02 \x01(\x04R\achainId\x12!\n" +
@@ -17831,7 +18302,46 @@ const file_pb_data_proto_rawDesc = "" +
 	"\rmatured_stake\x18\x04 \x01(\tR\fmaturedStake\x12\x1f\n" +
 	"\vvote_height\x18\x05 \x01(\x04R\n" +
 	"voteHeight\x12\x13\n" +
-	"\x05tx_id\x18\x06 \x01(\tR\x04txId*B\n" +
+	"\x05tx_id\x18\x06 \x01(\tR\x04txId\"\xeb\x01\n" +
+	"\x12QueryRelayEnvelope\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\rR\aversion\x12\x19\n" +
+	"\bchain_id\x18\x02 \x01(\x04R\achainId\x12&\n" +
+	"\x04kind\x18\x03 \x01(\x0e2\x12.pb.QueryRelayKindR\x04kind\x12\x16\n" +
+	"\x06sender\x18\x04 \x01(\tR\x06sender\x12\x16\n" +
+	"\x06target\x18\x05 \x01(\tR\x06target\x12\x10\n" +
+	"\x03hop\x18\x06 \x01(\rR\x03hop\x12\x18\n" +
+	"\apayload\x18\a \x01(\fR\apayload\x12\x1c\n" +
+	"\tsignature\x18\b \x01(\fR\tsignature\"\xf2\x01\n" +
+	"\x12MinerEndpointClaim\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\rR\aversion\x12\x19\n" +
+	"\bchain_id\x18\x02 \x01(\x04R\achainId\x12#\n" +
+	"\rminer_address\x18\x03 \x01(\tR\fminerAddress\x12!\n" +
+	"\fnew_endpoint\x18\x04 \x01(\tR\vnewEndpoint\x12%\n" +
+	"\x0echain_endpoint\x18\x05 \x01(\tR\rchainEndpoint\x12\x1a\n" +
+	"\bsequence\x18\x06 \x01(\x04R\bsequence\x12\x1c\n" +
+	"\tsignature\x18\a \x01(\fR\tsignature\"\x8b\x02\n" +
+	"\x16MinerEndpointChallenge\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\rR\aversion\x12\x19\n" +
+	"\bchain_id\x18\x02 \x01(\x04R\achainId\x12\x1e\n" +
+	"\n" +
+	"challenger\x18\x03 \x01(\tR\n" +
+	"challenger\x12#\n" +
+	"\rminer_address\x18\x04 \x01(\tR\fminerAddress\x12'\n" +
+	"\x0ftarget_endpoint\x18\x05 \x01(\tR\x0etargetEndpoint\x12\x1a\n" +
+	"\bsequence\x18\x06 \x01(\x04R\bsequence\x12\x14\n" +
+	"\x05nonce\x18\a \x01(\fR\x05nonce\x12\x1c\n" +
+	"\tsignature\x18\b \x01(\fR\tsignature\"\x93\x02\n" +
+	"\x1eMinerEndpointChallengeResponse\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\rR\aversion\x12\x19\n" +
+	"\bchain_id\x18\x02 \x01(\x04R\achainId\x12\x1e\n" +
+	"\n" +
+	"challenger\x18\x03 \x01(\tR\n" +
+	"challenger\x12#\n" +
+	"\rminer_address\x18\x04 \x01(\tR\fminerAddress\x12'\n" +
+	"\x0ftarget_endpoint\x18\x05 \x01(\tR\x0etargetEndpoint\x12\x1a\n" +
+	"\bsequence\x18\x06 \x01(\x04R\bsequence\x12\x14\n" +
+	"\x05nonce\x18\a \x01(\fR\x05nonce\x12\x1c\n" +
+	"\tsignature\x18\b \x01(\fR\tsignature*B\n" +
 	"\tTokenType\x12\x10\n" +
 	"\fTOKEN_NATIVE\x10\x00\x12\x11\n" +
 	"\rTOKEN_BRIDGED\x10\x01\x12\x10\n" +
@@ -17946,7 +18456,11 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x15GOV_PROPOSAL_EXECUTED\x10\x03\x12\x19\n" +
 	"\x15GOV_PROPOSAL_REJECTED\x10\x04\x12\x18\n" +
 	"\x14GOV_PROPOSAL_EXPIRED\x10\x05\x12!\n" +
-	"\x1dGOV_PROPOSAL_EXECUTION_FAILED\x10\x06B\vZ\tdex/pb;pbb\x06proto3"
+	"\x1dGOV_PROPOSAL_EXECUTION_FAILED\x10\x06*{\n" +
+	"\x0eQueryRelayKind\x12 \n" +
+	"\x1cQUERY_RELAY_KIND_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x1bQUERY_RELAY_KIND_PULL_QUERY\x10\x01\x12&\n" +
+	"\"QUERY_RELAY_KIND_ACCEPTED_FRONTIER\x10\x02B\vZ\tdex/pb;pbb\x06proto3"
 
 var (
 	file_pb_data_proto_rawDescOnce sync.Once
@@ -17960,8 +18474,8 @@ func file_pb_data_proto_rawDescGZIP() []byte {
 	return file_pb_data_proto_rawDescData
 }
 
-var file_pb_data_proto_enumTypes = make([]protoimpl.EnumInfo, 21)
-var file_pb_data_proto_msgTypes = make([]protoimpl.MessageInfo, 166)
+var file_pb_data_proto_enumTypes = make([]protoimpl.EnumInfo, 22)
+var file_pb_data_proto_msgTypes = make([]protoimpl.MessageInfo, 170)
 var file_pb_data_proto_goTypes = []any{
 	(TokenType)(0),                                             
 	(SignAlgo)(0),                                             
@@ -17984,6 +18498,7 @@ var file_pb_data_proto_goTypes = []any{
 	(RequesterBondStatus)(0),                                              
 	(GovVoteOption)(0),                                              
 	(GovProposalStatus)(0),                                              
+	(QueryRelayKind)(0),                                              
 	(*TokenMetadata)(nil),                                           
 	(*Token)(nil),                                           
 	(*TokenRegistry)(nil),                                           
@@ -18062,7 +18577,7 @@ var file_pb_data_proto_goTypes = []any{
 	(*FrostWithdrawListRequest)(nil),                                           
 	(*FrostWithdrawStateList)(nil),                                           
 	(*VaultTransitionStateList)(nil),                                           
-	(*FrostVaultStateList)(nil),                                           
+	(*FrostVaultStateList)(nil),                                            
 	(*WitnessInfoList)(nil),                                            
 	(*ChallengeRecordList)(nil),                                            
 	(*ArbitrationVoteTx)(nil),                                            
@@ -18145,6 +18660,10 @@ var file_pb_data_proto_goTypes = []any{
 	(*GovMeta)(nil),                                            
 	(*GovProposal)(nil),                                            
 	(*GovVoteRecord)(nil),                                            
+	(*QueryRelayEnvelope)(nil),                                            
+	(*MinerEndpointClaim)(nil),                                            
+	(*MinerEndpointChallenge)(nil),                                            
+	(*MinerEndpointChallengeResponse)(nil),                                            
 	nil,                                                                     
 	nil,                                                                                   
 	nil,                                                                                  
@@ -18153,173 +18672,174 @@ var file_pb_data_proto_goTypes = []any{
 }
 var file_pb_data_proto_depIdxs = []int32{
 	0,                                                
-	21,                                                       
-	22,                                                  
-	182,                                                              
-	25,                                                             
+	22,                                                       
+	23,                                                  
+	187,                                                              
+	26,                                                             
 	6,                                                     
-	27,                                                             
-	25,                                                         
-	32,                                                                  
-	33,                                                   
-	55,                                            
-	2,                                                             
+	28,                                                             
 	26,                                                         
-	21,                                                               
-	26,                                                        
-	26,                                                        
-	26,                                                                
-	26,                                                     
-	26,                                                        
-	26,                                                    
+	33,                                                                  
+	34,                                                   
+	56,                                            
+	2,                                                             
+	27,                                                         
+	22,                                                               
+	27,                                                        
+	27,                                                        
+	27,                                                                
+	27,                                                     
+	27,                                                        
+	27,                                                    
 	5,                                               
 	2,                                                   
 	3,                                                               
 	2,                                                      
-	26,                                                    
+	27,                                                    
 	5,                                               
-	26,                                                        
-	26,                                                       
-	51,                                                                          
+	27,                                                        
+	27,                                                       
 	52,                                                                          
-	38,                                                             
-	42,                                                    
-	43,                                                         
-	44,                                                  
-	46,                                                  
-	86,                                                                 
-	87,                                                                     
-	89,                                                               
-	92,                                                                         
-	102,                                                                      
-	103,                                                                             
-	106,                                                                                 
-	107,                                                                               
-	110,                                                                             
-	111,                                                                               
-	126,                                                                                
-	127,                                                                              
-	130,                                                                                      
-	131,                                                                                
-	133,                                                                                                     
-	134,                                                                                              
-	164,                                                              
-	165,                                                                       
-	166,                                                                             
-	39,                                                           
+	53,                                                                          
+	39,                                                             
+	43,                                                    
+	44,                                                         
+	45,                                                  
+	47,                                                  
+	87,                                                                 
+	88,                                                                     
+	90,                                                               
+	93,                                                                         
+	103,                                                                      
+	104,                                                                             
+	107,                                                                                 
+	108,                                                                               
+	111,                                                                             
+	112,                                                                               
+	127,                                                                                
+	128,                                                                              
+	131,                                                                                      
+	132,                                                                                
+	134,                                                                                                     
+	135,                                                                                              
+	165,                                                              
+	166,                                                                       
+	167,                                                                             
 	40,                                                           
-	41,                                                                           
-	49,                                                         
-	171,                                                              
-	167,                                                                           
-	48,                                                           
-	104,                                                                           
-	108,                                                                                     
-	175,                                                              
-	176,                                                      
-	25,                                                           
-	56,                                                   
-	25,                                                             
-	25,                                                                   
-	63,                                                                      
+	41,                                                           
+	42,                                                                           
+	50,                                                         
+	172,                                                              
+	168,                                                                           
+	49,                                                           
+	105,                                                                           
+	109,                                                                                     
+	176,                                                              
+	177,                                                      
+	26,                                                           
+	57,                                                   
+	26,                                                             
+	26,                                                                   
+	64,                                                                      
 	7,                                                                     
 	8,                                                                           
-	68,                                                                      
-	34,                                                        
 	69,                                                                      
-	55,                                                                      
+	35,                                                        
+	70,                                                                      
+	56,                                                                      
 	9,                                                                                   
-	81,                                                                         
-	82,                                                                                    
+	82,                                                                         
+	83,                                                                                    
 	10,                                                            
-	26,                                                           
+	27,                                                           
 	5,                                                      
-	26,                                                             
+	27,                                                             
 	11,                                                                 
-	26,                                                          
-	88,                                                          
+	27,                                                          
+	89,                                                          
 	12,                                                                        
-	88,                                                             
-	85,                                                                                 
-	88,                                                                          
+	89,                                                             
+	86,                                                                                 
+	89,                                                                          
 	18,                                                                                     
-	26,                                                               
-	88,                                                                         
+	27,                                                               
+	89,                                                                         
 	13,                                                                  
 	14,                                                                              
-	88,                                                                      
-	88,                                                                      
+	89,                                                                      
+	89,                                                                      
 	11,                                                                      
-	90,                                                                        
-	115,                                                                           
-	122,                                                                                
-	121,                                                                      
-	84,                                                                  
-	93,                                                                        
-	26,                                                               
-	88,                                                               
-	26,                                                                  
-	26,                                                                 
-	26,                                                                    
-	26,                                                                   
-	26,                                                                      
-	26,                                                                  
-	26,                                                                   
-	114,                                                                             
-	114,                                                                            
+	91,                                                                        
+	116,                                                                           
+	123,                                                                                
+	122,                                                                      
+	85,                                                                  
+	94,                                                                        
+	27,                                                               
+	89,                                                               
+	27,                                                                  
+	27,                                                                 
+	27,                                                                    
+	27,                                                                   
+	27,                                                                      
+	27,                                                                  
+	27,                                                                   
+	115,                                                                             
+	115,                                                                            
 	1,                                                                
 	1,                                                                     
-	123,                                                                                     
+	124,                                                                                     
 	15,                                                                 
-	26,                                                                   
+	27,                                                                   
 	1,                                                                      
-	26,                                                                  
+	27,                                                                  
 	1,                                                                        
-	26,                                                                      
-	26,                                                                   
-	26,                                                                             
-	26,                                                                          
+	27,                                                                      
+	27,                                                                   
+	27,                                                                             
+	27,                                                                          
 	1,                                                               
 	16,                                                                             
 	1,                                                                 
-	136,                                                                       
-	183,                                                                                            
-	114,                                                                                    
-	140,                                                                                     
-	144,                                                                                        
-	184,                                                                                            
-	148,                                                                     
-	151,                                                     
-	153,                                                                       
-	29,                                                               
-	185,                                                                                        
-	158,                                                                         
-	186,                                                                                                        
-	22,                                                         
-	23,                                                                            
-	26,                                                           
-	26,                                                               
-	26,                                                                  
-	26,                                                                 
+	137,                                                                       
+	188,                                                                                            
+	115,                                                                                    
+	141,                                                                                     
+	145,                                                                                        
+	189,                                                                                            
+	149,                                                                     
+	152,                                                     
+	154,                                                                       
+	30,                                                               
+	190,                                                                                        
+	159,                                                                         
+	191,                                                                                                        
+	23,                                                         
+	24,                                                                            
+	27,                                                           
+	27,                                                               
+	27,                                                                  
+	27,                                                                 
 	4,                                                                       
-	26,                                                           
+	27,                                                           
 	17,                                                                           
-	26,                                                           
-	174,                                                                
-	26,                                                       
+	27,                                                           
+	175,                                                                
+	27,                                                       
 	19,                                                           
-	174,                                                            
-	177,                                                                         
-	174,                                                              
+	175,                                                            
+	178,                                                                         
+	175,                                                              
 	20,                                                                 
 	19,                                                               
-	138,                                                                             
-	32,                                                                                
-	32,                                                                                        
-	164,                                                    
-	164,                                                   
-	164,                                                     
-	164,                                                    
+	21,                                                                   
+	139,                                                                             
+	33,                                                                                
+	33,                                                                                        
+	165,                                                    
+	165,                                                   
+	165,                                                     
+	165,                                                    
 	0,                                                 
 }
 
@@ -18371,8 +18891,8 @@ func file_pb_data_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pb_data_proto_rawDesc), len(file_pb_data_proto_rawDesc)),
-			NumEnums:      21,
-			NumMessages:   166,
+			NumEnums:      22,
+			NumMessages:   170,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

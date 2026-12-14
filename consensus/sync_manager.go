@@ -77,8 +77,18 @@ type SyncManager struct {
 	lastChitTriggerAt    time.Time
 
 	               
-	activeSession *SyncSession
-	lastSession   *SyncSession
+	activeSession      *SyncSession
+	lastSession        *SyncSession
+	onObservedRemoteIP func(peer types.NodeID, observedIP string)
+}
+
+func (sm *SyncManager) SetObservedRemoteIPHandler(fn func(peer types.NodeID, observedIP string)) {
+	if sm == nil {
+		return
+	}
+	sm.Mu.Lock()
+	sm.onObservedRemoteIP = fn
+	sm.Mu.Unlock()
 }
 
                                                                            
@@ -276,7 +286,12 @@ func (sm *SyncManager) HandleHeightResponse(msg types.Message) {
 
 	sm.Mu.Lock()
 	sm.PeerHeights[peer] = height
+	obsFn := sm.onObservedRemoteIP
 	sm.Mu.Unlock()
+
+	if obsFn != nil && msg.ObservedRemoteIP != "" {
+		obsFn(peer, msg.ObservedRemoteIP)
+	}
 
 	if height > 0 {
 		go func() {

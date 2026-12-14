@@ -711,6 +711,10 @@ message HeightResponse {
   bool is_syncing = 6;                                      
   uint64 sync_target_height = 7;                                                          
   bool is_snapshot_sync = 8;                                
+                                                                                            
+  string dex_version = 9;
+  string build_commit = 10;
+  string observed_remote_ip = 11;                                                                          
 }
 
                                                                              
@@ -2050,4 +2054,55 @@ message GovVoteRecord {
   string matured_stake = 4;
   uint64 vote_height = 5;
   string tx_id = 6;
+}
+
+                                                                                 
+
+enum QueryRelayKind {
+  QUERY_RELAY_KIND_UNSPECIFIED = 0;
+  QUERY_RELAY_KIND_PULL_QUERY = 1;
+  QUERY_RELAY_KIND_ACCEPTED_FRONTIER = 2;
+}
+
+message QueryRelayEnvelope {
+  uint32 version = 1;                   
+  uint64 chain_id = 2;                      
+  QueryRelayKind kind = 3;                                  
+  string sender = 4;                                                                                           
+  string target = 5;                                          
+  uint32 hop = 6;                                                   
+  bytes payload = 7;                                                                                   
+  bytes signature = 8;                                                               
+}
+
+message MinerEndpointClaim {
+  uint32 version = 1;                     
+  uint64 chain_id = 2;                        
+  string miner_address = 3;                                  
+  string new_endpoint = 4;                                         
+  string chain_endpoint = 5;                                                               
+  uint64 sequence = 6;                               
+  bytes signature = 7;                                                                   
+}
+
+message MinerEndpointChallenge {
+  uint32 version = 1;                     
+  uint64 chain_id = 2;                        
+  string challenger = 3;                                         
+  string miner_address = 4;                          
+  string target_endpoint = 5;                                   
+  uint64 sequence = 6;                                        
+  bytes nonce = 7;                                             
+  bytes signature = 8;                                               
+}
+
+message MinerEndpointChallengeResponse {
+  uint32 version = 1;                     
+  uint64 chain_id = 2;                        
+  string challenger = 3;              
+  string miner_address = 4;           
+  string target_endpoint = 5;          
+  uint64 sequence = 6;                
+  bytes nonce = 7;                                    
+  bytes signature = 8;                                                                         
 }

@@ -1,0 +1,584 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"dex/minerlifecycle"
+	"dex/pb"
+)
+
+const (
+	minerVersionCacheEntries        = 1024
+	minerVersionCacheMaxBytes       = 512 << 10
+	minerVersionFreshTTL            = 5 * time.Minute
+	minerVersionRetainTTL           = 15 * time.Minute
+	minerVersionNegativeTTL         = 60 * time.Second
+	minerVersionProbeWorkers        = 4
+	minerVersionProbeQueueSize      = 256
+	minerVersionProbeTimeout        = 2 * time.Second
+	minerVersionDNSTimeout          = 1 * time.Second
+	minerVersionDialTimeout         = 1 * time.Second
+	minerVersionTLSHandshakeTimeout = 1 * time.Second
+	minerVersionRespHeaderTimeout   = 1500 * time.Millisecond
+	minerVersionMaxResponseBytes    = 8 << 10
+	minerVersionMaxEndpointLen      = 259
+	minerVersionMaxDNSAttempts      = 2
+)
+
+var (
+	errMinerVersionInvalidEndpoint = errors.New("invalid miner probe endpoint")
+	errMinerVersionBlockedIP       = errors.New("miner probe target IP is not public")
+	errMinerVersionBlockedNetwork  = errors.New("miner probe network is not tcp")
+)
+
+var blockedMinerProbePrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/128"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("::ffff:0:0/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("ff00::/8"),
+}
+
+type minerVersionInfo struct {
+	DexVersion  string
+	BuildCommit string
+}
+
+type minerVersionRecord struct {
+	endpoint     string
+	dexVersion   string
+	buildCommit  string
+	reachable    bool
+	observed     bool
+	refreshAfter time.Time
+}
+
+func (r minerVersionRecord) visible() (minerVersionInfo, bool) {
+	if r.dexVersion == "" {
+		return minerVersionInfo{}, false
+	}
+	return minerVersionInfo{DexVersion: r.dexVersion, BuildCommit: r.buildCommit}, true
+}
+
+type minerVersionProbeTask struct {
+	address  string
+	endpoint string
+}
+
+                                                                                             
+                                                                                                  
+type minerVersionProber struct {
+	cache       *boundedTTLCache[minerVersionRecord]
+	client      *http.Client
+	queue       chan minerVersionProbeTask
+	onChange    func()
+	now         func() time.Time
+	freshTTL    time.Duration
+	retainTTL   time.Duration
+	negativeTTL time.Duration
+	probeLimit  time.Duration
+
+	mu      sync.Mutex
+	pending map[string]string
+
+	startOnce sync.Once
+	stopOnce  sync.Once
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	started   atomic.Bool
+	stopped   atomic.Bool
+}
+
+func newMinerVersionProber(onChange func()) *minerVersionProber {
+	return &minerVersionProber{
+		cache:       newBoundedTTLCache[minerVersionRecord](minerVersionCacheEntries, minerVersionCacheMaxBytes, 1),
+		client:      newMinerVersionHTTPClient(nil),
+		queue:       make(chan minerVersionProbeTask, minerVersionProbeQueueSize),
+		onChange:    onChange,
+		now:         time.Now,
+		freshTTL:    minerVersionFreshTTL,
+		retainTTL:   minerVersionRetainTTL,
+		negativeTTL: minerVersionNegativeTTL,
+		probeLimit:  minerVersionProbeTimeout,
+		pending:     make(map[string]string),
+	}
+}
+
+func (p *minerVersionProber) Start() {
+	if p == nil {
+		return
+	}
+	p.startOnce.Do(func() {
+		p.ctx, p.cancel = context.WithCancel(context.Background())
+		p.started.Store(true)
+		for i := 0; i < minerVersionProbeWorkers; i++ {
+			p.wg.Add(1)
+			go func() {
+				defer p.wg.Done()
+				p.runWorker()
+			}()
+		}
+	})
+}
+
+func (p *minerVersionProber) Stop() {
+	if p == nil {
+		return
+	}
+	p.stopOnce.Do(func() {
+		p.stopped.Store(true)
+		if p.cancel != nil {
+			p.cancel()
+		}
+		if p.client != nil {
+			p.client.CloseIdleConnections()
+		}
+	})
+	p.wg.Wait()
+}
+
+func (p *minerVersionProber) CacheStats() boundedCacheStats {
+	if p == nil || p.cache == nil {
+		return boundedCacheStats{}
+	}
+	return p.cache.Stats()
+}
+
+                                                                                                               
+                                           
+func (p *minerVersionProber) RecordObserved(address, endpoint, dexVersion, buildCommit string) {
+	if p == nil || p.stopped.Load() || !minerlifecycle.ValidAddress(address) {
+		return
+	}
+	ver := sanitizeExplorerDexVersion(dexVersion)
+	commit := ""
+	if ver != "" {
+		commit = sanitizeExplorerBuildCommit(buildCommit)
+	}
+	now := p.now()
+	p.storeRecord(address, minerVersionRecord{
+		endpoint:     strings.TrimSpace(endpoint),
+		dexVersion:   ver,
+		buildCommit:  commit,
+		reachable:    true,
+		observed:     true,
+		refreshAfter: now.Add(p.freshTTL),
+	}, p.retainTTL)
+}
+
+                                                                                                                                    
+func (p *minerVersionProber) LookupOrEnqueue(address, endpoint string) (minerVersionInfo, bool) {
+	if p == nil || !minerlifecycle.ValidAddress(address) {
+		return minerVersionInfo{}, false
+	}
+	ep := strings.TrimSpace(endpoint)
+	now := p.now()
+	if rec, ok := p.cache.Get(address); ok {
+		if rec.observed {
+			return rec.visible()
+		}
+		if rec.endpoint == ep {
+			if rec.reachable && !now.Before(rec.refreshAfter) && ep != "" {
+				p.enqueue(address, ep)
+			}
+			return rec.visible()
+		}
+	}
+	if ep != "" {
+		p.enqueue(address, ep)
+	}
+	return minerVersionInfo{}, false
+}
+
+func (p *minerVersionProber) enqueue(address, endpoint string) {
+	if !p.started.Load() || p.stopped.Load() {
+		return
+	}
+	if _, _, err := validateProbeEndpoint(endpoint); err != nil {
+		p.storeRecord(address, minerVersionRecord{endpoint: endpoint}, p.negativeTTL)
+		return
+	}
+	p.mu.Lock()
+	if p.stopped.Load() {
+		p.mu.Unlock()
+		return
+	}
+	if _, exists := p.pending[address]; exists {
+		p.mu.Unlock()
+		return
+	}
+	if len(p.pending) >= minerVersionProbeQueueSize+minerVersionProbeWorkers {
+		p.mu.Unlock()
+		return
+	}
+	select {
+	case p.queue <- minerVersionProbeTask{address: address, endpoint: endpoint}:
+		p.pending[address] = endpoint
+	default:
+	}
+	p.mu.Unlock()
+}
+
+func (p *minerVersionProber) runWorker() {
+	for {
+		select {
+		case <-p.ctx.Done():
+			return
+		case task := <-p.queue:
+			p.probeAndStore(task)
+		}
+	}
+}
+
+func (p *minerVersionProber) probeAndStore(task minerVersionProbeTask) {
+	defer func() {
+		p.mu.Lock()
+		if p.pending[task.address] == task.endpoint {
+			delete(p.pending, task.address)
+		}
+		p.mu.Unlock()
+	}()
+	if p.ctx.Err() != nil {
+		return
+	}
+	rec, ttl, ok := p.probeOnce(p.ctx, task)
+	if !ok || p.ctx.Err() != nil {
+		return
+	}
+	p.storeRecord(task.address, rec, ttl)
+}
+
+func (p *minerVersionProber) probeOnce(parent context.Context, task minerVersionProbeTask) (minerVersionRecord, time.Duration, bool) {
+	neg := minerVersionRecord{endpoint: task.endpoint}
+	if _, _, err := validateProbeEndpoint(task.endpoint); err != nil {
+		return neg, p.negativeTTL, true
+	}
+	timeout := p.probeLimit
+	if timeout <= 0 {
+		timeout = minerVersionProbeTimeout
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+task.endpoint+"/heightquery", nil)
+	if err != nil {
+		return neg, p.negativeTTL, true
+	}
+	req.Header.Set("Accept", "application/x-protobuf")
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		if parent.Err() != nil {
+			return minerVersionRecord{}, 0, false
+		}
+		return neg, p.negativeTTL, true
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return neg, p.negativeTTL, true
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, minerVersionMaxResponseBytes+1))
+	if err != nil || len(raw) > minerVersionMaxResponseBytes {
+		return neg, p.negativeTTL, true
+	}
+	var hr pb.HeightResponse
+	if err := pb.UnmarshalSanitize(raw, &hr); err != nil || hr.Address != task.address {
+		return neg, p.negativeTTL, true
+	}
+	ver := sanitizeExplorerDexVersion(hr.DexVersion)
+	commit := ""
+	if ver != "" {
+		commit = sanitizeExplorerBuildCommit(hr.BuildCommit)
+	}
+	now := p.now()
+	return minerVersionRecord{
+		endpoint:     task.endpoint,
+		dexVersion:   ver,
+		buildCommit:  commit,
+		reachable:    true,
+		refreshAfter: now.Add(p.freshTTL),
+	}, p.retainTTL, true
+}
+
+func (p *minerVersionProber) storeRecord(address string, next minerVersionRecord, ttl time.Duration) {
+	prev, hadPrev := p.cache.Get(address)
+	if hadPrev && prev.observed && !next.observed && !next.reachable {
+		return
+	}
+	weight := int64(len(address) + len(next.endpoint) + len(next.dexVersion) + len(next.buildCommit) + 128)
+	p.cache.Set(address, next, weight, ttl)
+	prevVis, _ := prev.visible()
+	nextVis, _ := next.visible()
+	if (prevVis != nextVis || (prev.endpoint != next.endpoint && nextVis.DexVersion != "")) && p.onChange != nil {
+		p.onChange()
+	}
+}
+
+type minerProbeLookupFunc func(ctx context.Context, host string) ([]netip.Addr, error)
+
+func newMinerVersionHTTPClient(lookup minerProbeLookupFunc) *http.Client {
+	return &http.Client{
+		Transport: newMinerVersionTransport(lookup),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func newMinerVersionTransport(lookup minerProbeLookupFunc) *http.Transport {
+	if lookup == nil {
+		lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		}
+	}
+	return &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dialPublicMinerProbe(ctx, network, addr, lookup)
+		},
+		TLSClientConfig: &tls.Config{
+			MinVersion:         tls.VersionTLS13,
+			MaxVersion:         tls.VersionTLS13,
+			InsecureSkipVerify: true,                                                                               
+			NextProtos:         []string{"http/1.1"},
+		},
+		DisableKeepAlives:     true,
+		TLSHandshakeTimeout:   minerVersionTLSHandshakeTimeout,
+		ResponseHeaderTimeout: minerVersionRespHeaderTimeout,
+		MaxConnsPerHost:       minerVersionProbeWorkers,
+		ForceAttemptHTTP2:     false,
+	}
+}
+
+func dialPublicMinerProbe(ctx context.Context, network, addr string, lookup minerProbeLookupFunc) (net.Conn, error) {
+	if network != "tcp" && network != "tcp4" && network != "tcp6" {
+		return nil, errMinerVersionBlockedNetwork
+	}
+	host, port, err := validateProbeEndpoint(addr)
+	if err != nil {
+		return nil, err
+	}
+	var targets []netip.Addr
+	if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
+		ip = ip.Unmap()
+		if !isPublicProbeIP(ip) {
+			return nil, errMinerVersionBlockedIP
+		}
+		targets = []netip.Addr{ip}
+	} else {
+		dnsCtx, cancel := context.WithTimeout(ctx, minerVersionDNSTimeout)
+		resolved, lookupErr := lookup(dnsCtx, host)
+		cancel()
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		seen := make(map[netip.Addr]struct{}, minerVersionMaxDNSAttempts)
+		for _, ip := range resolved {
+			ip = ip.Unmap()
+			if !isPublicProbeIP(ip) {
+				continue
+			}
+			if _, dup := seen[ip]; dup {
+				continue
+			}
+			seen[ip] = struct{}{}
+			targets = append(targets, ip)
+			if len(targets) >= minerVersionMaxDNSAttempts {
+				break
+			}
+		}
+		if len(targets) == 0 {
+			return nil, errMinerVersionBlockedIP
+		}
+	}
+	dialer := &net.Dialer{
+		Timeout: minerVersionDialTimeout,
+		Control: minerProbeDialControl,
+	}
+	var lastErr error
+	for _, ip := range targets {
+		conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if dialErr == nil {
+			return conn, nil
+		}
+		lastErr = dialErr
+	}
+	if lastErr == nil {
+		lastErr = errMinerVersionBlockedIP
+	}
+	return nil, lastErr
+}
+
+func minerProbeDialControl(network, address string, _ syscall.RawConn) error {
+	if !strings.HasPrefix(network, "tcp") {
+		return errMinerVersionBlockedNetwork
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return errMinerVersionInvalidEndpoint
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || !isPublicProbeIP(ip) {
+		return errMinerVersionBlockedIP
+	}
+	return nil
+}
+
+func isPublicProbeIP(ip netip.Addr) bool {
+	if !ip.IsValid() || ip.Zone() != "" {
+		return false
+	}
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() || ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() {
+		return false
+	}
+	for _, prefix := range blockedMinerProbePrefixes {
+		if prefix.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateProbeEndpoint(raw string) (string, string, error) {
+	if raw == "" || len(raw) > minerVersionMaxEndpointLen {
+		return "", "", errMinerVersionInvalidEndpoint
+	}
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c <= 0x20 || c >= 0x7f || c == '/' || c == '?' || c == '#' || c == '@' || c == '\\' {
+			return "", "", errMinerVersionInvalidEndpoint
+		}
+	}
+	host, portStr, err := net.SplitHostPort(raw)
+	if err != nil || host == "" || portStr == "" {
+		return "", "", errMinerVersionInvalidEndpoint
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != portStr {
+		return "", "", errMinerVersionInvalidEndpoint
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if !isPublicProbeIP(ip) {
+			return "", "", errMinerVersionBlockedIP
+		}
+		return ip.Unmap().String(), portStr, nil
+	}
+	if !isValidPublicProbeHostname(host) {
+		return "", "", errMinerVersionInvalidEndpoint
+	}
+	return strings.ToLower(host), portStr, nil
+}
+
+func isValidPublicProbeHostname(host string) bool {
+	if len(host) == 0 || len(host) > 253 || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
+		return false
+	}
+	lower := strings.ToLower(host)
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") ||
+		strings.HasSuffix(lower, ".local") || strings.HasSuffix(lower, ".internal") ||
+		strings.HasSuffix(lower, ".home.arpa") {
+		return false
+	}
+	labels := strings.Split(lower, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	tld := labels[len(labels)-1]
+	allDigits := true
+	for i := 0; i < len(tld); i++ {
+		if tld[i] < '0' || tld[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	return !allDigits
+}
+
+func sanitizeExplorerDexVersion(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) == 0 || len(s) > 64 {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 {
+			if !alnum {
+				return ""
+			}
+			continue
+		}
+		if !alnum && c != '.' && c != '_' && c != '+' && c != '-' {
+			return ""
+		}
+	}
+	return s
+}
+
+func sanitizeExplorerBuildCommit(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) < 7 || len(s) > 40 || strings.EqualFold(s, "unknown") {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f':
+			b.WriteByte(c)
+		case c >= 'A' && c <= 'F':
+			b.WriteByte(c + ('a' - 'A'))
+		default:
+			return ""
+		}
+	}
+	return b.String()
+}

@@ -13,6 +13,7 @@ import (
 	"dex/keys"
 	"dex/logs"
 	"dex/pb"
+	"dex/sender"
 	"dex/types"
 	"dex/utils"
 	"google.golang.org/protobuf/proto"
@@ -39,6 +40,7 @@ type peerAdmission uint8
 const (
 	peerInvalid peerAdmission = iota
 	peerIneligible
+	peerSourceMismatch
 	peerAllowed
 )
 
@@ -123,8 +125,9 @@ type PeerGate struct {
 	syncPaths        map[string]bool                                                     
 
 	         
-	livenessTracker interfaces.LivenessTracker
-	dbManager       interface {
+	livenessTracker   interfaces.LivenessTracker
+	endpointOverrides *sender.MinerEndpointOverrideStore
+	dbManager         interface {
 		GetAccount(address string) (*pb.Account, error)
 		Scan(prefix string) (map[string][]byte, error)
 		Get(key string) ([]byte, error)
@@ -199,7 +202,7 @@ func NewPeerGate(cfg config.PeerGateConfig, logger logs.Logger) *PeerGate {
 	pg := &PeerGate{
 		trustedIPs: make(map[string]*TrustedEntry),
 		consensusPaths: map[string]bool{
-			"/pushquery": true, "/pullquery": true, "/chits": true,
+			"/pushquery": true, "/pullquery": true, "/chits": true, "/relay/query": true,
 			"/gossipAnyMsg": true, "/put": true,
 			"/frostmsg": true, "/frostmsgbatch": true,
 		},
@@ -208,6 +211,7 @@ func NewPeerGate(cfg config.PeerGateConfig, logger logs.Logger) *PeerGate {
 		},
 		syncPaths: map[string]bool{
 			"/heightquery": true, "/acceptedfrontier": true, "/getsyncblocks": true, "/getblock": true, "/getblockbyid": true,
+			"/miner/endpoint/claim": true, "/miner/endpoint/challenge": true,
 			"/service/peers": true, "/service/probe": true, "/service/callback": true,
 			"/service/gossip": true, "/service/syncblocks": true,
 			"/statedb/snapshot/shards":  true,
@@ -590,6 +594,17 @@ func (pg *PeerGate) classifyAndPromoteWithPushQuery(ip, path string, body []byte
 			verified = pg.verifySignature(address, consensus.ComputePullQueryDigest(&msg), msg.Signature)
 		}
 
+	case "/relay/query":
+		var msg pb.QueryRelayEnvelope
+		if err := pb.UnmarshalSanitize(body, &msg); err != nil {
+			return peerInvalid
+		}
+		if consensus.ValidateQueryRelayEnvelopeShape(&msg) != nil {
+			return peerInvalid
+		}
+		address = msg.Sender
+		verified = pg.verifySignature(address, consensus.ComputeQueryRelayDigest(&msg), msg.Signature)
+
 	case "/frostmsg":
 		var msg pb.FrostEnvelope
 		if err := pb.UnmarshalSanitize(body, &msg); err != nil {
@@ -621,6 +636,13 @@ func (pg *PeerGate) classifyAndPromoteWithPushQuery(ip, path string, body []byte
 	trace.end(pushSourceGate, sourceStarted)
 	if !allowedSource {
 		pg.logger.Warn("[PeerGate] reject %s from IP %s: source does not match registered endpoint", address, ip)
+		                                                                      
+		                                                                      
+		                                                                
+		                                                                     
+		if pg.isMiner(address) || (path == "/frostmsg" && (pg.isServingVaultParticipant(frostEnvelope) || pg.isPendingTransitionParticipant(address))) {
+			return peerSourceMismatch
+		}
 		return peerInvalid
 	}
 	                                                                          
@@ -760,7 +782,45 @@ func (pg *PeerGate) sourceIPAdmission(address, sourceIP string) (allowed, bound 
 		return true, false
 	}
 	matched := expectedIP.Equal(actualIP)
+	if !matched && pg.endpointOverrides != nil && pg.endpointOverrides.MatchesIP(address, acc.Ip, sourceIP) {
+		matched = true
+	}
 	return matched, matched
+}
+
+                                                                                   
+func (pg *PeerGate) SetMinerEndpointOverrides(store *sender.MinerEndpointOverrideStore) {
+	if pg == nil {
+		return
+	}
+	pg.mu.Lock()
+	pg.endpointOverrides = store
+	pg.mu.Unlock()
+}
+
+                                                                               
+                                                                
+func (pg *PeerGate) OnMinerEndpointOverride(address, newIP string) {
+	if pg == nil || address == "" {
+		return
+	}
+	pg.mu.Lock()
+	for ip, entry := range pg.trustedIPs {
+		if entry != nil && entry.Address == address && ip != newIP {
+			delete(pg.trustedIPs, ip)
+		}
+	}
+	pg.mu.Unlock()
+	if newIP != "" {
+		pg.stateMu.Lock()
+		if _, loaded := pg.failCounts.LoadAndDelete(newIP); loaded && pg.failEntries > 0 {
+			pg.failEntries--
+		}
+		if _, loaded := pg.banUntil.LoadAndDelete(newIP); loaded && pg.banEntries > 0 {
+			pg.banEntries--
+		}
+		pg.stateMu.Unlock()
+	}
 }
 
 func normalizeEndpointHost(endpoint string) string {

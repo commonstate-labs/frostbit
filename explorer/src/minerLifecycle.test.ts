@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fetchMinerLifecycle, fetchMinerList, resolveProbationDeadline } from './minerLifecycle'
+import { fetchMinerLifecycle, fetchMinerList, formatMinerVersion, resolveProbationDeadline } from './minerLifecycle'
 import { explorerStore } from './explorerStore'
 
 const address = `0x${'12'.repeat(20)}`
@@ -146,5 +146,40 @@ describe('miner lifecycle client', () => {
     expect(resolveProbationDeadline({ chainId: '0', joinHeight: '10' })).toBeNull()
     expect(resolveProbationDeadline({ chainId: '51025', joinHeight: 'bad' })).toBeNull()
     expect(resolveProbationDeadline({ chainId: '51025', joinHeight: '10', observedHeight: 'bad' })).toBeNull()
+  })
+
+  it('validates optional dex_version and build_commit fields on list and status responses', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ...state(), dex_version: 'v1.2.3-rc.1', build_commit: 'abcdef0123' })))
+    const statusRes = await fetchMinerLifecycle('node-a', address)
+    expect(statusRes.dex_version).toBe('v1.2.3-rc.1')
+    expect(statusRes.build_commit).toBe('abcdef0123')
+
+    for (const badStatus of [
+      { ...state(), dex_version: '' },
+      { ...state(), dex_version: 'v1.0<script>' },
+      { ...state(), dex_version: 'a'.repeat(65) },
+      { ...state(), build_commit: 'ABCDEF0' },
+      { ...state(), build_commit: 'abc123' },
+      { ...state(), dex_version: 123 },
+    ]) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(badStatus)))
+      await expect(fetchMinerLifecycle('node-a', address)).rejects.toThrow('Invalid miner status response')
+    }
+
+    const listPayload = {
+      schema_version: 1, chain_id: '51025', node_address: address, observed_height: '10', observed_block_id: 'block-10',
+      consistent: true, state: 'all', has_more: false, scan_truncated: false,
+      items: [{ address, state: 'active', is_miner: true, miner_locked: '100', join_height: '1', exit_height: '0', kicked: false, dex_version: 'dev', build_commit: '0123456789abcdef', custody_duty_count: 0, has_custody_duty: false }],
+    }
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(listPayload)))
+    expect((await fetchMinerList('node-a')).items[0]?.dex_version).toBe('dev')
+
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ...listPayload, items: [{ ...listPayload.items[0], dex_version: '../bad' }] })))
+    await expect(fetchMinerList('node-a')).rejects.toThrow('Invalid miner list response')
+
+    expect(formatMinerVersion()).toBe('—')
+    expect(formatMinerVersion('v1.2.3', 'abcdef0123')).toBe('v1.2.3')
+    expect(formatMinerVersion('dev', 'abcdef0123')).toBe('dev (abcdef0)')
+    expect(formatMinerVersion('dev')).toBe('dev')
   })
 })

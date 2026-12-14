@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { baseHttp } from '../explorerStore'
 import MinerEarningsPanel from './MinerEarningsPanel.vue'
 import {
-  fetchMinerLifecycle, fetchMinerList, formatMinerFB, isMinerAddress, isMinerTxID, resolveProbationDeadline,
+  fetchMinerLifecycle, fetchMinerList, formatMinerFB, formatMinerVersion, isMinerAddress, isMinerTxID, resolveProbationDeadline,
   type MinerLifecycleDuty, type MinerLifecycleStatus, type MinerListItem, type MinerListResponse, type MinerListState, type MinerProbationDeadline,
 } from '../minerLifecycle'
 
@@ -345,6 +345,7 @@ function blockerLabel(code: string, fallback: string) {
                 <th>{{ words('Settled earnings (FB)', '已落账收益 (FB)') }}</th>
                 <th>{{ words('Join / Exit height', '加入 / 退出高度') }}</th>
                 <th>{{ words('Endpoint', '登记端点') }}</th>
+                <th>{{ words('Version', '版本') }}</th>
                 <th>{{ words('Custody', '金库职责') }}</th>
                 <th></th>
               </tr>
@@ -360,6 +361,7 @@ function blockerLabel(code: string, fallback: string) {
                   <template v-else>#{{ item.join_height }}<small v-if="listProbationDeadlines[item.address]" class="mc-probation-deadline" data-testid="probation-deadline">{{ probationDeadlineNote(listProbationDeadlines[item.address]!) }}</small></template>
                 </td>
                 <td class="mc-mono mc-break">{{ item.endpoint || '—' }}</td>
+                <td class="mc-mono" data-testid="miner-version" :title="item.dex_version && item.build_commit ? `${item.dex_version} (${item.build_commit.slice(0, 7)})` : item.dex_version">{{ formatMinerVersion(item.dex_version, item.build_commit) }}</td>
                 <td><span v-if="item.has_custody_duty" class="mc-duty-pill">{{ words(`${item.custody_duty_count} vault(s)`, `${item.custody_duty_count} 项职责`) }}</span><span v-else class="mc-muted">—</span></td>
                 <td class="mc-action-col"><a :href="`#miner_status/${item.address}`" @click.stop>{{ words('Details →', '详情 →') }}</a></td>
               </tr>
@@ -423,7 +425,8 @@ function blockerLabel(code: string, fallback: string) {
                 <template v-if="detailProbationDeadline"><dt>{{ words('Earliest promotion height', '考察截止高度') }}</dt><dd data-testid="detail-probation-deadline">#{{ detailProbationDeadline.endHeight }}<span v-if="detailProbationDeadline.reached !== null" class="mc-muted-inline">{{ detailProbationDeadline.reached === false ? words(`(${detailProbationDeadline.remainingBlocks} blocks left)`, `（剩余 ${detailProbationDeadline.remainingBlocks} 块）`) : words('(elapsed · awaiting liveness/key/quota)', '（已满 · 待采样/密钥/配额转正）') }}</span></dd></template>
               </template>
               <template v-if="status.exit.exit_height"><dt>{{ words('Exit height', '退出高度') }}</dt><dd>{{ status.exit.exit_height }}</dd></template>
-              <dt>{{ words('Endpoint', '登记端点') }}</dt><dd class="mc-break">{{ status.account.endpoint || '—' }}</dd></dl>
+              <dt>{{ words('Endpoint', '登记端点') }}</dt><dd class="mc-break">{{ status.account.endpoint || '—' }}</dd>
+              <dt>{{ words('Dex version', '节点版本') }}</dt><dd data-testid="detail-dex-version" :title="status.dex_version && status.build_commit ? `${status.dex_version} (${status.build_commit.slice(0, 7)})` : status.dex_version">{{ formatMinerVersion(status.dex_version, status.build_commit) }}</dd></dl>
             <p v-if="detailProbationDeadline" class="mc-probation-note">{{ words('This height is the earliest eligible promotion height; activation still requires passing liveness sampling, key readiness, and the epoch quota.', '该高度为最早可转正高度，实际转正仍需满足活性采样、密钥就绪与当期配额条件。') }}</p>
             <p>{{ words('Exit confirmation ends mining participation. Custody and principal release are checked separately.', '退出确认表示停止挖矿。金库职责和本金退还分别检查。') }}</p>
           </article>
