@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { btcAddressExplorerURL, btcCustodyAddress } from './btcAddressExplorer'
+import { btcAddressExplorerURL, btcCustodyAddress, btcMempoolBaseURL, normalizeBtcNetwork } from './btcAddressExplorer'
 
 const main = `bc1p${'q'.repeat(58)}`
 const test = `tb1p${'q'.repeat(58)}`
@@ -8,12 +8,25 @@ const local = `bcrt1p${'q'.repeat(58)}`
 describe('BTC custody address links', () => {
   it.each([
     ['mainnet', main, `https://mempool.space/address/${main}`],
+    [' MAINNET ', main, `https://mempool.space/address/${main}`],
+    ['testnet', test, `https://mempool.space/testnet/address/${test}`],
     ['testnet3', test, `https://mempool.space/testnet/address/${test}`],
     ['signet', test, `https://mempool.space/signet/address/${test}`],
     ['regtest', local, ''],
   ])('selects the explorer for %s from explicit network metadata', (network, address, expected) => {
     expect(btcCustodyAddress(address, network)).toBe(address)
     expect(btcAddressExplorerURL(address, network)).toBe(expected)
+  })
+
+  it('normalizes network names and builds mempool base URLs conservatively', () => {
+    expect(normalizeBtcNetwork(' TestNet ')).toBe('testnet3')
+    expect(normalizeBtcNetwork('SIGNET')).toBe('signet')
+    expect(normalizeBtcNetwork('unknown')).toBe('')
+    expect(btcMempoolBaseURL('mainnet')).toBe('https://mempool.space')
+    expect(btcMempoolBaseURL('testnet')).toBe('https://mempool.space/testnet')
+    expect(btcMempoolBaseURL('signet')).toBe('https://mempool.space/signet')
+    expect(btcMempoolBaseURL('regtest')).toBe('')
+    expect(btcMempoolBaseURL('')).toBe('')
   })
 
   it.each([

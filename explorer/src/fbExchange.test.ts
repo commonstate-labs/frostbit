@@ -18,8 +18,10 @@ import {
   formatScaledDecimal,
   matchFBExchangeAsset,
   parseDecimalToScaled,
+  parsePendingFBExchange,
   parseTargetFBRaw,
   quoteRequiredExternalAmount,
+  resolveSameChainFBPlan,
 } from './fbExchange'
 import { sendEVMExchangeTransfer, sendTRONExchangeTransfer, type ExternalWalletConnection } from './externalWallet'
 import { claimTronBase58 } from './withdrawClaim'
@@ -551,5 +553,73 @@ describe('FbExchangeOrderBox.vue interactions', () => {
     resolveLate({ account: { address: RECEIVER, exists: false, nonce: 0, is_miner: false } })
     await flush()
     expect(toggle.checked).toBe(false)
+  })
+})
+
+describe('resolveSameChainFBPlan & parsePendingFBExchange', () => {
+  const ethAsset: FBExchangeAssetConfig = { chain: 'eth', symbol: 'ETH', asset_id: '0x2', decimals: 18, price_usd: '2000' }
+  const cfg: FBExchangeConfig = {
+    version: 1,
+    chain_id: '50120',
+    enabled: true,
+    fb_asset_id: FB_ASSET_ID,
+    fb_decimals: 8,
+    min_fb: '100000000',
+    memo_prefix: 'FB:',
+    chains: { eth: { receive_address: `0x${'33'.repeat(20)}`, evm_chain_id: '1' } },
+    assets: [ethAsset],
+  }
+
+  it('splits native deposit strictly when input > fbCost and rejects <= fbCost, missing chain, or invalid pending records', () => {
+                                                           
+    const ok = resolveSameChainFBPlan(cfg, 'ETH', '', RECEIVER, '0.001', 18)!
+    expect(ok.enough).toBe(true)
+    expect(ok.fbCostRaw).toBe(500_000_000_000_000n)
+    expect(ok.depositAmountRaw).toBe(500_000_000_000_000n)
+    expect(ok.evmTx?.value).toBe('500000000000000')
+
+    expect(resolveSameChainFBPlan(cfg, 'ETH', '', RECEIVER, '0.0005', 18)!.enough).toBe(false)
+    expect(resolveSameChainFBPlan(cfg, 'ETH', '', RECEIVER, '0.0004', 18)!.enough).toBe(false)
+    expect(resolveSameChainFBPlan(cfg, 'ETH', '', RECEIVER, '', 18)!.enough).toBe(false)
+    expect(resolveSameChainFBPlan(cfg, 'ETH', `0x${'44'.repeat(20)}`, RECEIVER, '100', 6)!.depositAmountRaw).toBe(100_000_000n)
+    expect(resolveSameChainFBPlan(cfg, 'ETH', `0x${'44'.repeat(20)}`, RECEIVER, '100', 6)!.isToken).toBe(true)
+    expect(resolveSameChainFBPlan(cfg, 'ARB', '', RECEIVER, '1', 18)).toBeNull()
+    expect(resolveSameChainFBPlan({ ...cfg, enabled: false }, 'ETH', '', RECEIVER, '1', 18)).toBeNull()
+    expect(resolveSameChainFBPlan({ ...cfg, chains: { eth: { receive_address: '', evm_chain_id: '1' } } }, 'ETH', '', RECEIVER, '1', 18)).toBeNull()
+
+    const valid = JSON.stringify({
+      version: 1, chain: 'ETH', chainID: '1', receiver: RECEIVER, token: ZeroAddress,
+      fbTo: `0x${'33'.repeat(20)}`, fbCostRaw: '500000000000000', minFBRaw: '100000000',
+      depositAmountRaw: '500000000000000', vault: `0x${'22'.repeat(20)}`, vaultID: 7, hash: `0x${'ab'.repeat(32)}`,
+    })
+    expect(parsePendingFBExchange(valid, 'ETH').depositAmountRaw).toBe('500000000000000')
+    expect(() => parsePendingFBExchange('{', 'ETH')).toThrow()
+    expect(() => parsePendingFBExchange('x'.repeat(2049), 'ETH')).toThrow()
+    expect(() => parsePendingFBExchange(valid.replace('500000000000000', '0'), 'ETH')).toThrow()
+    expect(() => parsePendingFBExchange(valid.replace(`0x${'ab'.repeat(32)}`, 'bad'), 'ETH')).toThrow()
+  })
+
+  it('rejects pq1 addresses explicitly in FbExchangeOrderBox', async () => {
+    mocks.fetchConfig.mockResolvedValue(SAMPLE_CONFIG)
+    mocks.fetchAddress.mockResolvedValue({ address: RECEIVER, balances: {} })
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    const app = createApp({ render: () => h(FbExchangeOrderBox, { chain: 'ETH', contract: '', receiver: '' }) })
+    app.use(createI18n({ legacy: false, locale: 'zh', messages: { en, zh } }))
+    app.mount(root)
+    try {
+      for (let i = 0; i < 6; i++) { await Promise.resolve(); await nextTick() }
+      root.querySelector<HTMLInputElement>('[data-testid="fb-exchange-toggle"]')!.click()
+      await nextTick()
+      const input = root.querySelector<HTMLInputElement>('[data-testid="fb-exchange-receiver"]')!
+      input.value = 'pq1qqypqxpq9qcrsszg2pvxq6rs0zqg3yyc5z5tpwxqergd3c8g7rusq35ne53'
+      input.dispatchEvent(new Event('input'))
+      await nextTick()
+      expect(root.querySelector('[data-testid="fb-exchange-pq-unsupported"]')?.textContent).toContain('0x')
+      expect(root.querySelector<HTMLButtonElement>('[data-testid="fb-exchange-pay-btn"]')?.disabled).toBe(true)
+    } finally {
+      app.unmount()
+      root.remove()
+    }
   })
 })

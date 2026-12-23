@@ -122,6 +122,9 @@ func TestFormalLocal20EVMTransferMigrationStateViewCost(t *testing.T) {
 	_, err = manager.SyncStateUpdates(0, writeOpsAsInterfaces(seed.Diff()))
 	require.NoError(t, err)
 	executor := NewExecutor(manager, NewHandlerRegistry(), nil)
+	defer protocol.SetUpgradeScheduleForTest(formalEVMChain, []protocol.Upgrade{
+		{Version: 2, ActivationHeight: protocol.Local20EVMFeeActivationHeight, ID: protocol.UpgradeLocal20EVMFee},
+	})()
 	executor.SetNetworkChainID(formalEVMChain)
 	activation := protocol.Local20EVMFeeActivationHeight
 	for _, height := range []uint64{activation - 1, activation, activation + 1} {

@@ -316,7 +316,11 @@ func explorerBudgetForRoute(path string) explorerRouteBudget {
 		"/api/tradingpairs", "/api/spot/markets/hot", "/api/spot/markets/search",
 		"/api/future/markets/hot", "/api/future/markets/search",
 		"/api/tokenregistry", "/api/token/transactions",
-		"/api/campaigns", "/api/campaigns/leaderboard", "/api/campaigns/address":
+		"/api/campaigns", "/api/campaigns/leaderboard", "/api/campaigns/address",
+		"/api/session/list", "/api/session/get",
+		"/api/oracle/markets", "/api/oracle/feeds", "/api/oracle/feed-history", "/api/oracle/module",
+		"/api/buyback/summary", "/api/buyback/history",
+		"/api/gov/params", "/api/gov/proposals", "/api/gov/proposal":
 		return readLane
 	case "/api/summary",
 		"/api/frost/withdraw/queue", "/api/frost/withdraw/jobs",
@@ -329,7 +333,7 @@ func explorerBudgetForRoute(path string) explorerRouteBudget {
 		"/api/user/activity", "/api/miner/list", "/api/miner/earnings", "/api/cert/summary", "/api/referral/rebates",
 		"/api/tokens", "/api/token/holders":
 		return heavy
-	case "/api/wallet/submittx":
+	case "/api/wallet/submittx", "/api/session/submittx":
 		standard.bodyLimit = explorerWalletBodyLimit
 		standard.timeout = 15 * time.Second
 		standard.rate = rate.Limit(30)

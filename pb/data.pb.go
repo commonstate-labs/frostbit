@@ -96,26 +96,30 @@ type SignAlgo int32
 
 const (
 	SignAlgo_SIGN_ALGO_UNSPECIFIED              SignAlgo = 0
-	SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX      SignAlgo = 1                                           
-	SignAlgo_SIGN_ALGO_BLS_BN256_G2             SignAlgo = 2                                        
-	SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340 SignAlgo = 3                                             
-	SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128        SignAlgo = 4                                                        
-	SignAlgo_SIGN_ALGO_ECDSA_SECP256K1          SignAlgo = 6                                                              
-	SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM    SignAlgo = 7                                                                                  
-	SignAlgo_SIGN_ALGO_BLS12381_G2              SignAlgo = 8                                                                                                     
+	SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX      SignAlgo = 1                                            
+	SignAlgo_SIGN_ALGO_BLS_BN256_G2             SignAlgo = 2                                         
+	SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_BIP340 SignAlgo = 3                                              
+	SignAlgo_SIGN_ALGO_SCHNORR_ALT_BN128        SignAlgo = 4                                                         
+	SignAlgo_SIGN_ALGO_ECDSA_SECP256K1          SignAlgo = 6                                                               
+	SignAlgo_SIGN_ALGO_SCHNORR_SECP256K1_EVM    SignAlgo = 7                                                                                   
+	SignAlgo_SIGN_ALGO_BLS12381_G2              SignAlgo = 8                                                                                                      
+	SignAlgo_SIGN_ALGO_ML_DSA_65                SignAlgo = 9                                                                                                            
+	SignAlgo_SIGN_ALGO_SLH_DSA                  SignAlgo = 10                                                                      
 )
 
                                 
 var (
 	SignAlgo_name = map[int32]string{
-		0: "SIGN_ALGO_UNSPECIFIED",
-		1: "SIGN_ALGO_ECDSA_SECP256K1_DEX",
-		2: "SIGN_ALGO_BLS_BN256_G2",
-		3: "SIGN_ALGO_SCHNORR_SECP256K1_BIP340",
-		4: "SIGN_ALGO_SCHNORR_ALT_BN128",
-		6: "SIGN_ALGO_ECDSA_SECP256K1",
-		7: "SIGN_ALGO_SCHNORR_SECP256K1_EVM",
-		8: "SIGN_ALGO_BLS12381_G2",
+		0:  "SIGN_ALGO_UNSPECIFIED",
+		1:  "SIGN_ALGO_ECDSA_SECP256K1_DEX",
+		2:  "SIGN_ALGO_BLS_BN256_G2",
+		3:  "SIGN_ALGO_SCHNORR_SECP256K1_BIP340",
+		4:  "SIGN_ALGO_SCHNORR_ALT_BN128",
+		6:  "SIGN_ALGO_ECDSA_SECP256K1",
+		7:  "SIGN_ALGO_SCHNORR_SECP256K1_EVM",
+		8:  "SIGN_ALGO_BLS12381_G2",
+		9:  "SIGN_ALGO_ML_DSA_65",
+		10: "SIGN_ALGO_SLH_DSA",
 	}
 	SignAlgo_value = map[string]int32{
 		"SIGN_ALGO_UNSPECIFIED":              0,
@@ -126,6 +130,8 @@ var (
 		"SIGN_ALGO_ECDSA_SECP256K1":          6,
 		"SIGN_ALGO_SCHNORR_SECP256K1_EVM":    7,
 		"SIGN_ALGO_BLS12381_G2":              8,
+		"SIGN_ALGO_ML_DSA_65":                9,
+		"SIGN_ALGO_SLH_DSA":                  10,
 	}
 )
 
@@ -1219,6 +1225,342 @@ func (x QueryRelayKind) Number() protoreflect.EnumNumber {
                                                      
 func (QueryRelayKind) EnumDescriptor() ([]byte, []int) {
 	return file_pb_data_proto_rawDescGZIP(), []int{21}
+}
+
+type SessionStatus int32
+
+const (
+	SessionStatus_SESSION_STATUS_UNSPECIFIED SessionStatus = 0
+	SessionStatus_SESSION_STATUS_ACTIVE      SessionStatus = 1                                                 
+	SessionStatus_SESSION_STATUS_CLOSING     SessionStatus = 2                                                                                         
+)
+
+                                     
+var (
+	SessionStatus_name = map[int32]string{
+		0: "SESSION_STATUS_UNSPECIFIED",
+		1: "SESSION_STATUS_ACTIVE",
+		2: "SESSION_STATUS_CLOSING",
+	}
+	SessionStatus_value = map[string]int32{
+		"SESSION_STATUS_UNSPECIFIED": 0,
+		"SESSION_STATUS_ACTIVE":      1,
+		"SESSION_STATUS_CLOSING":     2,
+	}
+)
+
+func (x SessionStatus) Enum() *SessionStatus {
+	p := new(SessionStatus)
+	*p = x
+	return p
+}
+
+func (x SessionStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SessionStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_pb_data_proto_enumTypes[22].Descriptor()
+}
+
+func (SessionStatus) Type() protoreflect.EnumType {
+	return &file_pb_data_proto_enumTypes[22]
+}
+
+func (x SessionStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+                                                    
+func (SessionStatus) EnumDescriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{22}
+}
+
+type OracleMarketStatus int32
+
+const (
+	OracleMarketStatus_ORACLE_MARKET_UNSPECIFIED OracleMarketStatus = 0
+	OracleMarketStatus_ORACLE_MARKET_ACTIVE      OracleMarketStatus = 2                      
+	OracleMarketStatus_ORACLE_MARKET_REDUCE_ONLY OracleMarketStatus = 3                                                          
+	OracleMarketStatus_ORACLE_MARKET_SETTLED     OracleMarketStatus = 4                                                   
+	OracleMarketStatus_ORACLE_MARKET_DELISTED    OracleMarketStatus = 5                   
+)
+
+                                          
+var (
+	OracleMarketStatus_name = map[int32]string{
+		0: "ORACLE_MARKET_UNSPECIFIED",
+		2: "ORACLE_MARKET_ACTIVE",
+		3: "ORACLE_MARKET_REDUCE_ONLY",
+		4: "ORACLE_MARKET_SETTLED",
+		5: "ORACLE_MARKET_DELISTED",
+	}
+	OracleMarketStatus_value = map[string]int32{
+		"ORACLE_MARKET_UNSPECIFIED": 0,
+		"ORACLE_MARKET_ACTIVE":      2,
+		"ORACLE_MARKET_REDUCE_ONLY": 3,
+		"ORACLE_MARKET_SETTLED":     4,
+		"ORACLE_MARKET_DELISTED":    5,
+	}
+)
+
+func (x OracleMarketStatus) Enum() *OracleMarketStatus {
+	p := new(OracleMarketStatus)
+	*p = x
+	return p
+}
+
+func (x OracleMarketStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (OracleMarketStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_pb_data_proto_enumTypes[23].Descriptor()
+}
+
+func (OracleMarketStatus) Type() protoreflect.EnumType {
+	return &file_pb_data_proto_enumTypes[23]
+}
+
+func (x OracleMarketStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+                                                         
+func (OracleMarketStatus) EnumDescriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{23}
+}
+
+type OracleSessionMode int32
+
+const (
+	OracleSessionMode_ORACLE_SESSION_NORMAL           OracleSessionMode = 0                               
+	OracleSessionMode_ORACLE_SESSION_SCHEDULED_CLOSED OracleSessionMode = 1                                                 
+	OracleSessionMode_ORACLE_SESSION_REOPEN_CONFIRM   OracleSessionMode = 2                                                    
+)
+
+                                         
+var (
+	OracleSessionMode_name = map[int32]string{
+		0: "ORACLE_SESSION_NORMAL",
+		1: "ORACLE_SESSION_SCHEDULED_CLOSED",
+		2: "ORACLE_SESSION_REOPEN_CONFIRM",
+	}
+	OracleSessionMode_value = map[string]int32{
+		"ORACLE_SESSION_NORMAL":           0,
+		"ORACLE_SESSION_SCHEDULED_CLOSED": 1,
+		"ORACLE_SESSION_REOPEN_CONFIRM":   2,
+	}
+)
+
+func (x OracleSessionMode) Enum() *OracleSessionMode {
+	p := new(OracleSessionMode)
+	*p = x
+	return p
+}
+
+func (x OracleSessionMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (OracleSessionMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_pb_data_proto_enumTypes[24].Descriptor()
+}
+
+func (OracleSessionMode) Type() protoreflect.EnumType {
+	return &file_pb_data_proto_enumTypes[24]
+}
+
+func (x OracleSessionMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+                                                        
+func (OracleSessionMode) EnumDescriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{24}
+}
+
+type OracleProtectionReason int32
+
+const (
+	OracleProtectionReason_ORACLE_PROTECT_NONE              OracleProtectionReason = 0
+	OracleProtectionReason_ORACLE_PROTECT_COLD_START        OracleProtectionReason = 1                                  
+	OracleProtectionReason_ORACLE_PROTECT_FEED_STALE        OracleProtectionReason = 3                                           
+	OracleProtectionReason_ORACLE_PROTECT_FEED_DISAGREEMENT OracleProtectionReason = 4                               
+	OracleProtectionReason_ORACLE_PROTECT_THIN_BOOK_CLOSED  OracleProtectionReason = 5                                           
+	OracleProtectionReason_ORACLE_PROTECT_MARKET_HALTED     OracleProtectionReason = 6                                                  
+)
+
+                                              
+var (
+	OracleProtectionReason_name = map[int32]string{
+		0: "ORACLE_PROTECT_NONE",
+		1: "ORACLE_PROTECT_COLD_START",
+		3: "ORACLE_PROTECT_FEED_STALE",
+		4: "ORACLE_PROTECT_FEED_DISAGREEMENT",
+		5: "ORACLE_PROTECT_THIN_BOOK_CLOSED",
+		6: "ORACLE_PROTECT_MARKET_HALTED",
+	}
+	OracleProtectionReason_value = map[string]int32{
+		"ORACLE_PROTECT_NONE":              0,
+		"ORACLE_PROTECT_COLD_START":        1,
+		"ORACLE_PROTECT_FEED_STALE":        3,
+		"ORACLE_PROTECT_FEED_DISAGREEMENT": 4,
+		"ORACLE_PROTECT_THIN_BOOK_CLOSED":  5,
+		"ORACLE_PROTECT_MARKET_HALTED":     6,
+	}
+)
+
+func (x OracleProtectionReason) Enum() *OracleProtectionReason {
+	p := new(OracleProtectionReason)
+	*p = x
+	return p
+}
+
+func (x OracleProtectionReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (OracleProtectionReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_pb_data_proto_enumTypes[25].Descriptor()
+}
+
+func (OracleProtectionReason) Type() protoreflect.EnumType {
+	return &file_pb_data_proto_enumTypes[25]
+}
+
+func (x OracleProtectionReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+                                                             
+func (OracleProtectionReason) EnumDescriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{25}
+}
+
+type OracleAssetClass int32
+
+const (
+	OracleAssetClass_ORACLE_ASSET_CRYPTO    OracleAssetClass = 0                                                               
+	OracleAssetClass_ORACLE_ASSET_US_EQUITY OracleAssetClass = 1                                                              
+	OracleAssetClass_ORACLE_ASSET_METAL     OracleAssetClass = 2                                                      
+)
+
+                                        
+var (
+	OracleAssetClass_name = map[int32]string{
+		0: "ORACLE_ASSET_CRYPTO",
+		1: "ORACLE_ASSET_US_EQUITY",
+		2: "ORACLE_ASSET_METAL",
+	}
+	OracleAssetClass_value = map[string]int32{
+		"ORACLE_ASSET_CRYPTO":    0,
+		"ORACLE_ASSET_US_EQUITY": 1,
+		"ORACLE_ASSET_METAL":     2,
+	}
+)
+
+func (x OracleAssetClass) Enum() *OracleAssetClass {
+	p := new(OracleAssetClass)
+	*p = x
+	return p
+}
+
+func (x OracleAssetClass) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (OracleAssetClass) Descriptor() protoreflect.EnumDescriptor {
+	return file_pb_data_proto_enumTypes[26].Descriptor()
+}
+
+func (OracleAssetClass) Type() protoreflect.EnumType {
+	return &file_pb_data_proto_enumTypes[26]
+}
+
+func (x OracleAssetClass) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+                                                       
+func (OracleAssetClass) EnumDescriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{26}
+}
+
+type GovOracleActionKind int32
+
+const (
+	GovOracleActionKind_GOV_ORACLE_UNSPECIFIED        GovOracleActionKind = 0
+	GovOracleActionKind_GOV_ORACLE_UPSERT_MODULE      GovOracleActionKind = 1
+	GovOracleActionKind_GOV_ORACLE_UPSERT_SOURCE      GovOracleActionKind = 2
+	GovOracleActionKind_GOV_ORACLE_UPSERT_FEED        GovOracleActionKind = 3
+	GovOracleActionKind_GOV_ORACLE_CREATE_MARKET      GovOracleActionKind = 4
+	GovOracleActionKind_GOV_ORACLE_UPDATE_MARKET_SAFE GovOracleActionKind = 6
+	GovOracleActionKind_GOV_ORACLE_UPDATE_MARKET_RISK GovOracleActionKind = 7
+	GovOracleActionKind_GOV_ORACLE_TRANSITION_DELIST  GovOracleActionKind = 8
+	GovOracleActionKind_GOV_ORACLE_CORPORATE_SPLIT    GovOracleActionKind = 9
+	GovOracleActionKind_GOV_ORACLE_UPDATE_GLOBAL_CFG  GovOracleActionKind = 10
+	GovOracleActionKind_GOV_ORACLE_UPDATE_BUYBACK_CFG GovOracleActionKind = 11
+	GovOracleActionKind_GOV_ORACLE_EMERGENCY_HALT     GovOracleActionKind = 12
+)
+
+                                           
+var (
+	GovOracleActionKind_name = map[int32]string{
+		0:  "GOV_ORACLE_UNSPECIFIED",
+		1:  "GOV_ORACLE_UPSERT_MODULE",
+		2:  "GOV_ORACLE_UPSERT_SOURCE",
+		3:  "GOV_ORACLE_UPSERT_FEED",
+		4:  "GOV_ORACLE_CREATE_MARKET",
+		6:  "GOV_ORACLE_UPDATE_MARKET_SAFE",
+		7:  "GOV_ORACLE_UPDATE_MARKET_RISK",
+		8:  "GOV_ORACLE_TRANSITION_DELIST",
+		9:  "GOV_ORACLE_CORPORATE_SPLIT",
+		10: "GOV_ORACLE_UPDATE_GLOBAL_CFG",
+		11: "GOV_ORACLE_UPDATE_BUYBACK_CFG",
+		12: "GOV_ORACLE_EMERGENCY_HALT",
+	}
+	GovOracleActionKind_value = map[string]int32{
+		"GOV_ORACLE_UNSPECIFIED":        0,
+		"GOV_ORACLE_UPSERT_MODULE":      1,
+		"GOV_ORACLE_UPSERT_SOURCE":      2,
+		"GOV_ORACLE_UPSERT_FEED":        3,
+		"GOV_ORACLE_CREATE_MARKET":      4,
+		"GOV_ORACLE_UPDATE_MARKET_SAFE": 6,
+		"GOV_ORACLE_UPDATE_MARKET_RISK": 7,
+		"GOV_ORACLE_TRANSITION_DELIST":  8,
+		"GOV_ORACLE_CORPORATE_SPLIT":    9,
+		"GOV_ORACLE_UPDATE_GLOBAL_CFG":  10,
+		"GOV_ORACLE_UPDATE_BUYBACK_CFG": 11,
+		"GOV_ORACLE_EMERGENCY_HALT":     12,
+	}
+)
+
+func (x GovOracleActionKind) Enum() *GovOracleActionKind {
+	p := new(GovOracleActionKind)
+	*p = x
+	return p
+}
+
+func (x GovOracleActionKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (GovOracleActionKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_pb_data_proto_enumTypes[27].Descriptor()
+}
+
+func (GovOracleActionKind) Type() protoreflect.EnumType {
+	return &file_pb_data_proto_enumTypes[27]
+}
+
+func (x GovOracleActionKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+                                                          
+func (GovOracleActionKind) EnumDescriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{27}
 }
 
                                                                          
@@ -3372,8 +3714,11 @@ type MinerTx struct {
 	                                                                                      
 	Bls12381PublicKey []byte `protobuf:"bytes,9,opt,name=bls12381_public_key,json=bls12381PublicKey,proto3" json:"bls12381_public_key,omitempty"`
 	Bls12381Proof     []byte `protobuf:"bytes,10,opt,name=bls12381_proof,json=bls12381Proof,proto3" json:"bls12381_proof,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	                                                                                                                       
+	Secp256K1PublicKey []byte `protobuf:"bytes,11,opt,name=secp256k1_public_key,json=secp256k1PublicKey,proto3" json:"secp256k1_public_key,omitempty"`
+	Secp256K1Proof     []byte `protobuf:"bytes,12,opt,name=secp256k1_proof,json=secp256k1Proof,proto3" json:"secp256k1_proof,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *MinerTx) Reset() {
@@ -3472,6 +3817,20 @@ func (x *MinerTx) GetBls12381PublicKey() []byte {
 func (x *MinerTx) GetBls12381Proof() []byte {
 	if x != nil {
 		return x.Bls12381Proof
+	}
+	return nil
+}
+
+func (x *MinerTx) GetSecp256K1PublicKey() []byte {
+	if x != nil {
+		return x.Secp256K1PublicKey
+	}
+	return nil
+}
+
+func (x *MinerTx) GetSecp256K1Proof() []byte {
+	if x != nil {
+		return x.Secp256K1Proof
 	}
 	return nil
 }
@@ -4119,6 +4478,11 @@ type AnyTx struct {
 	                                  
 	                       
 	                   
+	                         
+	                       
+	                           
+	                         
+	                        
 	Content       isAnyTx_Content `protobuf_oneof:"content"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4476,6 +4840,51 @@ func (x *AnyTx) GetGovVoteTx() *GovVoteTx {
 	return nil
 }
 
+func (x *AnyTx) GetSessionCreateTx() *SessionCreateTx {
+	if x != nil {
+		if x, ok := x.Content.(*AnyTx_SessionCreateTx); ok {
+			return x.SessionCreateTx
+		}
+	}
+	return nil
+}
+
+func (x *AnyTx) GetSessionFundTx() *SessionFundTx {
+	if x != nil {
+		if x, ok := x.Content.(*AnyTx_SessionFundTx); ok {
+			return x.SessionFundTx
+		}
+	}
+	return nil
+}
+
+func (x *AnyTx) GetSessionWithdrawTx() *SessionWithdrawTx {
+	if x != nil {
+		if x, ok := x.Content.(*AnyTx_SessionWithdrawTx); ok {
+			return x.SessionWithdrawTx
+		}
+	}
+	return nil
+}
+
+func (x *AnyTx) GetSessionRevokeTx() *SessionRevokeTx {
+	if x != nil {
+		if x, ok := x.Content.(*AnyTx_SessionRevokeTx); ok {
+			return x.SessionRevokeTx
+		}
+	}
+	return nil
+}
+
+func (x *AnyTx) GetOracleReportTx() *OracleReportTx {
+	if x != nil {
+		if x, ok := x.Content.(*AnyTx_OracleReportTx); ok {
+			return x.OracleReportTx
+		}
+	}
+	return nil
+}
+
 type isAnyTx_Content interface {
 	isAnyTx_Content()
 }
@@ -4633,6 +5042,28 @@ type AnyTx_GovVoteTx struct {
 	GovVoteTx *GovVoteTx `protobuf:"bytes,47,opt,name=gov_vote_tx,json=govVoteTx,proto3,oneof"`
 }
 
+type AnyTx_SessionCreateTx struct {
+	                                                                          
+	SessionCreateTx *SessionCreateTx `protobuf:"bytes,48,opt,name=session_create_tx,json=sessionCreateTx,proto3,oneof"`
+}
+
+type AnyTx_SessionFundTx struct {
+	SessionFundTx *SessionFundTx `protobuf:"bytes,49,opt,name=session_fund_tx,json=sessionFundTx,proto3,oneof"`
+}
+
+type AnyTx_SessionWithdrawTx struct {
+	SessionWithdrawTx *SessionWithdrawTx `protobuf:"bytes,50,opt,name=session_withdraw_tx,json=sessionWithdrawTx,proto3,oneof"`
+}
+
+type AnyTx_SessionRevokeTx struct {
+	SessionRevokeTx *SessionRevokeTx `protobuf:"bytes,51,opt,name=session_revoke_tx,json=sessionRevokeTx,proto3,oneof"`
+}
+
+type AnyTx_OracleReportTx struct {
+	                                                                                               
+	OracleReportTx *OracleReportTx `protobuf:"bytes,52,opt,name=oracle_report_tx,json=oracleReportTx,proto3,oneof"`
+}
+
 func (*AnyTx_IssueTokenTx) isAnyTx_Content() {}
 
 func (*AnyTx_FreezeTx) isAnyTx_Content() {}
@@ -4702,6 +5133,16 @@ func (*AnyTx_FrostGuardianSignatureTx) isAnyTx_Content() {}
 func (*AnyTx_GovProposalTx) isAnyTx_Content() {}
 
 func (*AnyTx_GovVoteTx) isAnyTx_Content() {}
+
+func (*AnyTx_SessionCreateTx) isAnyTx_Content() {}
+
+func (*AnyTx_SessionFundTx) isAnyTx_Content() {}
+
+func (*AnyTx_SessionWithdrawTx) isAnyTx_Content() {}
+
+func (*AnyTx_SessionRevokeTx) isAnyTx_Content() {}
+
+func (*AnyTx_OracleReportTx) isAnyTx_Content() {}
 
                                                                       
 type NodeInfo struct {
@@ -15228,6 +15669,7 @@ type FuturePositionState struct {
 	MarginBasisAmount      string `protobuf:"bytes,22,opt,name=margin_basis_amount,json=marginBasisAmount,proto3" json:"margin_basis_amount,omitempty"`                                                                                                
 	MarginBasisClosed      string `protobuf:"bytes,23,opt,name=margin_basis_closed,json=marginBasisClosed,proto3" json:"margin_basis_closed,omitempty"`                                                                             
 	AdlWithheldPnl         string `protobuf:"bytes,24,opt,name=adl_withheld_pnl,json=adlWithheldPnl,proto3" json:"adl_withheld_pnl,omitempty"`                                                                                                               
+	FifoSeq                uint64 `protobuf:"varint,25,opt,name=fifo_seq,json=fifoSeq,proto3" json:"fifo_seq,omitempty"`                                                                                                                                            
 	unknownFields          protoimpl.UnknownFields
 	sizeCache              protoimpl.SizeCache
 }
@@ -15428,6 +15870,13 @@ func (x *FuturePositionState) GetAdlWithheldPnl() string {
 		return x.AdlWithheldPnl
 	}
 	return ""
+}
+
+func (x *FuturePositionState) GetFifoSeq() uint64 {
+	if x != nil {
+		return x.FifoSeq
+	}
+	return 0
 }
 
                                                                
@@ -15838,6 +16287,7 @@ type GovProposalTx struct {
 	Title         string                 `protobuf:"bytes,2,opt,name=title,proto3" json:"title,omitempty"`
 	Description   string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
 	Changes       []*GovParamChange      `protobuf:"bytes,4,rep,name=changes,proto3" json:"changes,omitempty"`
+	OracleActions []*GovOracleAction     `protobuf:"bytes,5,rep,name=oracle_actions,json=oracleActions,proto3" json:"oracle_actions,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -15896,6 +16346,13 @@ func (x *GovProposalTx) GetDescription() string {
 func (x *GovProposalTx) GetChanges() []*GovParamChange {
 	if x != nil {
 		return x.Changes
+	}
+	return nil
+}
+
+func (x *GovProposalTx) GetOracleActions() []*GovOracleAction {
+	if x != nil {
+		return x.OracleActions
 	}
 	return nil
 }
@@ -16192,6 +16649,8 @@ type GovProposal struct {
 	YesVoterCount      uint32                 `protobuf:"varint,16,opt,name=yes_voter_count,json=yesVoterCount,proto3" json:"yes_voter_count,omitempty"`
 	NoVoterCount       uint32                 `protobuf:"varint,17,opt,name=no_voter_count,json=noVoterCount,proto3" json:"no_voter_count,omitempty"`
 	StatusReason       string                 `protobuf:"bytes,18,opt,name=status_reason,json=statusReason,proto3" json:"status_reason,omitempty"`
+	OracleActions      []*GovOracleAction     `protobuf:"bytes,19,rep,name=oracle_actions,json=oracleActions,proto3" json:"oracle_actions,omitempty"`
+	ExecDelayBlocks    uint64                 `protobuf:"varint,20,opt,name=exec_delay_blocks,json=execDelayBlocks,proto3" json:"exec_delay_blocks,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -16350,6 +16809,20 @@ func (x *GovProposal) GetStatusReason() string {
 		return x.StatusReason
 	}
 	return ""
+}
+
+func (x *GovProposal) GetOracleActions() []*GovOracleAction {
+	if x != nil {
+		return x.OracleActions
+	}
+	return nil
+}
+
+func (x *GovProposal) GetExecDelayBlocks() uint64 {
+	if x != nil {
+		return x.ExecDelayBlocks
+	}
+	return 0
 }
 
 type GovVoteRecord struct {
@@ -16828,6 +17301,2354 @@ func (x *MinerEndpointChallengeResponse) GetSignature() []byte {
 	return nil
 }
 
+type SessionTokenAmount struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`                    
+	Amount        string                 `protobuf:"bytes,2,opt,name=amount,proto3" json:"amount,omitempty"`                                  
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionTokenAmount) Reset() {
+	*x = SessionTokenAmount{}
+	mi := &file_pb_data_proto_msgTypes[165]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionTokenAmount) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionTokenAmount) ProtoMessage() {}
+
+func (x *SessionTokenAmount) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[165]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                      
+func (*SessionTokenAmount) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{165}
+}
+
+func (x *SessionTokenAmount) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *SessionTokenAmount) GetAmount() string {
+	if x != nil {
+		return x.Amount
+	}
+	return ""
+}
+
+type SessionRecord struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	SessionId        string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`                                  
+	SessionAddress   string                 `protobuf:"bytes,2,opt,name=session_address,json=sessionAddress,proto3" json:"session_address,omitempty"`                                    
+	Owner            string                 `protobuf:"bytes,3,opt,name=owner,proto3" json:"owner,omitempty"`                                                                                    
+	SessionAlgo      SignAlgo               `protobuf:"varint,4,opt,name=session_algo,json=sessionAlgo,proto3,enum=pb.SignAlgo" json:"session_algo,omitempty"`                               
+	SessionPublicKey []byte                 `protobuf:"bytes,5,opt,name=session_public_key,json=sessionPublicKey,proto3" json:"session_public_key,omitempty"`                   
+	AllowedPairs     []string               `protobuf:"bytes,6,rep,name=allowed_pairs,json=allowedPairs,proto3" json:"allowed_pairs,omitempty"`                                                             
+	MaxLeverage      uint64                 `protobuf:"varint,7,opt,name=max_leverage,json=maxLeverage,proto3" json:"max_leverage,omitempty"`                                                       
+	CreateHeight     uint64                 `protobuf:"varint,8,opt,name=create_height,json=createHeight,proto3" json:"create_height,omitempty"`
+	ExpiresAtHeight  uint64                 `protobuf:"varint,9,opt,name=expires_at_height,json=expiresAtHeight,proto3" json:"expires_at_height,omitempty"`                                                                        
+	Status           SessionStatus          `protobuf:"varint,10,opt,name=status,proto3,enum=pb.SessionStatus" json:"status,omitempty"`
+	ClosedHeight     uint64                 `protobuf:"varint,11,opt,name=closed_height,json=closedHeight,proto3" json:"closed_height,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *SessionRecord) Reset() {
+	*x = SessionRecord{}
+	mi := &file_pb_data_proto_msgTypes[166]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionRecord) ProtoMessage() {}
+
+func (x *SessionRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[166]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                 
+func (*SessionRecord) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{166}
+}
+
+func (x *SessionRecord) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *SessionRecord) GetSessionAddress() string {
+	if x != nil {
+		return x.SessionAddress
+	}
+	return ""
+}
+
+func (x *SessionRecord) GetOwner() string {
+	if x != nil {
+		return x.Owner
+	}
+	return ""
+}
+
+func (x *SessionRecord) GetSessionAlgo() SignAlgo {
+	if x != nil {
+		return x.SessionAlgo
+	}
+	return SignAlgo_SIGN_ALGO_UNSPECIFIED
+}
+
+func (x *SessionRecord) GetSessionPublicKey() []byte {
+	if x != nil {
+		return x.SessionPublicKey
+	}
+	return nil
+}
+
+func (x *SessionRecord) GetAllowedPairs() []string {
+	if x != nil {
+		return x.AllowedPairs
+	}
+	return nil
+}
+
+func (x *SessionRecord) GetMaxLeverage() uint64 {
+	if x != nil {
+		return x.MaxLeverage
+	}
+	return 0
+}
+
+func (x *SessionRecord) GetCreateHeight() uint64 {
+	if x != nil {
+		return x.CreateHeight
+	}
+	return 0
+}
+
+func (x *SessionRecord) GetExpiresAtHeight() uint64 {
+	if x != nil {
+		return x.ExpiresAtHeight
+	}
+	return 0
+}
+
+func (x *SessionRecord) GetStatus() SessionStatus {
+	if x != nil {
+		return x.Status
+	}
+	return SessionStatus_SESSION_STATUS_UNSPECIFIED
+}
+
+func (x *SessionRecord) GetClosedHeight() uint64 {
+	if x != nil {
+		return x.ClosedHeight
+	}
+	return 0
+}
+
+type SessionCreateTx struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Base             *BaseMessage           `protobuf:"bytes,1,opt,name=base,proto3" json:"base,omitempty"`
+	SessionAlgo      SignAlgo               `protobuf:"varint,2,opt,name=session_algo,json=sessionAlgo,proto3,enum=pb.SignAlgo" json:"session_algo,omitempty"`
+	SessionPublicKey []byte                 `protobuf:"bytes,3,opt,name=session_public_key,json=sessionPublicKey,proto3" json:"session_public_key,omitempty"`
+	AllowedPairs     []string               `protobuf:"bytes,4,rep,name=allowed_pairs,json=allowedPairs,proto3" json:"allowed_pairs,omitempty"`
+	MaxLeverage      uint64                 `protobuf:"varint,5,opt,name=max_leverage,json=maxLeverage,proto3" json:"max_leverage,omitempty"`
+	ExpiresAtHeight  uint64                 `protobuf:"varint,6,opt,name=expires_at_height,json=expiresAtHeight,proto3" json:"expires_at_height,omitempty"`
+	InitialFunds     []*SessionTokenAmount  `protobuf:"bytes,7,rep,name=initial_funds,json=initialFunds,proto3" json:"initial_funds,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *SessionCreateTx) Reset() {
+	*x = SessionCreateTx{}
+	mi := &file_pb_data_proto_msgTypes[167]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionCreateTx) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionCreateTx) ProtoMessage() {}
+
+func (x *SessionCreateTx) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[167]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                   
+func (*SessionCreateTx) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{167}
+}
+
+func (x *SessionCreateTx) GetBase() *BaseMessage {
+	if x != nil {
+		return x.Base
+	}
+	return nil
+}
+
+func (x *SessionCreateTx) GetSessionAlgo() SignAlgo {
+	if x != nil {
+		return x.SessionAlgo
+	}
+	return SignAlgo_SIGN_ALGO_UNSPECIFIED
+}
+
+func (x *SessionCreateTx) GetSessionPublicKey() []byte {
+	if x != nil {
+		return x.SessionPublicKey
+	}
+	return nil
+}
+
+func (x *SessionCreateTx) GetAllowedPairs() []string {
+	if x != nil {
+		return x.AllowedPairs
+	}
+	return nil
+}
+
+func (x *SessionCreateTx) GetMaxLeverage() uint64 {
+	if x != nil {
+		return x.MaxLeverage
+	}
+	return 0
+}
+
+func (x *SessionCreateTx) GetExpiresAtHeight() uint64 {
+	if x != nil {
+		return x.ExpiresAtHeight
+	}
+	return 0
+}
+
+func (x *SessionCreateTx) GetInitialFunds() []*SessionTokenAmount {
+	if x != nil {
+		return x.InitialFunds
+	}
+	return nil
+}
+
+type SessionFundTx struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Base          *BaseMessage           `protobuf:"bytes,1,opt,name=base,proto3" json:"base,omitempty"`
+	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Funds         []*SessionTokenAmount  `protobuf:"bytes,3,rep,name=funds,proto3" json:"funds,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionFundTx) Reset() {
+	*x = SessionFundTx{}
+	mi := &file_pb_data_proto_msgTypes[168]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionFundTx) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionFundTx) ProtoMessage() {}
+
+func (x *SessionFundTx) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[168]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                 
+func (*SessionFundTx) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{168}
+}
+
+func (x *SessionFundTx) GetBase() *BaseMessage {
+	if x != nil {
+		return x.Base
+	}
+	return nil
+}
+
+func (x *SessionFundTx) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *SessionFundTx) GetFunds() []*SessionTokenAmount {
+	if x != nil {
+		return x.Funds
+	}
+	return nil
+}
+
+type SessionWithdrawTx struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Base          *BaseMessage           `protobuf:"bytes,1,opt,name=base,proto3" json:"base,omitempty"`
+	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Funds         []*SessionTokenAmount  `protobuf:"bytes,3,rep,name=funds,proto3" json:"funds,omitempty"`                                           
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionWithdrawTx) Reset() {
+	*x = SessionWithdrawTx{}
+	mi := &file_pb_data_proto_msgTypes[169]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionWithdrawTx) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionWithdrawTx) ProtoMessage() {}
+
+func (x *SessionWithdrawTx) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[169]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                     
+func (*SessionWithdrawTx) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{169}
+}
+
+func (x *SessionWithdrawTx) GetBase() *BaseMessage {
+	if x != nil {
+		return x.Base
+	}
+	return nil
+}
+
+func (x *SessionWithdrawTx) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *SessionWithdrawTx) GetFunds() []*SessionTokenAmount {
+	if x != nil {
+		return x.Funds
+	}
+	return nil
+}
+
+type SessionRevokeTx struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Base          *BaseMessage           `protobuf:"bytes,1,opt,name=base,proto3" json:"base,omitempty"`
+	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionRevokeTx) Reset() {
+	*x = SessionRevokeTx{}
+	mi := &file_pb_data_proto_msgTypes[170]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionRevokeTx) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionRevokeTx) ProtoMessage() {}
+
+func (x *SessionRevokeTx) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[170]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                   
+func (*SessionRevokeTx) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{170}
+}
+
+func (x *SessionRevokeTx) GetBase() *BaseMessage {
+	if x != nil {
+		return x.Base
+	}
+	return nil
+}
+
+func (x *SessionRevokeTx) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+type OracleModule struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ModuleId      string                 `protobuf:"bytes,1,opt,name=module_id,json=moduleId,proto3" json:"module_id,omitempty"`
+	Version       uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	AbiVersion    uint32                 `protobuf:"varint,3,opt,name=abi_version,json=abiVersion,proto3" json:"abi_version,omitempty"`                         
+	WasmBytecode  []byte                 `protobuf:"bytes,4,opt,name=wasm_bytecode,json=wasmBytecode,proto3" json:"wasm_bytecode,omitempty"`                    
+	Sha256        []byte                 `protobuf:"bytes,5,opt,name=sha256,proto3" json:"sha256,omitempty"`                                            
+	Enabled       bool                   `protobuf:"varint,6,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	UpdatedHeight uint64                 `protobuf:"varint,7,opt,name=updated_height,json=updatedHeight,proto3" json:"updated_height,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OracleModule) Reset() {
+	*x = OracleModule{}
+	mi := &file_pb_data_proto_msgTypes[171]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OracleModule) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OracleModule) ProtoMessage() {}
+
+func (x *OracleModule) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[171]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                
+func (*OracleModule) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{171}
+}
+
+func (x *OracleModule) GetModuleId() string {
+	if x != nil {
+		return x.ModuleId
+	}
+	return ""
+}
+
+func (x *OracleModule) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *OracleModule) GetAbiVersion() uint32 {
+	if x != nil {
+		return x.AbiVersion
+	}
+	return 0
+}
+
+func (x *OracleModule) GetWasmBytecode() []byte {
+	if x != nil {
+		return x.WasmBytecode
+	}
+	return nil
+}
+
+func (x *OracleModule) GetSha256() []byte {
+	if x != nil {
+		return x.Sha256
+	}
+	return nil
+}
+
+func (x *OracleModule) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+func (x *OracleModule) GetUpdatedHeight() uint64 {
+	if x != nil {
+		return x.UpdatedHeight
+	}
+	return 0
+}
+
+type OracleSourceEndpoint struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RegionTag     string                 `protobuf:"bytes,1,opt,name=region_tag,json=regionTag,proto3" json:"region_tag,omitempty"`                                       
+	UrlTemplate   string                 `protobuf:"bytes,2,opt,name=url_template,json=urlTemplate,proto3" json:"url_template,omitempty"`                                                  
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OracleSourceEndpoint) Reset() {
+	*x = OracleSourceEndpoint{}
+	mi := &file_pb_data_proto_msgTypes[172]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OracleSourceEndpoint) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OracleSourceEndpoint) ProtoMessage() {}
+
+func (x *OracleSourceEndpoint) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[172]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                        
+func (*OracleSourceEndpoint) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{172}
+}
+
+func (x *OracleSourceEndpoint) GetRegionTag() string {
+	if x != nil {
+		return x.RegionTag
+	}
+	return ""
+}
+
+func (x *OracleSourceEndpoint) GetUrlTemplate() string {
+	if x != nil {
+		return x.UrlTemplate
+	}
+	return ""
+}
+
+type OracleSource struct {
+	state               protoimpl.MessageState  `protogen:"open.v1"`
+	SourceId            string                  `protobuf:"bytes,1,opt,name=source_id,json=sourceId,proto3" json:"source_id,omitempty"`
+	Version             uint64                  `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	CanonicalUpstreamId string                  `protobuf:"bytes,3,opt,name=canonical_upstream_id,json=canonicalUpstreamId,proto3" json:"canonical_upstream_id,omitempty"`                                                                       
+	IsAggregator        bool                    `protobuf:"varint,4,opt,name=is_aggregator,json=isAggregator,proto3" json:"is_aggregator,omitempty"`                                                                       
+	UnderlyingUpstreams []string                `protobuf:"bytes,5,rep,name=underlying_upstreams,json=underlyingUpstreams,proto3" json:"underlying_upstreams,omitempty"`
+	ModuleId            string                  `protobuf:"bytes,6,opt,name=module_id,json=moduleId,proto3" json:"module_id,omitempty"`
+	AllowedHosts        []string                `protobuf:"bytes,7,rep,name=allowed_hosts,json=allowedHosts,proto3" json:"allowed_hosts,omitempty"`
+	Endpoints           []*OracleSourceEndpoint `protobuf:"bytes,8,rep,name=endpoints,proto3" json:"endpoints,omitempty"`
+	ParseSpec           []byte                  `protobuf:"bytes,9,opt,name=parse_spec,json=parseSpec,proto3" json:"parse_spec,omitempty"`                                        
+	AllowRelay          bool                    `protobuf:"varint,10,opt,name=allow_relay,json=allowRelay,proto3" json:"allow_relay,omitempty"`
+	Enabled             bool                    `protobuf:"varint,11,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	UpdatedHeight       uint64                  `protobuf:"varint,12,opt,name=updated_height,json=updatedHeight,proto3" json:"updated_height,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *OracleSource) Reset() {
+	*x = OracleSource{}
+	mi := &file_pb_data_proto_msgTypes[173]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OracleSource) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OracleSource) ProtoMessage() {}
+
+func (x *OracleSource) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[173]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                
+func (*OracleSource) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{173}
+}
+
+func (x *OracleSource) GetSourceId() string {
+	if x != nil {
+		return x.SourceId
+	}
+	return ""
+}
+
+func (x *OracleSource) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *OracleSource) GetCanonicalUpstreamId() string {
+	if x != nil {
+		return x.CanonicalUpstreamId
+	}
+	return ""
+}
+
+func (x *OracleSource) GetIsAggregator() bool {
+	if x != nil {
+		return x.IsAggregator
+	}
+	return false
+}
+
+func (x *OracleSource) GetUnderlyingUpstreams() []string {
+	if x != nil {
+		return x.UnderlyingUpstreams
+	}
+	return nil
+}
+
+func (x *OracleSource) GetModuleId() string {
+	if x != nil {
+		return x.ModuleId
+	}
+	return ""
+}
+
+func (x *OracleSource) GetAllowedHosts() []string {
+	if x != nil {
+		return x.AllowedHosts
+	}
+	return nil
+}
+
+func (x *OracleSource) GetEndpoints() []*OracleSourceEndpoint {
+	if x != nil {
+		return x.Endpoints
+	}
+	return nil
+}
+
+func (x *OracleSource) GetParseSpec() []byte {
+	if x != nil {
+		return x.ParseSpec
+	}
+	return nil
+}
+
+func (x *OracleSource) GetAllowRelay() bool {
+	if x != nil {
+		return x.AllowRelay
+	}
+	return false
+}
+
+func (x *OracleSource) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+func (x *OracleSource) GetUpdatedHeight() uint64 {
+	if x != nil {
+		return x.UpdatedHeight
+	}
+	return 0
+}
+
+type OracleFeed struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	FeedId             string                 `protobuf:"bytes,1,opt,name=feed_id,json=feedId,proto3" json:"feed_id,omitempty"`
+	Version            uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	AssetClass         OracleAssetClass       `protobuf:"varint,3,opt,name=asset_class,json=assetClass,proto3,enum=pb.OracleAssetClass" json:"asset_class,omitempty"`
+	BaseSymbol         string                 `protobuf:"bytes,4,opt,name=base_symbol,json=baseSymbol,proto3" json:"base_symbol,omitempty"`
+	QuoteSymbol        string                 `protobuf:"bytes,5,opt,name=quote_symbol,json=quoteSymbol,proto3" json:"quote_symbol,omitempty"`
+	SourceIds          []string               `protobuf:"bytes,6,rep,name=source_ids,json=sourceIds,proto3" json:"source_ids,omitempty"`
+	MinSources         uint32                 `protobuf:"varint,7,opt,name=min_sources,json=minSources,proto3" json:"min_sources,omitempty"`                     
+	MaxSourceSpreadBps uint32                 `protobuf:"varint,8,opt,name=max_source_spread_bps,json=maxSourceSpreadBps,proto3" json:"max_source_spread_bps,omitempty"`
+	MaxValidatorDevBps uint32                 `protobuf:"varint,9,opt,name=max_validator_dev_bps,json=maxValidatorDevBps,proto3" json:"max_validator_dev_bps,omitempty"`
+	MaxJumpBps         uint32                 `protobuf:"varint,10,opt,name=max_jump_bps,json=maxJumpBps,proto3" json:"max_jump_bps,omitempty"`
+	JumpConfirmRounds  uint32                 `protobuf:"varint,11,opt,name=jump_confirm_rounds,json=jumpConfirmRounds,proto3" json:"jump_confirm_rounds,omitempty"`
+	MaxSourceAgeSec    uint64                 `protobuf:"varint,12,opt,name=max_source_age_sec,json=maxSourceAgeSec,proto3" json:"max_source_age_sec,omitempty"`
+	MaxStaleBlocks     uint64                 `protobuf:"varint,13,opt,name=max_stale_blocks,json=maxStaleBlocks,proto3" json:"max_stale_blocks,omitempty"`
+	Enabled            bool                   `protobuf:"varint,14,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	UpdatedHeight      uint64                 `protobuf:"varint,15,opt,name=updated_height,json=updatedHeight,proto3" json:"updated_height,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *OracleFeed) Reset() {
+	*x = OracleFeed{}
+	mi := &file_pb_data_proto_msgTypes[174]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OracleFeed) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OracleFeed) ProtoMessage() {}
+
+func (x *OracleFeed) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[174]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                              
+func (*OracleFeed) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{174}
+}
+
+func (x *OracleFeed) GetFeedId() string {
+	if x != nil {
+		return x.FeedId
+	}
+	return ""
+}
+
+func (x *OracleFeed) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *OracleFeed) GetAssetClass() OracleAssetClass {
+	if x != nil {
+		return x.AssetClass
+	}
+	return OracleAssetClass_ORACLE_ASSET_CRYPTO
+}
+
+func (x *OracleFeed) GetBaseSymbol() string {
+	if x != nil {
+		return x.BaseSymbol
+	}
+	return ""
+}
+
+func (x *OracleFeed) GetQuoteSymbol() string {
+	if x != nil {
+		return x.QuoteSymbol
+	}
+	return ""
+}
+
+func (x *OracleFeed) GetSourceIds() []string {
+	if x != nil {
+		return x.SourceIds
+	}
+	return nil
+}
+
+func (x *OracleFeed) GetMinSources() uint32 {
+	if x != nil {
+		return x.MinSources
+	}
+	return 0
+}
+
+func (x *OracleFeed) GetMaxSourceSpreadBps() uint32 {
+	if x != nil {
+		return x.MaxSourceSpreadBps
+	}
+	return 0
+}
+
+func (x *OracleFeed) GetMaxValidatorDevBps() uint32 {
+	if x != nil {
+		return x.MaxValidatorDevBps
+	}
+	return 0
+}
+
+func (x *OracleFeed) GetMaxJumpBps() uint32 {
+	if x != nil {
+		return x.MaxJumpBps
+	}
+	return 0
+}
+
+func (x *OracleFeed) GetJumpConfirmRounds() uint32 {
+	if x != nil {
+		return x.JumpConfirmRounds
+	}
+	return 0
+}
+
+func (x *OracleFeed) GetMaxSourceAgeSec() uint64 {
+	if x != nil {
+		return x.MaxSourceAgeSec
+	}
+	return 0
+}
+
+func (x *OracleFeed) GetMaxStaleBlocks() uint64 {
+	if x != nil {
+		return x.MaxStaleBlocks
+	}
+	return 0
+}
+
+func (x *OracleFeed) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+func (x *OracleFeed) GetUpdatedHeight() uint64 {
+	if x != nil {
+		return x.UpdatedHeight
+	}
+	return 0
+}
+
+type OracleTradingWindowUTC struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	StartWeekMinute uint32                 `protobuf:"varint,1,opt,name=start_week_minute,json=startWeekMinute,proto3" json:"start_week_minute,omitempty"`                                    
+	EndWeekMinute   uint32                 `protobuf:"varint,2,opt,name=end_week_minute,json=endWeekMinute,proto3" json:"end_week_minute,omitempty"`                        
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *OracleTradingWindowUTC) Reset() {
+	*x = OracleTradingWindowUTC{}
+	mi := &file_pb_data_proto_msgTypes[175]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OracleTradingWindowUTC) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OracleTradingWindowUTC) ProtoMessage() {}
+
+func (x *OracleTradingWindowUTC) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[175]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                          
+func (*OracleTradingWindowUTC) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{175}
+}
+
+func (x *OracleTradingWindowUTC) GetStartWeekMinute() uint32 {
+	if x != nil {
+		return x.StartWeekMinute
+	}
+	return 0
+}
+
+func (x *OracleTradingWindowUTC) GetEndWeekMinute() uint32 {
+	if x != nil {
+		return x.EndWeekMinute
+	}
+	return 0
+}
+
+type OracleHolidayRange struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	StartTs       int64                  `protobuf:"varint,1,opt,name=start_ts,json=startTs,proto3" json:"start_ts,omitempty"`                    
+	EndTs         int64                  `protobuf:"varint,2,opt,name=end_ts,json=endTs,proto3" json:"end_ts,omitempty"`                             
+	Label         string                 `protobuf:"bytes,3,opt,name=label,proto3" json:"label,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OracleHolidayRange) Reset() {
+	*x = OracleHolidayRange{}
+	mi := &file_pb_data_proto_msgTypes[176]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OracleHolidayRange) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OracleHolidayRange) ProtoMessage() {}
+
+func (x *OracleHolidayRange) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[176]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                      
+func (*OracleHolidayRange) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{176}
+}
+
+func (x *OracleHolidayRange) GetStartTs() int64 {
+	if x != nil {
+		return x.StartTs
+	}
+	return 0
+}
+
+func (x *OracleHolidayRange) GetEndTs() int64 {
+	if x != nil {
+		return x.EndTs
+	}
+	return 0
+}
+
+func (x *OracleHolidayRange) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+type OracleMarketSchedule struct {
+	state                  protoimpl.MessageState    `protogen:"open.v1"`
+	Is_24X7                bool                      `protobuf:"varint,1,opt,name=is_24x7,json=is24x7,proto3" json:"is_24x7,omitempty"`
+	OpenWindows            []*OracleTradingWindowUTC `protobuf:"bytes,2,rep,name=open_windows,json=openWindows,proto3" json:"open_windows,omitempty"`
+	Holidays               []*OracleHolidayRange     `protobuf:"bytes,3,rep,name=holidays,proto3" json:"holidays,omitempty"`
+	ReopenConfirmRounds    uint32                    `protobuf:"varint,4,opt,name=reopen_confirm_rounds,json=reopenConfirmRounds,proto3" json:"reopen_confirm_rounds,omitempty"`
+	ClosedMaxDevBps        uint32                    `protobuf:"varint,5,opt,name=closed_max_dev_bps,json=closedMaxDevBps,proto3" json:"closed_max_dev_bps,omitempty"`
+	ClosedMaxStepBps       uint32                    `protobuf:"varint,6,opt,name=closed_max_step_bps,json=closedMaxStepBps,proto3" json:"closed_max_step_bps,omitempty"`
+	ClosedEmaWindow        uint32                    `protobuf:"varint,7,opt,name=closed_ema_window,json=closedEmaWindow,proto3" json:"closed_ema_window,omitempty"`
+	ClosedTradeWeightBps   uint32                    `protobuf:"varint,8,opt,name=closed_trade_weight_bps,json=closedTradeWeightBps,proto3" json:"closed_trade_weight_bps,omitempty"`
+	ClosedImpactNotional   string                    `protobuf:"bytes,9,opt,name=closed_impact_notional,json=closedImpactNotional,proto3" json:"closed_impact_notional,omitempty"`
+	ClosedMinDepth         string                    `protobuf:"bytes,10,opt,name=closed_min_depth,json=closedMinDepth,proto3" json:"closed_min_depth,omitempty"`
+	ClosedMaxSpreadBps     uint32                    `protobuf:"varint,11,opt,name=closed_max_spread_bps,json=closedMaxSpreadBps,proto3" json:"closed_max_spread_bps,omitempty"`
+	ClosedMinTradeNotional string                    `protobuf:"bytes,12,opt,name=closed_min_trade_notional,json=closedMinTradeNotional,proto3" json:"closed_min_trade_notional,omitempty"`
+	ClosedTradeOutlierBps  uint32                    `protobuf:"varint,13,opt,name=closed_trade_outlier_bps,json=closedTradeOutlierBps,proto3" json:"closed_trade_outlier_bps,omitempty"`
+	ClosedMaxLeverage      uint64                    `protobuf:"varint,14,opt,name=closed_max_leverage,json=closedMaxLeverage,proto3" json:"closed_max_leverage,omitempty"`
+	ClosedOiCap            string                    `protobuf:"bytes,15,opt,name=closed_oi_cap,json=closedOiCap,proto3" json:"closed_oi_cap,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *OracleMarketSchedule) Reset() {
+	*x = OracleMarketSchedule{}
+	mi := &file_pb_data_proto_msgTypes[177]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OracleMarketSchedule) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OracleMarketSchedule) ProtoMessage() {}
+
+func (x *OracleMarketSchedule) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[177]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                        
+func (*OracleMarketSchedule) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{177}
+}
+
+func (x *OracleMarketSchedule) GetIs_24X7() bool {
+	if x != nil {
+		return x.Is_24X7
+	}
+	return false
+}
+
+func (x *OracleMarketSchedule) GetOpenWindows() []*OracleTradingWindowUTC {
+	if x != nil {
+		return x.OpenWindows
+	}
+	return nil
+}
+
+func (x *OracleMarketSchedule) GetHolidays() []*OracleHolidayRange {
+	if x != nil {
+		return x.Holidays
+	}
+	return nil
+}
+
+func (x *OracleMarketSchedule) GetReopenConfirmRounds() uint32 {
+	if x != nil {
+		return x.ReopenConfirmRounds
+	}
+	return 0
+}
+
+func (x *OracleMarketSchedule) GetClosedMaxDevBps() uint32 {
+	if x != nil {
+		return x.ClosedMaxDevBps
+	}
+	return 0
+}
+
+func (x *OracleMarketSchedule) GetClosedMaxStepBps() uint32 {
+	if x != nil {
+		return x.ClosedMaxStepBps
+	}
+	return 0
+}
+
+func (x *OracleMarketSchedule) GetClosedEmaWindow() uint32 {
+	if x != nil {
+		return x.ClosedEmaWindow
+	}
+	return 0
+}
+
+func (x *OracleMarketSchedule) GetClosedTradeWeightBps() uint32 {
+	if x != nil {
+		return x.ClosedTradeWeightBps
+	}
+	return 0
+}
+
+func (x *OracleMarketSchedule) GetClosedImpactNotional() string {
+	if x != nil {
+		return x.ClosedImpactNotional
+	}
+	return ""
+}
+
+func (x *OracleMarketSchedule) GetClosedMinDepth() string {
+	if x != nil {
+		return x.ClosedMinDepth
+	}
+	return ""
+}
+
+func (x *OracleMarketSchedule) GetClosedMaxSpreadBps() uint32 {
+	if x != nil {
+		return x.ClosedMaxSpreadBps
+	}
+	return 0
+}
+
+func (x *OracleMarketSchedule) GetClosedMinTradeNotional() string {
+	if x != nil {
+		return x.ClosedMinTradeNotional
+	}
+	return ""
+}
+
+func (x *OracleMarketSchedule) GetClosedTradeOutlierBps() uint32 {
+	if x != nil {
+		return x.ClosedTradeOutlierBps
+	}
+	return 0
+}
+
+func (x *OracleMarketSchedule) GetClosedMaxLeverage() uint64 {
+	if x != nil {
+		return x.ClosedMaxLeverage
+	}
+	return 0
+}
+
+func (x *OracleMarketSchedule) GetClosedOiCap() string {
+	if x != nil {
+		return x.ClosedOiCap
+	}
+	return ""
+}
+
+type OracleMarket struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	Pair                  string                 `protobuf:"bytes,1,opt,name=pair,proto3" json:"pair,omitempty"`                          
+	Version               uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	BaseCode              string                 `protobuf:"bytes,3,opt,name=base_code,json=baseCode,proto3" json:"base_code,omitempty"`
+	QuoteToken            string                 `protobuf:"bytes,4,opt,name=quote_token,json=quoteToken,proto3" json:"quote_token,omitempty"`                         
+	FeedId                string                 `protobuf:"bytes,5,opt,name=feed_id,json=feedId,proto3" json:"feed_id,omitempty"`
+	Status                OracleMarketStatus     `protobuf:"varint,7,opt,name=status,proto3,enum=pb.OracleMarketStatus" json:"status,omitempty"`
+	ActivateHeight        uint64                 `protobuf:"varint,8,opt,name=activate_height,json=activateHeight,proto3" json:"activate_height,omitempty"`
+	SettleHeight          uint64                 `protobuf:"varint,9,opt,name=settle_height,json=settleHeight,proto3" json:"settle_height,omitempty"`
+	Schedule              *OracleMarketSchedule  `protobuf:"bytes,10,opt,name=schedule,proto3" json:"schedule,omitempty"`
+	MaxLeverage           uint64                 `protobuf:"varint,11,opt,name=max_leverage,json=maxLeverage,proto3" json:"max_leverage,omitempty"`
+	MmRateBps             uint32                 `protobuf:"varint,12,opt,name=mm_rate_bps,json=mmRateBps,proto3" json:"mm_rate_bps,omitempty"`
+	OiCap                 string                 `protobuf:"bytes,13,opt,name=oi_cap,json=oiCap,proto3" json:"oi_cap,omitempty"`
+	InsuranceFloor        string                 `protobuf:"bytes,14,opt,name=insurance_floor,json=insuranceFloor,proto3" json:"insurance_floor,omitempty"`
+	InsuranceOiBps        uint32                 `protobuf:"varint,15,opt,name=insurance_oi_bps,json=insuranceOiBps,proto3" json:"insurance_oi_bps,omitempty"`
+	ContractMultiplierNum string                 `protobuf:"bytes,16,opt,name=contract_multiplier_num,json=contractMultiplierNum,proto3" json:"contract_multiplier_num,omitempty"`
+	ContractMultiplierDen string                 `protobuf:"bytes,17,opt,name=contract_multiplier_den,json=contractMultiplierDen,proto3" json:"contract_multiplier_den,omitempty"`
+	LegacyUnpermissioned  bool                   `protobuf:"varint,18,opt,name=legacy_unpermissioned,json=legacyUnpermissioned,proto3" json:"legacy_unpermissioned,omitempty"`
+	HaltedByGov           bool                   `protobuf:"varint,19,opt,name=halted_by_gov,json=haltedByGov,proto3" json:"halted_by_gov,omitempty"`
+	UpdatedHeight         uint64                 `protobuf:"varint,20,opt,name=updated_height,json=updatedHeight,proto3" json:"updated_height,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *OracleMarket) Reset() {
+	*x = OracleMarket{}
+	mi := &file_pb_data_proto_msgTypes[178]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OracleMarket) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OracleMarket) ProtoMessage() {}
+
+func (x *OracleMarket) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[178]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                
+func (*OracleMarket) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{178}
+}
+
+func (x *OracleMarket) GetPair() string {
+	if x != nil {
+		return x.Pair
+	}
+	return ""
+}
+
+func (x *OracleMarket) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *OracleMarket) GetBaseCode() string {
+	if x != nil {
+		return x.BaseCode
+	}
+	return ""
+}
+
+func (x *OracleMarket) GetQuoteToken() string {
+	if x != nil {
+		return x.QuoteToken
+	}
+	return ""
+}
+
+func (x *OracleMarket) GetFeedId() string {
+	if x != nil {
+		return x.FeedId
+	}
+	return ""
+}
+
+func (x *OracleMarket) GetStatus() OracleMarketStatus {
+	if x != nil {
+		return x.Status
+	}
+	return OracleMarketStatus_ORACLE_MARKET_UNSPECIFIED
+}
+
+func (x *OracleMarket) GetActivateHeight() uint64 {
+	if x != nil {
+		return x.ActivateHeight
+	}
+	return 0
+}
+
+func (x *OracleMarket) GetSettleHeight() uint64 {
+	if x != nil {
+		return x.SettleHeight
+	}
+	return 0
+}
+
+func (x *OracleMarket) GetSchedule() *OracleMarketSchedule {
+	if x != nil {
+		return x.Schedule
+	}
+	return nil
+}
+
+func (x *OracleMarket) GetMaxLeverage() uint64 {
+	if x != nil {
+		return x.MaxLeverage
+	}
+	return 0
+}
+
+func (x *OracleMarket) GetMmRateBps() uint32 {
+	if x != nil {
+		return x.MmRateBps
+	}
+	return 0
+}
+
+func (x *OracleMarket) GetOiCap() string {
+	if x != nil {
+		return x.OiCap
+	}
+	return ""
+}
+
+func (x *OracleMarket) GetInsuranceFloor() string {
+	if x != nil {
+		return x.InsuranceFloor
+	}
+	return ""
+}
+
+func (x *OracleMarket) GetInsuranceOiBps() uint32 {
+	if x != nil {
+		return x.InsuranceOiBps
+	}
+	return 0
+}
+
+func (x *OracleMarket) GetContractMultiplierNum() string {
+	if x != nil {
+		return x.ContractMultiplierNum
+	}
+	return ""
+}
+
+func (x *OracleMarket) GetContractMultiplierDen() string {
+	if x != nil {
+		return x.ContractMultiplierDen
+	}
+	return ""
+}
+
+func (x *OracleMarket) GetLegacyUnpermissioned() bool {
+	if x != nil {
+		return x.LegacyUnpermissioned
+	}
+	return false
+}
+
+func (x *OracleMarket) GetHaltedByGov() bool {
+	if x != nil {
+		return x.HaltedByGov
+	}
+	return false
+}
+
+func (x *OracleMarket) GetUpdatedHeight() uint64 {
+	if x != nil {
+		return x.UpdatedHeight
+	}
+	return 0
+}
+
+type OracleFeedQuote struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	FeedId          string                 `protobuf:"bytes,1,opt,name=feed_id,json=feedId,proto3" json:"feed_id,omitempty"`
+	FeedVersion     uint64                 `protobuf:"varint,2,opt,name=feed_version,json=feedVersion,proto3" json:"feed_version,omitempty"`
+	PriceWad        string                 `protobuf:"bytes,3,opt,name=price_wad,json=priceWad,proto3" json:"price_wad,omitempty"`                                 
+	SourceCount     uint32                 `protobuf:"varint,4,opt,name=source_count,json=sourceCount,proto3" json:"source_count,omitempty"`
+	SourceMask      uint64                 `protobuf:"varint,5,opt,name=source_mask,json=sourceMask,proto3" json:"source_mask,omitempty"`
+	SourceSpreadBps uint32                 `protobuf:"varint,6,opt,name=source_spread_bps,json=sourceSpreadBps,proto3" json:"source_spread_bps,omitempty"`
+	MinSourceTs     int64                  `protobuf:"varint,7,opt,name=min_source_ts,json=minSourceTs,proto3" json:"min_source_ts,omitempty"`
+	MaxSourceTs     int64                  `protobuf:"varint,8,opt,name=max_source_ts,json=maxSourceTs,proto3" json:"max_source_ts,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *OracleFeedQuote) Reset() {
+	*x = OracleFeedQuote{}
+	mi := &file_pb_data_proto_msgTypes[179]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OracleFeedQuote) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OracleFeedQuote) ProtoMessage() {}
+
+func (x *OracleFeedQuote) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[179]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                   
+func (*OracleFeedQuote) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{179}
+}
+
+func (x *OracleFeedQuote) GetFeedId() string {
+	if x != nil {
+		return x.FeedId
+	}
+	return ""
+}
+
+func (x *OracleFeedQuote) GetFeedVersion() uint64 {
+	if x != nil {
+		return x.FeedVersion
+	}
+	return 0
+}
+
+func (x *OracleFeedQuote) GetPriceWad() string {
+	if x != nil {
+		return x.PriceWad
+	}
+	return ""
+}
+
+func (x *OracleFeedQuote) GetSourceCount() uint32 {
+	if x != nil {
+		return x.SourceCount
+	}
+	return 0
+}
+
+func (x *OracleFeedQuote) GetSourceMask() uint64 {
+	if x != nil {
+		return x.SourceMask
+	}
+	return 0
+}
+
+func (x *OracleFeedQuote) GetSourceSpreadBps() uint32 {
+	if x != nil {
+		return x.SourceSpreadBps
+	}
+	return 0
+}
+
+func (x *OracleFeedQuote) GetMinSourceTs() int64 {
+	if x != nil {
+		return x.MinSourceTs
+	}
+	return 0
+}
+
+func (x *OracleFeedQuote) GetMaxSourceTs() int64 {
+	if x != nil {
+		return x.MaxSourceTs
+	}
+	return 0
+}
+
+type OracleReportTx struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Base          *BaseMessage           `protobuf:"bytes,1,opt,name=base,proto3" json:"base,omitempty"`
+	Round         uint64                 `protobuf:"varint,2,opt,name=round,proto3" json:"round,omitempty"`
+	Quotes        []*OracleFeedQuote     `protobuf:"bytes,3,rep,name=quotes,proto3" json:"quotes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OracleReportTx) Reset() {
+	*x = OracleReportTx{}
+	mi := &file_pb_data_proto_msgTypes[180]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OracleReportTx) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OracleReportTx) ProtoMessage() {}
+
+func (x *OracleReportTx) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[180]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                  
+func (*OracleReportTx) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{180}
+}
+
+func (x *OracleReportTx) GetBase() *BaseMessage {
+	if x != nil {
+		return x.Base
+	}
+	return nil
+}
+
+func (x *OracleReportTx) GetRound() uint64 {
+	if x != nil {
+		return x.Round
+	}
+	return 0
+}
+
+func (x *OracleReportTx) GetQuotes() []*OracleFeedQuote {
+	if x != nil {
+		return x.Quotes
+	}
+	return nil
+}
+
+type OracleFeedState struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	FeedId              string                 `protobuf:"bytes,1,opt,name=feed_id,json=feedId,proto3" json:"feed_id,omitempty"`
+	PriceWad            string                 `protobuf:"bytes,2,opt,name=price_wad,json=priceWad,proto3" json:"price_wad,omitempty"`
+	UpdatedHeight       uint64                 `protobuf:"varint,3,opt,name=updated_height,json=updatedHeight,proto3" json:"updated_height,omitempty"`
+	UpdatedRound        uint64                 `protobuf:"varint,4,opt,name=updated_round,json=updatedRound,proto3" json:"updated_round,omitempty"`
+	ParticipatingWeight uint64                 `protobuf:"varint,5,opt,name=participating_weight,json=participatingWeight,proto3" json:"participating_weight,omitempty"`
+	TotalActiveWeight   uint64                 `protobuf:"varint,6,opt,name=total_active_weight,json=totalActiveWeight,proto3" json:"total_active_weight,omitempty"`
+	Valid               bool                   `protobuf:"varint,7,opt,name=valid,proto3" json:"valid,omitempty"`
+	PendingJumpPriceWad string                 `protobuf:"bytes,8,opt,name=pending_jump_price_wad,json=pendingJumpPriceWad,proto3" json:"pending_jump_price_wad,omitempty"`
+	PendingJumpStreak   uint32                 `protobuf:"varint,9,opt,name=pending_jump_streak,json=pendingJumpStreak,proto3" json:"pending_jump_streak,omitempty"`
+	PendingJumpDir      int32                  `protobuf:"varint,10,opt,name=pending_jump_dir,json=pendingJumpDir,proto3" json:"pending_jump_dir,omitempty"`                                                    
+	LastIssue           OracleProtectionReason `protobuf:"varint,11,opt,name=last_issue,json=lastIssue,proto3,enum=pb.OracleProtectionReason" json:"last_issue,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *OracleFeedState) Reset() {
+	*x = OracleFeedState{}
+	mi := &file_pb_data_proto_msgTypes[181]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OracleFeedState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OracleFeedState) ProtoMessage() {}
+
+func (x *OracleFeedState) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[181]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                   
+func (*OracleFeedState) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{181}
+}
+
+func (x *OracleFeedState) GetFeedId() string {
+	if x != nil {
+		return x.FeedId
+	}
+	return ""
+}
+
+func (x *OracleFeedState) GetPriceWad() string {
+	if x != nil {
+		return x.PriceWad
+	}
+	return ""
+}
+
+func (x *OracleFeedState) GetUpdatedHeight() uint64 {
+	if x != nil {
+		return x.UpdatedHeight
+	}
+	return 0
+}
+
+func (x *OracleFeedState) GetUpdatedRound() uint64 {
+	if x != nil {
+		return x.UpdatedRound
+	}
+	return 0
+}
+
+func (x *OracleFeedState) GetParticipatingWeight() uint64 {
+	if x != nil {
+		return x.ParticipatingWeight
+	}
+	return 0
+}
+
+func (x *OracleFeedState) GetTotalActiveWeight() uint64 {
+	if x != nil {
+		return x.TotalActiveWeight
+	}
+	return 0
+}
+
+func (x *OracleFeedState) GetValid() bool {
+	if x != nil {
+		return x.Valid
+	}
+	return false
+}
+
+func (x *OracleFeedState) GetPendingJumpPriceWad() string {
+	if x != nil {
+		return x.PendingJumpPriceWad
+	}
+	return ""
+}
+
+func (x *OracleFeedState) GetPendingJumpStreak() uint32 {
+	if x != nil {
+		return x.PendingJumpStreak
+	}
+	return 0
+}
+
+func (x *OracleFeedState) GetPendingJumpDir() int32 {
+	if x != nil {
+		return x.PendingJumpDir
+	}
+	return 0
+}
+
+func (x *OracleFeedState) GetLastIssue() OracleProtectionReason {
+	if x != nil {
+		return x.LastIssue
+	}
+	return OracleProtectionReason_ORACLE_PROTECT_NONE
+}
+
+type OracleMarketRuntimeState struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Pair                string                 `protobuf:"bytes,1,opt,name=pair,proto3" json:"pair,omitempty"`
+	SessionMode         OracleSessionMode      `protobuf:"varint,2,opt,name=session_mode,json=sessionMode,proto3,enum=pb.OracleSessionMode" json:"session_mode,omitempty"`
+	Protection          OracleProtectionReason `protobuf:"varint,3,opt,name=protection,proto3,enum=pb.OracleProtectionReason" json:"protection,omitempty"`
+	AnchorIndexWad      string                 `protobuf:"bytes,4,opt,name=anchor_index_wad,json=anchorIndexWad,proto3" json:"anchor_index_wad,omitempty"`
+	InternalRefWad      string                 `protobuf:"bytes,5,opt,name=internal_ref_wad,json=internalRefWad,proto3" json:"internal_ref_wad,omitempty"`
+	ReopenConfirmStreak uint32                 `protobuf:"varint,6,opt,name=reopen_confirm_streak,json=reopenConfirmStreak,proto3" json:"reopen_confirm_streak,omitempty"`
+	LastPriceHeight     uint64                 `protobuf:"varint,7,opt,name=last_price_height,json=lastPriceHeight,proto3" json:"last_price_height,omitempty"`
+	NextScheduleCheckTs int64                  `protobuf:"varint,8,opt,name=next_schedule_check_ts,json=nextScheduleCheckTs,proto3" json:"next_schedule_check_ts,omitempty"`
+	ThinBookHalted      bool                   `protobuf:"varint,9,opt,name=thin_book_halted,json=thinBookHalted,proto3" json:"thin_book_halted,omitempty"`                                                                    
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *OracleMarketRuntimeState) Reset() {
+	*x = OracleMarketRuntimeState{}
+	mi := &file_pb_data_proto_msgTypes[182]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OracleMarketRuntimeState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OracleMarketRuntimeState) ProtoMessage() {}
+
+func (x *OracleMarketRuntimeState) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[182]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                            
+func (*OracleMarketRuntimeState) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{182}
+}
+
+func (x *OracleMarketRuntimeState) GetPair() string {
+	if x != nil {
+		return x.Pair
+	}
+	return ""
+}
+
+func (x *OracleMarketRuntimeState) GetSessionMode() OracleSessionMode {
+	if x != nil {
+		return x.SessionMode
+	}
+	return OracleSessionMode_ORACLE_SESSION_NORMAL
+}
+
+func (x *OracleMarketRuntimeState) GetProtection() OracleProtectionReason {
+	if x != nil {
+		return x.Protection
+	}
+	return OracleProtectionReason_ORACLE_PROTECT_NONE
+}
+
+func (x *OracleMarketRuntimeState) GetAnchorIndexWad() string {
+	if x != nil {
+		return x.AnchorIndexWad
+	}
+	return ""
+}
+
+func (x *OracleMarketRuntimeState) GetInternalRefWad() string {
+	if x != nil {
+		return x.InternalRefWad
+	}
+	return ""
+}
+
+func (x *OracleMarketRuntimeState) GetReopenConfirmStreak() uint32 {
+	if x != nil {
+		return x.ReopenConfirmStreak
+	}
+	return 0
+}
+
+func (x *OracleMarketRuntimeState) GetLastPriceHeight() uint64 {
+	if x != nil {
+		return x.LastPriceHeight
+	}
+	return 0
+}
+
+func (x *OracleMarketRuntimeState) GetNextScheduleCheckTs() int64 {
+	if x != nil {
+		return x.NextScheduleCheckTs
+	}
+	return 0
+}
+
+func (x *OracleMarketRuntimeState) GetThinBookHalted() bool {
+	if x != nil {
+		return x.ThinBookHalted
+	}
+	return false
+}
+
+type OracleGlobalConfig struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	RoundIntervalBlocks uint64                 `protobuf:"varint,1,opt,name=round_interval_blocks,json=roundIntervalBlocks,proto3" json:"round_interval_blocks,omitempty"`
+	QuorumBps           uint32                 `protobuf:"varint,2,opt,name=quorum_bps,json=quorumBps,proto3" json:"quorum_bps,omitempty"`
+	ConfigVersion       uint64                 `protobuf:"varint,10,opt,name=config_version,json=configVersion,proto3" json:"config_version,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *OracleGlobalConfig) Reset() {
+	*x = OracleGlobalConfig{}
+	mi := &file_pb_data_proto_msgTypes[183]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OracleGlobalConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OracleGlobalConfig) ProtoMessage() {}
+
+func (x *OracleGlobalConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[183]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                      
+func (*OracleGlobalConfig) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{183}
+}
+
+func (x *OracleGlobalConfig) GetRoundIntervalBlocks() uint64 {
+	if x != nil {
+		return x.RoundIntervalBlocks
+	}
+	return 0
+}
+
+func (x *OracleGlobalConfig) GetQuorumBps() uint32 {
+	if x != nil {
+		return x.QuorumBps
+	}
+	return 0
+}
+
+func (x *OracleGlobalConfig) GetConfigVersion() uint64 {
+	if x != nil {
+		return x.ConfigVersion
+	}
+	return 0
+}
+
+type OracleCorporateSplitAction struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Pair            string                 `protobuf:"bytes,1,opt,name=pair,proto3" json:"pair,omitempty"`
+	Numerator       string                 `protobuf:"bytes,2,opt,name=numerator,proto3" json:"numerator,omitempty"`
+	Denominator     string                 `protobuf:"bytes,3,opt,name=denominator,proto3" json:"denominator,omitempty"`
+	EffectiveHeight uint64                 `protobuf:"varint,4,opt,name=effective_height,json=effectiveHeight,proto3" json:"effective_height,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *OracleCorporateSplitAction) Reset() {
+	*x = OracleCorporateSplitAction{}
+	mi := &file_pb_data_proto_msgTypes[184]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OracleCorporateSplitAction) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OracleCorporateSplitAction) ProtoMessage() {}
+
+func (x *OracleCorporateSplitAction) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[184]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                              
+func (*OracleCorporateSplitAction) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{184}
+}
+
+func (x *OracleCorporateSplitAction) GetPair() string {
+	if x != nil {
+		return x.Pair
+	}
+	return ""
+}
+
+func (x *OracleCorporateSplitAction) GetNumerator() string {
+	if x != nil {
+		return x.Numerator
+	}
+	return ""
+}
+
+func (x *OracleCorporateSplitAction) GetDenominator() string {
+	if x != nil {
+		return x.Denominator
+	}
+	return ""
+}
+
+func (x *OracleCorporateSplitAction) GetEffectiveHeight() uint64 {
+	if x != nil {
+		return x.EffectiveHeight
+	}
+	return 0
+}
+
+type GovOracleAction struct {
+	state          protoimpl.MessageState      `protogen:"open.v1"`
+	Kind           GovOracleActionKind         `protobuf:"varint,1,opt,name=kind,proto3,enum=pb.GovOracleActionKind" json:"kind,omitempty"`
+	Module         *OracleModule               `protobuf:"bytes,2,opt,name=module,proto3" json:"module,omitempty"`
+	Source         *OracleSource               `protobuf:"bytes,3,opt,name=source,proto3" json:"source,omitempty"`
+	Feed           *OracleFeed                 `protobuf:"bytes,4,opt,name=feed,proto3" json:"feed,omitempty"`
+	Market         *OracleMarket               `protobuf:"bytes,5,opt,name=market,proto3" json:"market,omitempty"`
+	CorporateSplit *OracleCorporateSplitAction `protobuf:"bytes,6,opt,name=corporate_split,json=corporateSplit,proto3" json:"corporate_split,omitempty"`
+	GlobalCfg      *OracleGlobalConfig         `protobuf:"bytes,7,opt,name=global_cfg,json=globalCfg,proto3" json:"global_cfg,omitempty"`
+	BuybackCfg     *BuybackConfig              `protobuf:"bytes,8,opt,name=buyback_cfg,json=buybackCfg,proto3" json:"buyback_cfg,omitempty"`
+	TargetPair     string                      `protobuf:"bytes,9,opt,name=target_pair,json=targetPair,proto3" json:"target_pair,omitempty"`
+	TargetHeight   uint64                      `protobuf:"varint,10,opt,name=target_height,json=targetHeight,proto3" json:"target_height,omitempty"`
+	HaltFlag       bool                        `protobuf:"varint,11,opt,name=halt_flag,json=haltFlag,proto3" json:"halt_flag,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *GovOracleAction) Reset() {
+	*x = GovOracleAction{}
+	mi := &file_pb_data_proto_msgTypes[185]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GovOracleAction) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GovOracleAction) ProtoMessage() {}
+
+func (x *GovOracleAction) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[185]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                   
+func (*GovOracleAction) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{185}
+}
+
+func (x *GovOracleAction) GetKind() GovOracleActionKind {
+	if x != nil {
+		return x.Kind
+	}
+	return GovOracleActionKind_GOV_ORACLE_UNSPECIFIED
+}
+
+func (x *GovOracleAction) GetModule() *OracleModule {
+	if x != nil {
+		return x.Module
+	}
+	return nil
+}
+
+func (x *GovOracleAction) GetSource() *OracleSource {
+	if x != nil {
+		return x.Source
+	}
+	return nil
+}
+
+func (x *GovOracleAction) GetFeed() *OracleFeed {
+	if x != nil {
+		return x.Feed
+	}
+	return nil
+}
+
+func (x *GovOracleAction) GetMarket() *OracleMarket {
+	if x != nil {
+		return x.Market
+	}
+	return nil
+}
+
+func (x *GovOracleAction) GetCorporateSplit() *OracleCorporateSplitAction {
+	if x != nil {
+		return x.CorporateSplit
+	}
+	return nil
+}
+
+func (x *GovOracleAction) GetGlobalCfg() *OracleGlobalConfig {
+	if x != nil {
+		return x.GlobalCfg
+	}
+	return nil
+}
+
+func (x *GovOracleAction) GetBuybackCfg() *BuybackConfig {
+	if x != nil {
+		return x.BuybackCfg
+	}
+	return nil
+}
+
+func (x *GovOracleAction) GetTargetPair() string {
+	if x != nil {
+		return x.TargetPair
+	}
+	return ""
+}
+
+func (x *GovOracleAction) GetTargetHeight() uint64 {
+	if x != nil {
+		return x.TargetHeight
+	}
+	return 0
+}
+
+func (x *GovOracleAction) GetHaltFlag() bool {
+	if x != nil {
+		return x.HaltFlag
+	}
+	return false
+}
+
+type FutureMarketOI struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	LongQty       string                 `protobuf:"bytes,1,opt,name=long_qty,json=longQty,proto3" json:"long_qty,omitempty"`
+	ShortQty      string                 `protobuf:"bytes,2,opt,name=short_qty,json=shortQty,proto3" json:"short_qty,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FutureMarketOI) Reset() {
+	*x = FutureMarketOI{}
+	mi := &file_pb_data_proto_msgTypes[186]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FutureMarketOI) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FutureMarketOI) ProtoMessage() {}
+
+func (x *FutureMarketOI) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[186]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                  
+func (*FutureMarketOI) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{186}
+}
+
+func (x *FutureMarketOI) GetLongQty() string {
+	if x != nil {
+		return x.LongQty
+	}
+	return ""
+}
+
+func (x *FutureMarketOI) GetShortQty() string {
+	if x != nil {
+		return x.ShortQty
+	}
+	return ""
+}
+
+type BuybackConfig struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Enabled           bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	IntervalBlocks    uint64                 `protobuf:"varint,2,opt,name=interval_blocks,json=intervalBlocks,proto3" json:"interval_blocks,omitempty"`
+	MaxQuotePerExec   string                 `protobuf:"bytes,3,opt,name=max_quote_per_exec,json=maxQuotePerExec,proto3" json:"max_quote_per_exec,omitempty"`
+	MinQuotePerExec   string                 `protobuf:"bytes,4,opt,name=min_quote_per_exec,json=minQuotePerExec,proto3" json:"min_quote_per_exec,omitempty"`
+	MaxSlippageBps    uint32                 `protobuf:"varint,5,opt,name=max_slippage_bps,json=maxSlippageBps,proto3" json:"max_slippage_bps,omitempty"`
+	EmaWindowBlocks   uint32                 `protobuf:"varint,6,opt,name=ema_window_blocks,json=emaWindowBlocks,proto3" json:"ema_window_blocks,omitempty"`
+	EmaSampleClampBps uint32                 `protobuf:"varint,7,opt,name=ema_sample_clamp_bps,json=emaSampleClampBps,proto3" json:"ema_sample_clamp_bps,omitempty"`
+	MinAnchorVolDai   string                 `protobuf:"bytes,8,opt,name=min_anchor_vol_dai,json=minAnchorVolDai,proto3" json:"min_anchor_vol_dai,omitempty"`
+	MinAnchorSamples  uint32                 `protobuf:"varint,9,opt,name=min_anchor_samples,json=minAnchorSamples,proto3" json:"min_anchor_samples,omitempty"`
+	MaxMakersPerExec  uint32                 `protobuf:"varint,11,opt,name=max_makers_per_exec,json=maxMakersPerExec,proto3" json:"max_makers_per_exec,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *BuybackConfig) Reset() {
+	*x = BuybackConfig{}
+	mi := &file_pb_data_proto_msgTypes[187]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BuybackConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BuybackConfig) ProtoMessage() {}
+
+func (x *BuybackConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[187]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                 
+func (*BuybackConfig) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{187}
+}
+
+func (x *BuybackConfig) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+func (x *BuybackConfig) GetIntervalBlocks() uint64 {
+	if x != nil {
+		return x.IntervalBlocks
+	}
+	return 0
+}
+
+func (x *BuybackConfig) GetMaxQuotePerExec() string {
+	if x != nil {
+		return x.MaxQuotePerExec
+	}
+	return ""
+}
+
+func (x *BuybackConfig) GetMinQuotePerExec() string {
+	if x != nil {
+		return x.MinQuotePerExec
+	}
+	return ""
+}
+
+func (x *BuybackConfig) GetMaxSlippageBps() uint32 {
+	if x != nil {
+		return x.MaxSlippageBps
+	}
+	return 0
+}
+
+func (x *BuybackConfig) GetEmaWindowBlocks() uint32 {
+	if x != nil {
+		return x.EmaWindowBlocks
+	}
+	return 0
+}
+
+func (x *BuybackConfig) GetEmaSampleClampBps() uint32 {
+	if x != nil {
+		return x.EmaSampleClampBps
+	}
+	return 0
+}
+
+func (x *BuybackConfig) GetMinAnchorVolDai() string {
+	if x != nil {
+		return x.MinAnchorVolDai
+	}
+	return ""
+}
+
+func (x *BuybackConfig) GetMinAnchorSamples() uint32 {
+	if x != nil {
+		return x.MinAnchorSamples
+	}
+	return 0
+}
+
+func (x *BuybackConfig) GetMaxMakersPerExec() uint32 {
+	if x != nil {
+		return x.MaxMakersPerExec
+	}
+	return 0
+}
+
+type BuybackState struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	SpotRefEmaWad        string                 `protobuf:"bytes,1,opt,name=spot_ref_ema_wad,json=spotRefEmaWad,proto3" json:"spot_ref_ema_wad,omitempty"`
+	LastAnchorHeight     uint64                 `protobuf:"varint,2,opt,name=last_anchor_height,json=lastAnchorHeight,proto3" json:"last_anchor_height,omitempty"`
+	AnchorSampleCount    uint32                 `protobuf:"varint,3,opt,name=anchor_sample_count,json=anchorSampleCount,proto3" json:"anchor_sample_count,omitempty"`
+	LastExecHeight       uint64                 `protobuf:"varint,4,opt,name=last_exec_height,json=lastExecHeight,proto3" json:"last_exec_height,omitempty"`
+	TotalDaiSpent        string                 `protobuf:"bytes,5,opt,name=total_dai_spent,json=totalDaiSpent,proto3" json:"total_dai_spent,omitempty"`
+	TotalFbBurnedBuyback string                 `protobuf:"bytes,6,opt,name=total_fb_burned_buyback,json=totalFbBurnedBuyback,proto3" json:"total_fb_burned_buyback,omitempty"`
+	TotalFbBurnedRent    string                 `protobuf:"bytes,7,opt,name=total_fb_burned_rent,json=totalFbBurnedRent,proto3" json:"total_fb_burned_rent,omitempty"`
+	TotalDaiFromFuture   string                 `protobuf:"bytes,8,opt,name=total_dai_from_future,json=totalDaiFromFuture,proto3" json:"total_dai_from_future,omitempty"`
+	TotalDaiFromRent     string                 `protobuf:"bytes,9,opt,name=total_dai_from_rent,json=totalDaiFromRent,proto3" json:"total_dai_from_rent,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *BuybackState) Reset() {
+	*x = BuybackState{}
+	mi := &file_pb_data_proto_msgTypes[188]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BuybackState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BuybackState) ProtoMessage() {}
+
+func (x *BuybackState) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[188]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                
+func (*BuybackState) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{188}
+}
+
+func (x *BuybackState) GetSpotRefEmaWad() string {
+	if x != nil {
+		return x.SpotRefEmaWad
+	}
+	return ""
+}
+
+func (x *BuybackState) GetLastAnchorHeight() uint64 {
+	if x != nil {
+		return x.LastAnchorHeight
+	}
+	return 0
+}
+
+func (x *BuybackState) GetAnchorSampleCount() uint32 {
+	if x != nil {
+		return x.AnchorSampleCount
+	}
+	return 0
+}
+
+func (x *BuybackState) GetLastExecHeight() uint64 {
+	if x != nil {
+		return x.LastExecHeight
+	}
+	return 0
+}
+
+func (x *BuybackState) GetTotalDaiSpent() string {
+	if x != nil {
+		return x.TotalDaiSpent
+	}
+	return ""
+}
+
+func (x *BuybackState) GetTotalFbBurnedBuyback() string {
+	if x != nil {
+		return x.TotalFbBurnedBuyback
+	}
+	return ""
+}
+
+func (x *BuybackState) GetTotalFbBurnedRent() string {
+	if x != nil {
+		return x.TotalFbBurnedRent
+	}
+	return ""
+}
+
+func (x *BuybackState) GetTotalDaiFromFuture() string {
+	if x != nil {
+		return x.TotalDaiFromFuture
+	}
+	return ""
+}
+
+func (x *BuybackState) GetTotalDaiFromRent() string {
+	if x != nil {
+		return x.TotalDaiFromRent
+	}
+	return ""
+}
+
+type BuybackRecord struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Height          uint64                 `protobuf:"varint,1,opt,name=height,proto3" json:"height,omitempty"`
+	Kind            string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	DaiSpent        string                 `protobuf:"bytes,3,opt,name=dai_spent,json=daiSpent,proto3" json:"dai_spent,omitempty"`
+	FbBurned        string                 `protobuf:"bytes,4,opt,name=fb_burned,json=fbBurned,proto3" json:"fb_burned,omitempty"`
+	RefEmaWad       string                 `protobuf:"bytes,5,opt,name=ref_ema_wad,json=refEmaWad,proto3" json:"ref_ema_wad,omitempty"`
+	LimitPriceWad   string                 `protobuf:"bytes,6,opt,name=limit_price_wad,json=limitPriceWad,proto3" json:"limit_price_wad,omitempty"`
+	AvgExecPriceWad string                 `protobuf:"bytes,7,opt,name=avg_exec_price_wad,json=avgExecPriceWad,proto3" json:"avg_exec_price_wad,omitempty"`
+	SkipReason      string                 `protobuf:"bytes,8,opt,name=skip_reason,json=skipReason,proto3" json:"skip_reason,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *BuybackRecord) Reset() {
+	*x = BuybackRecord{}
+	mi := &file_pb_data_proto_msgTypes[189]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BuybackRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BuybackRecord) ProtoMessage() {}
+
+func (x *BuybackRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_pb_data_proto_msgTypes[189]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+                                                                 
+func (*BuybackRecord) Descriptor() ([]byte, []int) {
+	return file_pb_data_proto_rawDescGZIP(), []int{189}
+}
+
+func (x *BuybackRecord) GetHeight() uint64 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *BuybackRecord) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *BuybackRecord) GetDaiSpent() string {
+	if x != nil {
+		return x.DaiSpent
+	}
+	return ""
+}
+
+func (x *BuybackRecord) GetFbBurned() string {
+	if x != nil {
+		return x.FbBurned
+	}
+	return ""
+}
+
+func (x *BuybackRecord) GetRefEmaWad() string {
+	if x != nil {
+		return x.RefEmaWad
+	}
+	return ""
+}
+
+func (x *BuybackRecord) GetLimitPriceWad() string {
+	if x != nil {
+		return x.LimitPriceWad
+	}
+	return ""
+}
+
+func (x *BuybackRecord) GetAvgExecPriceWad() string {
+	if x != nil {
+		return x.AvgExecPriceWad
+	}
+	return ""
+}
+
+func (x *BuybackRecord) GetSkipReason() string {
+	if x != nil {
+		return x.SkipReason
+	}
+	return ""
+}
+
 var File_pb_data_proto protoreflect.FileDescriptor
 
 const file_pb_data_proto_rawDesc = "" +
@@ -17049,7 +19870,7 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x05price\x18\v \x01(\tR\x05price\x12!\n" +
 	"\x04side\x18\f \x01(\x0e2\r.pb.OrderSideR\x04side\x12\x14\n" +
 	"\x05owner\x18\r \x01(\tR\x05owner\x12#\n" +
-	"\rexpiry_height\x18\x0e \x01(\x04R\fexpiryHeight\"\xe5\x02\n" +
+	"\rexpiry_height\x18\x0e \x01(\x04R\fexpiryHeight\"\xc0\x03\n" +
 	"\aMinerTx\x12#\n" +
 	"\x04base\x18\x01 \x01(\v2\x0f.pb.BaseMessageR\x04base\x12\x1b\n" +
 	"\x02op\x18\x02 \x01(\x0e2\v.pb.OrderOpR\x02op\x12\x16\n" +
@@ -17061,7 +19882,9 @@ const file_pb_data_proto_rawDesc = "" +
 	"\bendpoint\x18\b \x01(\tR\bendpoint\x12.\n" +
 	"\x13bls12381_public_key\x18\t \x01(\fR\x11bls12381PublicKey\x12%\n" +
 	"\x0ebls12381_proof\x18\n" +
-	" \x01(\fR\rbls12381Proof\"\x96\x01\n" +
+	" \x01(\fR\rbls12381Proof\x120\n" +
+	"\x14secp256k1_public_key\x18\v \x01(\fR\x12secp256k1PublicKey\x12'\n" +
+	"\x0fsecp256k1_proof\x18\f \x01(\fR\x0esecp256k1Proof\"\x96\x01\n" +
 	"\x0fMinerExitRecord\x12#\n" +
 	"\rminer_address\x18\x01 \x01(\tR\fminerAddress\x12\x1f\n" +
 	"\vexit_height\x18\x02 \x01(\x04R\n" +
@@ -17113,7 +19936,7 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x06miners\x18\x01 \x03(\v2\x15.pb.CertMinerSnapshotR\x06miners\"j\n" +
 	"\x0fCertGlobalState\x12'\n" +
 	"\x0flast_checkpoint\x18\x01 \x01(\x04R\x0elastCheckpoint\x12.\n" +
-	"\x13last_assembled_cert\x18\x02 \x01(\x04R\x11lastAssembledCert\"\xf5\x13\n" +
+	"\x13last_assembled_cert\x18\x02 \x01(\x04R\x11lastAssembledCert\"\xc1\x16\n" +
 	"\x05AnyTx\x128\n" +
 	"\x0eissue_token_tx\x18\x01 \x01(\v2\x10.pb.IssueTokenTxH\x00R\fissueTokenTx\x12+\n" +
 	"\tfreeze_tx\x18\x02 \x01(\v2\f.pb.FreezeTxH\x00R\bfreezeTx\x123\n" +
@@ -17151,7 +19974,12 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x16witness_claim_stake_tx\x18, \x01(\v2\x17.pb.WitnessClaimStakeTxH\x00R\x13witnessClaimStakeTx\x12]\n" +
 	"\x1bfrost_guardian_signature_tx\x18- \x01(\v2\x1c.pb.FrostGuardianSignatureTxH\x00R\x18frostGuardianSignatureTx\x12;\n" +
 	"\x0fgov_proposal_tx\x18. \x01(\v2\x11.pb.GovProposalTxH\x00R\rgovProposalTx\x12/\n" +
-	"\vgov_vote_tx\x18/ \x01(\v2\r.pb.GovVoteTxH\x00R\tgovVoteTxB\t\n" +
+	"\vgov_vote_tx\x18/ \x01(\v2\r.pb.GovVoteTxH\x00R\tgovVoteTx\x12A\n" +
+	"\x11session_create_tx\x180 \x01(\v2\x13.pb.SessionCreateTxH\x00R\x0fsessionCreateTx\x12;\n" +
+	"\x0fsession_fund_tx\x181 \x01(\v2\x11.pb.SessionFundTxH\x00R\rsessionFundTx\x12G\n" +
+	"\x13session_withdraw_tx\x182 \x01(\v2\x15.pb.SessionWithdrawTxH\x00R\x11sessionWithdrawTx\x12A\n" +
+	"\x11session_revoke_tx\x183 \x01(\v2\x13.pb.SessionRevokeTxH\x00R\x0fsessionRevokeTx\x12>\n" +
+	"\x10oracle_report_tx\x184 \x01(\v2\x12.pb.OracleReportTxH\x00R\x0eoracleReportTxB\t\n" +
 	"\acontent\"h\n" +
 	"\bNodeInfo\x12/\n" +
 	"\vpublic_keys\x18\x01 \x01(\v2\x0e.pb.PublicKeysR\n" +
@@ -18180,7 +21008,7 @@ const file_pb_data_proto_rawDesc = "" +
 	"\rowner_address\x18\f \x01(\tR\fownerAddress\x12#\n" +
 	"\rcreate_height\x18\r \x01(\x04R\fcreateHeight\x12!\n" +
 	"\ffilled_quote\x18\x0e \x01(\tR\vfilledQuote\x12#\n" +
-	"\rexpiry_height\x18\x0f \x01(\x04R\fexpiryHeight\"\x97\a\n" +
+	"\rexpiry_height\x18\x0f \x01(\x04R\fexpiryHeight\"\xb2\a\n" +
 	"\x13FuturePositionState\x12\x1f\n" +
 	"\vposition_id\x18\x01 \x01(\tR\n" +
 	"positionId\x12\x14\n" +
@@ -18210,7 +21038,8 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x18entry_notional_numerator\x18\x15 \x01(\tR\x16entryNotionalNumerator\x12.\n" +
 	"\x13margin_basis_amount\x18\x16 \x01(\tR\x11marginBasisAmount\x12.\n" +
 	"\x13margin_basis_closed\x18\x17 \x01(\tR\x11marginBasisClosed\x12(\n" +
-	"\x10adl_withheld_pnl\x18\x18 \x01(\tR\x0eadlWithheldPnl\"\xe7\x01\n" +
+	"\x10adl_withheld_pnl\x18\x18 \x01(\tR\x0eadlWithheldPnl\x12\x19\n" +
+	"\bfifo_seq\x18\x19 \x01(\x04R\afifoSeq\"\xe7\x01\n" +
 	"\x17FutureCumulativeFunding\x12\x12\n" +
 	"\x04pair\x18\x01 \x01(\tR\x04pair\x12'\n" +
 	"\x0fcumulative_long\x18\x02 \x01(\tR\x0ecumulativeLong\x12)\n" +
@@ -18245,12 +21074,13 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x0esettled_height\x18\x06 \x01(\x04R\rsettledHeight\"8\n" +
 	"\x0eGovParamChange\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value\"\x9a\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value\"\xd6\x01\n" +
 	"\rGovProposalTx\x12#\n" +
 	"\x04base\x18\x01 \x01(\v2\x0f.pb.BaseMessageR\x04base\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12 \n" +
 	"\vdescription\x18\x03 \x01(\tR\vdescription\x12,\n" +
-	"\achanges\x18\x04 \x03(\v2\x12.pb.GovParamChangeR\achanges\"|\n" +
+	"\achanges\x18\x04 \x03(\v2\x12.pb.GovParamChangeR\achanges\x12:\n" +
+	"\x0eoracle_actions\x18\x05 \x03(\v2\x13.pb.GovOracleActionR\roracleActions\"|\n" +
 	"\tGovVoteTx\x12#\n" +
 	"\x04base\x18\x01 \x01(\v2\x0f.pb.BaseMessageR\x04base\x12\x1f\n" +
 	"\vproposal_id\x18\x02 \x01(\x04R\n" +
@@ -18271,7 +21101,7 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x13active_voting_count\x18\x02 \x01(\rR\x11activeVotingCount\x12*\n" +
 	"\x11locked_exec_count\x18\x03 \x01(\rR\x0flockedExecCount\x12;\n" +
 	"\x1aearliest_voting_end_height\x18\x04 \x01(\x04R\x17earliestVotingEndHeight\x120\n" +
-	"\x14earliest_exec_height\x18\x05 \x01(\x04R\x12earliestExecHeight\"\xb0\x05\n" +
+	"\x14earliest_exec_height\x18\x05 \x01(\x04R\x12earliestExecHeight\"\x98\x06\n" +
 	"\vGovProposal\x12\x1f\n" +
 	"\vproposal_id\x18\x01 \x01(\x04R\n" +
 	"proposalId\x12\x1a\n" +
@@ -18293,7 +21123,9 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x14snapshot_voter_count\x18\x0f \x01(\rR\x12snapshotVoterCount\x12&\n" +
 	"\x0fyes_voter_count\x18\x10 \x01(\rR\ryesVoterCount\x12$\n" +
 	"\x0eno_voter_count\x18\x11 \x01(\rR\fnoVoterCount\x12#\n" +
-	"\rstatus_reason\x18\x12 \x01(\tR\fstatusReason\"\xcc\x01\n" +
+	"\rstatus_reason\x18\x12 \x01(\tR\fstatusReason\x12:\n" +
+	"\x0eoracle_actions\x18\x13 \x03(\v2\x13.pb.GovOracleActionR\roracleActions\x12*\n" +
+	"\x11exec_delay_blocks\x18\x14 \x01(\x04R\x0fexecDelayBlocks\"\xcc\x01\n" +
 	"\rGovVoteRecord\x12\x1f\n" +
 	"\vproposal_id\x18\x01 \x01(\x04R\n" +
 	"proposalId\x12\x14\n" +
@@ -18341,11 +21173,252 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x0ftarget_endpoint\x18\x05 \x01(\tR\x0etargetEndpoint\x12\x1a\n" +
 	"\bsequence\x18\x06 \x01(\x04R\bsequence\x12\x14\n" +
 	"\x05nonce\x18\a \x01(\fR\x05nonce\x12\x1c\n" +
-	"\tsignature\x18\b \x01(\fR\tsignature*B\n" +
+	"\tsignature\x18\b \x01(\fR\tsignature\"B\n" +
+	"\x12SessionTokenAmount\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\x12\x16\n" +
+	"\x06amount\x18\x02 \x01(\tR\x06amount\"\xb5\x03\n" +
+	"\rSessionRecord\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12'\n" +
+	"\x0fsession_address\x18\x02 \x01(\tR\x0esessionAddress\x12\x14\n" +
+	"\x05owner\x18\x03 \x01(\tR\x05owner\x12/\n" +
+	"\fsession_algo\x18\x04 \x01(\x0e2\f.pb.SignAlgoR\vsessionAlgo\x12,\n" +
+	"\x12session_public_key\x18\x05 \x01(\fR\x10sessionPublicKey\x12#\n" +
+	"\rallowed_pairs\x18\x06 \x03(\tR\fallowedPairs\x12!\n" +
+	"\fmax_leverage\x18\a \x01(\x04R\vmaxLeverage\x12#\n" +
+	"\rcreate_height\x18\b \x01(\x04R\fcreateHeight\x12*\n" +
+	"\x11expires_at_height\x18\t \x01(\x04R\x0fexpiresAtHeight\x12)\n" +
+	"\x06status\x18\n" +
+	" \x01(\x0e2\x11.pb.SessionStatusR\x06status\x12#\n" +
+	"\rclosed_height\x18\v \x01(\x04R\fclosedHeight\"\xc6\x02\n" +
+	"\x0fSessionCreateTx\x12#\n" +
+	"\x04base\x18\x01 \x01(\v2\x0f.pb.BaseMessageR\x04base\x12/\n" +
+	"\fsession_algo\x18\x02 \x01(\x0e2\f.pb.SignAlgoR\vsessionAlgo\x12,\n" +
+	"\x12session_public_key\x18\x03 \x01(\fR\x10sessionPublicKey\x12#\n" +
+	"\rallowed_pairs\x18\x04 \x03(\tR\fallowedPairs\x12!\n" +
+	"\fmax_leverage\x18\x05 \x01(\x04R\vmaxLeverage\x12*\n" +
+	"\x11expires_at_height\x18\x06 \x01(\x04R\x0fexpiresAtHeight\x12;\n" +
+	"\rinitial_funds\x18\a \x03(\v2\x16.pb.SessionTokenAmountR\finitialFunds\"\x81\x01\n" +
+	"\rSessionFundTx\x12#\n" +
+	"\x04base\x18\x01 \x01(\v2\x0f.pb.BaseMessageR\x04base\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\x12,\n" +
+	"\x05funds\x18\x03 \x03(\v2\x16.pb.SessionTokenAmountR\x05funds\"\x85\x01\n" +
+	"\x11SessionWithdrawTx\x12#\n" +
+	"\x04base\x18\x01 \x01(\v2\x0f.pb.BaseMessageR\x04base\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\x12,\n" +
+	"\x05funds\x18\x03 \x03(\v2\x16.pb.SessionTokenAmountR\x05funds\"U\n" +
+	"\x0fSessionRevokeTx\x12#\n" +
+	"\x04base\x18\x01 \x01(\v2\x0f.pb.BaseMessageR\x04base\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\"\xe4\x01\n" +
+	"\fOracleModule\x12\x1b\n" +
+	"\tmodule_id\x18\x01 \x01(\tR\bmoduleId\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x1f\n" +
+	"\vabi_version\x18\x03 \x01(\rR\n" +
+	"abiVersion\x12#\n" +
+	"\rwasm_bytecode\x18\x04 \x01(\fR\fwasmBytecode\x12\x16\n" +
+	"\x06sha256\x18\x05 \x01(\fR\x06sha256\x12\x18\n" +
+	"\aenabled\x18\x06 \x01(\bR\aenabled\x12%\n" +
+	"\x0eupdated_height\x18\a \x01(\x04R\rupdatedHeight\"X\n" +
+	"\x14OracleSourceEndpoint\x12\x1d\n" +
+	"\n" +
+	"region_tag\x18\x01 \x01(\tR\tregionTag\x12!\n" +
+	"\furl_template\x18\x02 \x01(\tR\vurlTemplate\"\xcc\x03\n" +
+	"\fOracleSource\x12\x1b\n" +
+	"\tsource_id\x18\x01 \x01(\tR\bsourceId\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion\x122\n" +
+	"\x15canonical_upstream_id\x18\x03 \x01(\tR\x13canonicalUpstreamId\x12#\n" +
+	"\ris_aggregator\x18\x04 \x01(\bR\fisAggregator\x121\n" +
+	"\x14underlying_upstreams\x18\x05 \x03(\tR\x13underlyingUpstreams\x12\x1b\n" +
+	"\tmodule_id\x18\x06 \x01(\tR\bmoduleId\x12#\n" +
+	"\rallowed_hosts\x18\a \x03(\tR\fallowedHosts\x126\n" +
+	"\tendpoints\x18\b \x03(\v2\x18.pb.OracleSourceEndpointR\tendpoints\x12\x1d\n" +
+	"\n" +
+	"parse_spec\x18\t \x01(\fR\tparseSpec\x12\x1f\n" +
+	"\vallow_relay\x18\n" +
+	" \x01(\bR\n" +
+	"allowRelay\x12\x18\n" +
+	"\aenabled\x18\v \x01(\bR\aenabled\x12%\n" +
+	"\x0eupdated_height\x18\f \x01(\x04R\rupdatedHeight\"\xca\x04\n" +
+	"\n" +
+	"OracleFeed\x12\x17\n" +
+	"\afeed_id\x18\x01 \x01(\tR\x06feedId\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion\x125\n" +
+	"\vasset_class\x18\x03 \x01(\x0e2\x14.pb.OracleAssetClassR\n" +
+	"assetClass\x12\x1f\n" +
+	"\vbase_symbol\x18\x04 \x01(\tR\n" +
+	"baseSymbol\x12!\n" +
+	"\fquote_symbol\x18\x05 \x01(\tR\vquoteSymbol\x12\x1d\n" +
+	"\n" +
+	"source_ids\x18\x06 \x03(\tR\tsourceIds\x12\x1f\n" +
+	"\vmin_sources\x18\a \x01(\rR\n" +
+	"minSources\x121\n" +
+	"\x15max_source_spread_bps\x18\b \x01(\rR\x12maxSourceSpreadBps\x121\n" +
+	"\x15max_validator_dev_bps\x18\t \x01(\rR\x12maxValidatorDevBps\x12 \n" +
+	"\fmax_jump_bps\x18\n" +
+	" \x01(\rR\n" +
+	"maxJumpBps\x12.\n" +
+	"\x13jump_confirm_rounds\x18\v \x01(\rR\x11jumpConfirmRounds\x12+\n" +
+	"\x12max_source_age_sec\x18\f \x01(\x04R\x0fmaxSourceAgeSec\x12(\n" +
+	"\x10max_stale_blocks\x18\r \x01(\x04R\x0emaxStaleBlocks\x12\x18\n" +
+	"\aenabled\x18\x0e \x01(\bR\aenabled\x12%\n" +
+	"\x0eupdated_height\x18\x0f \x01(\x04R\rupdatedHeight\"l\n" +
+	"\x16OracleTradingWindowUTC\x12*\n" +
+	"\x11start_week_minute\x18\x01 \x01(\rR\x0fstartWeekMinute\x12&\n" +
+	"\x0fend_week_minute\x18\x02 \x01(\rR\rendWeekMinute\"\\\n" +
+	"\x12OracleHolidayRange\x12\x19\n" +
+	"\bstart_ts\x18\x01 \x01(\x03R\astartTs\x12\x15\n" +
+	"\x06end_ts\x18\x02 \x01(\x03R\x05endTs\x12\x14\n" +
+	"\x05label\x18\x03 \x01(\tR\x05label\"\xf0\x05\n" +
+	"\x14OracleMarketSchedule\x12\x17\n" +
+	"\ais_24x7\x18\x01 \x01(\bR\x06is24x7\x12=\n" +
+	"\fopen_windows\x18\x02 \x03(\v2\x1a.pb.OracleTradingWindowUTCR\vopenWindows\x122\n" +
+	"\bholidays\x18\x03 \x03(\v2\x16.pb.OracleHolidayRangeR\bholidays\x122\n" +
+	"\x15reopen_confirm_rounds\x18\x04 \x01(\rR\x13reopenConfirmRounds\x12+\n" +
+	"\x12closed_max_dev_bps\x18\x05 \x01(\rR\x0fclosedMaxDevBps\x12-\n" +
+	"\x13closed_max_step_bps\x18\x06 \x01(\rR\x10closedMaxStepBps\x12*\n" +
+	"\x11closed_ema_window\x18\a \x01(\rR\x0fclosedEmaWindow\x125\n" +
+	"\x17closed_trade_weight_bps\x18\b \x01(\rR\x14closedTradeWeightBps\x124\n" +
+	"\x16closed_impact_notional\x18\t \x01(\tR\x14closedImpactNotional\x12(\n" +
+	"\x10closed_min_depth\x18\n" +
+	" \x01(\tR\x0eclosedMinDepth\x121\n" +
+	"\x15closed_max_spread_bps\x18\v \x01(\rR\x12closedMaxSpreadBps\x129\n" +
+	"\x19closed_min_trade_notional\x18\f \x01(\tR\x16closedMinTradeNotional\x127\n" +
+	"\x18closed_trade_outlier_bps\x18\r \x01(\rR\x15closedTradeOutlierBps\x12.\n" +
+	"\x13closed_max_leverage\x18\x0e \x01(\x04R\x11closedMaxLeverage\x12\"\n" +
+	"\rclosed_oi_cap\x18\x0f \x01(\tR\vclosedOiCap\"\xf6\x05\n" +
+	"\fOracleMarket\x12\x12\n" +
+	"\x04pair\x18\x01 \x01(\tR\x04pair\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x1b\n" +
+	"\tbase_code\x18\x03 \x01(\tR\bbaseCode\x12\x1f\n" +
+	"\vquote_token\x18\x04 \x01(\tR\n" +
+	"quoteToken\x12\x17\n" +
+	"\afeed_id\x18\x05 \x01(\tR\x06feedId\x12.\n" +
+	"\x06status\x18\a \x01(\x0e2\x16.pb.OracleMarketStatusR\x06status\x12'\n" +
+	"\x0factivate_height\x18\b \x01(\x04R\x0eactivateHeight\x12#\n" +
+	"\rsettle_height\x18\t \x01(\x04R\fsettleHeight\x124\n" +
+	"\bschedule\x18\n" +
+	" \x01(\v2\x18.pb.OracleMarketScheduleR\bschedule\x12!\n" +
+	"\fmax_leverage\x18\v \x01(\x04R\vmaxLeverage\x12\x1e\n" +
+	"\vmm_rate_bps\x18\f \x01(\rR\tmmRateBps\x12\x15\n" +
+	"\x06oi_cap\x18\r \x01(\tR\x05oiCap\x12'\n" +
+	"\x0finsurance_floor\x18\x0e \x01(\tR\x0einsuranceFloor\x12(\n" +
+	"\x10insurance_oi_bps\x18\x0f \x01(\rR\x0einsuranceOiBps\x126\n" +
+	"\x17contract_multiplier_num\x18\x10 \x01(\tR\x15contractMultiplierNum\x126\n" +
+	"\x17contract_multiplier_den\x18\x11 \x01(\tR\x15contractMultiplierDen\x123\n" +
+	"\x15legacy_unpermissioned\x18\x12 \x01(\bR\x14legacyUnpermissioned\x12\"\n" +
+	"\rhalted_by_gov\x18\x13 \x01(\bR\vhaltedByGov\x12%\n" +
+	"\x0eupdated_height\x18\x14 \x01(\x04R\rupdatedHeightJ\x04\b\x06\x10\aR\n" +
+	"fx_feed_id\"\xa2\x02\n" +
+	"\x0fOracleFeedQuote\x12\x17\n" +
+	"\afeed_id\x18\x01 \x01(\tR\x06feedId\x12!\n" +
+	"\ffeed_version\x18\x02 \x01(\x04R\vfeedVersion\x12\x1b\n" +
+	"\tprice_wad\x18\x03 \x01(\tR\bpriceWad\x12!\n" +
+	"\fsource_count\x18\x04 \x01(\rR\vsourceCount\x12\x1f\n" +
+	"\vsource_mask\x18\x05 \x01(\x04R\n" +
+	"sourceMask\x12*\n" +
+	"\x11source_spread_bps\x18\x06 \x01(\rR\x0fsourceSpreadBps\x12\"\n" +
+	"\rmin_source_ts\x18\a \x01(\x03R\vminSourceTs\x12\"\n" +
+	"\rmax_source_ts\x18\b \x01(\x03R\vmaxSourceTs\"\x89\x01\n" +
+	"\x0eOracleReportTx\x12#\n" +
+	"\x04base\x18\x01 \x01(\v2\x0f.pb.BaseMessageR\x04base\x12\x14\n" +
+	"\x05round\x18\x02 \x01(\x04R\x05round\x12+\n" +
+	"\x06quotes\x18\x03 \x03(\v2\x13.pb.OracleFeedQuoteR\x06quotesJ\x04\b\x04\x10\x05R\tpsm_probe\"\xd6\x03\n" +
+	"\x0fOracleFeedState\x12\x17\n" +
+	"\afeed_id\x18\x01 \x01(\tR\x06feedId\x12\x1b\n" +
+	"\tprice_wad\x18\x02 \x01(\tR\bpriceWad\x12%\n" +
+	"\x0eupdated_height\x18\x03 \x01(\x04R\rupdatedHeight\x12#\n" +
+	"\rupdated_round\x18\x04 \x01(\x04R\fupdatedRound\x121\n" +
+	"\x14participating_weight\x18\x05 \x01(\x04R\x13participatingWeight\x12.\n" +
+	"\x13total_active_weight\x18\x06 \x01(\x04R\x11totalActiveWeight\x12\x14\n" +
+	"\x05valid\x18\a \x01(\bR\x05valid\x123\n" +
+	"\x16pending_jump_price_wad\x18\b \x01(\tR\x13pendingJumpPriceWad\x12.\n" +
+	"\x13pending_jump_streak\x18\t \x01(\rR\x11pendingJumpStreak\x12(\n" +
+	"\x10pending_jump_dir\x18\n" +
+	" \x01(\x05R\x0ependingJumpDir\x129\n" +
+	"\n" +
+	"last_issue\x18\v \x01(\x0e2\x1a.pb.OracleProtectionReasonR\tlastIssue\"\xb7\x03\n" +
+	"\x18OracleMarketRuntimeState\x12\x12\n" +
+	"\x04pair\x18\x01 \x01(\tR\x04pair\x128\n" +
+	"\fsession_mode\x18\x02 \x01(\x0e2\x15.pb.OracleSessionModeR\vsessionMode\x12:\n" +
+	"\n" +
+	"protection\x18\x03 \x01(\x0e2\x1a.pb.OracleProtectionReasonR\n" +
+	"protection\x12(\n" +
+	"\x10anchor_index_wad\x18\x04 \x01(\tR\x0eanchorIndexWad\x12(\n" +
+	"\x10internal_ref_wad\x18\x05 \x01(\tR\x0einternalRefWad\x122\n" +
+	"\x15reopen_confirm_streak\x18\x06 \x01(\rR\x13reopenConfirmStreak\x12*\n" +
+	"\x11last_price_height\x18\a \x01(\x04R\x0flastPriceHeight\x123\n" +
+	"\x16next_schedule_check_ts\x18\b \x01(\x03R\x13nextScheduleCheckTs\x12(\n" +
+	"\x10thin_book_halted\x18\t \x01(\bR\x0ethinBookHalted\"\x9e\x02\n" +
+	"\x12OracleGlobalConfig\x122\n" +
+	"\x15round_interval_blocks\x18\x01 \x01(\x04R\x13roundIntervalBlocks\x12\x1d\n" +
+	"\n" +
+	"quorum_bps\x18\x02 \x01(\rR\tquorumBps\x12%\n" +
+	"\x0econfig_version\x18\n" +
+	" \x01(\x04R\rconfigVersionJ\x04\b\x03\x10\n" +
+	"R\x13dai_peg_max_dev_bpsR\x0fpsm_max_fee_bpsR\x13psm_min_dai_liq_wadR\x14psm_min_usdc_liq_wadR\x13psm_max_eth_age_secR\x12peg_recover_roundsR\x0efx_max_dev_bps\"\x9b\x01\n" +
+	"\x1aOracleCorporateSplitAction\x12\x12\n" +
+	"\x04pair\x18\x01 \x01(\tR\x04pair\x12\x1c\n" +
+	"\tnumerator\x18\x02 \x01(\tR\tnumerator\x12 \n" +
+	"\vdenominator\x18\x03 \x01(\tR\vdenominator\x12)\n" +
+	"\x10effective_height\x18\x04 \x01(\x04R\x0feffectiveHeight\"\xf7\x03\n" +
+	"\x0fGovOracleAction\x12+\n" +
+	"\x04kind\x18\x01 \x01(\x0e2\x17.pb.GovOracleActionKindR\x04kind\x12(\n" +
+	"\x06module\x18\x02 \x01(\v2\x10.pb.OracleModuleR\x06module\x12(\n" +
+	"\x06source\x18\x03 \x01(\v2\x10.pb.OracleSourceR\x06source\x12\"\n" +
+	"\x04feed\x18\x04 \x01(\v2\x0e.pb.OracleFeedR\x04feed\x12(\n" +
+	"\x06market\x18\x05 \x01(\v2\x10.pb.OracleMarketR\x06market\x12G\n" +
+	"\x0fcorporate_split\x18\x06 \x01(\v2\x1e.pb.OracleCorporateSplitActionR\x0ecorporateSplit\x125\n" +
+	"\n" +
+	"global_cfg\x18\a \x01(\v2\x16.pb.OracleGlobalConfigR\tglobalCfg\x122\n" +
+	"\vbuyback_cfg\x18\b \x01(\v2\x11.pb.BuybackConfigR\n" +
+	"buybackCfg\x12\x1f\n" +
+	"\vtarget_pair\x18\t \x01(\tR\n" +
+	"targetPair\x12#\n" +
+	"\rtarget_height\x18\n" +
+	" \x01(\x04R\ftargetHeight\x12\x1b\n" +
+	"\thalt_flag\x18\v \x01(\bR\bhaltFlag\"H\n" +
+	"\x0eFutureMarketOI\x12\x19\n" +
+	"\blong_qty\x18\x01 \x01(\tR\alongQty\x12\x1b\n" +
+	"\tshort_qty\x18\x02 \x01(\tR\bshortQty\"\xdc\x03\n" +
+	"\rBuybackConfig\x12\x18\n" +
+	"\aenabled\x18\x01 \x01(\bR\aenabled\x12'\n" +
+	"\x0finterval_blocks\x18\x02 \x01(\x04R\x0eintervalBlocks\x12+\n" +
+	"\x12max_quote_per_exec\x18\x03 \x01(\tR\x0fmaxQuotePerExec\x12+\n" +
+	"\x12min_quote_per_exec\x18\x04 \x01(\tR\x0fminQuotePerExec\x12(\n" +
+	"\x10max_slippage_bps\x18\x05 \x01(\rR\x0emaxSlippageBps\x12*\n" +
+	"\x11ema_window_blocks\x18\x06 \x01(\rR\x0femaWindowBlocks\x12/\n" +
+	"\x14ema_sample_clamp_bps\x18\a \x01(\rR\x11emaSampleClampBps\x12+\n" +
+	"\x12min_anchor_vol_dai\x18\b \x01(\tR\x0fminAnchorVolDai\x12,\n" +
+	"\x12min_anchor_samples\x18\t \x01(\rR\x10minAnchorSamples\x12-\n" +
+	"\x13max_makers_per_exec\x18\v \x01(\rR\x10maxMakersPerExecJ\x04\b\n" +
+	"\x10\vR\x17max_anchor_stale_blocks\"\xb1\x03\n" +
+	"\fBuybackState\x12'\n" +
+	"\x10spot_ref_ema_wad\x18\x01 \x01(\tR\rspotRefEmaWad\x12,\n" +
+	"\x12last_anchor_height\x18\x02 \x01(\x04R\x10lastAnchorHeight\x12.\n" +
+	"\x13anchor_sample_count\x18\x03 \x01(\rR\x11anchorSampleCount\x12(\n" +
+	"\x10last_exec_height\x18\x04 \x01(\x04R\x0elastExecHeight\x12&\n" +
+	"\x0ftotal_dai_spent\x18\x05 \x01(\tR\rtotalDaiSpent\x125\n" +
+	"\x17total_fb_burned_buyback\x18\x06 \x01(\tR\x14totalFbBurnedBuyback\x12/\n" +
+	"\x14total_fb_burned_rent\x18\a \x01(\tR\x11totalFbBurnedRent\x121\n" +
+	"\x15total_dai_from_future\x18\b \x01(\tR\x12totalDaiFromFuture\x12-\n" +
+	"\x13total_dai_from_rent\x18\t \x01(\tR\x10totalDaiFromRent\"\x8b\x02\n" +
+	"\rBuybackRecord\x12\x16\n" +
+	"\x06height\x18\x01 \x01(\x04R\x06height\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x1b\n" +
+	"\tdai_spent\x18\x03 \x01(\tR\bdaiSpent\x12\x1b\n" +
+	"\tfb_burned\x18\x04 \x01(\tR\bfbBurned\x12\x1e\n" +
+	"\vref_ema_wad\x18\x05 \x01(\tR\trefEmaWad\x12&\n" +
+	"\x0flimit_price_wad\x18\x06 \x01(\tR\rlimitPriceWad\x12+\n" +
+	"\x12avg_exec_price_wad\x18\a \x01(\tR\x0favgExecPriceWad\x12\x1f\n" +
+	"\vskip_reason\x18\b \x01(\tR\n" +
+	"skipReason*B\n" +
 	"\tTokenType\x12\x10\n" +
 	"\fTOKEN_NATIVE\x10\x00\x12\x11\n" +
 	"\rTOKEN_BRIDGED\x10\x01\x12\x10\n" +
-	"\fTOKEN_SYSTEM\x10\x02*\x8c\x02\n" +
+	"\fTOKEN_SYSTEM\x10\x02*\xbc\x02\n" +
 	"\bSignAlgo\x12\x19\n" +
 	"\x15SIGN_ALGO_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dSIGN_ALGO_ECDSA_SECP256K1_DEX\x10\x01\x12\x1a\n" +
@@ -18354,7 +21427,10 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x1bSIGN_ALGO_SCHNORR_ALT_BN128\x10\x04\x12\x1d\n" +
 	"\x19SIGN_ALGO_ECDSA_SECP256K1\x10\x06\x12#\n" +
 	"\x1fSIGN_ALGO_SCHNORR_SECP256K1_EVM\x10\a\x12\x19\n" +
-	"\x15SIGN_ALGO_BLS12381_G2\x10\b*\x1e\n" +
+	"\x15SIGN_ALGO_BLS12381_G2\x10\b\x12\x17\n" +
+	"\x13SIGN_ALGO_ML_DSA_65\x10\t\x12\x15\n" +
+	"\x11SIGN_ALGO_SLH_DSA\x10\n" +
+	"*\x1e\n" +
 	"\tOrderSide\x12\a\n" +
 	"\x03BUY\x10\x00\x12\b\n" +
 	"\x04SELL\x10\x01*I\n" +
@@ -18460,7 +21536,46 @@ const file_pb_data_proto_rawDesc = "" +
 	"\x0eQueryRelayKind\x12 \n" +
 	"\x1cQUERY_RELAY_KIND_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bQUERY_RELAY_KIND_PULL_QUERY\x10\x01\x12&\n" +
-	"\"QUERY_RELAY_KIND_ACCEPTED_FRONTIER\x10\x02B\vZ\tdex/pb;pbb\x06proto3"
+	"\"QUERY_RELAY_KIND_ACCEPTED_FRONTIER\x10\x02*f\n" +
+	"\rSessionStatus\x12\x1e\n" +
+	"\x1aSESSION_STATUS_UNSPECIFIED\x10\x00\x12\x19\n" +
+	"\x15SESSION_STATUS_ACTIVE\x10\x01\x12\x1a\n" +
+	"\x16SESSION_STATUS_CLOSING\x10\x02*\xbf\x01\n" +
+	"\x12OracleMarketStatus\x12\x1d\n" +
+	"\x19ORACLE_MARKET_UNSPECIFIED\x10\x00\x12\x18\n" +
+	"\x14ORACLE_MARKET_ACTIVE\x10\x02\x12\x1d\n" +
+	"\x19ORACLE_MARKET_REDUCE_ONLY\x10\x03\x12\x19\n" +
+	"\x15ORACLE_MARKET_SETTLED\x10\x04\x12\x1a\n" +
+	"\x16ORACLE_MARKET_DELISTED\x10\x05\"\x04\b\x01\x10\x01*\x14ORACLE_MARKET_SHADOW*v\n" +
+	"\x11OracleSessionMode\x12\x19\n" +
+	"\x15ORACLE_SESSION_NORMAL\x10\x00\x12#\n" +
+	"\x1fORACLE_SESSION_SCHEDULED_CLOSED\x10\x01\x12!\n" +
+	"\x1dORACLE_SESSION_REOPEN_CONFIRM\x10\x02*\x83\x02\n" +
+	"\x16OracleProtectionReason\x12\x17\n" +
+	"\x13ORACLE_PROTECT_NONE\x10\x00\x12\x1d\n" +
+	"\x19ORACLE_PROTECT_COLD_START\x10\x01\x12\x1d\n" +
+	"\x19ORACLE_PROTECT_FEED_STALE\x10\x03\x12$\n" +
+	" ORACLE_PROTECT_FEED_DISAGREEMENT\x10\x04\x12#\n" +
+	"\x1fORACLE_PROTECT_THIN_BOOK_CLOSED\x10\x05\x12 \n" +
+	"\x1cORACLE_PROTECT_MARKET_HALTED\x10\x06\"\x04\b\x02\x10\x02*\x1fORACLE_PROTECT_DAI_PEG_DEGRADED*\x91\x01\n" +
+	"\x10OracleAssetClass\x12\x17\n" +
+	"\x13ORACLE_ASSET_CRYPTO\x10\x00\x12\x1a\n" +
+	"\x16ORACLE_ASSET_US_EQUITY\x10\x01\x12\x16\n" +
+	"\x12ORACLE_ASSET_METAL\x10\x02\"\x04\b\x03\x10\x03\"\x04\b\x04\x10\x04*\x0fORACLE_ASSET_FX*\x13ORACLE_ASSET_STABLE*\xb4\x03\n" +
+	"\x13GovOracleActionKind\x12\x1a\n" +
+	"\x16GOV_ORACLE_UNSPECIFIED\x10\x00\x12\x1c\n" +
+	"\x18GOV_ORACLE_UPSERT_MODULE\x10\x01\x12\x1c\n" +
+	"\x18GOV_ORACLE_UPSERT_SOURCE\x10\x02\x12\x1a\n" +
+	"\x16GOV_ORACLE_UPSERT_FEED\x10\x03\x12\x1c\n" +
+	"\x18GOV_ORACLE_CREATE_MARKET\x10\x04\x12!\n" +
+	"\x1dGOV_ORACLE_UPDATE_MARKET_SAFE\x10\x06\x12!\n" +
+	"\x1dGOV_ORACLE_UPDATE_MARKET_RISK\x10\a\x12 \n" +
+	"\x1cGOV_ORACLE_TRANSITION_DELIST\x10\b\x12\x1e\n" +
+	"\x1aGOV_ORACLE_CORPORATE_SPLIT\x10\t\x12 \n" +
+	"\x1cGOV_ORACLE_UPDATE_GLOBAL_CFG\x10\n" +
+	"\x12!\n" +
+	"\x1dGOV_ORACLE_UPDATE_BUYBACK_CFG\x10\v\x12\x1d\n" +
+	"\x19GOV_ORACLE_EMERGENCY_HALT\x10\f\"\x04\b\x05\x10\x05*\x19GOV_ORACLE_PROMOTE_SHADOWB\vZ\tdex/pb;pbb\x06proto3"
 
 var (
 	file_pb_data_proto_rawDescOnce sync.Once
@@ -18474,8 +21589,8 @@ func file_pb_data_proto_rawDescGZIP() []byte {
 	return file_pb_data_proto_rawDescData
 }
 
-var file_pb_data_proto_enumTypes = make([]protoimpl.EnumInfo, 22)
-var file_pb_data_proto_msgTypes = make([]protoimpl.MessageInfo, 170)
+var file_pb_data_proto_enumTypes = make([]protoimpl.EnumInfo, 28)
+var file_pb_data_proto_msgTypes = make([]protoimpl.MessageInfo, 195)
 var file_pb_data_proto_goTypes = []any{
 	(TokenType)(0),                                             
 	(SignAlgo)(0),                                             
@@ -18499,6 +21614,12 @@ var file_pb_data_proto_goTypes = []any{
 	(GovVoteOption)(0),                                              
 	(GovProposalStatus)(0),                                              
 	(QueryRelayKind)(0),                                              
+	(SessionStatus)(0),                                              
+	(OracleMarketStatus)(0),                                              
+	(OracleSessionMode)(0),                                              
+	(OracleProtectionReason)(0),                                              
+	(OracleAssetClass)(0),                                              
+	(GovOracleActionKind)(0),                                              
 	(*TokenMetadata)(nil),                                           
 	(*Token)(nil),                                           
 	(*TokenRegistry)(nil),                                           
@@ -18571,12 +21692,12 @@ var file_pb_data_proto_goTypes = []any{
 	(*RechargeRequest)(nil),                                           
 	(*RechargeRewardAttribution)(nil),                                           
 	(*WitnessChallengeTx)(nil),                                           
-	(*ChallengeRecord)(nil),                                           
-	(*RechargeRequestListRequest)(nil),                                           
-	(*RechargeRequestList)(nil),                                           
-	(*FrostWithdrawListRequest)(nil),                                           
-	(*FrostWithdrawStateList)(nil),                                           
-	(*VaultTransitionStateList)(nil),                                           
+	(*ChallengeRecord)(nil),                                            
+	(*RechargeRequestListRequest)(nil),                                            
+	(*RechargeRequestList)(nil),                                            
+	(*FrostWithdrawListRequest)(nil),                                            
+	(*FrostWithdrawStateList)(nil),                                            
+	(*VaultTransitionStateList)(nil),                                            
 	(*FrostVaultStateList)(nil),                                            
 	(*WitnessInfoList)(nil),                                            
 	(*ChallengeRecordList)(nil),                                            
@@ -18664,6 +21785,31 @@ var file_pb_data_proto_goTypes = []any{
 	(*MinerEndpointClaim)(nil),                                            
 	(*MinerEndpointChallenge)(nil),                                            
 	(*MinerEndpointChallengeResponse)(nil),                                            
+	(*SessionTokenAmount)(nil),                                            
+	(*SessionRecord)(nil),                                            
+	(*SessionCreateTx)(nil),                                            
+	(*SessionFundTx)(nil),                                            
+	(*SessionWithdrawTx)(nil),                                            
+	(*SessionRevokeTx)(nil),                                            
+	(*OracleModule)(nil),                                            
+	(*OracleSourceEndpoint)(nil),                                            
+	(*OracleSource)(nil),                                            
+	(*OracleFeed)(nil),                                            
+	(*OracleTradingWindowUTC)(nil),                                            
+	(*OracleHolidayRange)(nil),                                            
+	(*OracleMarketSchedule)(nil),                                            
+	(*OracleMarket)(nil),                                            
+	(*OracleFeedQuote)(nil),                                            
+	(*OracleReportTx)(nil),                                            
+	(*OracleFeedState)(nil),                                            
+	(*OracleMarketRuntimeState)(nil),                                            
+	(*OracleGlobalConfig)(nil),                                            
+	(*OracleCorporateSplitAction)(nil),                                            
+	(*GovOracleAction)(nil),                                            
+	(*FutureMarketOI)(nil),                                            
+	(*BuybackConfig)(nil),                                            
+	(*BuybackState)(nil),                                            
+	(*BuybackRecord)(nil),                                            
 	nil,                                                                     
 	nil,                                                                                   
 	nil,                                                                                  
@@ -18672,174 +21818,210 @@ var file_pb_data_proto_goTypes = []any{
 }
 var file_pb_data_proto_depIdxs = []int32{
 	0,                                                
-	22,                                                       
-	23,                                                  
-	187,                                                              
-	26,                                                             
+	28,                                                       
+	29,                                                  
+	218,                                                              
+	32,                                                             
 	6,                                                     
-	28,                                                             
-	26,                                                         
-	33,                                                                  
-	34,                                                   
-	56,                                            
+	34,                                                             
+	32,                                                         
+	39,                                                                  
+	40,                                                   
+	62,                                            
 	2,                                                             
-	27,                                                         
-	22,                                                               
-	27,                                                        
-	27,                                                        
-	27,                                                                
-	27,                                                     
-	27,                                                        
-	27,                                                    
+	33,                                                         
+	28,                                                               
+	33,                                                        
+	33,                                                        
+	33,                                                                
+	33,                                                     
+	33,                                                        
+	33,                                                    
 	5,                                               
 	2,                                                   
 	3,                                                               
 	2,                                                      
-	27,                                                    
+	33,                                                    
 	5,                                               
-	27,                                                        
-	27,                                                       
-	52,                                                                          
-	53,                                                                          
-	39,                                                             
-	43,                                                    
-	44,                                                         
-	45,                                                  
-	47,                                                  
-	87,                                                                 
-	88,                                                                     
-	90,                                                               
-	93,                                                                         
-	103,                                                                      
-	104,                                                                             
-	107,                                                                                 
-	108,                                                                               
-	111,                                                                             
-	112,                                                                               
-	127,                                                                                
-	128,                                                                              
-	131,                                                                                      
-	132,                                                                                
-	134,                                                                                                     
-	135,                                                                                              
-	165,                                                              
-	166,                                                                       
-	167,                                                                             
-	40,                                                           
-	41,                                                           
-	42,                                                                           
+	33,                                                        
+	33,                                                       
+	58,                                                                          
+	59,                                                                          
+	45,                                                             
+	49,                                                    
 	50,                                                         
-	172,                                                              
-	168,                                                                           
-	49,                                                           
-	105,                                                                           
-	109,                                                                                     
-	176,                                                              
-	177,                                                      
-	26,                                                           
-	57,                                                   
-	26,                                                             
-	26,                                                                   
-	64,                                                                      
+	51,                                                  
+	53,                                                  
+	93,                                                                 
+	94,                                                                     
+	96,                                                               
+	99,                                                                         
+	109,                                                                      
+	110,                                                                             
+	113,                                                                                 
+	114,                                                                               
+	117,                                                                             
+	118,                                                                               
+	133,                                                                                
+	134,                                                                              
+	137,                                                                                      
+	138,                                                                                
+	140,                                                                                                     
+	141,                                                                                              
+	171,                                                              
+	172,                                                                       
+	173,                                                                             
+	46,                                                           
+	47,                                                           
+	48,                                                                           
+	56,                                                         
+	178,                                                              
+	174,                                                                           
+	55,                                                           
+	111,                                                                           
+	115,                                                                                     
+	182,                                                              
+	183,                                                      
+	195,                                                                  
+	196,                                                              
+	197,                                                                      
+	198,                                                                  
+	208,                                                                
+	32,                                                           
+	63,                                                   
+	32,                                                             
+	32,                                                                   
+	70,                                                                      
 	7,                                                                     
 	8,                                                                           
-	69,                                                                      
-	35,                                                        
-	70,                                                                      
-	56,                                                                      
+	75,                                                                      
+	41,                                                        
+	76,                                                                      
+	62,                                                                      
 	9,                                                                                   
-	82,                                                                         
-	83,                                                                                    
+	88,                                                                         
+	89,                                                                                    
 	10,                                                            
-	27,                                                           
+	33,                                                           
 	5,                                                      
-	27,                                                             
+	33,                                                             
 	11,                                                                 
-	27,                                                          
-	89,                                                          
+	33,                                                          
+	95,                                                          
 	12,                                                                        
-	89,                                                             
-	86,                                                                                 
-	89,                                                                          
+	95,                                                             
+	92,                                                                                 
+	95,                                                                          
 	18,                                                                                     
-	27,                                                               
-	89,                                                                         
+	33,                                                               
+	95,                                                                         
 	13,                                                                  
 	14,                                                                              
-	89,                                                                      
-	89,                                                                      
-	11,                                                                      
-	91,                                                                        
-	116,                                                                           
-	123,                                                                                
-	122,                                                                      
-	85,                                                                  
-	94,                                                                        
-	27,                                                               
-	89,                                                               
-	27,                                                                  
-	27,                                                                 
-	27,                                                                    
-	27,                                                                   
-	27,                                                                      
-	27,                                                                  
-	27,                                                                   
-	115,                                                                             
-	115,                                                                            
+	95,                                                                       
+	95,                                                                       
+	11,                                                                       
+	97,                                                                         
+	122,                                                                            
+	129,                                                                                
+	128,                                                                      
+	91,                                                                  
+	100,                                                                       
+	33,                                                               
+	95,                                                               
+	33,                                                                  
+	33,                                                                 
+	33,                                                                    
+	33,                                                                   
+	33,                                                                      
+	33,                                                                  
+	33,                                                                   
+	121,                                                                             
+	121,                                                                            
 	1,                                                                
 	1,                                                                     
-	124,                                                                                     
+	130,                                                                                     
 	15,                                                                 
-	27,                                                                   
+	33,                                                                   
 	1,                                                                      
-	27,                                                                  
+	33,                                                                  
 	1,                                                                        
-	27,                                                                      
-	27,                                                                   
-	27,                                                                             
-	27,                                                                          
+	33,                                                                      
+	33,                                                                   
+	33,                                                                             
+	33,                                                                          
 	1,                                                               
 	16,                                                                             
 	1,                                                                 
-	137,                                                                       
-	188,                                                                                            
-	115,                                                                                    
-	141,                                                                                     
-	145,                                                                                        
-	189,                                                                                            
-	149,                                                                     
-	152,                                                     
-	154,                                                                       
-	30,                                                               
-	190,                                                                                        
-	159,                                                                         
-	191,                                                                                                        
-	23,                                                         
-	24,                                                                            
-	27,                                                           
-	27,                                                               
-	27,                                                                  
-	27,                                                                 
+	143,                                                                       
+	219,                                                                                            
+	121,                                                                                    
+	147,                                                                                     
+	151,                                                                                        
+	220,                                                                                            
+	155,                                                                     
+	158,                                                     
+	160,                                                                       
+	36,                                                               
+	221,                                                                                        
+	165,                                                                         
+	222,                                                                                                        
+	29,                                                         
+	30,                                                                            
+	33,                                                           
+	33,                                                               
+	33,                                                                  
+	33,                                                                 
 	4,                                                                       
-	27,                                                           
+	33,                                                           
 	17,                                                                           
-	27,                                                           
-	175,                                                                
-	27,                                                       
+	33,                                                           
+	181,                                                                
+	213,                                                                        
+	33,                                                       
 	19,                                                           
-	175,                                                            
-	178,                                                                         
-	175,                                                              
+	181,                                                            
+	184,                                                                         
+	181,                                                              
 	20,                                                                 
+	213,                                                                      
 	19,                                                               
 	21,                                                                   
-	139,                                                                             
-	33,                                                                                
-	33,                                                                                        
-	165,                                                    
-	165,                                                   
-	165,                                                     
-	165,                                                    
+	1,                                                                 
+	22,                                                               
+	33,                                                             
+	1,                                                                   
+	193,                                                                            
+	33,                                                           
+	193,                                                                  
+	33,                                                               
+	193,                                                                      
+	33,                                                             
+	200,                                                                       
+	26,                                                                    
+	203,                                                                                    
+	204,                                                                            
+	23,                                                                   
+	205,                                                                      
+	33,                                                            
+	207,                                                                 
+	25,                                                                              
+	24,                                                                                    
+	25,                                                                                       
+	27,                                                                     
+	199,                                                               
+	201,                                                               
+	202,                                                           
+	206,                                                               
+	212,                                                                                      
+	211,                                                                         
+	215,                                                                     
+	145,                                                                             
+	39,                                                                                
+	39,                                                                                        
+	201,                                                    
+	201,                                                   
+	201,                                                     
+	201,                                                    
 	0,                                                 
 }
 
@@ -18885,14 +22067,19 @@ func file_pb_data_proto_init() {
 		(*AnyTx_FrostGuardianSignatureTx)(nil),
 		(*AnyTx_GovProposalTx)(nil),
 		(*AnyTx_GovVoteTx)(nil),
+		(*AnyTx_SessionCreateTx)(nil),
+		(*AnyTx_SessionFundTx)(nil),
+		(*AnyTx_SessionWithdrawTx)(nil),
+		(*AnyTx_SessionRevokeTx)(nil),
+		(*AnyTx_OracleReportTx)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pb_data_proto_rawDesc), len(file_pb_data_proto_rawDesc)),
-			NumEnums:      22,
-			NumMessages:   170,
+			NumEnums:      28,
+			NumMessages:   195,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

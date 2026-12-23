@@ -44,7 +44,7 @@ async function mount(onSelectTx = vi.fn()) {
 }
 
 function link(id: string, scope: ParentNode = root) {
-  return scope.querySelector<HTMLAnchorElement>(`a[href^="#withdraw/${id}"]`)
+  return scope.querySelector<HTMLAnchorElement>(`a[href^="/withdraw/${id}"]`)
 }
 
 function button(label: string, scope: ParentNode) {
@@ -128,7 +128,7 @@ describe('withdrawal monitor', () => {
     const memberLink = link(member.withdraw_id, dialog)
     expect(memberLink?.textContent).toContain('1.234567')
     expect(memberLink?.textContent).toContain('USDT')
-    expect(link(offPage, dialog)?.getAttribute('href')).toBe(`#withdraw/${offPage}?node=node-1`)
+    expect(link(offPage, dialog)?.getAttribute('href')).toBe(`/withdraw/${offPage}?node=node-1`)
     expect(fetchPage).toHaveBeenCalledTimes(1)
   })
 })

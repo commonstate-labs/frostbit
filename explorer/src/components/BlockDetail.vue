@@ -194,27 +194,27 @@ function toggleRound(index: number) {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="tx in block.transactions" :key="tx.tx_id" @click="emit('txClick', tx.tx_id)" class="table-row">
-              <td class="pl-6">
+            <tr v-for="tx in block.transactions" :key="tx.tx_id" @click="emit('txClick', tx.tx_id)" class="table-row bd-tx-row">
+              <td class="pl-6 bd-c-hash" data-label="Tx Hash">
                 <code class="mono text-indigo-400 truncate-cell" :title="tx.tx_id">{{ tx.tx_id }}</code>
               </td>
-              <td><span class="type-pill">{{ tx.tx_type }}</span></td>
-              <td>
+              <td class="bd-c-type" data-label="Type"><span class="type-pill">{{ tx.tx_type }}</span></td>
+              <td class="bd-c-from" data-label="From">
                 <span v-if="tx.from_address" class="mono text-gray-500 link truncate-cell" :title="tx.from_address" @click="handleAddressClick($event, tx.from_address)">
                   {{ tx.from_address }}
                 </span>
                 <span v-else>-</span>
               </td>
-              <td>
+              <td class="bd-c-to" data-label="To">
                 <span v-if="tx.to_address" class="mono text-gray-400 link truncate-cell" :title="tx.to_address" @click="handleAddressClick($event, tx.to_address)">
                   {{ tx.to_address }}
                 </span>
                 <span v-else>-</span>
               </td>
-              <td class="text-right">
+              <td class="text-right bd-c-val" data-label="Value">
                 <span class="mono font-bold">{{ tx.value || '0' }}</span>
               </td>
-              <td class="text-right pr-6">
+              <td class="text-right pr-6 bd-c-status" data-label="Status">
                 <div :class="['status-chip', statusInfo(tx.status).class]">
                   {{ statusInfo(tx.status).label }}
                 </div>
@@ -267,11 +267,11 @@ function toggleRound(index: number) {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="(vote, vidx) in round.votes" :key="vidx" class="table-row no-hover">
-                  <td class="pl-6">
+                <tr v-for="(vote, vidx) in round.votes" :key="vidx" class="table-row no-hover bv-row">
+                  <td class="pl-6 bv-c-voter" data-label="Voter Node">
                     <code class="mono text-teal-400 truncate-cell" :title="vote.node_id">{{ vote.node_id }}</code>
                   </td>
-                  <td>
+                  <td class="bv-c-pref" data-label="Preferred Block">
                     <div class="vote-preferred">
                       <code class="mono truncate-cell" :class="vote.preferred_id === block.block_hash ? 'text-emerald-400' : 'text-gray-500'" :title="vote.preferred_id">
                         {{ vote.preferred_id }}
@@ -279,7 +279,7 @@ function toggleRound(index: number) {
                       <span v-if="vote.preferred_id === block.block_hash" class="vote-match-tag">✓</span>
                     </div>
                   </td>
-                  <td class="text-right pr-6 text-gray-500 text-xs">
+                  <td class="text-right pr-6 text-gray-500 text-xs bv-c-time" data-label="Vote Time">
                     {{ new Date(vote.timestamp).toLocaleTimeString() }}
                   </td>
                 </tr>
@@ -305,11 +305,11 @@ function toggleRound(index: number) {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(chit, idx) in block.finalization_chits.chits" :key="idx" class="table-row no-hover">
-              <td class="pl-6">
+            <tr v-for="(chit, idx) in block.finalization_chits.chits" :key="idx" class="table-row no-hover bv-row">
+              <td class="pl-6 bv-c-voter" data-label="Voter Node">
                 <code class="mono text-teal-400 truncate-cell" :title="chit.node_id">{{ chit.node_id }}</code>
               </td>
-              <td>
+              <td class="bv-c-pref" data-label="Preferred Block">
                 <div class="vote-preferred">
                   <code class="mono truncate-cell" :class="chit.preferred_id === block.block_hash ? 'text-emerald-400' : 'text-gray-500'" :title="chit.preferred_id">
                     {{ chit.preferred_id }}
@@ -317,7 +317,7 @@ function toggleRound(index: number) {
                   <span v-if="chit.preferred_id === block.block_hash" class="vote-match-tag">✓</span>
                 </div>
               </td>
-              <td class="text-right pr-6 text-gray-500 text-xs">
+              <td class="text-right pr-6 text-gray-500 text-xs bv-c-time" data-label="Vote Time">
                 {{ new Date(chit.timestamp).toLocaleTimeString() }}
               </td>
             </tr>
@@ -333,9 +333,7 @@ function toggleRound(index: number) {
 </template>
 
 <style scoped>
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-
-.block-view { display: flex; flex-direction: column; gap: 16px; font-family: 'Outfit', sans-serif; }
+.block-view { display: flex; flex-direction: column; gap: 16px; font-family: var(--font-main); }
 .block-view .panel { padding: 18px 20px; }
 
 .action-header { display: flex; flex-direction: column; gap: 10px; }
@@ -477,4 +475,91 @@ function toggleRound(index: number) {
 .round-votes { font-size: 0.7rem; color: #10b981; background: rgba(16, 185, 129, 0.1); padding: 2px 8px; border-radius: 4px; }
 .round-time { margin-left: auto; }
 .round-votes-list { border-top: 1px solid rgba(255,255,255,0.03); }
+
+@media (max-width: 768px) {
+  .block-view { gap: 8px; }
+  .block-view .panel { padding: 10px 11px; }
+  .action-header { gap: 6px; }
+  .header-main { gap: 10px; }
+  .block-orb { width: 34px; height: 34px; border-radius: 10px; }
+  .block-orb svg { width: 17px; height: 17px; }
+  .text-group h1 { font-size: 1.04rem; }
+  .text-group p { font-size: 0.78rem; }
+  .block-details-grid { gap: 8px; }
+  .section-title { margin-bottom: 8px; padding-bottom: 6px; }
+  .specs-list { gap: 6px; }
+  .spec-row { gap: 2px; }
+  .s-val-group { padding: 6px 8px; border-radius: 7px; }
+  .s-val-group code { font-size: 0.72rem; }
+  .metrics-grid {
+    gap: 1px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 9px;
+    overflow: hidden;
+  }
+  .m-box { border: 0; border-radius: 0; padding: 7px 9px; background: rgba(11, 17, 32, 0.85); }
+  .m-box.highlight { background: rgba(245, 158, 11, 0.07); }
+  .m-box:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .m-val { font-size: 0.88rem; }
+  .panel-header-sub { flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .title-meta { gap: 6px; flex-wrap: wrap; }
+  .title-meta h3 { font-size: 0.88rem; }
+  .table-wrap { overflow: visible; border-radius: 0; }
+  .premium-table, .premium-table tbody { display: block; width: 100%; table-layout: auto; }
+  .premium-table colgroup { display: none; }
+  .premium-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .premium-table tbody { display: flex; flex-direction: column; gap: 6px; }
+  .premium-table tr.table-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px 8px;
+    padding: 8px 10px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 9px;
+    background: rgba(0, 0, 0, 0.22);
+  }
+  .premium-table td {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 0 !important;
+    text-align: left !important;
+    min-width: 0;
+    font-size: 0.74rem;
+  }
+  .premium-table td[data-label]::before {
+    content: attr(data-label);
+    font-size: 0.6rem;
+    font-weight: 700;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  .bd-c-type { order: 1; }
+  .bd-c-status { order: 2; align-items: flex-end; }
+  .bd-c-hash { order: 3; }
+  .bd-c-val { order: 4; align-items: flex-end; }
+  .bd-c-from { order: 5; }
+  .bd-c-to { order: 6; }
+  .bv-c-voter { order: 1; }
+  .bv-c-time { order: 2; align-items: flex-end; }
+  .bv-c-pref { order: 3; grid-column: 1 / -1; }
+  .round-header { padding: 7px 9px; gap: 6px; }
+  .round-votes-list { padding: 6px; }
+  .offline-report-row { padding: 6px 8px; gap: 8px; }
+  .or-index { min-width: 42px; font-size: 0.74rem; }
+  .or-addr { font-size: 0.72rem; }
+  .empty-state-mini { padding: 14px 0; }
+}
 </style>

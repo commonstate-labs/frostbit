@@ -3,9 +3,10 @@ import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import {
   assetChainIconUrl,
   assetIconUrl,
+  hasMarketIcon,
 } from '../assetIcons'
 import { assetMetadataForAddress, curatedAssetIconForAddress } from '../assetMetadata'
-import { builtinAssetForAddress } from '../../../shared/assetMetadata.mjs'
+import { builtinAssetForAddress, isAssetID } from '../../../shared/assetMetadata.mjs'
 import { acquireTokenIcon } from '../safeTokenIcon'
 import { base64ToHex } from '../tokenMetadata'
 
@@ -62,8 +63,12 @@ const primaryUrl = computed(() => {
   if (curated) return curated
   if (metadata.value?.icon_url?.startsWith('/api/token-icon?')) return metadata.value.icon_url
                                                                              
-  if (builtinAssetForAddress(props.asset) || /^(BTC|ETH|BNB|TRX|BASE|ARB)$/.test(String(props.asset || '').toUpperCase())) {
+  const rawAsset = String(props.asset ?? '').trim()
+  if (builtinAssetForAddress(props.asset) || /^(BTC|ETH|BNB|TRX|BASE|ARB)$/.test(rawAsset.toUpperCase())) {
     return assetIconUrl(iconAsset.value || props.asset)
+  }
+  if (rawAsset && !isAssetID(rawAsset) && hasMarketIcon(rawAsset)) {
+    return assetIconUrl(rawAsset)
   }
   return ''
 })

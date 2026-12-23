@@ -13,10 +13,10 @@ import zh from './locales/zh'
 import { setDetailNodeContext } from './detailRoutes'
 import { clearDecimals } from './utils'
 
-const mocks = vi.hoisted(() => ({ tx: vi.fn(), withdraw: vi.fn(), migration: vi.fn(), tokens: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), mermaidRender: vi.fn(async (_id: string, _flow: string) => ({ svg: '<svg />' })) }))
+const mocks = vi.hoisted(() => ({ tx: vi.fn(), withdraw: vi.fn(), migration: vi.fn(), tokens: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), mermaidRender: vi.fn(async (_id: string, _flow: string) => ({ svg: '<svg />' })), claimEmit: { value: { withdraw_id: 'withdraw-1', asset: 'custom-asset', vault_id: 7 } as Record<string, any> } }))
 vi.mock('./api', async importOriginal => ({ ...await importOriginal<any>(), fetchTx: mocks.tx, fetchFrostWithdrawDetail: mocks.withdraw, fetchFrostMigrationDetail: mocks.migration, fetchTokens: mocks.tokens }))
 vi.mock('./useWebSocket', () => ({ subscribe: mocks.subscribe, unsubscribe: mocks.unsubscribe }))
-vi.mock('./components/frost/WithdrawClaimPanel.vue', () => ({ default: { props: ['detailManaged', 'detail', 'detailLoading', 'detailError'], emits: ['result'], template: `<button data-claim-panel :data-detail-managed="String(!!detailManaged)" @click="$emit('result', { withdraw_id: 'withdraw-1', asset: 'custom-asset', vault_id: 7 })" />` } }))
+vi.mock('./components/frost/WithdrawClaimPanel.vue', () => ({ default: { props: ['detailManaged', 'detail', 'detailLoading', 'detailError'], emits: ['result'], setup(_props: any, { emit }: any) { return { emitClaim: () => emit('result', mocks.claimEmit.value) } }, template: `<button data-claim-panel :data-detail-managed="String(!!detailManaged)" @click="emitClaim" />` } }))
 vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), render: mocks.mermaidRender } }))
 
 let app: App<Element> | undefined
@@ -30,7 +30,7 @@ function mount(component: Component, props: Record<string, any>, locale: 'en' | 
   app.mount(root)
 }
 function delayed<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(res => { resolve = res }); return { promise, resolve } }
-beforeEach(() => { vi.clearAllMocks(); mocks.tokens.mockResolvedValue({ tokens: [] }); window.location.hash = '#search' })
+beforeEach(() => { vi.clearAllMocks(); mocks.claimEmit.value = { withdraw_id: 'withdraw-1', asset: 'custom-asset', vault_id: 7 }; mocks.tokens.mockResolvedValue({ tokens: [] }); history.replaceState(null, '', '/search') })
 afterEach(() => { app?.unmount(); app = undefined; document.body.innerHTML = ''; setDetailNodeContext('') })
 
 describe('independent detail content', () => {
@@ -236,7 +236,7 @@ describe('independent detail content', () => {
     const txID = `0x${'ab'.repeat(32)}`
     mocks.tx.mockResolvedValue({ transaction: { tx_id: txID, tx_type: 'IssueToken', status: 'SUCCEED', indexed_summary, details: { symbol: 'USDT' } } })
     mount(TxDetail, { txId: txID, node: 'node:19000', presentation: 'page' }); await flush()
-    expect(root.querySelector('.holder-entry-link')?.getAttribute('href')).toBe(`#asset/${txID}?node=node%3A19000`)
+    expect(root.querySelector('.holder-entry-link')?.getAttribute('href')).toBe(`/asset/${txID}?node=node%3A19000`)
   })
   it.each([['IssueToken', 'FAILED'], ['IssueToken', 'PENDING'], ['Transaction', 'SUCCEED']])('omits holder entry for %s %s', async (tx_type, status) => {
     const txID = `0x${'ab'.repeat(32)}`
@@ -249,9 +249,9 @@ describe('independent detail content', () => {
     mocks.tx.mockResolvedValue({ transaction: { tx_id: 'linked', tx_type: 'Transaction', executed_height: 12, fee: '1000', from_address: '0xc3fafdd19991fe843bd9e577d0fab8c319dd1f6d', to_address: '0xab38d36573d597d012cb651c1889161f5a16dbe6', details: {} } })
     mount(TxDetail, { txId: 'linked', node: 'chosen-node', presentation: 'page' }); await flush()
     const hrefs = Array.from(root.querySelectorAll('a')).map(a => a.getAttribute('href'))
-    expect(hrefs).toContain('#block/12?node=chosen-node')
-    expect(hrefs).toContain('#address/0xc3fafdd19991fe843bd9e577d0fab8c319dd1f6d?node=chosen-node')
-    expect(hrefs).toContain('#address/0xab38d36573d597d012cb651c1889161f5a16dbe6?node=chosen-node')
+    expect(hrefs).toContain('/block/12?node=chosen-node')
+    expect(hrefs).toContain('/address/0xc3fafdd19991fe843bd9e577d0fab8c319dd1f6d?node=chosen-node')
+    expect(hrefs).toContain('/address/0xab38d36573d597d012cb651c1889161f5a16dbe6?node=chosen-node')
     expect(root.querySelector('.summary-card')?.textContent).toContain('0.00001 FB')
     expect(root.querySelector('.summary-card')?.textContent).not.toContain('GAS')
   })
@@ -321,9 +321,9 @@ describe('independent detail content', () => {
     expect(root.querySelector('.indexed-summary-notice')?.textContent).toContain('Explorer index')
     expect(Array.from(root.querySelectorAll('.summary-card .v'), value => value.textContent?.trim()))
       .toEqual(['# 32', '0', '0', '0.00001008 FB'])
-    expect(root.querySelector('a[href^="#block/"]')).toBeNull()
-    expect(root.querySelector(`a[href="#address/${from}?node=chosen-node"]`)).not.toBeNull()
-    expect(root.querySelector(`a[href="#address/${to}?node=chosen-node"]`)).not.toBeNull()
+    expect(root.querySelector('a[href^="/block/"]')).toBeNull()
+    expect(root.querySelector(`a[href="/address/${from}?node=chosen-node"]`)).not.toBeNull()
+    expect(root.querySelector(`a[href="/address/${to}?node=chosen-node"]`)).not.toBeNull()
     expect(root.querySelector('.value-tag')?.textContent).toContain('100000000')
     expect(root.querySelector('.value-tag')?.textContent).toContain('Asset unavailable')
     expect(root.querySelector('.value-tag')?.textContent).not.toContain('FB')
@@ -366,21 +366,21 @@ describe('independent detail content', () => {
 
 describe('search navigation', () => {
   it.each([
-    ['123', '#block/123'],
-    ['block-123-hash', '#block/block-123-hash'],
-    ['0x80773f3400667f1ea1bb1fb2f06a2adf4c8f77fa', '#address/0x80773f3400667f1ea1bb1fb2f06a2adf4c8f77fa'],
-    ['bc1' + 'a'.repeat(61), '#address/bc1' + 'a'.repeat(61)],
-    ['A'.repeat(64), '#tx/0x' + 'a'.repeat(64)],
-    [FB_ASSET_ID, '#asset/' + FB_ASSET_ID],
-    ['tx:' + FB_ASSET_ID, '#tx/' + FB_ASSET_ID],
-    ['asset:0x' + 'a'.repeat(64), '#asset/0x' + 'a'.repeat(64)],
-    ['0x' + '0'.repeat(20) + 'c'.repeat(44), '#tx/0x' + '0'.repeat(20) + 'c'.repeat(44)],
+    ['123', '/block/123'],
+    ['block-123-hash', '/block/block-123-hash'],
+    ['0x80773f3400667f1ea1bb1fb2f06a2adf4c8f77fa', '/address/0x80773f3400667f1ea1bb1fb2f06a2adf4c8f77fa'],
+    ['bc1' + 'a'.repeat(61), '/address/bc1' + 'a'.repeat(61)],
+    ['A'.repeat(64), '/tx/0x' + 'a'.repeat(64)],
+    [FB_ASSET_ID, '/asset/' + FB_ASSET_ID],
+    ['tx:' + FB_ASSET_ID, '/tx/' + FB_ASSET_ID],
+    ['asset:0x' + 'a'.repeat(64), '/asset/0x' + 'a'.repeat(64)],
+    ['0x' + '0'.repeat(20) + 'c'.repeat(44), '/tx/0x' + '0'.repeat(20) + 'c'.repeat(44)],
   ])('routes %s directly without prefetching the detail', async (query, expected) => {
     mount(SearchPanel, { nodes: ['node-1'], defaultNode: 'node-1' })
     const input = root.querySelector('input')!
     input.value = query; input.dispatchEvent(new Event('input')); await flush()
     root.querySelector<HTMLButtonElement>('.search-btn')!.click(); await flush()
-    expect(window.location.hash).toBe(expected)
+    expect(window.location.pathname + window.location.search).toBe(expected)
     expect(mocks.tx).not.toHaveBeenCalled()
     expect(mocks.withdraw).not.toHaveBeenCalled()
     app!.unmount(); app = undefined
@@ -391,9 +391,9 @@ describe('search navigation', () => {
     setDetailNodeContext('node-1')
     mount(SearchPanel, { nodes: ['node-1'], defaultNode: 'node-1' })
     mocks.subscribe.mock.calls[0]![2]({ blocks: [{ height: 42, block_hash: 'block-42-hash', miner: '0x2d11dbd87a0b7f20b9dfe4215ab3b18e37d089b2' }] }); await flush()
-    expect(root.querySelector('.block-hash')?.getAttribute('href')).toBe('#block/block-42-hash?node=node-1')
-    expect(root.querySelector('.block-height')?.getAttribute('href')).toBe('#block/42?node=node-1')
-    expect(root.querySelector('.miner-cell a')?.getAttribute('href')).toBe('#address/0x2d11dbd87a0b7f20b9dfe4215ab3b18e37d089b2?node=node-1')
+    expect(root.querySelector('.block-hash')?.getAttribute('href')).toBe('/block/block-42-hash?node=node-1')
+    expect(root.querySelector('.block-height')?.getAttribute('href')).toBe('/block/42?node=node-1')
+    expect(root.querySelector('.miner-cell a')?.getAttribute('href')).toBe('/address/0x2d11dbd87a0b7f20b9dfe4215ab3b18e37d089b2?node=node-1')
   })
 
   it('renders precise FB rewards with no token catalog, including legacy and zero rewards', async () => {
@@ -434,7 +434,7 @@ describe('search navigation', () => {
 
                                                                                 
       badge.click(); await flush()
-      expect(window.location.hash).toBe('#search')
+      expect(window.location.pathname).toBe('/search')
       const pop = document.body.querySelector('[data-testid="eco-mode-popover"]')
       expect(pop).not.toBeNull()
       expect(root.querySelector('.blocks-dashboard')?.contains(pop)).toBe(false)
@@ -556,5 +556,62 @@ describe('search navigation', () => {
     expect(latestFlow).toContain('Waiting Guardian')
     expect(latestFlow).toContain('style E1 fill:#059669')
     expect(latestFlow).toContain('style M fill:#d97706')
+  })
+
+  it('links BTC receiver in WithdrawDetailModal to mempool.space only with valid btc_network', async () => {
+    const addr = 'bc1qrfkvflhv24x9gmuznrk34zqs086ryyjd3suadc'
+    mocks.withdraw.mockResolvedValue({
+      withdraw_id: 'wd-btc-1', chain: 'btc', status: 'SIGNED', amount: '10000', receiver: addr, height: 2727,
+    })
+    mocks.claimEmit.value = { withdraw_id: 'wd-btc-1', chain: 'BTC', asset: 'btc', receiver: addr, btc_network: 'mainnet', status: 'SIGNED' }
+    mount(WithdrawDetail, { withdrawId: 'wd-btc-1', node: 'node-1', presentation: 'page', show: true })
+    await flush()
+    expect(root.querySelector('a.receiver-link')).toBeNull()
+    root.querySelector<HTMLButtonElement>('[data-claim-panel]')!.click()
+    await flush()
+    const link = root.querySelector<HTMLAnchorElement>('a.receiver-link')
+    expect(link?.getAttribute('href')).toBe(`https://mempool.space/address/${addr}`)
+    expect(link?.getAttribute('target')).toBe('_blank')
+    expect(link?.getAttribute('rel')).toBe('noopener noreferrer')
+    expect(link?.textContent?.trim()).toBe(addr)
+
+                                                        
+    app?.unmount(); app = undefined; document.body.innerHTML = ''
+    mocks.withdraw.mockResolvedValue({
+      withdraw_id: 'wd-eth-1', chain: 'eth', status: 'SIGNED', amount: '10000', receiver: '0x2222222222222222222222222222222222222222', height: 2727,
+    })
+    mocks.claimEmit.value = { withdraw_id: 'wd-eth-1', chain: 'ETH', asset: 'eth', receiver: '0x2222222222222222222222222222222222222222', btc_network: 'mainnet', status: 'SIGNED' }
+    mount(WithdrawDetail, { withdrawId: 'wd-eth-1', node: 'node-1', presentation: 'page', show: true })
+    await flush()
+    root.querySelector<HTMLButtonElement>('[data-claim-panel]')!.click()
+    await flush()
+    expect(root.querySelector('a.receiver-link')).toBeNull()
+  })
+
+  it('links BTC signed template output and change addresses in TxDetail once btc_network is known', async () => {
+    const outAddr = 'bc1qrfkvflhv24x9gmuznrk34zqs086ryyjd3suadc'
+    const changeAddr = 'bc1p4vj5h0xyxrq5g0809625l0ryesup2tww643g0zn5u4wvvmp0nrssl20r9s'
+    const tpl = JSON.stringify({
+      inputs: [{ txid: 'aa'.repeat(32), vout: 0, amount: '20000' }],
+      outputs: [{ address: outAddr, amount: '7313' }, { address: changeAddr, amount: '10000' }],
+      fee: '2687', change: '10000', change_address: changeAddr,
+    })
+    mocks.tx.mockResolvedValue({
+      transaction: {
+        tx_id: 'tx-signed-btc', tx_type: 'FrostWithdrawSigned', status: 'SUCCEED',
+        details: { chain: 'btc', signed_result_kind: 'btc_raw_tx', withdraw_ids: ['wd-btc-signed'], template_data: tpl },
+      },
+    })
+    mocks.claimEmit.value = { withdraw_id: 'wd-btc-signed', chain: 'BTC', btc_network: 'mainnet', status: 'SIGNED' }
+    mount(TxDetail, { txId: 'tx-signed-btc', node: 'node-1', presentation: 'page' })
+    await flush()
+    root.querySelector<HTMLButtonElement>('.expand-btn')!.click()
+    await flush()
+    expect(root.querySelector('a.tf-v-link')).toBeNull()
+
+    root.querySelector<HTMLButtonElement>('[data-claim-panel]')!.click()
+    await flush()
+    expect(root.querySelector(`a.tf-v-link[href="https://mempool.space/address/${outAddr}"]`)).not.toBeNull()
+    expect(root.querySelectorAll(`a.tf-v-link[href="https://mempool.space/address/${changeAddr}"]`).length).toBe(2)
   })
 })

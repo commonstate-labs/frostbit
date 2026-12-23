@@ -161,7 +161,7 @@ func (nm *NetworkManager) PrintStatus() {
 			nodeType = "Byzantine"
 		}
 
-		Logf("Node %d (%s): LastAccepted=%d, Current=%d, Block=%s\n",
+		Logf("Node %s (%s): LastAccepted=%d, Current=%d, Block=%s\n",
 			id, nodeType, lastHeight, currentHeight, lastAccepted)
 
 		if lastHeight > 0 {
@@ -229,7 +229,7 @@ func (nm *NetworkManager) PrintFinalResults() {
 			if nm.nodes[id].IsByzantine {
 				nodeType = "Byzantine"
 			}
-			Logf("Node %3d (%s): %s\n", id, nodeType, strings.Join(chain, " -> "))
+			Logf("Node %3s (%s): %s\n", id, nodeType, strings.Join(chain, " -> "))
 		}
 	}
 

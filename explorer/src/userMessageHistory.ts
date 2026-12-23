@@ -1,8 +1,8 @@
 import { reactive, watch, onUnmounted, type Ref } from 'vue'
 import { wallet } from './walletStore'
 import { baseHttp } from './explorerStore'
-import { local20Wallet, local20ChainId } from './local20Wallet'
-import { isLocal20Node } from './local20Network'
+import { local20Wallet } from './local20Wallet'
+import { activeWalletChainHex, isLocal20Node } from './local20Network'
 import { cacheMessagePage, cachedGroup, messageScope, type MessagePage } from './userMessageCache'
 
 export const messageHistory = reactive({ address: '', network: '', version: 0, gap: false, error: '', syncing: false })
@@ -13,15 +13,23 @@ export function useMessageHistory(node: Ref<string>) {
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let controller: AbortController | undefined
-  const stop = watch([() => wallet.connected ? wallet.address : '', () => local20Wallet.chainId, () => baseHttp(), node], () => {
+  const stop = watch([
+    () => wallet.connected ? wallet.address : '',
+    () => local20Wallet.chainId,
+    () => activeWalletChainHex(),
+    () => isLocal20Node(node.value),
+    () => baseHttp(),
+    node,
+  ], () => {
     const current = ++generation
     clearTimeout(timer); controller?.abort()
     Object.assign(messageHistory, { address: '', network: '', gap: false, error: '', syncing: false })
     const address = wallet.connected ? wallet.address.toLowerCase() : ''
     const backend = baseHttp()
-    if (!address || local20Wallet.chainId !== local20ChainId || !isLocal20Node(node.value) || (backend && backend !== window.location.origin)) return
+    const chainHex = activeWalletChainHex()
+    if (!address || local20Wallet.chainId !== chainHex || !isLocal20Node(node.value) || (backend && backend !== window.location.origin)) return
     messageHistory.address = address
-    const bookmark = `frostbit-message-network/${backend || window.location.origin}/${local20ChainId}/${address}`
+    const bookmark = `frostbit-message-network/${backend || window.location.origin}/${chainHex}/${address}`
     try { messageHistory.network = localStorage.getItem(bookmark) || '' } catch {                                                 }
     messageHistory.version++
     async function get(params: Record<string, string>): Promise<MessagePage> {

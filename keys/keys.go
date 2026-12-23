@@ -2463,3 +2463,132 @@ func KeyArchiveGovVote(id uint64, voter string) string {
 func KeyArchiveGovVotePrefix(id uint64) string {
 	return fmt.Sprintf("%s%020d_", pfxArchiveGovVote, id)
 }
+
+                                                                                                     
+
+var (
+	pfxMinerSecp256k1Owner = regState("miner_secp_owner_", "Global unique binding of miner secp256k1 transport public key")
+	pfxSession             = regState("session_rec_", "Session Key scheme-B custody record")
+	pfxSessionOwner        = regState("session_owner_", "Owner to Session ID index")
+	pfxSessionExpiry       = regState("session_expiry_", "Height-indexed Session expiry queue")
+	pfxSessionOpenSpot     = regState("session_open_spot_", "Session-scoped open spot order index")
+	pfxSessionOpenFuture   = regState("session_open_future_", "Session-scoped open future order index")
+)
+
+func KeyMinerSecp256k1PublicKeyOwner(pubBytes []byte) string {
+	return pfxMinerSecp256k1Owner + hex.EncodeToString(pubBytes)
+}
+
+func KeySession(sessionID string) string { return pfxSession + sessionID }
+func KeySessionPrefix() string           { return pfxSession }
+
+func KeyOwnerSession(owner, sessionID string) string { return pfxSessionOwner + owner + "_" + sessionID }
+func KeyOwnerSessionPrefix(owner string) string      { return pfxSessionOwner + owner + "_" }
+
+func KeySessionExpiry(height uint64, sessionID string) string {
+	return fmt.Sprintf("%s%020d_%s", pfxSessionExpiry, height, sessionID)
+}
+func KeySessionExpiryPrefix(height uint64) string {
+	return fmt.Sprintf("%s%020d_", pfxSessionExpiry, height)
+}
+
+func KeySessionOpenSpotOrder(sessionID, orderID string) string {
+	return pfxSessionOpenSpot + sessionID + "_" + orderID
+}
+func KeySessionOpenSpotOrderPrefix(sessionID string) string { return pfxSessionOpenSpot + sessionID + "_" }
+
+func KeySessionOpenFutureOrder(sessionID, orderID string) string {
+	return pfxSessionOpenFuture + sessionID + "_" + orderID
+}
+func KeySessionOpenFutureOrderPrefix(sessionID string) string {
+	return pfxSessionOpenFuture + sessionID + "_"
+}
+
+                                                                                                        
+
+var (
+	pfxOracleMeta         = regState("oracle_meta", "Oracle global configuration and version")
+	pfxOracleModule       = regState("oracle_mod_", "Oracle WASM parser module registry")
+	pfxOracleSource       = regState("oracle_src_", "Oracle external upstream source registry")
+	pfxOracleFeed         = regState("oracle_feed_", "Oracle price feed configuration")
+	pfxOracleMarket       = regState("oracle_mkt_", "Oracle-governed perpetual market registry")
+	pfxOracleFeedMarket   = regState("oracle_f2m_", "Reverse index from FeedID to dependent perpetual pairs")
+	pfxOracleFeedState    = regState("oracle_price_", "Latest consensus feed price and jump confirmation state")
+	pfxOracleMarketRT     = regState("oracle_rt_", "Perpetual market session mode, protection, and closed ref price")
+	pfxOracleRoundReport  = regState("oracle_rnd_", "Per-round per-validator oracle report (GC after retain window)")
+	pfxOracleScheduleDue  = regState("oracle_sched_", "UTC timestamp schedule boundary index for traditional markets")
+	pfxOracleLifecycleDue = regState("oracle_life_due_", "Height-indexed oracle market activate/settle due queue")
+	pfxOraclePendingSplit = regState("oracle_split_", "Pending delayed corporate split action per pair")
+	pfxFutureMarketOI     = regState("future_oi_", "Per-market O(1) open interest accumulator")
+	pfxFuturePosFIFO      = regState("fpos_fifo_", "v1.1 per-(owner,pair,side) FIFO ordered open position index")
+	pfxFuturePosMeta      = regState("fpos_meta_", "v1.1 per-(owner,pair,side) monotonic fifo_seq and open position count")
+	pfxBuybackConfig      = regState("buyback_cfg", "FB periodic buyback and burn configuration")
+	pfxBuybackState       = regState("buyback_state", "FB buyback spot reference EMA and cumulative burn counters")
+	pfxOracleRoundHistory = regKV("oracle_hist_rnd_", "KV-only historical settled oracle round prices")
+	pfxBuybackHistory     = regKV("buyback_hist_", "KV-only historical FB buyback and rent burn records")
+)
+
+func KeyOracleMeta() string                { return pfxOracleMeta }
+func KeyOracleModule(id string) string     { return pfxOracleModule + id }
+func KeyOracleModulePrefix() string        { return pfxOracleModule }
+func KeyOracleSource(id string) string     { return pfxOracleSource + id }
+func KeyOracleSourcePrefix() string        { return pfxOracleSource }
+func KeyOracleFeed(id string) string       { return pfxOracleFeed + id }
+func KeyOracleFeedPrefix() string          { return pfxOracleFeed }
+func KeyOracleMarket(pair string) string   { return pfxOracleMarket + pair }
+func KeyOracleMarketPrefix() string        { return pfxOracleMarket }
+func KeyOracleFeedMarket(feedID, pair string) string {
+	return pfxOracleFeedMarket + feedID + "|" + pair
+}
+func KeyOracleFeedMarketPrefix(feedID string) string { return pfxOracleFeedMarket + feedID + "|" }
+func KeyOracleFeedMarketFamilyPrefix() string        { return pfxOracleFeedMarket }
+func KeyOracleFeedState(feedID string) string        { return pfxOracleFeedState + feedID }
+func KeyOracleFeedStatePrefix() string               { return pfxOracleFeedState }
+func KeyOracleMarketRuntime(pair string) string      { return pfxOracleMarketRT + pair }
+func KeyOracleMarketRuntimePrefix() string           { return pfxOracleMarketRT }
+func KeyOracleRoundReport(round uint64, validator string) string {
+	return fmt.Sprintf("%s%020d_%s", pfxOracleRoundReport, round, validator)
+}
+func KeyOracleRoundReportPrefix(round uint64) string {
+	return fmt.Sprintf("%s%020d_", pfxOracleRoundReport, round)
+}
+func KeyOracleScheduleDue(tsSec int64, pair string) string {
+	u := uint64(0)
+	if tsSec > 0 {
+		u = uint64(tsSec)
+	}
+	return fmt.Sprintf("%s%020d_%s", pfxOracleScheduleDue, u, pair)
+}
+func KeyOracleScheduleDuePrefix() string { return pfxOracleScheduleDue }
+func KeyOracleLifecycleDue(height uint64, pair string) string {
+	return fmt.Sprintf("%s%020d_%s", pfxOracleLifecycleDue, height, pair)
+}
+func KeyOracleLifecycleDuePrefix(height uint64) string {
+	return fmt.Sprintf("%s%020d_", pfxOracleLifecycleDue, height)
+}
+func KeyOraclePendingSplit(pair string) string { return pfxOraclePendingSplit + pair }
+func KeyFutureMarketOI(pair string) string {
+	return pfxFutureMarketOI + pair
+}
+func KeyFuturePosFIFO(owner, pair string, side int32, fifoSeq uint64) string {
+	return fmt.Sprintf("%s%s|%s|%d|%020d", pfxFuturePosFIFO, owner, pair, side, fifoSeq)
+}
+func KeyFuturePosFIFOPrefix(owner, pair string, side int32) string {
+	return fmt.Sprintf("%s%s|%s|%d|", pfxFuturePosFIFO, owner, pair, side)
+}
+func KeyFuturePosFIFOGlobalPrefix() string { return pfxFuturePosFIFO }
+func KeyFuturePosMeta(owner, pair string, side int32) string {
+	return fmt.Sprintf("%s%s|%s|%d", pfxFuturePosMeta, owner, pair, side)
+}
+func KeyFuturePosMetaPrefix() string { return pfxFuturePosMeta }
+func KeyBuybackConfig() string       { return pfxBuybackConfig }
+func KeyBuybackState() string  { return pfxBuybackState }
+
+func KeyOracleRoundHistory(round uint64, feedID string) string {
+	return fmt.Sprintf("%s%020d_%s", pfxOracleRoundHistory, round, feedID)
+}
+func KeyOracleRoundHistoryPrefix() string { return pfxOracleRoundHistory }
+func KeyBuybackRecord(height uint64, seq uint32) string {
+	return fmt.Sprintf("%s%020d_%04d", pfxBuybackHistory, height, seq)
+}
+func KeyBuybackRecordPrefix() string { return pfxBuybackHistory }

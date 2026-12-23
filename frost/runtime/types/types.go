@@ -18,6 +18,7 @@ type LocalIdentity interface {
 	PublicKeyBytes() []byte
 	SignFrostEnvelope(*pb.FrostEnvelope) error
 	DecryptECIES([]byte) ([]byte, error)
+	SignAnyTx(*pb.AnyTx) (string, error)
 }
 
                                                                                                          

@@ -259,13 +259,44 @@ func (c *blockPriceFeedCollector) changedPairs() (map[string]bool, map[string]bo
 	return spotChanged, futureChanged
 }
 
+func (c *blockPriceFeedCollector) spotPairVWAPAndQuoteVolume(pair string) (*big.Int, *big.Int) {
+	if c == nil {
+		return nil, nil
+	}
+	acc := c.spot[pair]
+	if acc == nil || acc.totalQuote == nil || acc.totalQuote.Sign() <= 0 {
+		return nil, nil
+	}
+	price, err := acc.price()
+	if err != nil || price == nil || price.Sign() <= 0 {
+		return nil, nil
+	}
+	return price, new(big.Int).Set(acc.totalQuote)
+}
+
+func (c *blockPriceFeedCollector) futurePairVWAPAndQuoteVolume(pair string) (*big.Int, *big.Int) {
+	if c == nil {
+		return nil, nil
+	}
+	acc := c.future[pair]
+	if acc == nil || acc.totalQuote == nil || acc.totalQuote.Sign() <= 0 {
+		return nil, nil
+	}
+	price, err := acc.price()
+	if err != nil || price == nil || price.Sign() <= 0 {
+		return nil, nil
+	}
+	return price, new(big.Int).Set(acc.totalQuote)
+}
+
 func shouldRefundRuntimeFee(tx *pb.AnyTx, rc *Receipt) bool {
 	if tx == nil || rc == nil || rc.Status != "SUCCEED" {
 		return false
 	}
 	switch tx.GetContent().(type) {
 	case *pb.AnyTx_FrostWithdrawClaimTx, *pb.AnyTx_FrostWithdrawSignedTx,
-		*pb.AnyTx_WitnessVoteTx, *pb.AnyTx_ArbitrationVoteTx:
+		*pb.AnyTx_WitnessVoteTx, *pb.AnyTx_ArbitrationVoteTx,
+		*pb.AnyTx_OracleReportTx:
 		return true
 	default:
 		return false

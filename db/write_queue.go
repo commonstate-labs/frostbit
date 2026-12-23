@@ -407,9 +407,9 @@ func (manager *Manager) logWriteQueueStats(prev writeQueueMetricsSnapshot, inter
 		msg += " topBlockedKeys=" + strings.Join(topBlockedKeys, ",")
 	}
 	if manager.Logger != nil {
-		manager.Logger.Info(msg)
+		manager.Logger.Info("%s", msg)
 	} else {
-		logs.Info(msg)
+		logs.Info("%s", msg)
 	}
 	return cur
 }

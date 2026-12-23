@@ -1,6 +1,6 @@
 import { ZeroAddress } from 'ethers'
 import { FB_ASSET_ID } from '../../shared/assetMetadata.mjs'
-import type { AddressResponse, FBExchangeAssetConfig, FBExchangeChainConfig } from './types'
+import type { AddressResponse, FBExchangeAssetConfig, FBExchangeChainConfig, FBExchangeConfig } from './types'
 import { isCanonicalDexAccountAddress } from './dexAccountAddress'
 import { claimTronBase58, normalizeClaimAddress, unsignedInteger } from './withdrawClaim'
 
@@ -246,4 +246,106 @@ export function classifyAvailableFB(
       : 'unknown'
   }
   return 'zero'
+}
+
+export interface PendingFBExchange {
+  version: 1
+  chain: string
+  chainID: string
+  receiver: string
+  token: string
+  fbTo: string
+  fbCostRaw: string
+  minFBRaw: string
+  depositAmountRaw: string
+  vault: string
+  vaultID: number
+  hash: string
+}
+
+export interface SameChainFBPlan {
+  asset: FBExchangeAssetConfig
+  chainCfg: FBExchangeChainConfig
+  isToken: boolean
+  minFBRaw: bigint
+  minFBDisplay: string
+  fbCostRaw: bigint
+  fbCostDisplay: string
+  inputRaw: bigint | null
+  depositAmountRaw: bigint | null
+  depositDisplay: string
+  enough: boolean
+  evmTx: EVMExchangeTx | null
+  tronIntent: TRONExchangeIntent | null
+}
+
+const FB_PENDING_MAX_BYTES = 2048
+
+export function fbPendingStorageKey(identity: string): string {
+  return `dex-pending-fb-exchange-v1:${identity}`
+}
+
+export function resolveSameChainFBPlan(
+  config: FBExchangeConfig | null | undefined,
+  chain: string,
+  contract: string,
+  receiver: string,
+  amountDisplay: string,
+  decimals: number | null,
+): SameChainFBPlan | null {
+  if (!config?.enabled || !Array.isArray(config.assets)) return null
+  const asset = matchFBExchangeAsset(config.assets, chain)
+  const chainCfg = asset ? config.chains?.[asset.chain] : undefined
+  const isEVM = Boolean(asset && isEVMExchangeChain(asset.chain))
+  const isTRON = asset?.chain === 'trx'
+  if (!asset || !chainCfg?.receive_address?.trim() || (!isEVM && !isTRON) || (isEVM && !chainCfg.evm_chain_id)) return null
+  const isToken = Boolean(contract.trim())
+  const minFBRaw = resolveMinFBRaw(config.min_fb)
+  let fbCostRaw: bigint
+  try { fbCostRaw = quoteRequiredExternalAmount(minFBRaw, asset) } catch { return null }
+  const minFBDisplay = formatScaledDecimal(minFBRaw, FB_EXCHANGE_DECIMALS)
+  const fbCostDisplay = formatScaledDecimal(fbCostRaw, asset.decimals)
+  let inputRaw: bigint | null = null
+  if (decimals !== null && Number.isInteger(decimals) && decimals >= 0) {
+    try { inputRaw = parseDecimalToScaled(amountDisplay, decimals) } catch { inputRaw = null }
+  }
+  const enough = isToken ? Boolean(inputRaw && inputRaw > 0n) : Boolean(inputRaw && inputRaw > fbCostRaw)
+  const depositAmountRaw = enough ? (isToken ? inputRaw! : inputRaw! - fbCostRaw) : null
+  const depositDisplay = depositAmountRaw !== null && decimals !== null ? formatScaledDecimal(depositAmountRaw, decimals) : ''
+  let evmTx: EVMExchangeTx | null = null
+  let tronIntent: TRONExchangeIntent | null = null
+  try {
+    const memo = encodeFBExchangeMemo(receiver, config.memo_prefix || FB_EXCHANGE_DEFAULT_MEMO_PREFIX)
+    if (isEVM) evmTx = buildEVMNativeExchangeTx(chainCfg, fbCostRaw, memo.memoHex)
+    else tronIntent = buildTRONExchangeIntent(chainCfg, asset, fbCostRaw, memo.memoText)
+  } catch {                                                                                 }
+  return { asset, chainCfg, isToken, minFBRaw, minFBDisplay, fbCostRaw, fbCostDisplay, inputRaw, depositAmountRaw, depositDisplay, enough, evmTx, tronIntent }
+}
+
+export function parsePendingFBExchange(raw: string, expectedChain: string): PendingFBExchange {
+  if (!raw || raw.length > FB_PENDING_MAX_BYTES) throw new Error('Invalid saved FB purchase record')
+  const record = JSON.parse(raw) as Partial<PendingFBExchange>
+  const chain = expectedChain.trim().toUpperCase()
+  const tron = chain === 'TRX'
+  if (!record || typeof record !== 'object' || Array.isArray(record) || record.version !== 1
+    || record.chain !== chain || typeof record.receiver !== 'string' || !record.receiver || record.receiver.length > 256
+    || !Number.isSafeInteger(record.vaultID) || record.vaultID! < 0 || record.vaultID! > 0xffffffff
+    || typeof record.hash !== 'string' || typeof record.fbTo !== 'string' || typeof record.token !== 'string' || typeof record.vault !== 'string') {
+    throw new Error('Invalid saved FB purchase record')
+  }
+  const chainID = unsignedInteger(record.chainID!, 'chain ID', true).toString()
+  const fbCostRaw = unsignedInteger(record.fbCostRaw!, 'FB cost', true).toString()
+  const minFBRaw = unsignedInteger(record.minFBRaw!, 'min FB', true).toString()
+  const depositAmountRaw = unsignedInteger(record.depositAmountRaw!, 'deposit amount', true).toString()
+  const token = normalizeClaimAddress(record.token, tron)
+  const fbTo = normalizeClaimAddress(record.fbTo, tron)
+  const vault = normalizeClaimAddress(record.vault, tron)
+  const hash = normalizePendingHash(record.hash, tron)
+  return { version: 1, chain, chainID, receiver: record.receiver, token, fbTo, fbCostRaw, minFBRaw, depositAmountRaw, vault, vaultID: record.vaultID!, hash }
+}
+
+function normalizePendingHash(hash: string, tron: boolean): string {
+  if (!/^(?:0x)?[a-fA-F0-9]{64}$/.test(hash)) throw new Error('Invalid saved FB purchase hash')
+  const clean = hash.replace(/^0x/, '').toLowerCase()
+  return tron ? clean : `0x${clean}`
 }

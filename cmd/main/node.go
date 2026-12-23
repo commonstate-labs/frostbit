@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/mldsa"
 	"crypto/subtle"
 	"crypto/tls"
 	"dex/arbitrage"
@@ -54,6 +55,8 @@ type NodeInstance struct {
 	observerReplayFromGenesis   bool
 	ID                          int
 	KeyManager                  *utils.KeyManager
+	PQPrivateKey                *mldsa.PrivateKey
+	TxSigner                    txverify.AccountTxSigner
 	ArbitrageKeyManager         *utils.KeyManager
 	ArbitrageAddress            string
 	Address                     string
@@ -84,6 +87,7 @@ type NodeInstance struct {
 	NetworkChainID              uint64                                                                        
 	FrostPeerManifestDigest     []byte                                                                         
 	WitnessService              *witness.Service                           
+	OracleReporterStop          func()                                                                              
 	EventsHub                   *eventsHub                                                                 
 	Emergency                   *lifecycle.EmergencyStop                                                                
 	Logger                      logs.Logger
@@ -115,19 +119,30 @@ func buildCertSignTx(address string, checkpointHeight uint64, signerIndex uint32
 	if keyManager == nil {
 		return nil, fmt.Errorf("missing key manager")
 	}
+	return buildCertSignTxWithSigner(0, address, checkpointHeight, signerIndex, digest, blsSignature, txverify.NewSecp256k1TxSigner(keyManager))
+}
+
+func buildCertSignTxWithSigner(chainID uint64, address string, checkpointHeight uint64, signerIndex uint32, digest, blsSignature []byte, txSigner txverify.AccountTxSigner) (*pb.AnyTx, error) {
+	if txSigner == nil {
+		return nil, fmt.Errorf("missing tx signer")
+	}
+	if address == "" {
+		address = txSigner.Address()
+	}
 	tx := &pb.AnyTx{Content: &pb.AnyTx_CertSignTx{CertSignTx: &pb.CertSignTx{
 		Base: &pb.BaseMessage{
 			FromAddress: address,
 			                                                                                          
-			Nonce: checkpointHeight,
-			Fee:   "1000",
+			Nonce:   checkpointHeight,
+			Fee:     "1000",
+			ChainId: chainID,
 		},
 		CheckpointHeight: checkpointHeight,
 		SignerIndex:      signerIndex,
 		BlsSignature:     append([]byte(nil), blsSignature...),
 		CheckpointDigest: append([]byte(nil), digest...),
 	}}}
-	if _, err := txverify.SignWithKeyManager(tx, keyManager); err != nil {
+	if _, err := txSigner.SignAnyTx(tx); err != nil {
 		return nil, err
 	}
 	return tx, nil
@@ -186,7 +201,23 @@ func handleCertDigestReady(
 	submitTx func(*pb.AnyTx) error,
 	broadcastTx func(*pb.AnyTx),
 ) {
-	if !isActive || submitTx == nil || keyMgr == nil || getPendingMiner == nil {
+	handleCertDigestReadyWithSigner(chainID, address, cpHeight, digest, signerIndex, isActive, getPendingMiner, keyMgr, txverify.NewSecp256k1TxSigner(keyMgr), submitTx, broadcastTx)
+}
+
+func handleCertDigestReadyWithSigner(
+	chainID uint64,
+	address string,
+	cpHeight uint64,
+	digest []byte,
+	signerIndex uint32,
+	isActive bool,
+	getPendingMiner func(uint64, string) ([]byte, uint32, bool),
+	keyMgr *utils.KeyManager,
+	txSigner txverify.AccountTxSigner,
+	submitTx func(*pb.AnyTx) error,
+	broadcastTx func(*pb.AnyTx),
+) {
+	if !isActive || submitTx == nil || keyMgr == nil || txSigner == nil || getPendingMiner == nil {
 		return
 	}
 	myPubBytes, expectedIndex, found := getPendingMiner(cpHeight, address)
@@ -199,7 +230,7 @@ func handleCertDigestReady(
 		logs.Error("[CertChain] Auto-sign/pre-verify failed (signer=%d cp=%d): %v", signerIndex, cpHeight, err)
 		return
 	}
-	anyTx, signErr := buildCertSignTx(address, cpHeight, signerIndex, digest, blsSig, keyMgr)
+	anyTx, signErr := buildCertSignTxWithSigner(chainID, address, cpHeight, signerIndex, digest, blsSig, txSigner)
 	if signErr != nil {
 		logs.Warn("[CertChain] Auto-sign tx failed: %v", signErr)
 		return
@@ -237,10 +268,18 @@ func safePreservedMinerEndpoint(raw string) string {
 
                                                                                                            
 func buildBLS12381MinerInfoTx(chainID uint64, account *pb.Account, keyMgr *utils.KeyManager) (*pb.AnyTx, error) {
-	if chainID == 0 || account == nil || keyMgr == nil || !keyMgr.HasPrivateKey() {
+	return buildBLS12381MinerInfoTxWithSigner(chainID, account, keyMgr, txverify.NewSecp256k1TxSigner(keyMgr))
+}
+
+                                                                                                                         
+func buildBLS12381MinerInfoTxWithSigner(chainID uint64, account *pb.Account, keyMgr *utils.KeyManager, txSigner txverify.AccountTxSigner) (*pb.AnyTx, error) {
+	if chainID == 0 || account == nil || keyMgr == nil || !keyMgr.HasPrivateKey() || txSigner == nil {
 		return nil, fmt.Errorf("missing BLS12-381 auto-register dependencies")
 	}
-	addr := keyMgr.GetAddress()
+	addr := txSigner.Address()
+	if addr == "" {
+		return nil, fmt.Errorf("missing tx signer address")
+	}
 	if account.Address != "" && account.Address != addr {
 		return nil, fmt.Errorf("account address %s does not match local key %s", account.Address, addr)
 	}
@@ -263,7 +302,7 @@ func buildBLS12381MinerInfoTx(chainID uint64, account *pb.Account, keyMgr *utils
 		Bls12381PublicKey: pk96,
 		Bls12381Proof:     pop,
 	}}}
-	if _, err := txverify.SignWithKeyManager(tx, keyMgr); err != nil {
+	if _, err := txSigner.SignAnyTx(tx); err != nil {
 		return nil, fmt.Errorf("sign BLS12-381 MinerInfoTx: %w", err)
 	}
 	return tx, nil
@@ -275,6 +314,7 @@ type bls12381AutoRegistrar struct {
 	chainID       uint64
 	address       string
 	keyMgr        *utils.KeyManager
+	txSigner      txverify.AccountTxSigner
 	localPK96     []byte
 	getAccount    func(string) (*pb.Account, error)
 	isMinerInLive func(string) bool
@@ -296,14 +336,31 @@ func newBLS12381AutoRegistrar(
 	submitTx func(*pb.AnyTx) error,
 	broadcastTx func(*pb.AnyTx),
 ) *bls12381AutoRegistrar {
+	return newBLS12381AutoRegistrarWithSigner(chainID, address, keyMgr, txverify.NewSecp256k1TxSigner(keyMgr), getAccount, isMinerInLive, submitTx, broadcastTx)
+}
+
+func newBLS12381AutoRegistrarWithSigner(
+	chainID uint64,
+	address string,
+	keyMgr *utils.KeyManager,
+	txSigner txverify.AccountTxSigner,
+	getAccount func(string) (*pb.Account, error),
+	isMinerInLive func(string) bool,
+	submitTx func(*pb.AnyTx) error,
+	broadcastTx func(*pb.AnyTx),
+) *bls12381AutoRegistrar {
 	var pk96 []byte
 	if keyMgr != nil {
 		pk96 = keyMgr.GetBLS12381PublicKeyBytes()
+	}
+	if txSigner == nil && keyMgr != nil {
+		txSigner = txverify.NewSecp256k1TxSigner(keyMgr)
 	}
 	return &bls12381AutoRegistrar{
 		chainID:       chainID,
 		address:       address,
 		keyMgr:        keyMgr,
+		txSigner:      txSigner,
 		localPK96:     pk96,
 		getAccount:    getAccount,
 		isMinerInLive: isMinerInLive,
@@ -377,7 +434,11 @@ func (r *bls12381AutoRegistrar) TrySubmit(finalizedHeight uint64) (bool, error) 
 	if r.submittedOnce && finalizedHeight < r.lastSubmitHeight+bls12381AutoRegisterCooldownBlocks {
 		return false, nil
 	}
-	tx, err := buildBLS12381MinerInfoTx(r.chainID, account, r.keyMgr)
+	txSigner := r.txSigner
+	if txSigner == nil {
+		txSigner = txverify.NewSecp256k1TxSigner(r.keyMgr)
+	}
+	tx, err := buildBLS12381MinerInfoTxWithSigner(r.chainID, account, r.keyMgr, txSigner)
 	if err != nil {
 		logs.Warn("[BLS12-381] Build auto-register MinerInfoTx failed: %v", err)
 		return false, err
@@ -438,6 +499,44 @@ func wrapHandlerWithLatencyMetrics(node *NodeInstance, mux *http.ServeMux, next 
 	})
 }
 
+                                                                                                                       
+                                                                                                                                        
+func validatePQMinerOnChainKeys(dbManager *db.Manager, pqAddr string, keyMgr *utils.KeyManager) error {
+	if dbManager == nil || keyMgr == nil || !protocol.IsCanonicalPQAddress(pqAddr) {
+		return nil
+	}
+	var acc *pb.Account
+	if raw, exists, err := dbManager.GetState(keys.KeyAccount(pqAddr)); err != nil {
+		return fmt.Errorf("read pq1 miner account %s from state: %w", pqAddr, err)
+	} else if exists && len(raw) > 0 {
+		acc = &pb.Account{}
+		if err := proto.Unmarshal(raw, acc); err != nil {
+			return fmt.Errorf("decode pq1 miner account %s: %w", pqAddr, err)
+		}
+	} else if loaded, err := dbManager.GetAccount(pqAddr); err == nil && loaded != nil {
+		acc = loaded
+	}
+	return validatePQMinerOnChainAccount(pqAddr, acc, keyMgr)
+}
+
+func validatePQMinerOnChainAccount(pqAddr string, acc *pb.Account, keyMgr *utils.KeyManager) error {
+	if acc == nil || !acc.IsMiner || keyMgr == nil {
+		return nil
+	}
+	pubKeys := acc.GetPublicKeys().GetKeys()
+	gotSecp := pubKeys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)]
+	wantSecp := keyMgr.PublicKeyBytes()
+	if !bytes.Equal(gotSecp, wantSecp) {
+		return fmt.Errorf("pq1 miner %s on-chain secp256k1 public key does not match local KeyManager", pqAddr)
+	}
+	gotBLS := pubKeys[int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2)]
+	wantBLS := keyMgr.GetBLS12381PublicKeyBytes()
+	if !bytes.Equal(gotBLS, wantBLS) {
+		return fmt.Errorf("pq1 miner %s on-chain BLS12-381 public key does not match local KeyManager", pqAddr)
+	}
+	return nil
+}
+
                         
 func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) error {
 	node.ServerConfig = cfg.Server
@@ -451,7 +550,18 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 	if keyMgr == nil || !keyMgr.HasPrivateKey() {
 		return fmt.Errorf("node runtime identity is missing")
 	}
-	node.Address = keyMgr.GetAddress()
+	if node.TxSigner == nil {
+		if node.PQPrivateKey != nil {
+			signer, err := txverify.NewMLDSA65TxSigner(node.PQPrivateKey)
+			if err != nil {
+				return fmt.Errorf("initialize PQ tx signer: %w", err)
+			}
+			node.TxSigner = signer
+		} else {
+			node.TxSigner = txverify.NewSecp256k1TxSigner(keyMgr)
+		}
+	}
+	node.Address = node.TxSigner.Address()
 	var arbitrageKeyMgr *utils.KeyManager
 	if cfg.Arbitrage.Enabled {
 		if node.ArbitrageKeyManager == nil || !node.ArbitrageKeyManager.HasPrivateKey() {
@@ -479,6 +589,12 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 		return fmt.Errorf("failed to init db: %v", err)
 	}
 	node.DBManager = dbManager
+	if node.PQPrivateKey != nil {
+		if err := validatePQMinerOnChainKeys(dbManager, node.Address, keyMgr); err != nil {
+			dbManager.Close()
+			return err
+		}
+	}
 	if node.observerReplayFromGenesis {
 		if err := checkObserverAccount(dbManager.GetState, node.Address); err != nil {
 			dbManager.Close()
@@ -540,7 +656,9 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 			return fmt.Errorf("configure observer sync peers: %w", err)
 		}
 	}
-	if err := senderManager.ConfigureServiceIdentity(keyMgr, node.AdvertiseAddr, chainID); err != nil {
+	if protocol.IsCanonicalPQAddress(node.Address) {
+		node.Logger.Info("[ServicePeer] pq1 矿工 %s 暂未接入 secp256k1 service peer 数据面，跳过", node.Address)
+	} else if err := senderManager.ConfigureServiceIdentity(keyMgr, node.AdvertiseAddr, chainID); err != nil {
 		                                                                       
 		                                                                         
 		                                                    
@@ -650,6 +768,7 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 				                                                                                                                                                    
 				localTxPool := txPool
 				localKeyMgr := keyMgr
+				localTxSigner := node.TxSigner
 				localSenderMgr := senderManager
 				localCertTracker := certTracker
 				localDBMgr := dbManager
@@ -658,7 +777,7 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 				isObserver := cfg.ExplorerObserver || node.observerReplayFromGenesis
 				node.startCertSigning = func() {
 					certTracker.SetOnDigestReady(node.Address, func(cpHeight uint64, digest []byte, signerIndex uint32, isActive bool) {
-						handleCertDigestReady(
+						handleCertDigestReadyWithSigner(
 							chainID,
 							node.Address,
 							cpHeight,
@@ -667,6 +786,7 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 							isActive,
 							localCertTracker.GetPendingMinerByAddress,
 							localKeyMgr,
+							localTxSigner,
 							func(tx *pb.AnyTx) error {
 								if localTxPool == nil {
 									return fmt.Errorf("txpool unavailable")
@@ -681,10 +801,11 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 						)
 					})
 					if !isObserver && localKeyMgr != nil && localKeyMgr.HasPrivateKey() && localEventBus != nil && localTxPool != nil && localDBMgr != nil {
-						registrar := newBLS12381AutoRegistrar(
+						registrar := newBLS12381AutoRegistrarWithSigner(
 							chainID,
 							node.Address,
 							localKeyMgr,
+							localTxSigner,
 							localDBMgr.GetAccount,
 							func(addr string) bool { return localLiveness != nil && localLiveness.IsActiveOrProbation(addr) },
 							func(tx *pb.AnyTx) error { return localTxPool.SubmitTx(tx, "127.0.0.1", nil) },
@@ -703,6 +824,7 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 
 	                                                                                                                           
 	node.EventsHub = newEventsHub()
+	node.EventsHub.marketRevision = txPool.MarketRevision
 	node.EventsHub.attach(consensusManager.GetEventBus())
 
 	                            
@@ -740,6 +862,15 @@ func initializeNode(node *NodeInstance, cfg *config.Config, chainID uint64) erro
 			}
 		}
 		watcher.Start(watcherCtx)
+	}
+
+	                                                                                               
+	if !cfg.ExplorerObserver && cfg.Oracle.Enabled {
+		stopOracle, oracleErr := startNodeOracleReporter(node, cfg.Oracle, node.NetworkChainID, livenessTracker)
+		if oracleErr != nil {
+			return fmt.Errorf("initialize oracle reporter: %w", oracleErr)
+		}
+		node.OracleReporterStop = stopOracle
 	}
 
 	return nil
@@ -1035,7 +1166,15 @@ func shutdownAllNodes(nodes []*NodeInstance) {
 			node.Emergency.Stop("node shutdown")
 		}
 
-		                          
+		                                                         
+		if node.OracleReporterStop != nil {
+			node.OracleReporterStop()
+			node.OracleReporterStop = nil
+		}
+		if node.Cancel != nil {
+			node.Cancel()
+			node.Cancel = nil
+		}
 		if node.FrostRuntime != nil {
 			node.FrostRuntime.Stop()
 		}

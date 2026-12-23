@@ -132,6 +132,13 @@ func writeSpotOrderSnapshot(sv StateView, st *pb.OrderState, oldStates ...*pb.Or
 	}
 	syncSpotAccountOrderIndex(sv, st, data, oldStates...)
 	syncSpotOrderExpiryIndex(sv, st, oldStates...)
+	if sid, ok := protocol.SessionIDFromAddress(st.Owner); ok {
+		if spotOrderIsOpen(st) {
+			sv.Set(keys.KeySessionOpenSpotOrder(sid, st.OrderId), []byte{1})
+		} else {
+			sv.Del(keys.KeySessionOpenSpotOrder(sid, st.OrderId))
+		}
+	}
 	return nil
 }
 

@@ -13,8 +13,11 @@ import (
 
                                                                                                               
 type SpotEngine struct {
-	sv   StateView
-	fees *spotOrderFees
+	sv                StateView
+	fees              *spotOrderFees
+	immediateOrCancel bool
+	iocInitialFrozen  *big.Int
+	iocFrozenConsumed *big.Int
 }
 
 func NewSpotEngine(sv StateView) *SpotEngine {
@@ -123,6 +126,12 @@ func (e *SpotEngine) updateAccountBalancesFromStates(
 			Height: height, TxID: takerTxID, Ref: ev.OrderID,
 		}); err != nil {
 			return fmt.Errorf("buyer pay quote: %w", err)
+		}
+		if e.immediateOrCancel && ev.OrderID == takerTxID && !newOrd.IsMarket {
+			if e.iocFrozenConsumed == nil {
+				e.iocFrozenConsumed = new(big.Int)
+			}
+			e.iocFrozenConsumed.Add(e.iocFrozenConsumed, frozenToDeduct)
 		}
 		if err := ledger.Move(MoveRequest{
 			Account: address, Token: orderState.BaseToken, Amount: receive,
@@ -335,7 +344,8 @@ func (e *SpotEngine) generateWriteOpsFromTrades(
 		orderState := stateUpdates[orderID]
 
 		isMarketTaker := (orderID == newOrd.Base.TxId) && newOrd.IsMarket
-		if isMarketTaker && !orderState.IsFilled {
+		isIOCTaker := (orderID == newOrd.Base.TxId) && e.immediateOrCancel
+		if (isMarketTaker || isIOCTaker) && !orderState.IsFilled {
 			orderState.Status = pb.OrderStateStatus_ORDER_CANCELLED
 
 			                                                                    
@@ -361,7 +371,7 @@ func (e *SpotEngine) generateWriteOpsFromTrades(
 			}
 		}
 
-		if isMarketTaker || orderState.IsFilled || orderState.Status != pb.OrderStateStatus_ORDER_OPEN {
+		if isMarketTaker || isIOCTaker || orderState.IsFilled || orderState.Status != pb.OrderStateStatus_ORDER_OPEN {
 			orderState.Status = normalizeTerminalSpotOrderStatus(orderState)
 		}
 		if err := writeSpotOrderSnapshot(sv, orderState, oldStateByID[orderID]); err != nil {
@@ -378,6 +388,24 @@ func (e *SpotEngine) generateWriteOpsFromTrades(
 	if err := e.updateAccountBalancesFromStates(newOrd, tradeEvents, stateUpdates, sv); err != nil {
 		return fmt.Errorf("failed to update account balances: %w", err)
 	}
+	                                                                                                                                                               
+	if e.immediateOrCancel && newOrd.Side == pb.OrderSide_BUY && !newOrd.IsMarket && e.iocInitialFrozen != nil {
+		consumed := e.iocFrozenConsumed
+		if consumed == nil {
+			consumed = new(big.Int)
+		}
+		refund, err := SafeSub(e.iocInitialFrozen, consumed)
+		if err == nil && refund.Sign() > 0 {
+			if err := NewLedger(sv).Move(MoveRequest{
+				Account: newOrd.Base.FromAddress, Token: newOrd.QuoteToken, Amount: refund,
+				From: BucketOrderFrozen, To: BucketAvailable,
+				Reason: "spot_ioc_buy_refund_unfilled",
+				Height: newOrd.Base.ExecutedHeight, TxID: newOrd.Base.TxId,
+			}); err != nil {
+				return fmt.Errorf("ioc buy refund: %w", err)
+			}
+		}
+	}
 
 	                  
 	for _, orderID := range orderIDs {
@@ -391,8 +419,8 @@ func (e *SpotEngine) generateWriteOpsFromTrades(
                                                                                         
                                                                      
 func (e *SpotEngine) saveNewOrder(ord *pb.OrderTx, sv StateView) error {
-	                                                         
-	if ord.Side == pb.OrderSide_SELL && ord.IsMarket {
+	                                                                             
+	if ord.Side == pb.OrderSide_SELL && (ord.IsMarket || e.immediateOrCancel) {
 		amountBI, _ := parsePositiveBalanceStrict("amount", ord.Amount)
 		if err := NewLedger(sv).Move(MoveRequest{
 			Account: ord.Base.FromAddress, Token: ord.BaseToken, Amount: amountBI,
@@ -402,11 +430,20 @@ func (e *SpotEngine) saveNewOrder(ord *pb.OrderTx, sv StateView) error {
 		}); err != nil {
 			return fmt.Errorf("market sell zero-fill refund: %w", err)
 		}
+	} else if e.immediateOrCancel && ord.Side == pb.OrderSide_BUY && !ord.IsMarket && e.iocInitialFrozen != nil && e.iocInitialFrozen.Sign() > 0 {
+		if err := NewLedger(sv).Move(MoveRequest{
+			Account: ord.Base.FromAddress, Token: ord.QuoteToken, Amount: e.iocInitialFrozen,
+			From: BucketOrderFrozen, To: BucketAvailable,
+			Reason: "spot_ioc_buy_zero_fill_refund",
+			Height: ord.Base.ExecutedHeight, TxID: ord.Base.TxId,
+		}); err != nil {
+			return fmt.Errorf("ioc buy zero-fill refund: %w", err)
+		}
 	}
 
 	                          
 	status := pb.OrderStateStatus_ORDER_OPEN
-	if ord.IsMarket {
+	if ord.IsMarket || e.immediateOrCancel {
 		status = pb.OrderStateStatus_ORDER_CANCELLED
 	}
 	orderState := &pb.OrderState{

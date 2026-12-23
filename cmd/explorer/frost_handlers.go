@@ -3132,104 +3132,125 @@ func (s *server) handleFrostVaultActivity(w http.ResponseWriter, r *http.Request
 }
 
 func (s *server) handleFrostDKGSessions(w http.ResponseWriter, r *http.Request) {
-	node := r.URL.Query().Get("node")
-	node = s.pickNode(node)
+	rawNode := r.URL.Query().Get("node")
+	node := s.pickNode(rawNode)
+	if node == "" {
+		http.Error(w, "node is not allowed", http.StatusInternalServerError)
+		return
+	}
+	key := readAPICacheKey("/api/frost/dkg/list", rawNode, node, "")
+	raw, err := s.loadReadAPIJSON(r.Context(), key, readAPICacheDKGTTL, func(ctx context.Context) (any, error) {
+		var (
+			resp      pb.VaultTransitionStateList
+			dkgErr    error
+			height    *pb.HeightResponse
+			heightErr error
+			vaultList pb.FrostVaultStateList
+			vaultErr  error
+			funds     []DKGVaultFundItem
+			wg        sync.WaitGroup
+		)
+		wg.Add(4)
+		go func() { defer wg.Done(); dkgErr = s.fetchProto(ctx, node, "/frost/dkg/list", nil, &resp) }()
+		go func() { defer wg.Done(); height, heightErr = s.fetchHeight(ctx, node) }()
+		go func() { defer wg.Done(); vaultErr = s.fetchProto(ctx, node, "/frost/vault/list", nil, &vaultList) }()
+		go func() { defer wg.Done(); funds = s.fetchFrostVaultFunds(ctx, node, "") }()
+		wg.Wait()
+		if dkgErr != nil {
+			return nil, dkgErr
+		}
+		currentHeight := uint64(0)
+		if heightErr == nil && height != nil {
+			currentHeight = height.LastAcceptedHeight
+			if currentHeight == 0 {
+				currentHeight = height.CurrentHeight
+			}
+		}
+		estimatedBlockSeconds := frostWithdrawEstimatedBlockSeconds()
 
-	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
-	defer cancel()
+		                                                                                                               
+		vaultStatuses := make(map[string]string)
+		if vaultErr == nil {
+			for _, v := range vaultList.States {
+				vaultStatuses[dkgVaultKey(v.Chain, v.VaultId)] = v.Status
+			}
+		}
 
-	                                     
-	var resp pb.VaultTransitionStateList
-	if err := s.fetchProto(ctx, node, "/frost/dkg/list", nil, &resp); err != nil {
+		vaultFundsByVault := make(map[string][]DKGVaultFundItem)
+		for _, fund := range funds {
+			vKey := dkgVaultKey(fund.Chain, fund.VaultID)
+			vaultFundsByVault[vKey] = append(vaultFundsByVault[vKey], fund)
+		}
+		for vKey, list := range vaultFundsByVault {
+			sort.SliceStable(list, func(i, j int) bool { return list[i].Asset < list[j].Asset })
+			vaultFundsByVault[vKey] = list
+		}
+
+		var btcCfg *pb.FrostVaultConfig
+		for _, st := range resp.States {
+			if len(st.NewGroupPubkey) > 0 && strings.EqualFold(strings.TrimSpace(st.Chain), "btc") {
+				var loaded pb.FrostVaultConfig
+				if err := s.fetchProto(ctx, node, "/frost/vault/config?chain=btc", nil, &loaded); err == nil {
+					btcCfg = &loaded
+				}
+				break
+			}
+		}
+
+		items := make([]DKGSessionItem, 0, len(resp.States))
+		for _, st := range resp.States {
+			vKey := dkgVaultKey(st.Chain, st.VaultId)
+			item := DKGSessionItem{
+				Chain:               st.Chain,
+				VaultID:             st.VaultId,
+				EpochID:             st.EpochId,
+				SignAlgo:            st.SignAlgo.String(),
+				TriggerHeight:       st.TriggerHeight,
+				OldCommitteeMembers: st.OldCommitteeMembers,
+				NewCommitteeMembers: st.NewCommitteeMembers,
+				DkgStatus:           st.DkgStatus,
+				DkgSessionID:        st.DkgSessionId,
+				DkgThresholdT:       st.DkgThresholdT,
+				DkgN:                st.DkgN,
+				DkgCommitDeadline:   st.DkgCommitDeadline,
+				DkgDisputeDeadline:  st.DkgDisputeDeadline,
+				DkgSharingDeadline:  st.DkgSharingDeadline,
+				DkgAttempt:          st.DkgAttempt,
+				DkgDisqualified:     append([]string(nil), st.DkgDisqualifiedMembers...),
+				ValidationStatus:    st.ValidationStatus,
+				Lifecycle:           st.Lifecycle,
+				VaultStatus:         vaultStatuses[vKey],
+				MigrationJobId:      st.MigrationJobId,
+				MigrationStatus:     st.MigrationStatus,
+				MigrationError:      st.MigrationError,
+				CurrentHeight:       currentHeight,
+				EstimatedBlockSecs:  estimatedBlockSeconds,
+			}
+			                                      
+			if len(st.NewGroupPubkey) > 0 {
+				item.NewGroupPubkey = hex.EncodeToString(st.NewGroupPubkey)
+				if strings.EqualFold(strings.TrimSpace(st.Chain), "btc") && btcCfg == nil {
+					item.ChainAddresses = map[string]string{}
+				} else {
+					item.ChainAddresses = s.deriveChainAddressesWithConfig(ctx, node, st.Chain, st.NewGroupPubkey, btcCfg)
+				}
+			}
+			if len(st.OldGroupPubkey) > 0 {
+				item.OldGroupPubkey = hex.EncodeToString(st.OldGroupPubkey)
+			}
+			if list := vaultFundsByVault[vKey]; len(list) > 0 {
+				item.VaultFunds = append([]DKGVaultFundItem(nil), list...)
+				item.ManagedAssets = mergeDKGAssets(item.ManagedAssets, list)
+			}
+			items = append(items, item)
+		}
+		return items, nil
+	})
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	currentHeight := uint64(0)
-	if height, heightErr := s.fetchHeight(ctx, node); heightErr == nil && height != nil {
-		currentHeight = height.LastAcceptedHeight
-		if currentHeight == 0 {
-			currentHeight = height.CurrentHeight
-		}
-	}
-	estimatedBlockSeconds := frostWithdrawEstimatedBlockSeconds()
-
-	                                                                                                               
-	vaultStatuses := make(map[string]string)
-	var vaultList pb.FrostVaultStateList
-	if err := s.fetchProto(ctx, node, "/frost/vault/list", nil, &vaultList); err == nil {
-		for _, v := range vaultList.States {
-			vaultStatuses[dkgVaultKey(v.Chain, v.VaultId)] = v.Status
-		}
-	}
-
-	vaultFundsByVault := make(map[string][]DKGVaultFundItem)
-	for _, fund := range s.fetchFrostVaultFunds(ctx, node, "") {
-		vKey := dkgVaultKey(fund.Chain, fund.VaultID)
-		vaultFundsByVault[vKey] = append(vaultFundsByVault[vKey], fund)
-	}
-	for vKey, funds := range vaultFundsByVault {
-		sort.SliceStable(funds, func(i, j int) bool {
-			return funds[i].Asset < funds[j].Asset
-		})
-		vaultFundsByVault[vKey] = funds
-	}
-
-	                                        
-	for vKey, funds := range vaultFundsByVault {
-		sort.SliceStable(funds, func(i, j int) bool {
-			return funds[i].Asset < funds[j].Asset
-		})
-		vaultFundsByVault[vKey] = funds
-	}
-
-	items := make([]DKGSessionItem, 0, len(resp.States))
-	for _, st := range resp.States {
-		vKey := dkgVaultKey(st.Chain, st.VaultId)
-		item := DKGSessionItem{
-			Chain:               st.Chain,
-			VaultID:             st.VaultId,
-			EpochID:             st.EpochId,
-			SignAlgo:            st.SignAlgo.String(),
-			TriggerHeight:       st.TriggerHeight,
-			OldCommitteeMembers: st.OldCommitteeMembers,
-			NewCommitteeMembers: st.NewCommitteeMembers,
-			DkgStatus:           st.DkgStatus,
-			DkgSessionID:        st.DkgSessionId,
-			DkgThresholdT:       st.DkgThresholdT,
-			DkgN:                st.DkgN,
-			DkgCommitDeadline:   st.DkgCommitDeadline,
-			DkgDisputeDeadline:  st.DkgDisputeDeadline,
-			DkgSharingDeadline:  st.DkgSharingDeadline,
-			DkgAttempt:          st.DkgAttempt,
-			DkgDisqualified:     append([]string(nil), st.DkgDisqualifiedMembers...),
-			ValidationStatus:    st.ValidationStatus,
-			Lifecycle:           st.Lifecycle,
-			VaultStatus:         vaultStatuses[vKey],
-			MigrationJobId:      st.MigrationJobId,
-			MigrationStatus:     st.MigrationStatus,
-			MigrationError:      st.MigrationError,
-			CurrentHeight:       currentHeight,
-			EstimatedBlockSecs:  estimatedBlockSeconds,
-		}
-		                                      
-		if len(st.NewGroupPubkey) > 0 {
-			pkHex := hex.EncodeToString(st.NewGroupPubkey)
-			item.NewGroupPubkey = pkHex
-			item.ChainAddresses = s.deriveChainAddresses(ctx, node, st.Chain, st.NewGroupPubkey)
-		}
-		if len(st.OldGroupPubkey) > 0 {
-			item.OldGroupPubkey = hex.EncodeToString(st.OldGroupPubkey)
-		}
-
-		if funds := vaultFundsByVault[vKey]; len(funds) > 0 {
-			item.VaultFunds = append([]DKGVaultFundItem(nil), funds...)
-			item.ManagedAssets = mergeDKGAssets(item.ManagedAssets, funds)
-		}
-
-		items = append(items, item)
-	}
-
-	writeJSON(w, items)
+	writeJSONBytes(w, raw)
 }
 
 func (s *server) handleFrostWithdrawAvailability(w http.ResponseWriter, r *http.Request) {
@@ -3238,135 +3259,160 @@ func (s *server) handleFrostWithdrawAvailability(w http.ResponseWriter, r *http.
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	node := s.pickNode(r.URL.Query().Get("node"))
-	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
-	defer cancel()
-
-	height, err := s.fetchHeight(ctx, node)
+	rawNode := r.URL.Query().Get("node")
+	node := s.pickNode(rawNode)
+	if node == "" {
+		http.Error(w, "node is not allowed", http.StatusBadGateway)
+		return
+	}
+	key := readAPICacheKey("/api/frost/withdraw/availability", rawNode, node, "")
+	raw, err := s.loadReadAPIJSON(r.Context(), key, readAPICacheWithdrawAvailTTL, func(ctx context.Context) (any, error) {
+		var (
+			height      *pb.HeightResponse
+			transitions pb.VaultTransitionStateList
+			vaults      pb.FrostVaultStateList
+			heightErr   error
+			dkgErr      error
+			vaultErr    error
+			wg          sync.WaitGroup
+		)
+		wg.Add(3)
+		go func() { defer wg.Done(); height, heightErr = s.fetchHeight(ctx, node) }()
+		go func() { defer wg.Done(); dkgErr = s.fetchProto(ctx, node, "/frost/dkg/list?limit=500", nil, &transitions) }()
+		go func() { defer wg.Done(); vaultErr = s.fetchProto(ctx, node, "/frost/vault/list", nil, &vaults) }()
+		wg.Wait()
+		for _, err := range []error{heightErr, dkgErr, vaultErr} {
+			if err != nil {
+				return nil, err
+			}
+		}
+		currentHeight := height.LastAcceptedHeight
+		if currentHeight == 0 {
+			currentHeight = height.CurrentHeight
+		}
+		return buildFrostWithdrawAvailability(
+			currentHeight,
+			frostWithdrawEstimatedBlockSeconds(),
+			transitions.States,
+			vaults.States,
+		), nil
+	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	currentHeight := height.LastAcceptedHeight
-	if currentHeight == 0 {
-		currentHeight = height.CurrentHeight
-	}
-
-	var transitions pb.VaultTransitionStateList
-	if err := s.fetchProto(ctx, node, "/frost/dkg/list?limit=500", nil, &transitions); err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-	var vaults pb.FrostVaultStateList
-	if err := s.fetchProto(ctx, node, "/frost/vault/list", nil, &vaults); err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-
-	writeJSON(w, buildFrostWithdrawAvailability(
-		currentHeight,
-		frostWithdrawEstimatedBlockSeconds(),
-		transitions.States,
-		vaults.States,
-	))
+	writeJSONBytes(w, raw)
 }
 
 func (s *server) handleFrostVaults(w http.ResponseWriter, r *http.Request) {
-	node := s.pickNode(r.URL.Query().Get("node"))
-	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
-	defer cancel()
-
-	var vaultList pb.FrostVaultStateList
-	if err := s.fetchProto(ctx, node, "/frost/vault/list", nil, &vaultList); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	rawNode := r.URL.Query().Get("node")
+	node := s.pickNode(rawNode)
+	if node == "" {
+		http.Error(w, "node is not allowed", http.StatusInternalServerError)
 		return
 	}
-
-	configs := s.fetchFrostVaultConfigs(ctx, node, vaultList.States)
-	vaultFundsByVault := make(map[string][]DKGVaultFundItem)
-	for _, fund := range s.fetchFrostVaultFunds(ctx, node, "") {
-		vKey := dkgVaultKey(fund.Chain, fund.VaultID)
-		vaultFundsByVault[vKey] = append(vaultFundsByVault[vKey], fund)
-	}
-	for vKey, funds := range vaultFundsByVault {
-		sort.SliceStable(funds, func(i, j int) bool { return funds[i].Asset < funds[j].Asset })
-		vaultFundsByVault[vKey] = funds
-	}
-
-	items := make([]FrostVaultOverviewItem, 0, len(vaultList.States))
-	for _, state := range vaultList.States {
-		if state == nil {
-			continue
-		}
-		chainName := strings.ToLower(strings.TrimSpace(state.Chain))
-		funds := vaultFundsByVault[dkgVaultKey(chainName, state.VaultId)]
-		item := FrostVaultOverviewItem{
-			Chain:             chainName,
-			VaultID:           state.VaultId,
-			KeyEpoch:          state.KeyEpoch,
-			GroupPubkey:       hex.EncodeToString(state.GroupPubkey),
-			SignAlgo:          state.SignAlgo.String(),
-			Status:            state.Status,
-			ActiveSinceHeight: state.ActiveSinceHeight,
-			CommitteeMembers:  append([]string(nil), state.CommitteeMembers...),
-			ManagedAssets:     mergeDKGAssets(nil, funds),
-			VaultFunds:        append([]DKGVaultFundItem(nil), funds...),
-		}
-		if state.CommitteeThreshold > 0 {
-			item.CommitteeThreshold = state.CommitteeThreshold
-		} else if threshold, err := config.ComputeVaultCommitteeThreshold(len(state.CommitteeMembers)); err == nil {
-			item.CommitteeThreshold = uint32(threshold)
-		}
-		if cfg := configs[chainName]; cfg != nil {
-			if cfg.EvmChainId != 0 {
-				item.ChainID = strconv.FormatUint(cfg.EvmChainId, 10)
+	key := readAPICacheKey("/api/frost/vault/list", rawNode, node, "")
+	raw, err := s.loadReadAPIJSON(r.Context(), key, readAPICacheVaultsTTL, func(ctx context.Context) (any, error) {
+		var (
+			vaultList pb.FrostVaultStateList
+			vaultErr  error
+			configs   map[string]*pb.FrostVaultConfig
+			funds     []DKGVaultFundItem
+			wg        sync.WaitGroup
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			vaultErr = s.fetchProto(ctx, node, "/frost/vault/list", nil, &vaultList)
+			if vaultErr == nil {
+				configs = s.fetchFrostVaultConfigs(ctx, node, vaultList.States)
 			}
-			if spec, ok := resolveExplorerVaultSpec(cfg, state.VaultId); ok {
-				item.AuthorityProtocol = spec.AuthorityProtocol
-				item.GuardianPubkey = hex.EncodeToString(spec.GuardianPubkey)
-				if spec.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
-					item.SignAlgo = spec.SignAlgo.String()
-				}
-				item.DepositPolicy = spec.DepositPolicy.String()
-				item.DepositCutoffHeight = spec.DepositCutoffHeight
-				item.SweepActivateHeight = spec.SweepActivateHeight
-				if strings.TrimSpace(spec.VaultRef) != "" {
-					item.VaultRef = explorerVaultRef(chainName, spec.VaultRef)
-				}
-			} else if len(cfg.VaultSpecs) == 0 {
-				item.AuthorityProtocol = cfg.AuthorityProtocol
-				item.GuardianPubkey = hex.EncodeToString(cfg.GuardianPubkey)
-				if int(state.VaultId) < len(cfg.VaultRefs) {
-					item.VaultRef = explorerVaultRef(chainName, cfg.VaultRefs[state.VaultId])
-				}
-			}
+		}()
+		go func() { defer wg.Done(); funds = s.fetchFrostVaultFunds(ctx, node, "") }()
+		wg.Wait()
+		if vaultErr != nil {
+			return nil, vaultErr
 		}
-		if item.VaultRef == "" && strings.EqualFold(chainName, "btc") {
-			if cfg := configs[chainName]; cfg != nil && len(cfg.GuardianPubkey) > 0 {
-				network := strings.TrimSpace(cfg.BtcNetwork)
-				if network == "" {
-					network = s.localChainConfig(chainName).BTCNetwork
+
+		vaultFundsByVault := make(map[string][]DKGVaultFundItem)
+		for _, fund := range funds {
+			vKey := dkgVaultKey(fund.Chain, fund.VaultID)
+			vaultFundsByVault[vKey] = append(vaultFundsByVault[vKey], fund)
+		}
+		for vKey, list := range vaultFundsByVault {
+			sort.SliceStable(list, func(i, j int) bool { return list[i].Asset < list[j].Asset })
+			vaultFundsByVault[vKey] = list
+		}
+
+		items := make([]FrostVaultOverviewItem, 0, len(vaultList.States))
+		for _, state := range vaultList.States {
+			if state == nil {
+				continue
+			}
+			chainName := strings.ToLower(strings.TrimSpace(state.Chain))
+			list := vaultFundsByVault[dkgVaultKey(chainName, state.VaultId)]
+			item := FrostVaultOverviewItem{
+				Chain:             chainName,
+				VaultID:           state.VaultId,
+				KeyEpoch:          state.KeyEpoch,
+				GroupPubkey:       hex.EncodeToString(state.GroupPubkey),
+				SignAlgo:          state.SignAlgo.String(),
+				Status:            state.Status,
+				ActiveSinceHeight: state.ActiveSinceHeight,
+				CommitteeMembers:  append([]string(nil), state.CommitteeMembers...),
+				ManagedAssets:     mergeDKGAssets(nil, list),
+				VaultFunds:        append([]DKGVaultFundItem(nil), list...),
+			}
+			if state.CommitteeThreshold > 0 {
+				item.CommitteeThreshold = state.CommitteeThreshold
+			} else if threshold, err := config.ComputeVaultCommitteeThreshold(len(state.CommitteeMembers)); err == nil {
+				item.CommitteeThreshold = uint32(threshold)
+			}
+			if cfg := configs[chainName]; cfg != nil {
+				if cfg.EvmChainId != 0 {
+					item.ChainID = strconv.FormatUint(cfg.EvmChainId, 10)
 				}
-				if netParams, err := btcNetParams(network); err == nil {
-					if addr, err := utils.DualCustodyTaprootAddress(state.GroupPubkey, cfg.GuardianPubkey, netParams); err == nil {
-						item.VaultRef = addr
+				if spec, ok := resolveExplorerVaultSpec(cfg, state.VaultId); ok {
+					item.AuthorityProtocol = spec.AuthorityProtocol
+					item.GuardianPubkey = hex.EncodeToString(spec.GuardianPubkey)
+					if spec.SignAlgo != pb.SignAlgo_SIGN_ALGO_UNSPECIFIED {
+						item.SignAlgo = spec.SignAlgo.String()
+					}
+					item.DepositPolicy = spec.DepositPolicy.String()
+					item.DepositCutoffHeight = spec.DepositCutoffHeight
+					item.SweepActivateHeight = spec.SweepActivateHeight
+					if strings.TrimSpace(spec.VaultRef) != "" {
+						item.VaultRef = explorerVaultRef(chainName, spec.VaultRef)
+					}
+				} else if len(cfg.VaultSpecs) == 0 {
+					item.AuthorityProtocol = cfg.AuthorityProtocol
+					item.GuardianPubkey = hex.EncodeToString(cfg.GuardianPubkey)
+					if int(state.VaultId) < len(cfg.VaultRefs) {
+						item.VaultRef = explorerVaultRef(chainName, cfg.VaultRefs[state.VaultId])
 					}
 				}
 			}
-			if item.VaultRef == "" {
-				item.VaultRef = s.deriveChainAddresses(ctx, node, chainName, state.GroupPubkey)["btc"]
+			if item.VaultRef == "" && strings.EqualFold(chainName, "btc") {
+				if cfg := configs[chainName]; cfg != nil {
+					item.VaultRef = s.deriveChainAddressesWithConfig(ctx, node, chainName, state.GroupPubkey, cfg)["btc"]
+				}
 			}
+			items = append(items, item)
 		}
-		items = append(items, item)
-	}
 
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].Chain != items[j].Chain {
-			return items[i].Chain < items[j].Chain
-		}
-		return items[i].VaultID < items[j].VaultID
+		sort.SliceStable(items, func(i, j int) bool {
+			if items[i].Chain != items[j].Chain {
+				return items[i].Chain < items[j].Chain
+			}
+			return items[i].VaultID < items[j].VaultID
+		})
+		return items, nil
 	})
-	writeJSON(w, items)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSONBytes(w, raw)
 }
 
 func explorerVaultRef(chainName, raw string) string {
@@ -3482,6 +3528,10 @@ func (s *server) handleWitnessList(w http.ResponseWriter, r *http.Request) {
 
                                                                                 
 func (s *server) deriveChainAddresses(ctx context.Context, node, chain string, groupPubkey []byte) map[string]string {
+	return s.deriveChainAddressesWithConfig(ctx, node, chain, groupPubkey, nil)
+}
+
+func (s *server) deriveChainAddressesWithConfig(ctx context.Context, node, chain string, groupPubkey []byte, btcCfg *pb.FrostVaultConfig) map[string]string {
 	if len(groupPubkey) == 0 {
 		return nil
 	}
@@ -3489,17 +3539,28 @@ func (s *server) deriveChainAddresses(ctx context.Context, node, chain string, g
 	ch := strings.ToUpper(strings.TrimSpace(chain))
 	switch ch {
 	case "BTC":
-		netParams, err := btcNetParams(s.btcNetworkForChain(ctx, node, chain))
+		cfg := btcCfg
+		if cfg == nil {
+			var loaded pb.FrostVaultConfig
+			if err := s.fetchProto(ctx, node, "/frost/vault/config?chain=btc", nil, &loaded); err != nil {
+				break
+			}
+			cfg = &loaded
+		}
+		network := strings.TrimSpace(cfg.BtcNetwork)
+		if network == "" {
+			if local := s.localChainConfig(chain); strings.TrimSpace(local.BTCNetwork) != "" {
+				network = local.BTCNetwork
+			} else {
+				network = "mainnet"
+			}
+		}
+		netParams, err := btcNetParams(network)
 		if err != nil {
 			log.Printf("[FrostDKG] Resolve BTC network failed: %v", err)
 			break
 		}
-		var cfg pb.FrostVaultConfig
-		if err := s.fetchProto(ctx, node, "/frost/vault/config?chain="+url.QueryEscape(chain), nil, &cfg); err != nil {
-			break
-		}
-		addr, err := utils.DualCustodyTaprootAddress(groupPubkey, cfg.GuardianPubkey, netParams)
-		if err == nil {
+		if addr, err := utils.DualCustodyTaprootAddress(groupPubkey, cfg.GuardianPubkey, netParams); err == nil {
 			addrs["btc"] = addr
 		} else {
 			log.Printf("[FrostDKG] Derive BTC address failed: %v", err)

@@ -23,7 +23,7 @@ func TestBTCParentResultReturnsConstantSizePartialSummary(t *testing.T) {
 	reads := 0
 	get := func(k string) ([]byte, bool, error) { reads++; return rows.get(k) }
 	result, e := Resolve(context.Background(), get, "parent", "")
-	if e != nil || reads != 2 || result.UnallocatedAmount != "30000" || result.SignedAmount != "40000" || result.RefundedAmount != "10000" || result.RawTxHex != "" || result.JobID != "" {
+	if e != nil || reads != 3 || result.UnallocatedAmount != "30000" || result.SignedAmount != "40000" || result.RefundedAmount != "10000" || result.RawTxHex != "" || result.JobID != "" {
 		t.Fatalf("partial summary=%+v reads=%d err=%v", result, reads, e)
 	}
 	parent.BtcSignedAmount = "40001"

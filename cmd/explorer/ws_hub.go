@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"dex/cmd/explorer/indexdb"
+	"dex/protocol"
 	"dex/utils/peerrep"
 
 	"github.com/cespare/xxhash/v2"
@@ -96,6 +97,8 @@ type wsClient struct {
 	sendMu     sync.Mutex
 	sendClosed bool
 	done       chan struct{}
+
+	previewRevision map[string]uint64
 }
 
 type wsOutboundMessage struct {
@@ -142,10 +145,12 @@ type wsHub struct {
 	                                                                           
 	                                                                            
 	                                                              
-	subMu         sync.Mutex
-	subRefs       map[subKey]int
-	publicGroups  int
-	privateGroups int
+	subMu                sync.Mutex
+	subRefs              map[subKey]int
+	ownerSessions        map[string]map[string]struct{}                                                                             
+	ownerSessionSubCount map[string]int                                                                                                     
+	publicGroups         int
+	privateGroups        int
 
 	topicCache  *boundedTTLCache[topicPayload]
 	singleSubCh chan singleSubJob
@@ -155,6 +160,8 @@ type wsHub struct {
 	hasPendingDirty bool
 	dirtyTrigger    chan struct{}
 	latestHeight    atomic.Uint64
+	previewWake     chan struct{}
+	previewTip      atomic.Pointer[previewAnchor]
 
 	                                                                                      
 	                                                                                                 
@@ -242,10 +249,13 @@ func newWSHub(srv *server, maxClients, maxSubs, maxGroups, workers int) *wsHub {
 		maxGroups:           maxGroups,
 		maxPublicGroups:     maxPublic,
 		maxPrivateGroups:    maxGroups,
-		subRefs:             make(map[subKey]int),
+		subRefs:              make(map[subKey]int),
+		ownerSessions:        make(map[string]map[string]struct{}),
+		ownerSessionSubCount: make(map[string]int),
 		topicCache:          newBoundedTTLCache[topicPayload](wsTopicCacheMaxEntries, wsTopicCacheMaxBytes, wsTopicCacheMaxInflight),
 		singleSubCh:         make(chan singleSubJob, wsSingleSubQueueDepth),
 		dirtyTrigger:        make(chan struct{}, 1),
+		previewWake:         make(chan struct{}, 1),
 		trigger:             make(chan struct{}, 1),
 		topicTrigger:        make(chan string, 1),
 		recentBlocksTrigger: make(chan struct{}, 1),
@@ -367,6 +377,7 @@ func (h *wsHub) OnBlockDirty(dirty indexdb.BlockDirtySet) {
 		return
 	}
 	h.advanceLatestHeight(dirty.Height)
+	h.triggerPreview()
 	h.dirtyMu.Lock()
 	if !h.hasPendingDirty {
 		h.pendingDirty = dirty
@@ -599,10 +610,83 @@ func (h *wsHub) replaceSubscriptionLocked(c *wsClient, topic string, params json
 		} else {
 			h.privateGroups++
 		}
+		if owner, ok := sessionSubOwner(newKey); ok {
+			if h.ownerSessionSubCount == nil {
+				h.ownerSessionSubCount = make(map[string]int)
+			}
+			h.ownerSessionSubCount[owner]++
+		}
 	}
 	h.subRefs[newKey]++
 	c.subs[topic] = params
 	return true, false
+}
+
+func sessionSubOwner(key subKey) (string, bool) {
+	switch key.topic {
+	case "my_positions", "my_orders", "my_future_orders":
+	default:
+		return "", false
+	}
+	p := parseSimpleParams([]byte(key.params))
+	if p["include_sessions"] != "1" {
+		return "", false
+	}
+	owner := strings.ToLower(strings.TrimSpace(firstNonEmpty(p["address"], p["owner"])))
+	if owner == "" {
+		return "", false
+	}
+	return owner, true
+}
+
+                                                                                                      
+                                                                                            
+func (h *wsHub) updateOwnerSessionsFromPayload(params []byte, raw json.RawMessage) {
+	if h == nil || len(raw) == 0 {
+		return
+	}
+	p := parseSimpleParams(params)
+	if p["include_sessions"] != "1" {
+		return
+	}
+	owner := strings.ToLower(strings.TrimSpace(firstNonEmpty(p["address"], p["owner"])))
+	if owner == "" {
+		return
+	}
+	var env struct {
+		SessionAddresses []string `json:"session_addresses"`
+	}
+	if json.Unmarshal(raw, &env) != nil {
+		return
+	}
+	h.subMu.Lock()
+	defer h.subMu.Unlock()
+	if h.ownerSessionSubCount[owner] <= 0 {
+		delete(h.ownerSessions, owner)
+		return
+	}
+	if len(env.SessionAddresses) == 0 {
+		delete(h.ownerSessions, owner)
+		return
+	}
+	if h.ownerSessions == nil {
+		h.ownerSessions = make(map[string]map[string]struct{})
+	}
+	set := make(map[string]struct{}, minInt(len(env.SessionAddresses), protocol.MaxSessionsPerOwner))
+	for _, sa := range env.SessionAddresses {
+		if !protocol.IsSessionAddress(sa) {
+			continue
+		}
+		set[sa] = struct{}{}
+		if len(set) >= protocol.MaxSessionsPerOwner {
+			break
+		}
+	}
+	if len(set) == 0 {
+		delete(h.ownerSessions, owner)
+	} else {
+		h.ownerSessions[owner] = set
+	}
 }
 
 func (h *wsHub) decrementGroupLocked(key subKey) {
@@ -617,6 +701,14 @@ func (h *wsHub) decrementGroupLocked(key subKey) {
 			} else {
 				if h.privateGroups > 0 {
 					h.privateGroups--
+				}
+			}
+			if owner, ok := sessionSubOwner(key); ok {
+				if cur := h.ownerSessionSubCount[owner] - 1; cur <= 0 {
+					delete(h.ownerSessionSubCount, owner)
+					delete(h.ownerSessions, owner)
+				} else {
+					h.ownerSessionSubCount[owner] = cur
 				}
 			}
 		}
@@ -836,14 +928,19 @@ func (c *wsClient) readPump() {
 				delete(c.reqIDs, m.Topic)
 			}
 			delete(c.lastHash, m.Topic)
+			delete(c.previewRevision, m.Topic)
 			newKey := subKey{topic: m.Topic, params: string(params)}
 			c.mu.Unlock()
+			if _, ok := previewSubscription(newKey); ok {
+				c.hub.triggerPreview()
+			}
 			                                                                                                       
 			c.hub.enqueueSingleSub(c, newKey, reqID, sameKey)
 			continue
 		case "unsub":
 			c.hub.removeSubscriptionLocked(c, m.Topic)
 			delete(c.lastHash, m.Topic)
+			delete(c.previewRevision, m.Topic)
 		}
 		c.mu.Unlock()
 	}
@@ -1004,6 +1101,13 @@ func (h *wsHub) run() {
 	}
 
 	var auxWG sync.WaitGroup
+	if h.previewWake != nil {
+		auxWG.Add(1)
+		go func() {
+			defer auxWG.Done()
+			h.runMarketPreviews()
+		}()
+	}
 	if h.workers > 1 {
 		auxWG.Add(1)
 		go func() {
@@ -1128,6 +1232,10 @@ func dirtyHasAddress(addrs map[string]struct{}, raw string) bool {
 }
 
 func subKeyMatchesDirty(key subKey, dirty *indexdb.BlockDirtySet) bool {
+	return (*wsHub)(nil).subKeyMatchesDirtyLocked(key, dirty)
+}
+
+func (h *wsHub) subKeyMatchesDirtyLocked(key subKey, dirty *indexdb.BlockDirtySet) bool {
 	if dirty == nil || dirty.FullRefresh {
 		return true
 	}
@@ -1151,7 +1259,17 @@ func subKeyMatchesDirty(key subKey, dirty *indexdb.BlockDirtySet) bool {
 	case "account", "my_orders", "my_future_orders", "my_positions", "my_closed_positions", "referral", "user_activity":
 		p := parseSimpleParams([]byte(key.params))
 		owner := strings.TrimSpace(firstNonEmpty(p["address"], p["owner"]))
-		return dirtyHasAddress(dirty.Addresses, owner)
+		if dirtyHasAddress(dirty.Addresses, owner) {
+			return true
+		}
+		if h != nil && p["include_sessions"] == "1" && owner != "" {
+			for sessAddr := range h.ownerSessions[strings.ToLower(owner)] {
+				if dirtyHasAddress(dirty.Addresses, sessAddr) {
+					return true
+				}
+			}
+		}
+		return false
 	default:
 		return false
 	}
@@ -1180,7 +1298,7 @@ func (h *wsHub) broadcastSelected(onlyTopic string, dirty *indexdb.BlockDirtySet
 		} else if key.topic == wsRecentBlocksTopic || key.topic == wsSummaryTopic {
 			continue
 		}
-		if !subKeyMatchesDirty(key, dirty) {
+		if !h.subKeyMatchesDirtyLocked(key, dirty) {
 			continue
 		}
 		recipients[key] = nil
@@ -1489,9 +1607,13 @@ func (h *wsHub) fetchTopicData(topic string, params []byte) topicPayload {
 	case "dkg_sessions":
 		return plain(h.invokeHandlerJSON(ctx, h.srv.handleFrostDKGSessions, "GET", h.buildQueryURL("/api/frost/dkg/list", params, "node"), nil))
 	case "my_orders":
-		return plain(h.invokeHandlerJSONIncludingErrors(ctx, h.srv.handleMyOrders, "GET", h.buildQueryURL("/api/myorders", params, "node", "address", "pair", "status"), nil))
+		raw := h.invokeHandlerJSONIncludingErrors(ctx, h.srv.handleMyOrders, "GET", h.buildQueryURL("/api/myorders", params, "node", "address", "pair", "status", "include_sessions"), nil)
+		h.updateOwnerSessionsFromPayload(params, raw)
+		return plain(raw)
 	case "my_future_orders":
-		return plain(h.invokeHandlerJSONIncludingErrors(ctx, h.srv.handleFutureMyOrders, "GET", h.buildQueryURL("/api/future/myorders", params, "node", "address", "pair", "status"), nil))
+		raw := h.invokeHandlerJSONIncludingErrors(ctx, h.srv.handleFutureMyOrders, "GET", h.buildQueryURL("/api/future/myorders", params, "node", "address", "pair", "status", "include_sessions"), nil)
+		h.updateOwnerSessionsFromPayload(params, raw)
+		return plain(raw)
 	case "account":
 		p := parseSimpleParams(params)
 		if p["address"] == "" || (!isAutoNodeToken(p["node"]) && !h.srv.isNodeAllowed(p["node"])) {
@@ -1596,6 +1718,9 @@ func (h *wsHub) fetchOpenPositionsData(ctx context.Context, params []byte) json.
 	v.Set("status", firstNonEmpty(p["status"], "OPEN"))
 	v.Set("offset", firstNonEmpty(p["offset"], "0"))
 	v.Set("limit", firstNonEmpty(p["limit"], "500"))
+	if p["include_sessions"] == "1" {
+		v.Set("include_sessions", "1")
+	}
 	endpoint := &url.URL{Scheme: "https", Host: node, Path: "/future/positions", RawQuery: boundedExplorerProxyQuery(v).Encode()}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
@@ -1632,6 +1757,7 @@ func (h *wsHub) fetchOpenPositionsData(ctx context.Context, params []byte) json.
 	if raw := response["positions"]; len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &positions) != nil {
 		return fail("INVALID_NODE_RESPONSE", "positions node response is missing a positions array")
 	}
+	h.updateOwnerSessionsFromPayload(params, body)
 	return withWSRequestID(body, p["request_id"])
 }
 

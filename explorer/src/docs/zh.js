@@ -778,7 +778,7 @@ curl -fsS "$EXPLORER_ORIGIN/api/sync/status"`,
       },
       {
         heading: '从源码构建',
-        body: '从同一 Release 下载 `frostbit-<版本>-source.zip`，进入解压后的源码根目录，使用 Go 1.24 和 Node.js 22.12 或更高的 22.x 版本。构建完成后沿用启动命令，将 `./explorer` 换成 `./frostbit-explorer`，将 `--web-dir` 改为 `./explorer/dist`。',
+        body: '从同一 Release 下载 `frostbit-<版本>-source.zip`，进入解压后的源码根目录，使用 Go 1.27.5 和 Node.js 22.12 或更高的 22.x 版本。构建完成后沿用启动命令，将 `./explorer` 换成 `./frostbit-explorer`，将 `--web-dir` 改为 `./explorer/dist`。',
         codeLabel: 'Bash',
         code: `npm --prefix explorer ci
 npm --prefix explorer run build

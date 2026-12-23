@@ -17,7 +17,7 @@ import (
                                                                            
                                                                              
 func (s *RealBlockStore) recoverObserverIfNeeded() error {
-	if !s.historyRuntimeRecoveryNeeded {
+	if !s.historyRuntimeRecoveryNeeded.Load() {
 		return nil
 	}
 	                                                                            
@@ -45,7 +45,7 @@ func (s *RealBlockStore) recoverObserverIfNeeded() error {
 				return fmt.Errorf("history recovery StateDB identity differs from accepted block at %d: %v", stateHeight, readErr)
 			}
 		}
-		s.historyRuntimeRecoveryNeeded = false
+		s.historyRuntimeRecoveryNeeded.Store(false)
 		return nil
 	}
 	stateID, committed, err := s.dbManager.FinalizedStateBlockID(stateHeight)
@@ -104,7 +104,7 @@ func (s *RealBlockStore) recoverObserverIfNeeded() error {
 		s.pool.RemoveExpiredExecutionGuardTxs(stateHeight)
 	}
 	s.scheduleOrphanRetry(stateID, stateHeight)
-	s.historyRuntimeRecoveryNeeded = false
+	s.historyRuntimeRecoveryNeeded.Store(false)
 	if events != nil {
 		events.PublishAsync(types.BaseEvent{EventType: types.EventBlockFinalized, EventData: restored})
 	}

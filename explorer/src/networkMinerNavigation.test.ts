@@ -14,7 +14,7 @@ vi.mock('./components/DocsCenterPanel.vue', () => ({
   __esModule: true,
   default: {
     emits: ['doc-title'],
-    mounted() { (this as any).$emit('doc-title', window.location.hash === '#docs_center/wallet-setup' ? 'Wallet Setup & Connection' : 'Introduction') },
+    mounted() { (this as any).$emit('doc-title', window.location.pathname === '/docs_center/wallet-setup' ? 'Wallet Setup & Connection' : 'Introduction') },
     template: '<div data-testid="docs-center" />',
   },
 }))
@@ -22,7 +22,7 @@ vi.mock('./components/DocsCenterPanel.vue', () => ({
 let app: App | undefined
 let root: HTMLDivElement
 async function flush() { for (let i = 0; i < 15; i++) { await Promise.resolve(); await nextTick() } }
-function route(hash: string) { history.replaceState(null, '', '/' + hash); window.dispatchEvent(new Event('hashchange')) }
+function route(path: string) { history.replaceState(null, '', path.startsWith('/') ? path : '/' + path); window.dispatchEvent(new PopStateEvent('popstate')) }
 async function mount(hash: string) {
   route(hash); root = document.createElement('div'); document.body.append(root)
   app = createApp(ExplorerApp); app.use(createI18n({ legacy: false, locale: 'en', messages: { en }, missingWarn: false, fallbackWarn: false })); app.mount(root); await flush()
@@ -64,7 +64,7 @@ describe('public network and miner navigation', () => {
     expect(mocks.preconnect).not.toHaveBeenCalled()
     expect(mocks.subscribe).not.toHaveBeenCalled()
     expect(mocks.unexpectedFetch).not.toHaveBeenCalled()
-    expect(root.querySelector('[data-testid="become-miner-link"]')?.getAttribute('href')).toBe('#docs_center/node-mining-deploy-join')
+    expect(root.querySelector('[data-testid="become-miner-link"]')?.getAttribute('href')).toBe('/docs_center/node-mining-deploy-join')
     expect(root.querySelector('[data-testid="miner-cli-guide"]')).toBeNull()
     expect(root.querySelector('[data-testid="private-operations"]')).toBeNull()
     expect(root.textContent).not.toMatch(/Authorize operator|Open operations/)
@@ -81,7 +81,7 @@ describe('public network and miner navigation', () => {
     await mount(initialHash)
     await vi.waitFor(() => expect(root.querySelector('[data-testid="docs-center"]')).not.toBeNull())
     await flush()
-    expect(window.location.hash).toBe('#docs_center')
+    expect(window.location.pathname).toBe('/docs_center')
     expect(document.title).toBe('Introduction · Docs · FrostBit')
     expect(mocks.preconnect).not.toHaveBeenCalled()
     expect(mocks.subscribe).not.toHaveBeenCalled()
@@ -92,17 +92,45 @@ describe('public network and miner navigation', () => {
     await mount('#docs_center/wallet-setup')
     await vi.waitFor(() => expect(root.querySelector('[data-testid="docs-center"]')).not.toBeNull())
     await flush()
-    expect(window.location.hash).toBe('#docs_center/wallet-setup')
+    expect(window.location.pathname).toBe('/docs_center/wallet-setup')
     expect(document.title).toBe('Wallet Setup & Connection · Docs · FrostBit')
 
     const assetsNav = Array.from(root.querySelectorAll<HTMLButtonElement>('.nav-btn')).find(b => b.textContent?.includes('My assets'))!
     assetsNav.click()
     await flush()
-    expect(window.location.hash).toBe('#assets')
+    expect(window.location.pathname).toBe('/assets')
     expect(localStorage.getItem('dex_explorer_active_tab')).toBeNull()
 
     route('')
     await vi.waitFor(() => expect(root.querySelector('[data-testid="docs-center"]')).not.toBeNull())
-    expect(window.location.hash).toBe('#docs_center')
+    expect(window.location.pathname).toBe('/docs_center')
+  })
+
+  it('keeps 16 primary nav buttons, highlights More for docs_center, and syncs #protocol sub-routes', async () => {
+    await mount('#docs_center')
+    await vi.waitFor(() => expect(root.querySelector('[data-testid="docs-center"]')).not.toBeNull())
+    expect(root.querySelectorAll('.nav-group-items .nav-btn')).toHaveLength(16)
+    expect(root.querySelector('.nav-more-btn')?.classList.contains('active')).toBe(true)
+
+    root.querySelector<HTMLButtonElement>('.nav-more-btn')!.click()
+    await flush()
+    const docsMenuItem = root.querySelector<HTMLAnchorElement>('.more-pop a[href="/docs_center"]')
+    expect(docsMenuItem).not.toBeNull()
+    expect(docsMenuItem?.classList.contains('active')).toBe(true)
+    expect(docsMenuItem?.querySelector('.more-item-ext')).toBeNull()
+
+    mocks.unexpectedFetch.mockImplementation(async () => Response.json({ feeds: [], markets: [], records: [], proposals: [] }))
+    route('#protocol/oracle')
+    await vi.waitFor(() => expect(root.querySelector('[data-testid="buyback-oracle-panel"]')).not.toBeNull())
+    await flush()
+    expect(window.location.pathname).toBe('/protocol/oracle')
+    expect(document.title).toBe('Price Feeds & Markets · FrostBit')
+    expect(root.querySelector('[data-testid="oracle-pane"]')).not.toBeNull()
+    expect(root.querySelector('.nav-more-btn')?.classList.contains('active')).toBe(false)
+
+    root.querySelectorAll<HTMLButtonElement>('[data-testid="buyback-oracle-panel"] [role="tab"]')[2]!.click()
+    await flush()
+    expect(window.location.pathname).toBe('/protocol/governance')
+    expect(document.title).toBe('Governance · FrostBit')
   })
 })

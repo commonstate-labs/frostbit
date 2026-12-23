@@ -8,22 +8,26 @@ const (
 	                                                                                        
 	Local20GovActivationHeight uint64 = 1
 
-	                                                                                                                       
-	ProductionGovVotingWindowBlocks   uint64 = VaultCommitteeTermBlocks            
-	ProductionGovExecutionDelayBlocks uint64 = VoluntaryExitFreezeBlocks       
+	                                                                                                                                                                                                
+	ProductionGovVotingWindowBlocks          uint64 = VaultCommitteeTermBlocks            
+	ProductionGovExecutionDelayBlocks        uint64 = VoluntaryExitFreezeBlocks       
+	ProductionGovHighRiskExecDelayBlocks     uint64 = OfflineGraceBlocks                 
 
 	                                                                           
-	Local20GovVotingWindowBlocks   uint64 = 50
-	Local20GovExecutionDelayBlocks uint64 = 5
+	Local20GovVotingWindowBlocks      uint64 = 50
+	Local20GovExecutionDelayBlocks    uint64 = 5
+	Local20GovHighRiskExecDelayBlocks uint64 = 20
 
 	                                   
 	GovMaxOpenProposals          uint32 = 8
 	GovMaxVotingPerProposer      uint32 = 2
 	GovMaxChangesPerProposal     int    = 32
+	GovMaxOracleActionsPerProp   int    = 8
 	GovMaxTitleBytes             int    = 128
 	GovMaxDescriptionBytes       int    = 1024
 	GovMaxStatusReasonBytes      int    = 256
 	GovSnapshotBinaryVersion     byte   = 1
+	GovSnapshotBinaryVersionV2   byte   = 2
 	GovSnapshotEntryBytes        int    = 28                                            
 	GovSnapshotHeaderBytes       int    = 5                                            
 	GovMinerScanPageSize         int    = 256
@@ -63,6 +67,22 @@ func GovTimingParams(chainID uint64) (uint64, uint64) {
 		return Local20GovVotingWindowBlocks, Local20GovExecutionDelayBlocks
 	default:
 		return 0, 0
+	}
+}
+
+                                                                                                                  
+func GovExecutionDelayForRisk(chainID uint64, highRisk bool) uint64 {
+	if !highRisk {
+		_, normal := GovTimingParams(chainID)
+		return normal
+	}
+	switch chainID {
+	case ProductionChainID:
+		return ProductionGovHighRiskExecDelayBlocks
+	case Local20ChainID:
+		return Local20GovHighRiskExecDelayBlocks
+	default:
+		return ProductionGovHighRiskExecDelayBlocks
 	}
 }
 

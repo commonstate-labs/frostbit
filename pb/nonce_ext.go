@@ -19,7 +19,8 @@ func TxRequiresAccountNonce(tx *AnyTx) bool {
 		*AnyTx_FrostVaultDkgRevealTx,
 		*AnyTx_FrostVaultDkgValidationSignedTx,
 		*AnyTx_FrostVaultTransitionSignedTx,
-		*AnyTx_CertSignTx:
+		*AnyTx_CertSignTx,
+		*AnyTx_OracleReportTx:
 		return false
 	default:
 		return true

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"dex/config"
+	"dex/keys"
+	"dex/minerlifecycle"
 	"dex/pb"
 	"google.golang.org/protobuf/proto"
 )
@@ -469,4 +472,546 @@ func TestMinerVersionIntegration_ListStatusLocal20AndMetrics(t *testing.T) {
 	if mv == nil || mv["entries"].(float64) < 2 {
 		t.Fatalf("expected caches.miner_version entries>=2, got %+v", caches)
 	}
+}
+
+func makeWarmupTestAddr(i int) string {
+	return fmt.Sprintf("0x%040x", i+1)
+}
+
+func TestMinerVersionWarmup_ColdStartFirstListHitAndFilter(t *testing.T) {
+	genesisAddr := makeWarmupTestAddr(1)
+	activeAddr := makeWarmupTestAddr(2)
+	probationAddr := makeWarmupTestAddr(3)
+	exitingAddr := makeWarmupTestAddr(4)
+
+	var probedHosts sync.Map
+	var probeCalls atomic.Int32
+	var listRequested atomic.Bool
+	srv := &server{
+		timeout:      time.Second,
+		defaultNodes: []string{"127.0.0.1:6000"},
+		allowedNodes: map[string]struct{}{"127.0.0.1:6000": {}},
+	}
+	prober := newMinerVersionProber(srv.invalidateMinerListCache)
+	prober.warmupInitialDelay = 10 * time.Millisecond
+	prober.warmupInterval = time.Hour
+	prober.warmupRetryBase = 20 * time.Millisecond
+	prober.client = &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		probeCalls.Add(1)
+		probedHosts.Store(req.URL.Host, true)
+		switch req.URL.Host {
+		case "8.8.8.1:19000":
+			wire := marshalHeightResp(t, &pb.HeightResponse{Address: activeAddr, DexVersion: "v1.0.5", BuildCommit: "aaa1111"})
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(wire)), Request: req}, nil
+		case "8.8.8.2:19000":
+			wire := marshalHeightResp(t, &pb.HeightResponse{Address: probationAddr, DexVersion: "v1.0.6", BuildCommit: "bbb2222"})
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(wire)), Request: req}, nil
+		case "8.8.4.4:19000":
+			if !listRequested.Load() {
+				t.Errorf("exiting miner %s probed during warmup", req.URL.Host)
+			}
+			return nil, errors.New("exiting miner offline")
+		default:
+			t.Errorf("unexpected public probe to %s", req.URL.Host)
+			return nil, errors.New("unexpected probe host " + req.URL.Host)
+		}
+	})}
+
+	listBody := `{"schema_version":1,"chain_id":"51025","observed_height":"100","consistent":true,"state":"all","items":[` +
+		`{"address":"` + genesisAddr + `","state":"active","is_miner":true,"miner_locked":"3200000000","join_height":"0","exit_height":"0","kicked":false,"endpoint":"127.0.0.1:6000"},` +
+		`{"address":"` + activeAddr + `","state":"active","is_miner":true,"miner_locked":"3200000000","join_height":"10","exit_height":"0","kicked":false,"endpoint":"8.8.8.1:19000"},` +
+		`{"address":"` + probationAddr + `","state":"probation","is_miner":true,"miner_locked":"3200000000","join_height":"20","exit_height":"0","kicked":false,"endpoint":"8.8.8.2:19000"},` +
+		`{"address":"` + exitingAddr + `","state":"exiting","is_miner":false,"miner_locked":"3200000000","join_height":"5","exit_height":"80","kicked":false,"endpoint":"8.8.4.4:19000"}` +
+		`],"has_more":false,"scan_truncated":false}`
+	gwClient := &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/heightquery":
+			wire := marshalHeightResp(t, &pb.HeightResponse{LastAcceptedHeight: 100, Address: genesisAddr, DexVersion: "v1.0.5", BuildCommit: "0000000"})
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(wire)), Request: req}, nil
+		case "/miner/list":
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(listBody)), Request: req}, nil
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+		}
+	})}
+	srv.client = gwClient
+	gw := newNodeGateway(gwClient, []string{"127.0.0.1:6000"}, 4)
+	gw.SetOnHeightProbe(func(node string, hr *pb.HeightResponse) {
+		prober.RecordObserved(hr.GetAddress(), node, hr.GetDexVersion(), hr.GetBuildCommit())
+	})
+	gw.probeSingleNode(context.Background(), "127.0.0.1:6000")
+	srv.gateway = gw
+	srv.minerVersions = prober
+	prober.SetWarmupFetcher(srv.fetchWarmupMinerVersions)
+	prober.Start()
+	defer prober.Stop()
+
+	                                                                                
+	dl := time.Now().Add(2 * time.Second)
+	for time.Now().Before(dl) {
+		if prober.CacheStats().Entries >= 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if prober.CacheStats().Entries != 3 {
+		t.Fatalf("expected 3 cached versions (genesis+active+probation), got %d", prober.CacheStats().Entries)
+	}
+	                                                                                                   
+	if probeCalls.Load() != 2 {
+		t.Fatalf("expected exactly 2 warmup public probes, got %d", probeCalls.Load())
+	}
+	if _, hit := probedHosts.Load("8.8.4.4:19000"); hit {
+		t.Fatal("exiting miner must not be probed during warmup")
+	}
+
+	                                                                                         
+	listRequested.Store(true)
+	w := httptest.NewRecorder()
+	srv.handleMinerList(w, httptest.NewRequest(http.MethodGet, "/api/miner/list?state=all&limit=25", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("first list code=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Items []struct {
+			Address     string `json:"address"`
+			DexVersion  string `json:"dex_version"`
+			BuildCommit string `json:"build_commit"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode list response: %v", err)
+	}
+	got := make(map[string]string, len(resp.Items))
+	for _, it := range resp.Items {
+		got[it.Address] = it.DexVersion + "|" + it.BuildCommit
+	}
+	if got[genesisAddr] != "v1.0.5|0000000" || got[activeAddr] != "v1.0.5|aaa1111" || got[probationAddr] != "v1.0.6|bbb2222" {
+		t.Fatalf("unexpected first-hit versions: %+v", got)
+	}
+}
+
+func TestMinerVersionWarmup_PeriodicSWRRefreshAndListCacheInvalidation(t *testing.T) {
+	minerAddr := makeWarmupTestAddr(10)
+	var mu sync.Mutex
+	now := time.Unix(1_700_000_000, 0)
+	currentNow := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+
+	var version atomic.Value
+	version.Store("v1.0.0")
+	var probeCalls atomic.Int32
+	var listFetches atomic.Int32
+
+	srv := &server{
+		timeout:      time.Second,
+		defaultNodes: []string{"127.0.0.1:6000"},
+		allowedNodes: map[string]struct{}{"127.0.0.1:6000": {}},
+	}
+	prober := newMinerVersionProber(srv.invalidateMinerListCache)
+	prober.now = currentNow
+	prober.warmupInitialDelay = 5 * time.Millisecond
+	prober.warmupInterval = 25 * time.Millisecond
+	prober.warmupRetryBase = 10 * time.Millisecond
+	prober.client = &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		probeCalls.Add(1)
+		wire := marshalHeightResp(t, &pb.HeightResponse{
+			Address:     minerAddr,
+			DexVersion:  version.Load().(string),
+			BuildCommit: "1234567",
+		})
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(wire)), Request: req}, nil
+	})}
+
+	listBody := `{"schema_version":1,"chain_id":"51025","observed_height":"100","consistent":true,"state":"all","items":[{"address":"` + minerAddr + `","state":"active","is_miner":true,"miner_locked":"3200000000","join_height":"1","exit_height":"0","kicked":false,"endpoint":"8.8.8.8:19000"}],"has_more":false,"scan_truncated":false}`
+	srv.client = &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		listFetches.Add(1)
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(listBody)), Request: req}, nil
+	})}
+	srv.minerVersions = prober
+	prober.SetWarmupFetcher(srv.fetchWarmupMinerVersions)
+	prober.Start()
+	defer prober.Stop()
+
+	waitUntil := func(cond func() bool, msg string) {
+		t.Helper()
+		dl := time.Now().Add(2 * time.Second)
+		for time.Now().Before(dl) {
+			if cond() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal(msg)
+	}
+
+	waitUntil(func() bool { return probeCalls.Load() == 1 && prober.CacheStats().Entries == 1 }, "expected initial warmup probe")
+
+	                                                  
+	w1 := httptest.NewRecorder()
+	srv.handleMinerList(w1, httptest.NewRequest(http.MethodGet, "/api/miner/list?state=all&limit=25", nil))
+	if w1.Code != http.StatusOK || !strings.Contains(w1.Body.String(), `"dex_version":"v1.0.0"`) {
+		t.Fatalf("expected cached v1.0.0, got %d %s", w1.Code, w1.Body.String())
+	}
+
+	                                                                  
+	fetchesBefore := listFetches.Load()
+	waitUntil(func() bool { return listFetches.Load() >= fetchesBefore+2 }, "expected subsequent warmup rounds")
+	if probeCalls.Load() != 1 {
+		t.Fatalf("expected no duplicate public probes inside freshTTL, got %d", probeCalls.Load())
+	}
+
+	                                                                                              
+	version.Store("v1.1.0")
+	advance(minerVersionFreshTTL + time.Second)
+	waitUntil(func() bool {
+		rec, ok := prober.cache.Get(minerAddr)
+		return ok && rec.dexVersion == "v1.1.0"
+	}, "expected background warmup SWR refresh to v1.1.0")
+
+	w2 := httptest.NewRecorder()
+	srv.handleMinerList(w2, httptest.NewRequest(http.MethodGet, "/api/miner/list?state=all&limit=25", nil))
+	if w2.Code != http.StatusOK || !strings.Contains(w2.Body.String(), `"dex_version":"v1.1.0"`) {
+		t.Fatalf("expected invalidated list cache to serve v1.1.0, got %d %s", w2.Code, w2.Body.String())
+	}
+}
+
+func TestMinerVersionWarmup_BoundedPaginationCursorGuardAndQueueBackpressure(t *testing.T) {
+	                                               
+	t.Run("max pages cap", func(t *testing.T) {
+		var pages atomic.Int32
+		srv := &server{
+			timeout:      time.Second,
+			defaultNodes: []string{"127.0.0.1:6000"},
+			allowedNodes: map[string]struct{}{"127.0.0.1:6000": {}},
+			client: &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				idx := int(pages.Add(1))
+				nextCur := minerlifecycle.EncodeListCursor(keys.KeyLivenessMiner(uint32(idx)))
+				body := fmt.Sprintf(`{"consistent":true,"has_more":true,"next_cursor":%q,"items":[{"address":%q,"state":"active","endpoint":"8.8.8.8:19000"}]}`, nextCur, makeWarmupTestAddr(idx))
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			})},
+		}
+		emitted := 0
+		err := srv.fetchWarmupMinerVersions(context.Background(), func(string, string) bool {
+			emitted++
+			return true
+		})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if pages.Load() != minerVersionWarmupMaxPages || emitted != minerVersionWarmupMaxPages {
+			t.Fatalf("pages=%d emitted=%d want %d", pages.Load(), emitted, minerVersionWarmupMaxPages)
+		}
+	})
+
+	                                                 
+	t.Run("max items cap", func(t *testing.T) {
+		var pages atomic.Int32
+		srv := &server{
+			timeout:      time.Second,
+			defaultNodes: []string{"127.0.0.1:6000"},
+			allowedNodes: map[string]struct{}{"127.0.0.1:6000": {}},
+			client: &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				p := int(pages.Add(1))
+				var items []string
+				for i := 0; i < 120; i++ {
+					items = append(items, fmt.Sprintf(`{"address":%q,"state":"active","endpoint":"8.8.8.8:19000"}`, makeWarmupTestAddr(p*1000+i)))
+				}
+				nextCur := minerlifecycle.EncodeListCursor(keys.KeyLivenessMiner(uint32(p)))
+				body := fmt.Sprintf(`{"consistent":true,"has_more":true,"next_cursor":%q,"items":[%s]}`, nextCur, strings.Join(items, ","))
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			})},
+		}
+		emitted := 0
+		if err := srv.fetchWarmupMinerVersions(context.Background(), func(string, string) bool {
+			emitted++
+			return true
+		}); err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if emitted != minerVersionWarmupMaxItems {
+			t.Fatalf("emitted=%d want %d", emitted, minerVersionWarmupMaxItems)
+		}
+		if pages.Load() != 9 {                       
+			t.Fatalf("pages=%d want 9", pages.Load())
+		}
+	})
+
+	                                                       
+	for _, tc := range []struct {
+		name string
+		body func(page int) string
+	}{
+		{
+			name: "invalid cursor",
+			body: func(int) string {
+				return `{"consistent":true,"has_more":true,"next_cursor":"not-a-valid-cursor","items":[{"address":"` + makeWarmupTestAddr(1) + `","state":"active","endpoint":"8.8.8.8:19000"}]}`
+			},
+		},
+		{
+			name: "duplicate cursor",
+			body: func(page int) string {
+				dupCur := minerlifecycle.EncodeListCursor(keys.KeyLivenessMiner(1))
+				return fmt.Sprintf(`{"consistent":true,"has_more":true,"next_cursor":%q,"items":[{"address":%q,"state":"active","endpoint":"8.8.8.8:19000"}]}`, dupCur, makeWarmupTestAddr(page))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pages atomic.Int32
+			srv := &server{
+				timeout:      time.Second,
+				defaultNodes: []string{"127.0.0.1:6000"},
+				allowedNodes: map[string]struct{}{"127.0.0.1:6000": {}},
+				client: &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					p := int(pages.Add(1))
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body(p))), Request: req}, nil
+				})},
+			}
+			err := srv.fetchWarmupMinerVersions(context.Background(), func(string, string) bool { return true })
+			if !errors.Is(err, errMinerVersionWarmupInvalidCursor) {
+				t.Fatalf("expected errMinerVersionWarmupInvalidCursor, got %v", err)
+			}
+			if pages.Load() > 2 {
+				t.Fatalf("cursor guard failed to stop quickly: pages=%d", pages.Load())
+			}
+		})
+	}
+
+	                                                                                     
+	t.Run("queue full backpressure", func(t *testing.T) {
+		var pages atomic.Int32
+		srv := &server{
+			timeout:      time.Second,
+			defaultNodes: []string{"127.0.0.1:6000"},
+			allowedNodes: map[string]struct{}{"127.0.0.1:6000": {}},
+			client: &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				p := int(pages.Add(1))
+				var items []string
+				for i := 0; i < 50; i++ {
+					items = append(items, fmt.Sprintf(`{"address":%q,"state":"active","endpoint":"8.8.8.8:19000"}`, makeWarmupTestAddr(p*100+i)))
+				}
+				nextCur := minerlifecycle.EncodeListCursor(keys.KeyLivenessMiner(uint32(p)))
+				body := fmt.Sprintf(`{"consistent":true,"has_more":true,"next_cursor":%q,"items":[%s]}`, nextCur, strings.Join(items, ","))
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			})},
+		}
+		prober := newMinerVersionProber(nil)
+		prober.ctx, prober.cancel = context.WithCancel(context.Background())
+		defer prober.cancel()
+		prober.started.Store(true)                                                                   
+		prober.warmupFetch = srv.fetchWarmupMinerVersions
+
+		err := prober.runWarmupRound()
+		if !errors.Is(err, errMinerVersionWarmupQueueFull) {
+			t.Fatalf("expected errMinerVersionWarmupQueueFull, got %v", err)
+		}
+		                                                                                                         
+		if got := pages.Load(); got != 6 {
+			t.Fatalf("expected paging to stop immediately at page 6, got %d", got)
+		}
+	})
+}
+
+func TestMinerVersionWarmup_FailoverConsistencyRetryRecoveryAndBackoff(t *testing.T) {
+	                              
+	p := newMinerVersionProber(nil)
+	wantBackoff := []time.Duration{15 * time.Second, 30 * time.Second, 60 * time.Second, 120 * time.Second, 180 * time.Second, 180 * time.Second}
+	for i, want := range wantBackoff {
+		if got := p.warmupBackoff(i + 1); got != want {
+			t.Fatalf("backoff(%d)=%v want %v", i+1, got, want)
+		}
+	}
+
+	                                                   
+	emptySrv := &server{timeout: time.Second}
+	if err := emptySrv.fetchWarmupMinerVersions(context.Background(), func(string, string) bool { return true }); !errors.Is(err, errMinerVersionWarmupNoNode) {
+		t.Fatalf("expected errMinerVersionWarmupNoNode, got %v", err)
+	}
+
+	                                                                                                           
+	minerAddr := makeWarmupTestAddr(77)
+	var node1Calls, node2Calls atomic.Int32
+	failoverSrv := &server{
+		timeout:      time.Second,
+		defaultNodes: []string{"127.0.0.1:6001", "127.0.0.1:6002"},
+		allowedNodes: map[string]struct{}{"127.0.0.1:6001": {}, "127.0.0.1:6002": {}},
+		client: &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Host {
+			case "127.0.0.1:6001":
+				node1Calls.Add(1)
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("busy")), Request: req}, nil
+			case "127.0.0.1:6002":
+				if node2Calls.Add(1) == 1 {
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"consistent":false,"items":[]}`)), Request: req}, nil
+				}
+				body := `{"consistent":true,"has_more":false,"items":[{"address":"` + minerAddr + `","state":"active","endpoint":"8.8.8.8:19000"}]}`
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			default:
+				return nil, errors.New("unexpected host")
+			}
+		})},
+	}
+	var gotAddrs []string
+	if err := failoverSrv.fetchWarmupMinerVersions(context.Background(), func(addr, _ string) bool {
+		gotAddrs = append(gotAddrs, addr)
+		return true
+	}); err != nil {
+		t.Fatalf("expected failover + consistency retry to succeed, got %v", err)
+	}
+	if node1Calls.Load() != 1 || node2Calls.Load() != 2 || len(gotAddrs) != 1 || gotAddrs[0] != minerAddr {
+		t.Fatalf("unexpected failover state: n1=%d n2=%d addrs=%v", node1Calls.Load(), node2Calls.Load(), gotAddrs)
+	}
+
+	                                                      
+	var midN1, midN2 atomic.Int32
+	midFailSrv := &server{
+		timeout:      time.Second,
+		defaultNodes: []string{"127.0.0.1:6001", "127.0.0.1:6002"},
+		allowedNodes: map[string]struct{}{"127.0.0.1:6001": {}, "127.0.0.1:6002": {}},
+		client: &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "127.0.0.1:6002" {
+				midN2.Add(1)
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"consistent":true,"items":[]}`)), Request: req}, nil
+			}
+			if midN1.Add(1) == 1 {
+				cur := minerlifecycle.EncodeListCursor(keys.KeyLivenessMiner(1))
+				body := fmt.Sprintf(`{"consistent":true,"has_more":true,"next_cursor":%q,"items":[{"address":%q,"state":"active","endpoint":"8.8.8.8:19000"}]}`, cur, minerAddr)
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			}
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("err")), Request: req}, nil
+		})},
+	}
+	if err := midFailSrv.fetchWarmupMinerVersions(context.Background(), func(string, string) bool { return true }); err == nil {
+		t.Fatal("expected error when page 2 fails")
+	}
+	if midN1.Load() != 2 || midN2.Load() != 0 {
+		t.Fatalf("page>0 failure must not failover to second node: n1=%d n2=%d", midN1.Load(), midN2.Load())
+	}
+
+	                                                                        
+	var ready atomic.Bool
+	var attempts atomic.Int32
+	recoverSrv := &server{
+		timeout:      time.Second,
+		defaultNodes: []string{"127.0.0.1:6000"},
+		allowedNodes: map[string]struct{}{"127.0.0.1:6000": {}},
+		client: &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if attempts.Add(1) >= 2 {
+				ready.Store(true)
+			}
+			if !ready.Load() {
+				return nil, errors.New("connection refused")
+			}
+			body := `{"consistent":true,"has_more":false,"items":[{"address":"` + minerAddr + `","state":"active","endpoint":"8.8.8.8:19000"}]}`
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+		})},
+	}
+	prober := newMinerVersionProber(nil)
+	prober.warmupInitialDelay = 5 * time.Millisecond
+	prober.warmupRetryBase = 15 * time.Millisecond
+	prober.warmupInterval = time.Hour
+	prober.client = &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		wire := marshalHeightResp(t, &pb.HeightResponse{Address: minerAddr, DexVersion: "v1.2.3"})
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(wire)), Request: req}, nil
+	})}
+	prober.SetWarmupFetcher(recoverSrv.fetchWarmupMinerVersions)
+	prober.Start()
+	defer prober.Stop()
+
+	dl := time.Now().Add(2 * time.Second)
+	for time.Now().Before(dl) {
+		if rec, ok := prober.cache.Get(minerAddr); ok && rec.dexVersion == "v1.2.3" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected warmup recovery after upstream became ready (attempts=%d)", attempts.Load())
+}
+
+func TestMinerVersionWarmup_StopCancelsBlockedFetchImmediately(t *testing.T) {
+	t.Run("blocked upstream request", func(t *testing.T) {
+		started := make(chan struct{})
+		srv := &server{
+			timeout:      5 * time.Second,
+			defaultNodes: []string{"127.0.0.1:6000"},
+			allowedNodes: map[string]struct{}{"127.0.0.1:6000": {}},
+			client: &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				select {
+				case <-started:
+				default:
+					close(started)
+				}
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			})},
+		}
+		prober := newMinerVersionProber(nil)
+		prober.warmupInitialDelay = 5 * time.Millisecond
+		prober.warmupInterval = time.Hour
+		prober.SetWarmupFetcher(srv.fetchWarmupMinerVersions)
+		prober.Start()
+
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("warmup fetch did not start")
+		}
+
+		stopDone := make(chan struct{})
+		startStop := time.Now()
+		go func() {
+			prober.Stop()
+			close(stopDone)
+		}()
+		select {
+		case <-stopDone:
+			if elapsed := time.Since(startStop); elapsed > 500*time.Millisecond {
+				t.Fatalf("Stop() took too long: %v", elapsed)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Stop() hung waiting for blocked warmup fetch")
+		}
+	})
+
+	t.Run("consistency retry wait", func(t *testing.T) {
+		inconsistentSeen := make(chan struct{})
+		srv := &server{
+			timeout:      5 * time.Second,
+			defaultNodes: []string{"127.0.0.1:6000"},
+			allowedNodes: map[string]struct{}{"127.0.0.1:6000": {}},
+			client: &http.Client{Transport: explorerRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				select {
+				case <-inconsistentSeen:
+				default:
+					close(inconsistentSeen)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"consistent":false,"items":[]}`)), Request: req}, nil
+			})},
+		}
+		prober := newMinerVersionProber(nil)
+		prober.warmupInitialDelay = 5 * time.Millisecond
+		prober.warmupInterval = time.Hour
+		prober.SetWarmupFetcher(srv.fetchWarmupMinerVersions)
+		prober.Start()
+
+		select {
+		case <-inconsistentSeen:
+		case <-time.After(time.Second):
+			t.Fatal("inconsistent response was not observed")
+		}
+
+		startStop := time.Now()
+		prober.Stop()
+		if elapsed := time.Since(startStop); elapsed > 100*time.Millisecond {
+			t.Fatalf("Stop() did not interrupt consistency retry wait immediately: %v", elapsed)
+		}
+	})
 }

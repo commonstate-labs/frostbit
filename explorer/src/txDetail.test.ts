@@ -24,7 +24,7 @@ async function mountTx(props: Record<string, unknown>, locale: 'zh' | 'en' = 'zh
 
 beforeEach(() => {
   vi.useFakeTimers()
-  history.replaceState(null, '', '/?from=home#trading')
+  history.replaceState(null, '', '/trading?from=home')
   setDetailNodeContext('auto')
 })
 afterEach(() => {
@@ -65,7 +65,7 @@ describe('TxDetail copy hash and copy full URL buttons', () => {
     urlBtn.click()
     await flush()
     expect(writeText).toHaveBeenCalledTimes(2)
-    expect(writeText).toHaveBeenLastCalledWith(`${window.location.origin}/#tx/${txId}`)
+    expect(writeText).toHaveBeenLastCalledWith(`${window.location.origin}/tx/${txId}`)
     expect(urlBtn.textContent).toContain('已复制链接')
 
     await vi.advanceTimersByTimeAsync(1800)
@@ -84,7 +84,7 @@ describe('TxDetail copy hash and copy full URL buttons', () => {
     }, 'en')
     root.querySelector<HTMLButtonElement>('[data-testid="tx-copy-url"]')!.click()
     await flush()
-    expect(writeText).toHaveBeenLastCalledWith(`${window.location.origin}/#tx/${txId}?node=192.168.1.34%3A6000`)
+    expect(writeText).toHaveBeenLastCalledWith(`${window.location.origin}/tx/${txId}?node=192.168.1.34%3A6000`)
 
     app!.unmount(); root.remove()
     await mountTx({

@@ -9,7 +9,7 @@ vi.mock('./walletStore', async () => {
   return { wallet: reactive({ connected: true, address: 'background-owner' }) }
 })
 vi.mock('./local20Wallet', () => ({ local20ChainId: '0xc3c8', local20Wallet: { chainId: '0xc3c8' } }))
-vi.mock('./local20Network', () => ({ isLocal20Node: () => true }))
+vi.mock('./local20Network', () => ({ isLocal20Node: () => true, activeWalletChainHex: () => '0xc3c8' }))
 vi.mock('./explorerStore', () => ({ baseHttp: () => '' }))
 
 it('automatically caches outside the message tab, restores offline and isolates a reset chain', async () => {

@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"dex/cmd/explorer/syncer"
+	"dex/protocol"
 )
 
                                                                            
@@ -39,53 +40,131 @@ func (v historyView) catchingUp() bool {
 
 type orderHistoryPage[T any] struct {
 	historyView
-	Orders                []T  `json:"orders"`
-	Partial               bool `json:"partial,omitempty"`
-	OpenOrdersUnverified  bool `json:"open_orders_unverified,omitempty"`
-	NodeOrdersUnavailable bool `json:"node_orders_unavailable,omitempty"`
+	Orders                []T      `json:"orders"`
+	SessionAddresses      []string `json:"session_addresses,omitempty"`
+	Partial               bool     `json:"partial,omitempty"`
+	OpenOrdersUnverified  bool     `json:"open_orders_unverified,omitempty"`
+	NodeOrdersUnavailable bool     `json:"node_orders_unavailable,omitempty"`
+}
+
+                                                                                                                                               
+func (s *server) fetchOwnerSessionAddresses(ctx context.Context, requestedNode, owner string) []string {
+	if s == nil || !protocol.IsCanonicalAccountAddress(owner) {
+		return nil
+	}
+	node := s.pickNode(requestedNode)
+	if node == "" {
+		return nil
+	}
+	q := url.Values{"owner": {owner}}
+	endpoint := url.URL{Scheme: "https", Host: node, Path: "/session/list", RawQuery: q.Encode()}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		return nil
+	}
+	resp, err := s.nodeDo(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	raw, err := readResponseBody(resp)
+	if err != nil {
+		return nil
+	}
+	var payload struct {
+		Sessions []struct {
+			SessionAddress string `json:"session_address"`
+			Status         string `json:"status"`
+		} `json:"sessions"`
+	}
+	if json.Unmarshal(raw, &payload) != nil || len(payload.Sessions) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(payload.Sessions))
+	out := make([]string, 0, minInt(len(payload.Sessions), protocol.MaxSessionsPerOwner))
+	for _, item := range payload.Sessions {
+		if item.Status != "active" && item.Status != "closing" {
+			continue
+		}
+		if !protocol.IsSessionAddress(item.SessionAddress) {
+			continue
+		}
+		if _, dup := seen[item.SessionAddress]; dup {
+			continue
+		}
+		seen[item.SessionAddress] = struct{}{}
+		out = append(out, item.SessionAddress)
+		if len(out) >= protocol.MaxSessionsPerOwner {
+			break
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
                                                                           
                                                                                
 func (s *server) nodeFutureOrderPage(ctx context.Context, requestedNode, address, pair, status string, limit int) ([]explorerFutureOrderEntry, error) {
+	orders, _, err := s.nodeFutureOrderPageWithSessions(ctx, requestedNode, address, pair, status, limit, false)
+	return orders, err
+}
+
+func (s *server) nodeFutureOrderPageWithSessions(ctx context.Context, requestedNode, address, pair, status string, limit int, includeSessions bool) ([]explorerFutureOrderEntry, []string, error) {
 	node := s.pickNode(requestedNode)
 	if node == "" || pair == "" {
-		return nil, errors.New("order node or market unavailable")
+		return nil, nil, errors.New("order node or market unavailable")
 	}
 	q := url.Values{"address": {address}, "pair": {pair}, "status": {status}, "limit": {strconv.Itoa(limit)}}
+	if includeSessions {
+		q.Set("include_sessions", "1")
+	}
 	endpoint := url.URL{Scheme: "https", Host: node, Path: "/future/myorders", RawQuery: q.Encode()}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	resp, err := s.nodeDo(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("order node returned HTTP %d", resp.StatusCode)
+		return nil, nil, fmt.Errorf("order node returned HTTP %d", resp.StatusCode)
 	}
 	raw, err := readResponseBody(resp)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var result struct {
-		Orders []explorerFutureOrderEntry `json:"orders"`
-		Error  string                     `json:"error"`
+		Orders           []explorerFutureOrderEntry `json:"orders"`
+		SessionAddresses []string                   `json:"session_addresses"`
+		Error            string                     `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if result.Error != "" || result.Orders == nil || len(result.Orders) > limit {
-		return nil, errors.New("invalid node order page")
+		return nil, nil, errors.New("invalid node order page")
 	}
-	for _, row := range result.Orders {
-		if row.Owner != address || row.Pair != pair || row.OrderID == "" || !readModelStatusMatches(status, row.Status) {
-			return nil, errors.New("unexpected node order identity or market")
+	allowedOwners := map[string]struct{}{address: {}}
+	var validSessions []string
+	if includeSessions {
+		for _, sa := range result.SessionAddresses {
+			if protocol.IsSessionAddress(sa) && len(validSessions) < protocol.MaxSessionsPerOwner {
+				allowedOwners[sa] = struct{}{}
+				validSessions = append(validSessions, sa)
+			}
 		}
 	}
-	return result.Orders, nil
+	for _, row := range result.Orders {
+		if _, ok := allowedOwners[row.Owner]; !ok || row.Pair != pair || row.OrderID == "" || !readModelStatusMatches(status, row.Status) {
+			return nil, nil, errors.New("unexpected node order identity or market")
+		}
+	}
+	return result.Orders, validSessions, nil
 }
 
                                                                           

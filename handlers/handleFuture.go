@@ -38,6 +38,7 @@ type futurePositionInfo struct {
 	Margin                string `json:"margin"`
 	Status                string `json:"status"`                                                                 
 	OpenHeight            uint64 `json:"open_height"`
+	FifoSeq               uint64 `json:"fifo_seq"`
 	LastCumulativeFunding string `json:"last_cumulative_funding"`                                    
 	SettledFunding        string `json:"settled_funding"`                                                              
 	LastSettledFunding    string `json:"last_settled_funding"`                                                                  
@@ -57,6 +58,7 @@ type futurePositionInfo struct {
 	MaxQuantity    string `json:"max_quantity"`
 	InitialMargin  string `json:"initial_margin"`              
 	CloseHeight    uint64 `json:"close_height"`                                        
+	SessionStatus  string `json:"session_status,omitempty"`                                                   
 }
 
                                                  
@@ -107,15 +109,59 @@ func statusStr(s int32) string {
 }
 
 type futurePositionsResponse struct {
-	Positions []futurePositionInfo `json:"positions"`
-	Total     int                  `json:"total"`
-	Offset    int                  `json:"offset"`
-	Limit     int                  `json:"limit"`
+	Positions        []futurePositionInfo `json:"positions"`
+	Total            int                  `json:"total"`
+	Offset           int                  `json:"offset"`
+	Limit            int                  `json:"limit"`
+	SessionAddresses []string             `json:"session_addresses,omitempty"`
 }
 
                                                                              
                                                                             
                                  
+const (
+	futurePositionsMinScan      = 2000
+	futurePositionsMaxScanTotal = 5500
+)
+
+type futurePairReadCache struct {
+	chainID uint64
+	height  uint64
+	gp      protocol.EffectiveGovParams
+	values  map[string][]byte
+}
+
+func (hm *HandlerManager) prefetchFuturePairCache(pairs []string) *futurePairReadCache {
+	if hm == nil || hm.dbManager == nil || len(pairs) == 0 {
+		return nil
+	}
+	height := hm.dbManager.GetCurrentHeight()
+	gp, _, chainID := hm.effectiveGovParamsAt(height)
+	v11 := protocol.V11Active(chainID, height)
+	seen := make(map[string]struct{}, len(pairs))
+	readKeys := make([]string, 0, len(pairs)*5)
+	for _, pair := range pairs {
+		if pair == "" {
+			continue
+		}
+		if _, dup := seen[pair]; dup {
+			continue
+		}
+		seen[pair] = struct{}{}
+		readKeys = append(readKeys,
+			keys.KeyFutureMarkPrice(pair),
+			keys.KeyFutureSettleMarkPrice(pair),
+			keys.KeyFutureCumulativeFunding(pair),
+			keys.KeyFutureMarketConfig(pair),
+		)
+		if v11 {
+			readKeys = append(readKeys, keys.KeyOracleMarket(pair))
+		}
+	}
+	values, _ := hm.dbManager.GetKVs(readKeys)
+	return &futurePairReadCache{chainID: chainID, height: height, gp: gp, values: values}
+}
+
 func (hm *HandlerManager) HandleFuturePositions(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	pair := q.Get("pair")
@@ -127,45 +173,109 @@ func (hm *HandlerManager) HandleFuturePositions(w http.ResponseWriter, r *http.R
 	offset := parseIntDefault(q.Get("offset"), 0, 0, 5_000)
 	limit := parseIntDefault(q.Get("limit"), 100, 1, 500)
 	scanBudget := offset + limit
+	includeSessions := q.Get("include_sessions") == "1"
 
-	var prefix string
-	if owner != "" {
-		prefix = keys.KeyFutureOwnerPositionPrefix(owner)
-	} else if pair != "" {
-		prefix = keys.KeyFuturePairPositionPrefix(pair)
+	type rawPos struct {
+		ps            *pb.FuturePositionState
+		sessionStatus string
+	}
+	var candidates []rawPos
+	var sessionAddresses []string
+
+	if includeSessions && owner != "" {
+		refs := listOwnerSessions(hm.dbManager, owner)
+		sessionAddresses = sessionAddressesFromRefs(refs)
+		type scanTarget struct {
+			addr          string
+			sessionStatus string
+		}
+		targets := make([]scanTarget, 0, 1+len(refs))
+		targets = append(targets, scanTarget{addr: owner})
+		for _, ref := range refs {
+			targets = append(targets, scanTarget{addr: ref.Address, sessionStatus: ref.Status})
+		}
+		totalBudget := max(scanBudget, futurePositionsMinScan)
+		if len(targets) > 1 {
+			totalBudget = futurePositionsMaxScanTotal
+		}
+		totalBudget = min(totalBudget, futurePositionsMaxScanTotal)
+		candidates = make([]rawPos, 0, min(totalBudget, 64))
+		remaining := totalBudget
+		for i, target := range targets {
+			if remaining <= 0 {
+				break
+			}
+			                                                                                                                    
+			lim := max(1, remaining/(len(targets)-i))
+			if lim > remaining {
+				lim = remaining
+			}
+			kvs, err := hm.dbManager.ScanKVWithLimit(keys.KeyFutureOwnerPositionPrefix(target.addr), lim)
+			if err != nil {
+				writeJSONError(w, "scan error: "+err.Error())
+				return
+			}
+			remaining -= len(kvs)
+			sortedKeys := make([]string, 0, len(kvs))
+			for key := range kvs {
+				sortedKeys = append(sortedKeys, key)
+			}
+			sort.Strings(sortedKeys)
+			for _, key := range sortedKeys {
+				ps := new(pb.FuturePositionState)
+				if err := proto.Unmarshal(kvs[key], ps); err != nil || ps.PositionId == "" || ps.Status != int32(future.StatusOpen) {
+					continue
+				}
+				if ps.Owner != target.addr || (pair != "" && ps.Pair != pair) {
+					continue
+				}
+				candidates = append(candidates, rawPos{ps: ps, sessionStatus: target.sessionStatus})
+			}
+		}
 	} else {
-		prefix = keys.KeyFuturePositionPrefix()
-	}
+		var prefix string
+		if owner != "" {
+			prefix = keys.KeyFutureOwnerPositionPrefix(owner)
+		} else if pair != "" {
+			prefix = keys.KeyFuturePairPositionPrefix(pair)
+		} else {
+			prefix = keys.KeyFuturePositionPrefix()
+		}
 
-	kvs, err := hm.dbManager.ScanKVWithLimit(prefix, scanBudget)
-	if err != nil {
-		writeJSONError(w, "scan error: "+err.Error())
-		return
-	}
+		collectBudget := min(max(scanBudget, futurePositionsMinScan), futurePositionsMaxScanTotal)
+		kvs, err := hm.dbManager.ScanKVWithLimit(prefix, collectBudget)
+		if err != nil {
+			writeJSONError(w, "scan error: "+err.Error())
+			return
+		}
 
-	sortedKeys := make([]string, 0, len(kvs))
-	for key := range kvs {
-		sortedKeys = append(sortedKeys, key)
+		sortedKeys := make([]string, 0, len(kvs))
+		for key := range kvs {
+			sortedKeys = append(sortedKeys, key)
+		}
+		sort.Strings(sortedKeys)
+		candidates = make([]rawPos, 0, len(sortedKeys))
+		for _, key := range sortedKeys {
+			ps := new(pb.FuturePositionState)
+			if err := proto.Unmarshal(kvs[key], ps); err != nil || ps.PositionId == "" || ps.Status != int32(future.StatusOpen) {
+				continue
+			}
+			if (owner != "" && ps.Owner != owner) || (pair != "" && ps.Pair != pair) {
+				continue
+			}
+			candidates = append(candidates, rawPos{ps: ps})
+		}
 	}
-	sort.Strings(sortedKeys)
-	positions := make([]futurePositionInfo, 0, len(sortedKeys))
-	for _, key := range sortedKeys {
-		var ps pb.FuturePositionState
-		if err := proto.Unmarshal(kvs[key], &ps); err != nil || ps.PositionId == "" || ps.Status != int32(future.StatusOpen) {
-			continue
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].ps.OpenHeight != candidates[j].ps.OpenHeight {
+			return candidates[i].ps.OpenHeight > candidates[j].ps.OpenHeight
 		}
-		if (owner != "" && ps.Owner != owner) || (pair != "" && ps.Pair != pair) {
-			continue
+		if candidates[i].ps.FifoSeq != candidates[j].ps.FifoSeq {
+			return candidates[i].ps.FifoSeq > candidates[j].ps.FifoSeq
 		}
-		positions = append(positions, hm.buildFuturePositionInfo(&ps))
-	}
-	sort.SliceStable(positions, func(i, j int) bool {
-		if positions[i].OpenHeight != positions[j].OpenHeight {
-			return positions[i].OpenHeight > positions[j].OpenHeight
-		}
-		return positions[i].PositionID > positions[j].PositionID
+		return candidates[i].ps.PositionId > candidates[j].ps.PositionId
 	})
-	total := len(positions)
+	total := len(candidates)
 	if offset > total {
 		offset = total
 	}
@@ -173,17 +283,42 @@ func (hm *HandlerManager) HandleFuturePositions(w http.ResponseWriter, r *http.R
 	if end > total {
 		end = total
 	}
-	writeJSONData(w, futurePositionsResponse{Positions: positions[offset:end], Total: total, Offset: offset, Limit: limit})
+	page := candidates[offset:end]
+	pagePairs := make([]string, 0, len(page))
+	for _, c := range page {
+		pagePairs = append(pagePairs, c.ps.Pair)
+	}
+	pairCache := hm.prefetchFuturePairCache(pagePairs)
+	positions := make([]futurePositionInfo, 0, len(page))
+	for _, c := range page {
+		info := hm.buildFuturePositionInfoWithCache(c.ps, pairCache)
+		if c.sessionStatus != "" {
+			info.SessionStatus = c.sessionStatus
+		}
+		positions = append(positions, info)
+	}
+	writeJSONData(w, futurePositionsResponse{
+		Positions:        positions,
+		Total:            total,
+		Offset:           offset,
+		Limit:            limit,
+		SessionAddresses: sessionAddresses,
+	})
 }
 
                                                                                                          
                                                                                                                
                                                                     
 func (hm *HandlerManager) buildFuturePositionInfo(ps *pb.FuturePositionState) futurePositionInfo {
+	return hm.buildFuturePositionInfoWithCache(ps, nil)
+}
+
+func (hm *HandlerManager) buildFuturePositionInfoWithCache(ps *pb.FuturePositionState, cache *futurePairReadCache) futurePositionInfo {
 	info := futurePositionInfo{
 		PositionID: ps.PositionId, Owner: ps.Owner, Pair: ps.Pair,
 		Side: sideStr(ps.Side), EntryPrice: ps.EntryPrice, Quantity: ps.Quantity,
 		Margin: ps.Margin, Status: statusStr(ps.Status), OpenHeight: ps.OpenHeight,
+		FifoSeq:               ps.FifoSeq,
 		LastCumulativeFunding: ps.LastCumulativeFunding,
 		SettledFunding:        ps.SettledFunding,
 		LastSettledFunding:    ps.LastSettledFunding,
@@ -226,12 +361,20 @@ func (hm *HandlerManager) buildFuturePositionInfo(ps *pb.FuturePositionState) fu
 		ClosePnLRemainder:      parseFutureBigInt(ps.ClosePnlRemainder),
 	}
 
-	                                                                                                         
-	                                                                
-	markPrice := hm.readFutureBigInt(keys.KeyFutureMarkPrice(ps.Pair))
-	settleMarkPrice := hm.readFutureBigInt(keys.KeyFutureSettleMarkPrice(ps.Pair))
-	cumLong, cumShort, prevLong, prevShort := hm.readFutureCumFunding(ps.Pair)
-	cfg := hm.deriveFutureMarketConfig(ps.Pair)
+	var markPrice, settleMarkPrice *big.Int
+	var cumLong, cumShort, prevLong, prevShort *big.Int
+	var cfg *future.MarketConfig
+	if cache != nil {
+		markPrice = bytesToFutureBigInt(cache.values[keys.KeyFutureMarkPrice(ps.Pair)])
+		settleMarkPrice = bytesToFutureBigInt(cache.values[keys.KeyFutureSettleMarkPrice(ps.Pair)])
+		cumLong, cumShort, prevLong, prevShort = decodeFutureCumFunding(cache.values[keys.KeyFutureCumulativeFunding(ps.Pair)])
+		cfg = deriveFutureMarketConfigFromCache(ps.Pair, cache)
+	} else {
+		markPrice = hm.readFutureBigInt(keys.KeyFutureMarkPrice(ps.Pair))
+		settleMarkPrice = hm.readFutureBigInt(keys.KeyFutureSettleMarkPrice(ps.Pair))
+		cumLong, cumShort, prevLong, prevShort = hm.readFutureCumFunding(ps.Pair)
+		cfg = hm.deriveFutureMarketConfig(ps.Pair)
+	}
 
 	view := future.BuildViewWithSettleMark(pos, markPrice, settleMarkPrice, cumLong, cumShort, prevLong, prevShort, cfg)
 	if view == nil {
@@ -261,25 +404,29 @@ func parseFutureBigInt(s string) *big.Int {
 	return new(big.Int)
 }
 
-                                                                                 
-func (hm *HandlerManager) readFutureBigInt(key string) *big.Int {
-	data, err := hm.dbManager.Get(key)
-	if err != nil || len(data) == 0 {
+func bytesToFutureBigInt(data []byte) *big.Int {
+	if len(data) == 0 {
 		return nil
 	}
 	return new(big.Int).SetBytes(data)
 }
 
-                                                                                                      
-func (hm *HandlerManager) readFutureCumFunding(pair string) (cumLong, cumShort, prevLong, prevShort *big.Int) {
-	cumLong, cumShort = new(big.Int), new(big.Int)
-	prevLong, prevShort = new(big.Int), new(big.Int)
-	data, err := hm.dbManager.Get(keys.KeyFutureCumulativeFunding(pair))
-	if err != nil || len(data) == 0 {
+                                                                                 
+func (hm *HandlerManager) readFutureBigInt(key string) *big.Int {
+	data, err := hm.dbManager.Get(key)
+	if err != nil {
+		return nil
+	}
+	return bytesToFutureBigInt(data)
+}
+
+func decodeFutureCumFunding(data []byte) (cumLong, cumShort, prevLong, prevShort *big.Int) {
+	cumLong, cumShort, prevLong, prevShort = new(big.Int), new(big.Int), new(big.Int), new(big.Int)
+	if len(data) == 0 {
 		return
 	}
 	var cf pb.FutureCumulativeFunding
-	if err := proto.Unmarshal(data, &cf); err != nil {
+	if proto.Unmarshal(data, &cf) != nil {
 		return
 	}
 	parse := func(s string, dst **big.Int) {
@@ -292,6 +439,15 @@ func (hm *HandlerManager) readFutureCumFunding(pair string) (cumLong, cumShort, 
 	parse(cf.PrevCumulativeLong, &prevLong)
 	parse(cf.PrevCumulativeShort, &prevShort)
 	return
+}
+
+                                                                                                      
+func (hm *HandlerManager) readFutureCumFunding(pair string) (cumLong, cumShort, prevLong, prevShort *big.Int) {
+	data, err := hm.dbManager.Get(keys.KeyFutureCumulativeFunding(pair))
+	if err != nil {
+		return new(big.Int), new(big.Int), new(big.Int), new(big.Int)
+	}
+	return decodeFutureCumFunding(data)
 }
 
 func (hm *HandlerManager) effectiveGovParamsAt(height uint64) (protocol.EffectiveGovParams, *pb.GovParams, uint64) {
@@ -337,6 +493,39 @@ func (hm *HandlerManager) effectiveGovParams() protocol.EffectiveGovParams {
                                                                           
                                                                            
                
+func deriveFutureMarketConfigFromCache(pair string, cache *futurePairReadCache) *future.MarketConfig {
+	baseToken, quoteToken := "", ""
+	if data := cache.values[keys.KeyFutureMarketConfig(pair)]; len(data) > 0 {
+		if identity, err := protocol.DecodeMarketIdentity(pair, data); err == nil {
+			baseToken, quoteToken = identity.BaseToken, identity.QuoteToken
+		}
+	}
+	if baseToken == "" && strings.Count(pair, "_") == 1 {
+		baseToken, quoteToken, _ = strings.Cut(pair, "_")
+	}
+	cfg := &future.MarketConfig{
+		Pair:                     pair,
+		BaseToken:                baseToken,
+		MaxLeverage:              cache.gp.FutureDefaultMaxLeverage,
+		MaintenanceMarginRateBps: cache.gp.FutureDefaultMaintenanceMarginRateBPS,
+		QuoteToken:               quoteToken,
+	}
+	if protocol.V11Active(cache.chainID, cache.height) {
+		if raw := cache.values[keys.KeyOracleMarket(pair)]; len(raw) > 0 {
+			var mkt pb.OracleMarket
+			if proto.Unmarshal(raw, &mkt) == nil && !mkt.LegacyUnpermissioned {
+				if mkt.MaxLeverage > 0 {
+					cfg.MaxLeverage = mkt.MaxLeverage
+				}
+				if mkt.MmRateBps > 0 {
+					cfg.MaintenanceMarginRateBps = uint64(mkt.MmRateBps)
+				}
+			}
+		}
+	}
+	return cfg
+}
+
 func (hm *HandlerManager) deriveFutureMarketConfig(pair string) *future.MarketConfig {
 	baseToken, quoteToken := "", ""
 	if data, err := hm.dbManager.Get(keys.KeyFutureMarketConfig(pair)); err == nil {
@@ -350,14 +539,32 @@ func (hm *HandlerManager) deriveFutureMarketConfig(pair string) *future.MarketCo
 	if baseToken == "" && strings.Count(pair, "_") == 1 {
 		baseToken, quoteToken, _ = strings.Cut(pair, "_")
 	}
-	gp := hm.effectiveGovParams()
-	return &future.MarketConfig{
+	height := uint64(0)
+	if hm != nil && hm.dbManager != nil {
+		height = hm.dbManager.GetCurrentHeight()
+	}
+	gp, _, chainID := hm.effectiveGovParamsAt(height)
+	cfg := &future.MarketConfig{
 		Pair:                     pair,
 		BaseToken:                baseToken,
 		MaxLeverage:              gp.FutureDefaultMaxLeverage,
 		MaintenanceMarginRateBps: gp.FutureDefaultMaintenanceMarginRateBPS,
 		QuoteToken:               quoteToken,
 	}
+	if hm != nil && hm.dbManager != nil && protocol.V11Active(chainID, height) {
+		if raw, err := hm.dbManager.Get(keys.KeyOracleMarket(pair)); err == nil && len(raw) > 0 {
+			var mkt pb.OracleMarket
+			if proto.Unmarshal(raw, &mkt) == nil && !mkt.LegacyUnpermissioned {
+				if mkt.MaxLeverage > 0 {
+					cfg.MaxLeverage = mkt.MaxLeverage
+				}
+				if mkt.MmRateBps > 0 {
+					cfg.MaintenanceMarginRateBps = uint64(mkt.MmRateBps)
+				}
+			}
+		}
+	}
+	return cfg
 }
 
 type futureMarketsResponse struct {

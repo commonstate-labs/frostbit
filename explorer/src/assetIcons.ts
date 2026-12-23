@@ -10,7 +10,32 @@ import trxIcon from './assets/token-icons/trx.svg'
 import usdcIcon from './assets/token-icons/usdc.svg'
 import usdtIcon from './assets/token-icons/usdt.svg'
 
+const MARKET_ICON_MODULES = import.meta.glob('./assets/market-icons/*.{png,svg}', {
+  eager: true,
+  query: '?url',
+  import: 'default',
+}) as Record<string, string>
+
+const MARKET_ICONS: Record<string, string> = {}
+for (const [path, url] of Object.entries(MARKET_ICON_MODULES)) {
+  const file = path.split('/').pop() || ''
+  const key = file.replace(/\.(png|svg)$/i, '').toUpperCase()
+  if (key && url) MARKET_ICONS[key] = url
+}
+
+const MARKET_ALIASES: Record<string, string> = {
+  GOOG: 'GOOGL',
+  'BRK.B': 'BRKB',
+  'BRK-B': 'BRKB',
+  GOLD: 'XAU',
+  GLD: 'XAU',
+  SILVER: 'XAG',
+  SLV: 'XAG',
+  OIL: 'WTI',
+}
+
 const ICONS: Record<string, string> = {
+  ...MARKET_ICONS,
   ARB: arbIcon,
   ARBITRUM: arbIcon,
   BASE: baseIcon,
@@ -43,13 +68,14 @@ export function normalizeAssetKey(value?: string | number | null): string {
   if (upper === 'WETH') return 'ETH'
   if (upper === 'WBTC' || upper === 'BTCB') return 'BTC'
   if (upper === 'BNBCHAIN' || upper === 'BNB SMART CHAIN') return 'BSC'
-  return upper
+  return MARKET_ALIASES[upper] || upper
 }
 
 export function parseAssetIconParts(asset?: string | number | null): AssetIconParts {
   const raw = String(asset ?? '').trim()
   if (!raw) return { symbol: '' }
   const normalized = raw.replace(/\//g, '_').toUpperCase()
+  if (MARKET_ALIASES[normalized]) return { symbol: MARKET_ALIASES[normalized] }
   const dotParts = normalized.split('.').filter(Boolean)
   if (dotParts.length >= 2) {
     return {
@@ -58,6 +84,11 @@ export function parseAssetIconParts(asset?: string | number | null): AssetIconPa
     }
   }
   return { symbol: normalizeAssetKey(normalized) }
+}
+
+export function hasMarketIcon(asset?: string | number | null): boolean {
+  const key = normalizeAssetKey(asset)
+  return Boolean(key && MARKET_ICONS[key])
 }
 
 export function assetIconUrl(asset?: string | number | null): string {

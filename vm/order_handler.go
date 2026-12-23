@@ -50,16 +50,27 @@ func (h *OrderTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *Receipt
 
                                                              
 func (h *OrderTxHandler) handleAddOrder(ord *pb.OrderTx, sv StateView) ([]WriteOp, *Receipt, error) {
-	return h.executeAddOrder(ord, sv, nil, 0, true)
+	return h.executeAddOrderWithOptions(ord, sv, nil, 0, true, false)
 }
 
                                                                             
                                                                                 
 func (h *OrderTxHandler) handleAddOrderWithLimits(ord *pb.OrderTx, sv StateView, referencePrice *big.Int, makerLimit int) ([]WriteOp, *Receipt, error) {
-	return h.executeAddOrder(ord, sv, referencePrice, makerLimit, false)
+	return h.executeAddOrderWithOptions(ord, sv, referencePrice, makerLimit, false, false)
+}
+
+                                                                                                                                       
+                                                                                          
+func (h *OrderTxHandler) executeBuybackIOC(ord *pb.OrderTx, sv StateView, makerLimit int) (*Receipt, error) {
+	_, rc, err := h.executeAddOrderWithOptions(ord, sv, nil, makerLimit, true, true)
+	return rc, err
 }
 
 func (h *OrderTxHandler) executeAddOrder(ord *pb.OrderTx, sv StateView, referencePrice *big.Int, makerLimit int, chargeFees bool) ([]WriteOp, *Receipt, error) {
+	return h.executeAddOrderWithOptions(ord, sv, referencePrice, makerLimit, chargeFees, false)
+}
+
+func (h *OrderTxHandler) executeAddOrderWithOptions(ord *pb.OrderTx, sv StateView, referencePrice *big.Int, makerLimit int, chargeFees, immediateOrCancel bool) ([]WriteOp, *Receipt, error) {
 	amountBI, err := parsePositiveBalanceStrict("order amount", ord.Amount)
 	if err != nil {
 		return nil, failedReceipt(ord.Base, "invalid order amount"), nil
@@ -119,6 +130,7 @@ func (h *OrderTxHandler) executeAddOrder(ord *pb.OrderTx, sv StateView, referenc
 	                                                                    
 	                                                                           
 	ledger := NewLedger(sv)
+	var iocInitialFrozen *big.Int
 	switch {
 	case ord.Side == pb.OrderSide_SELL:                                        
 		if err := ledger.Move(MoveRequest{
@@ -139,6 +151,9 @@ func (h *OrderTxHandler) executeAddOrder(ord *pb.OrderTx, sv StateView, referenc
 			Reason: "spot_order_freeze_buy", Height: ord.Base.ExecutedHeight, TxID: ord.Base.TxId,
 		}); err != nil {
 			return nil, failedReceipt(ord.Base, fmt.Sprintf("freeze %s: %v", ord.QuoteToken, err)), fmt.Errorf("insufficient balance")
+		}
+		if immediateOrCancel {
+			iocInitialFrozen = new(big.Int).Set(needed)
 		}
 	}
 	                                                                                                
@@ -189,6 +204,8 @@ func (h *OrderTxHandler) executeAddOrder(ord *pb.OrderTx, sv StateView, referenc
 	}
 
 	engine := NewSpotEngine(sv)
+	engine.immediateOrCancel = immediateOrCancel
+	engine.iocInitialFrozen = iocInitialFrozen
 	if chargeFees && len(tradeEvents) > 0 {
 		engine.fees = &spotOrderFees{
 			baseToken: ord.BaseToken, quoteToken: ord.QuoteToken,

@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { DetailRoute } from '../detailRoutes'
 import { detailRouteHref, navigateToDetail } from '../detailRoutes'
+import { navigateTo } from '../route'
 import { openTxModal } from '../txModal'
 import type { AccountInfo, BlockInfo } from '../types'
 import { fetchAddress, fetchBlock } from '../api'
@@ -21,7 +22,7 @@ const zh = computed(() => locale.value !== 'en')
 const labels = computed(() => zh.value
   ? { tx: '交易详情', block: '区块详情', address: '账户详情', recharge: '充值详情', withdraw: '提现详情', migration: '迁移详情', 'withdraw-part': 'BTC 付款子任务', holders: '资产详情', asset: '资产详情' }
   : { tx: 'Transaction', block: 'Block', address: 'Account', recharge: 'Recharge', withdraw: 'Withdrawal', migration: 'Migration', 'withdraw-part': 'BTC payment part', holders: 'Asset details', asset: 'Asset details' })
-const parentHash = computed(() => ({ tx: '#search', block: '#search', address: '#search', recharge: '#recharges', withdraw: '#withdrawals', migration: '#dkg', 'withdraw-part': '#withdrawals', holders: '#assets', asset: '#assets' })[props.route.kind])
+const parentHash = computed(() => ({ tx: '/search', block: '/search', address: '/search', recharge: '/recharges', withdraw: '/withdrawals', migration: '/dkg', 'withdraw-part': '/withdrawals', holders: '/assets', asset: '/assets' })[props.route.kind])
 const resolvedBackHash = computed(() => props.backHash || parentHash.value)
 const backLabel = computed(() => props.backHash ? (zh.value ? '返回' : 'Back') : (zh.value ? '返回列表' : 'Back to list'))
 const block = ref<BlockInfo>()
@@ -30,7 +31,7 @@ const loading = ref(false)
 const error = ref('')
 const routeError = computed(() => !props.route.valid
   ? (zh.value ? '详情 URL 无效' : 'Invalid detail URL')
-  : props.route.node && !(props.route.node === 'auto' && props.nodes.length > 0) && !props.nodes.includes(props.route.node)
+  : props.route.node && !(props.route.node === 'auto' && (props.node === 'auto' || props.nodes.length > 0)) && !props.nodes.includes(props.route.node)
     ? (zh.value ? '此节点不在当前 Explorer 节点列表中' : 'Node is unavailable in this Explorer') : '')
 
 watch(() => [props.route.kind, props.route.id, props.route.valid, props.node] as const, async (_next, _old, onCleanup) => {
@@ -62,7 +63,7 @@ watch(() => [props.route.kind, props.route.id, props.route.valid, props.node] as
   }
 }, { immediate: true })
 
-function goParent() { window.location.hash = resolvedBackHash.value }
+function goParent() { navigateTo(resolvedBackHash.value) }
 function openTx(id: string) { openTxModal(id, props.node) }
 function openAddress(id: string) { navigateToDetail('address', id, props.node) }
 </script>
@@ -97,5 +98,9 @@ function openAddress(id: string) { navigateToDetail('address', id, props.node) }
 .detail-error, .detail-loading { padding: 24px; background: #0f172a; border-radius: 12px; color: #94a3b8; }
 .detail-error { color: #fca5a5; }
 .detail-page :deep(.action-header .back-btn), .detail-page :deep(.header-actions .back-btn) { display: none; }
-@media (max-width: 640px) { .detail-page { padding: 16px 12px; } }
+@media (max-width: 768px) {
+  .detail-page { padding: 8px 8px 14px; box-sizing: border-box; }
+  .detail-toolbar { gap: 10px; margin-bottom: 8px; font-size: 0.85rem; }
+  .detail-error, .detail-loading { padding: 12px; }
+}
 </style>

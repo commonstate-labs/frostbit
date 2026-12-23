@@ -417,11 +417,13 @@ func tradingTokenTypeOrder(tokenType string) int {
 }
 
 func (s *server) handleTokens(w http.ResponseWriter, r *http.Request) {
-	node := s.pickNode(r.URL.Query().Get("node"))
+	rawNode := r.URL.Query().Get("node")
+	node := s.pickNode(rawNode)
 	if node == "" {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "node is required"})
 		return
 	}
+	iconNode := tokenIconNodeParam(rawNode, node)
 
 	tokenType := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type")))
 	addressesRaw := strings.TrimSpace(r.URL.Query().Get("addresses"))
@@ -443,10 +445,10 @@ func (s *server) handleTokens(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if tokenType != "" {
-		s.handleTokensByType(w, r, node, directory, tokenType)
+		s.handleTokensByType(w, r, iconNode, directory, tokenType)
 		return
 	}
-	s.handleTokensByAddress(w, node, directory, addressesRaw)
+	s.handleTokensByAddress(w, iconNode, directory, addressesRaw)
 }
 
 func (s *server) handleTokensByType(w http.ResponseWriter, r *http.Request, node string, directory *tradingTokenDirectory, tokenType string) {

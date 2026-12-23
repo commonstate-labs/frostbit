@@ -1,3 +1,5 @@
+import { ref } from 'vue'
+
 interface Local20Network {
   chainId: number
   chainHex: string
@@ -59,29 +61,67 @@ const legacyNetwork = typeof window === 'undefined' ? undefined : networks.find(
 export let local20Network: Readonly<Local20Network> | undefined = legacyNetwork
 export let local20NetworkConfigured = !!local20Network
 export let local20ChainId: string = legacyNetwork?.chainHex ?? '0xc3c8'
+const networkRevision = ref(0)
 let initialization: Promise<void> | undefined
 const observationNodes = new Set<string>()
 let defaultObservationNode = ''
+let lastObservationNodes: string[] = []
+let lastObservationSameOrigin = false
+
+export function isLocal20NetworkConfigured(): boolean {
+  void networkRevision.value
+  return local20NetworkConfigured
+}
+
+export function getLocal20Network(): Readonly<Local20Network> | undefined {
+  void networkRevision.value
+  return local20Network
+}
 
 export function activeWalletChainId(): number {
+  void networkRevision.value
   return local20Network?.chainId ?? 50120
 }
 
 export function activeWalletChainHex(): string {
+  void networkRevision.value
   return local20Network?.chainHex ?? '0xc3c8'
 }
 
 export function activeWalletNetworkName(): string {
+  void networkRevision.value
   return local20Network?.networkName ?? 'FrostBit Local20'
 }
 
+function applyObservationNodes(): boolean {
+  if (!local20Network) return false
+  const prevDefault = defaultObservationNode
+  const prevNodes = Array.from(observationNodes)
+  if (local20Network.walletNode) {
+    observationNodes.clear()
+    observationNodes.add(local20Network.walletNode)
+    defaultObservationNode = local20Network.walletNode
+    if (lastObservationSameOrigin) for (const node of lastObservationNodes) if (validNode(node)) observationNodes.add(node)
+  } else {
+    defaultObservationNode = lastObservationSameOrigin
+      ? (lastObservationNodes.find(node => local20Network?.nativeNode?.test(node)) ?? '')
+      : ''
+  }
+  return defaultObservationNode !== prevDefault
+    || observationNodes.size !== prevNodes.length
+    || prevNodes.some(node => !observationNodes.has(node))
+}
+
 function setNetwork(network: Readonly<Local20Network> | undefined) {
+  if (!network && !local20Network) return
   local20Network = network
   local20NetworkConfigured = !!network
   local20ChainId = network?.chainHex ?? '0xc3c8'
   observationNodes.clear()
   defaultObservationNode = network?.walletNode ?? ''
   if (network?.walletNode) observationNodes.add(network.walletNode)
+  if (network) applyObservationNodes()
+  networkRevision.value++
 }
 
 function validNode(node: unknown): node is string {
@@ -147,20 +187,13 @@ export function loadLocal20Network(): Promise<void> {
 
                                                                                    
 export function setLocal20ObservationNodes(nodes: readonly string[], sameOrigin: boolean) {
-  if (!local20Network) return
-  if (local20Network.walletNode) {
-    observationNodes.clear()
-    observationNodes.add(local20Network.walletNode)
-    defaultObservationNode = local20Network.walletNode
-    if (sameOrigin) for (const node of nodes) if (validNode(node)) observationNodes.add(node)
-    return
-  }
-  defaultObservationNode = sameOrigin
-    ? (nodes.find(node => local20Network?.nativeNode?.test(node)) ?? '')
-    : ''
+  lastObservationNodes = [...nodes]
+  lastObservationSameOrigin = sameOrigin
+  if (applyObservationNodes()) networkRevision.value++
 }
 
 export function isLocal20Node(node: string): boolean {
+  void networkRevision.value
   if (!local20Network || !node) return false
   if (node === 'auto') {
     return local20Network.walletNode ? observationNodes.size > 0 : Boolean(defaultObservationNode)

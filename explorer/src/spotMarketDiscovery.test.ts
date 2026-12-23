@@ -278,3 +278,42 @@ it('keeps pinned FB/ETH.DAI clickable with builtin token metadata when hot depth
     address: dai, type: 'bridged', native_chain: 'eth', native_contract: daiAsset.native_contract,
   })
 })
+
+it('partitions perpetual oracle markets into crypto, metal, and equity categories and hides metal when absent', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => json({ ...hotPage(), pairs: [], tokens: [] })))
+  const btc = { pair: `BTC_${dai}`, base_code: 'BTC', quote_token: dai, feed_id: 'CRYPTO_BTC_USDT', status: 'ORACLE_MARKET_ACTIVE', session_mode: 'ORACLE_SESSION_NORMAL', protection: 'ORACLE_PROTECT_NONE', max_leverage: 20, mm_rate_bps: 500, oi_cap: '0', long_oi: '0', short_oi: '0', insurance_floor: '0', insurance_oi_bps: 0, insurance_balance: '0', mark_price: '90000000000000000000000', halted_by_gov: false, is_24x7: true }
+  const xau = { pair: `XAU_${dai}`, base_code: 'XAU', quote_token: dai, feed_id: 'METAL_XAU_USD', status: 'ORACLE_MARKET_ACTIVE', session_mode: 'ORACLE_SESSION_NORMAL', protection: 'ORACLE_PROTECT_NONE', max_leverage: 20, mm_rate_bps: 500, oi_cap: '0', long_oi: '0', short_oi: '0', insurance_floor: '0', insurance_oi_bps: 0, insurance_balance: '0', mark_price: '2600000000000000000000', halted_by_gov: false, is_24x7: false }
+  const nvda = { pair: `NVDA_${dai}`, base_code: 'NVDA', quote_token: dai, feed_id: 'USEQ_NVDA_USD', status: 'ORACLE_MARKET_ACTIVE', session_mode: 'ORACLE_SESSION_NORMAL', protection: 'ORACLE_PROTECT_NONE', max_leverage: 10, mm_rate_bps: 500, oi_cap: '0', long_oi: '0', short_oi: '0', insurance_floor: '0', insurance_oi_bps: 0, insurance_balance: '0', mark_price: '130000000000000000000', halted_by_gov: false, is_24x7: false }
+  const oracleMarkets = ref([btc, xau, nvda])
+  el = document.createElement('div')
+  document.body.append(el)
+  app = createApp(() => h(MarketDiscovery, {
+    kind: 'future', node: 'first', selectedPair: '', modelValue: 'hot', oracleMarkets: oracleMarkets.value,
+    'onUpdate:modelValue': value => { view.value = value }, onSelect: select,
+  }))
+  app.use(createI18n({ legacy: false, locale: 'en' }))
+  app.mount(el)
+  await flush()
+
+  expect(button('[data-category="crypto"]').textContent).toContain('Crypto')
+  expect(button('[data-category="metal"]').textContent).toContain('Metals')
+  expect(button('[data-category="equity"]').textContent).toContain('US Stocks')
+  expect(el.querySelector<HTMLInputElement>('.market-query')?.placeholder).toBe('Filter symbol, e.g. BTC / ANT / NVDA')
+
+  expect(Array.from(el.querySelectorAll<HTMLElement>('.market-row'), r => r.dataset.pair)).toEqual([`BTC_${dai}`])
+
+  button('[data-category="metal"]').click()
+  await flush()
+  expect(Array.from(el.querySelectorAll<HTMLElement>('.market-row'), r => r.dataset.pair)).toEqual([`XAU_${dai}`])
+
+                                                                                                         
+  oracleMarkets.value = [btc, nvda]
+  await flush()
+  expect(el.querySelector('button[data-category="metal"]')).toBeNull()
+  expect(button('[data-category="crypto"]').getAttribute('aria-pressed')).toBe('true')
+  expect(Array.from(el.querySelectorAll<HTMLElement>('.market-row'), r => r.dataset.pair)).toEqual([`BTC_${dai}`])
+
+  button('[data-category="equity"]').click()
+  await flush()
+  expect(Array.from(el.querySelectorAll<HTMLElement>('.market-row'), r => r.dataset.pair)).toEqual([`NVDA_${dai}`])
+})

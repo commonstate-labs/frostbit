@@ -3,6 +3,7 @@ package handlers
 import (
 	"dex/config"
 	"dex/pb"
+	"dex/queryevents"
 	"dex/txpool"
 	"errors"
 	"fmt"
@@ -62,6 +63,12 @@ func (hm *HandlerManager) HandleTx(w http.ResponseWriter, r *http.Request) {
 		Info:   "Tx received",
 	}
 	resBytes, _ := proto.Marshal(resProto)
+	if waitAdmission && r.Header.Get(queryevents.PreviewHeader) == "1" {
+		if ticket := hm.txPool.ClaimMarketPreview(&incomingAny); ticket != "" {
+			w.Header().Set(queryevents.PreviewHeader, ticket)
+			w.Header().Set("Cache-Control", "no-store")
+		}
+	}
 	w.Header().Set("Content-Type", "application/x-protobuf")
 	w.WriteHeader(http.StatusOK)
 	w.Write(resBytes)

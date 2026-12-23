@@ -39,14 +39,14 @@ type spotHotPage struct {
 }
 
 func (s *server) handleSpotMarketHot(w http.ResponseWriter, r *http.Request) {
-	s.handleMarketHot(w, r, (*indexdb.IndexDB).SpotDepth)
+	s.handleMarketHot(w, r, (*indexdb.IndexDB).SpotDepth, false)
 }
 
 func (s *server) handleFutureMarketHot(w http.ResponseWriter, r *http.Request) {
-	s.handleMarketHot(w, r, (*indexdb.IndexDB).FutureDepth)
+	s.handleMarketHot(w, r, (*indexdb.IndexDB).FutureDepth, true)
 }
 
-func (s *server) handleMarketHot(w http.ResponseWriter, r *http.Request, selectDepth func(*indexdb.IndexDB) *indexdb.MarketDepth) {
+func (s *server) handleMarketHot(w http.ResponseWriter, r *http.Request, selectDepth func(*indexdb.IndexDB) *indexdb.MarketDepth, isFuture bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
@@ -54,11 +54,13 @@ func (s *server) handleMarketHot(w http.ResponseWriter, r *http.Request, selectD
 		return
 	}
 	q := r.URL.Query()
-	node := s.pickNode(q.Get("node"))
+	rawNode := q.Get("node")
+	node := s.pickNode(rawNode)
 	if node == "" {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "unknown node"})
 		return
 	}
+	iconNode := tokenIconNodeParam(rawNode, node)
 	limit := 20
 	if arg := q.Get("limit"); arg != "" {
 		n, err := strconv.Atoi(arg)
@@ -88,6 +90,14 @@ func (s *server) handleMarketHot(w http.ResponseWriter, r *http.Request, selectD
 	}
 	if page.Group == "" && len(page.Assets) != 0 {
 		page.Group = page.Assets[0].AssetID
+		if isFuture {
+			for _, a := range page.Assets {
+				if a.AssetID == assetid.ETHDAI {
+					page.Group = a.AssetID
+					break
+				}
+			}
+		}
 		if depth != nil {
 			ids := make([]string, 0, len(page.Assets))
 			for _, a := range page.Assets {
@@ -149,16 +159,30 @@ func (s *server) handleMarketHot(w http.ResponseWriter, r *http.Request, selectD
 	if len(rows) > 0 || page.Unit == nil {
 		assets := tokensReferencedByPairs(nil, identities)
 		ids := make([]string, 0, len(assets)+1)
+		oracleCodes := make([]string, 0)
 		for _, token := range assets {
-			ids = append(ids, token.Address)
+			if assetid.Valid(token.Address) {
+				ids = append(ids, token.Address)
+			} else if isOracleBaseCode(token.Address) {
+				oracleCodes = append(oracleCodes, token.Address)
+			}
 		}
-		if len(ids) == 0 {
+		if len(ids) == 0 && personalUnit != "" {
 			ids = append(ids, personalUnit)
 		}
-		directory, err := s.spotDepthTokens(r.Context(), node, ids)
-		if err != nil {
-			writeJSONStatus(w, tradingTokenDirectoryStatus(err), map[string]string{"error": err.Error()})
-			return
+		var directory *tradingTokenDirectory
+		if len(ids) > 0 {
+			var err error
+			directory, err = s.spotDepthTokens(r.Context(), node, ids)
+			if err != nil {
+				writeJSONStatus(w, tradingTokenDirectoryStatus(err), map[string]string{"error": err.Error()})
+				return
+			}
+		} else {
+			directory = newTradingTokenDirectory()
+		}
+		for _, code := range oracleCodes {
+			_ = directory.add(oracleBaseToken(code))
 		}
 		if page.Unit == nil {
 			token, ok := directory.byAddress[personalUnit]
@@ -177,7 +201,7 @@ func (s *server) handleMarketHot(w http.ResponseWriter, r *http.Request, selectD
 		}
 		page.Tokens = tokensReferencedByPairs(directory, identities)
 		for i := range page.Tokens {
-			page.Tokens[i] = tokenWithIconURL(node, page.Tokens[i])
+			page.Tokens[i] = tokenWithIconURL(iconNode, page.Tokens[i])
 		}
 	}
 	writeJSON(w, page)

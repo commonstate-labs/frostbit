@@ -14,6 +14,7 @@ import (
 type mockPositionStore struct {
 	data        map[string]*Position
 	getAllErr   error
+	fifoSeqs    map[string]uint64
 	idSequences map[string]struct {
 		height  uint64
 		ordinal uint64
@@ -22,12 +23,60 @@ type mockPositionStore struct {
 
 func newMockPositionStore() *mockPositionStore {
 	return &mockPositionStore{
-		data: make(map[string]*Position),
+		data:     make(map[string]*Position),
+		fifoSeqs: make(map[string]uint64),
 		idSequences: make(map[string]struct {
 			height  uint64
 			ordinal uint64
 		}),
 	}
+}
+
+func (m *mockPositionStore) AllocateMultiPositionID(owner, pair string, side Side, height uint64) (string, uint64, error) {
+	key := fmt.Sprintf("%s\x00%s\x00%d", owner, pair, side)
+	m.fifoSeqs[key]++
+	seq := m.fifoSeqs[key]
+	return fmt.Sprintf("%s_%s_%d_%d_s%d", owner, pair, side, height, seq), seq, nil
+}
+
+func (m *mockPositionStore) GetOpenPositionCount(owner, pair string, side Side) (uint64, error) {
+	var n uint64
+	for _, p := range m.data {
+		if p.Owner == owner && p.Pair == pair && p.Side == side && p.Status == StatusOpen {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (m *mockPositionStore) GetOpenPositionsFIFO(owner, pair string, side Side, targetQty *big.Int) ([]*Position, error) {
+	var list []*Position
+	for _, p := range m.data {
+		if p.Owner == owner && p.Pair == pair && p.Side == side && p.Status == StatusOpen {
+			list = append(list, p)
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].FifoSeq != list[j].FifoSeq {
+			return list[i].FifoSeq < list[j].FifoSeq
+		}
+		return list[i].ID < list[j].ID
+	})
+	if targetQty == nil || targetQty.Sign() <= 0 {
+		return list, nil
+	}
+	var out []*Position
+	acc := new(big.Int)
+	for _, p := range list {
+		out = append(out, p)
+		if p.Quantity != nil {
+			acc.Add(acc, p.Quantity)
+		}
+		if acc.Cmp(targetQty) >= 0 {
+			break
+		}
+	}
+	return out, nil
 }
 
 func (m *mockPositionStore) AllocatePositionID(owner, pair string, side Side, height uint64) (string, error) {

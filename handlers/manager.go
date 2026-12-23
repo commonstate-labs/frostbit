@@ -73,6 +73,9 @@ type HandlerManager struct {
 	registeredRoutes  map[string]struct{}
 
 	metricsCacheMu      sync.Mutex
+	marketPreviewBusy    atomic.Bool
+	marketPreviewCacheMu sync.Mutex
+	marketPreviewCache   cachedMarketPreview
 	metricsCachePayload []byte
 	metricsCacheExpiry  time.Time
 	minerLifecycle      minerlifecycle.Service
@@ -261,6 +264,7 @@ func (hm *HandlerManager) RegisterRoutes(mux *http.ServeMux) {
 	bind("/getdata", hm.HandleGetData)
 	bind("/gettxreceipt", hm.HandleGetTxReceipt)
 	bind("/tx/pending-status", requireExplorerServiceToken(hm.HandleTxPendingStatus))
+	bind("/tx/market-preview", requireExplorerServiceToken(hm.handleMarketPreview))
 	bind("/batchgetdata", hm.HandleBatchGetTx)
 	bind("/getaccount", hm.HandleGetAccount)
 	bind("/miner/status", requireExplorerServiceToken(hm.HandleMinerLifecycle))
@@ -364,6 +368,15 @@ func (hm *HandlerManager) RegisterRoutes(mux *http.ServeMux) {
 	bind("/gov/params", hm.HandleGovParams)
 	bind("/gov/proposals", hm.HandleGovProposals)
 	bind("/gov/proposal", hm.HandleGovProposal)
+	                                                          
+	bind("/session/list", hm.HandleSessionList)
+	bind("/session/get", hm.HandleSessionGet)
+	bind("/oracle/markets", hm.HandleOracleMarkets)
+	bind("/oracle/feeds", hm.HandleOracleFeeds)
+	bind("/oracle/feed-history", hm.HandleOracleFeedHistory)
+	bind("/oracle/module", hm.HandleOracleModule)
+	bind("/buyback/summary", hm.HandleBuybackSummary)
+	bind("/buyback/history", hm.HandleBuybackHistory)
 	                                  
 	if hm.operatorControlAPI {
 		bind("/pause", requireExplorerServiceToken(hm.HandlePause))

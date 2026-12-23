@@ -529,9 +529,19 @@ func TestBTCResultDeliversSignedParentBeforeChildAndFailsClosed(t *testing.T) {
 	rows.put(keys.KeyArchiveFrostWithdrawJob("job"), &pb.FrostWithdrawJobState{JobId: "job", Chain: "BTC", Status: "SIGNED", KeyEpoch: 2, WithdrawIds: []string{"w"}, TemplateHash: template.TemplateHash(), TemplateData: templateData})
 	rows.put(keys.KeyFrostVaultConfig("BTC", 0), &pb.FrostVaultConfig{Chain: "BTC", VaultCount: 1, BtcNetwork: "regtest"})
 	rows[keys.KeyFrostWithdrawArtifact("w")] = []byte(root.Metadata.ArtifactID)
-	result, err := Resolve(context.Background(), rows.get, "w", "")
+	cfgReads := 0
+	countedGet := func(key string) ([]byte, bool, error) {
+		if key == keys.KeyFrostVaultConfig("BTC", 0) {
+			cfgReads++
+		}
+		return rows.get(key)
+	}
+	result, err := Resolve(context.Background(), countedGet, "w", "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfgReads != 1 {
+		t.Fatalf("legacy signed BTC read cfg %d times, want 1", cfgReads)
 	}
 	if result.TxID != root.Metadata.ArtifactID || result.RawTxHex != hex.EncodeToString(root.RawTx) || len(result.Dependencies) != 2 || result.Dependencies[0].TxID != parent.Metadata.ArtifactID || result.Dependencies[1].TxID != middle.Metadata.ArtifactID {
 		t.Fatalf("wrong BTC package: %+v", result)
@@ -559,4 +569,66 @@ func TestBTCResultDeliversSignedParentBeforeChildAndFailsClosed(t *testing.T) {
 	delete(rows, keys.KeyArchiveFrostArtifact(parent.Metadata.ArtifactID))
 	_, err = Resolve(context.Background(), rows.get, "w", "")
 	errorStatus(t, err, http.StatusGone)
+}
+
+func TestBTCNetworkPopulatedForParentsAndPendingWithoutExtraReads(t *testing.T) {
+	cfgKey := keys.KeyFrostVaultConfig("BTC", 0)
+	countGet := func(rows records) (Get, *int) {
+		var reads int
+		return func(key string) ([]byte, bool, error) {
+			if key == cfgKey {
+				reads++
+			}
+			return rows.get(key)
+		}, &reads
+	}
+	for _, status := range []string{"QUEUED", "SIGNING", "SIGNED", "PARTIALLY_CANCELLED"} {
+		rows := records{}
+		rows.put(keys.KeyFrostWithdraw("v3-"+status), &pb.FrostWithdrawState{
+			WithdrawId: "v3-" + status, TxId: "req-" + status, Chain: "BTC", Asset: "btc", Status: status,
+			Amount: "10000", GrossAmount: "10000", To: "bc1qrfkvflhv24x9gmuznrk34zqs086ryyjd3suadc",
+			BtcProtocolVersion: 3, BtcUnallocatedAmount: "10000", BtcClaimedAmount: "0", BtcSignedAmount: "0", BtcRefundedAmount: "0", BtcMaxTotalFee: "5000", BtcCommittedFee: "0", BtcMaxParts: 4, BtcNextPartSeq: 1,
+		})
+		rows.put(cfgKey, &pb.FrostVaultConfig{Chain: "BTC", VaultCount: 1, BtcNetwork: "mainnet"})
+		get, reads := countGet(rows)
+		res, err := Resolve(context.Background(), get, "v3-"+status, "")
+		if err != nil || res.BTCNetwork != "mainnet" || *reads != 1 {
+			t.Fatalf("v3 %s: res=%+v err=%v cfgReads=%d", status, res, err, *reads)
+		}
+		getSum, sumReads := countGet(rows)
+		sum, err := ResolveSummary(context.Background(), getSum, "v3-"+status, "")
+		if err != nil || sum.BTCNetwork != "" || *sumReads != 0 {
+			t.Fatalf("v3 summary %s: res=%+v err=%v cfgReads=%d", status, sum, err, *sumReads)
+		}
+		delete(rows, cfgKey)
+		resMissing, err := Resolve(context.Background(), rows.get, "v3-"+status, "")
+		if err != nil || resMissing.BTCNetwork != "" {
+			t.Fatalf("v3 missing cfg %s: res=%+v err=%v", status, resMissing, err)
+		}
+	}
+	for _, status := range []string{"QUEUED", "SIGNING", "CANCELLED"} {
+		rows := records{}
+		rows.put(keys.KeyFrostWithdraw("leg-"+status), &pb.FrostWithdrawState{
+			WithdrawId: "leg-" + status, TxId: "lreq-" + status, Chain: "BTC", Asset: "btc", Status: status,
+			Requester: "0x1111111111111111111111111111111111111111", Amount: "10000", GrossAmount: "10000", To: "bc1qrfkvflhv24x9gmuznrk34zqs086ryyjd3suadc",
+		})
+		rows.put(cfgKey, &pb.FrostVaultConfig{Chain: "BTC", VaultCount: 1, BtcNetwork: "testnet"})
+		get, reads := countGet(rows)
+		res, err := Resolve(context.Background(), get, "leg-"+status, "")
+		if err != nil || res.BTCNetwork != "testnet" || *reads != 1 {
+			t.Fatalf("legacy %s: res=%+v err=%v cfgReads=%d", status, res, err, *reads)
+		}
+	}
+	t.Run("non-btc-queued-skips-btc-config", func(t *testing.T) {
+		rows := records{}
+		rows.put(keys.KeyFrostWithdraw("eth-q"), &pb.FrostWithdrawState{
+			WithdrawId: "eth-q", TxId: "ereq-q", Chain: "ETH", Asset: "eth", Status: "QUEUED",
+			Requester: "0x1111111111111111111111111111111111111111", Amount: "10000", GrossAmount: "10000", FeeAmount: "10", To: "0x2222222222222222222222222222222222222222",
+		})
+		get, reads := countGet(rows)
+		res, err := Resolve(context.Background(), get, "eth-q", "")
+		if err != nil || res.BTCNetwork != "" || *reads != 0 {
+			t.Fatalf("eth queued: res=%+v err=%v cfgReads=%d", res, err, *reads)
+		}
+	})
 }

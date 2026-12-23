@@ -1183,14 +1183,19 @@ a.req-id-short:hover { color: #c8d3ff; text-decoration: underline; }
   .arb-detail-body { grid-template-columns: 1fr; }
 }
 @container (max-width: 690px) {
-  .header-section { padding: 10px 12px; }
-  .arbitration-rule-strip { padding-inline: 12px; }
+  .header-section { padding: 8px 10px; gap: 6px 10px; }
+  .request-list-title { font-size: 0.92rem; gap: 6px; }
+  .inline-stats { gap: 3px 10px; font-size: 0.72rem; }
+  .filter-group { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 8px; }
+  .filter-group label { flex-direction: column; align-items: stretch; gap: 2px; font-size: 0.66rem; }
+  .filter-select { width: 100%; height: 34px; font-size: 16px; }
+  .arbitration-rule-strip { padding-inline: 10px; font-size: 0.72rem; }
   .requests-list, .request-card, .expanded-row, .context-row, .expanded-row > td, .context-row > td { display: block; }
   .requests-list thead, .requests-list colgroup { display: none; }
   .card-main-content {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-areas: "id amount" "receiver status" "votes actions";
-    align-items: center; gap: 4px 10px; height: auto; padding: 6px 12px;
+    align-items: center; gap: 3px 8px; height: auto; padding: 6px 10px;
   }
   .card-main-content td, .card-main-content td:first-child, .card-main-content td:last-child { min-width: 0; padding: 0; }
   .id-cell { grid-area: id; }
@@ -1200,15 +1205,31 @@ a.req-id-short:hover { color: #c8d3ff; text-decoration: underline; }
   .votes-cell { grid-area: votes; }
   .actions-cell { grid-area: actions; align-self: end; }
   .row-actions { justify-content: flex-end; }
-  .row-actions :is(a, button) { width: 36px; height: 36px; background: #1b2634; }
-  .cell-caption { display: block; font-size: 0.68rem; color: #a1b0c2; margin-bottom: 3px; }
+  .row-actions :is(a, button) { width: 32px; height: 32px; background: #1b2634; }
+  .cell-caption { display: block; font-size: 0.64rem; color: #a1b0c2; margin-bottom: 1px; }
   .amount-cell .cell-caption, .status-cell .cell-caption { display: none; }
   .receiver-cell, .votes-cell { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 5px; }
   .receiver-cell .cell-caption, .votes-cell .cell-caption { margin: 0; }
   .status-cell .progress-line { margin-top: 1px; }
-  .context-row > td { padding-inline: 12px; }
-  .rule-steps, .meta-explorer, .arb-detail-grid { grid-template-columns: minmax(0, 1fr); }
-  .meta-item.full { grid-column: auto; }
+  .context-row > td { padding: 0 10px 6px; }
+  .details-pane { padding: 9px 10px; }
+  .embedded-flow-section { padding: 9px; margin-bottom: 8px; }
+  .evidence-step { padding: 7px; gap: 6px; }
+  .evidence-body { gap: 3px; }
+  .rule-steps { grid-template-columns: minmax(0, 1fr); gap: 7px; }
+  .meta-explorer { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; margin-bottom: 10px; }
+  .meta-item { gap: 2px; }
+  .meta-item.full { grid-column: 1 / -1; }
+  .arbitration-detail-panel { margin-bottom: 10px; padding: 10px; }
+  .arb-detail-body { gap: 8px; }
+  .arb-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .arb-detail-item { padding: 6px 8px; }
+  .participants-section { margin-top: 10px; padding: 10px; border-radius: 9px; }
+  .participant-list { gap: 5px; margin-top: 8px; }
+  .participant-item { padding: 4px 8px; font-size: 0.7rem; }
+  .vote-timeline { margin-top: 10px; }
+  .vote-entries { gap: 6px; }
+  .vote-entry-item { padding: 8px 10px; gap: 10px; }
   .standalone-request .card-main-content { grid-template-areas: "id id" "amount receiver" "status votes"; }
 }
 .standalone-request .cell-caption { display: block; font-size: 0.68rem; color: #a1b0c2; margin-bottom: 3px; }

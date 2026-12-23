@@ -169,7 +169,8 @@ func (h *MinerTxHandler) handleStopMining(minerTx *pb.MinerTx, sv StateView) ([]
 		return fail("exit must be signed by the hot miner address")
 	}
 	if minerTx.RewardAddress != "" || len(minerTx.BlsPublicKey) > 0 || len(minerTx.BlsProof) > 0 ||
-		len(minerTx.Bls12381PublicKey) > 0 || len(minerTx.Bls12381Proof) > 0 || minerTx.Endpoint != "" {
+		len(minerTx.Bls12381PublicKey) > 0 || len(minerTx.Bls12381Proof) > 0 ||
+		len(minerTx.Secp256K1PublicKey) > 0 || len(minerTx.Secp256K1Proof) > 0 || minerTx.Endpoint != "" {
 		return fail("REMOVE must not override registered miner identity fields")
 	}
 	accountKey := keys.KeyAccount(hot)

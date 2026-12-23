@@ -571,7 +571,7 @@ it('shows incoming, outgoing and self transfers with amounts, counterparties and
   expect(rows[2].querySelector('.val')?.textContent?.trim()).toBe('3 FB')
   for (const row of rows) {
     expect(row.textContent).toContain(bob)
-    expect(row.querySelector('a')?.getAttribute('href')).toBe(`#tx/${txID}?node=127.0.0.1%3A16000`)
+    expect(row.querySelector('a')?.getAttribute('href')).toBe(`/tx/${txID}?node=127.0.0.1%3A16000`)
   }
   const select = root.querySelector<HTMLSelectElement>('.type-select')!
   select.value = 'TRANSFER_IN'

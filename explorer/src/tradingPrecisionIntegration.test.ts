@@ -320,7 +320,7 @@ it.each([
     amount.dispatchEvent(new Event('input'))
     await flush()
     expect(submit.disabled).toBe(false)
-    expect(summary(element, 'Margin reserved at mark price')).toBe('0.000001 ETH.USDT')
+    expect(summary(element, 'Margin reserved at mark price')).toBe('0.000 ETH.USDT')
   }
   for (const side of ['BUY', 'SELL'] as const) {
     element.querySelector<HTMLButtonElement>(`.side-btn.${side.toLowerCase()}`)!.click()
@@ -356,8 +356,8 @@ it.each([
   const element = await mount(panel)
   await openPair(element)
   await enterOrder(element)
-  expect(element.querySelector('.balance-strip')?.textContent).toContain('17.87997')
-  expect(summary(element, label)).toBe('2 ETH.USDT')
+  expect(element.querySelector('.balance-strip')?.textContent).toContain(_name === 'perpetual' ? '17.880' : '17.87997')
+  expect(summary(element, label)).toBe(_name === 'perpetual' ? '2.000 ETH.USDT' : '2 ETH.USDT')
   expect(element.textContent).not.toContain('Enter a valid price.')
   const submit = element.querySelector<HTMLButtonElement>('.submit-order-btn')!
   expect(submit.disabled).toBe(false)
@@ -433,7 +433,7 @@ it.each([['spot', TradingPanel, 'Estimated Pay'], ['perpetual', FuturesPanel, 'N
     await flush()
     expect(submit.disabled).toBe(false)
     expect(element.textContent).not.toContain('Asset precision is not configured.')
-    expect(summary(element, label)).toBe('2 USDT')
+    expect(summary(element, label)).toBe(_name === 'perpetual' ? '2.000 USDT' : '2 USDT')
     expect(fmtAmt('1787997000', unknown)).toBe('1,787.997')
 
     for (const decimals of [undefined, -1, 256, 1.5]) {
@@ -582,7 +582,7 @@ it.each([
   expect(identities.textContent).toContain('Ethereum bridge · Listed')
   expect(identities.textContent).toContain(ethDai.native_contract!)
   await enterOrder(element, 'sell')
-  expect(summary(element, label)).toBe('2 ETH.DAI')
+  expect(summary(element, label)).toBe(kind === 'future' ? '2.000 ETH.DAI' : '2 ETH.DAI')
   if (kind === 'future') {
     const account = vi.mocked(subscribe).mock.calls.find(([topic]) => topic === 'account')!
     account[2]({ account: { address: mocks.address, balances: { ...balances, [ethDai.address]: { balance: '2000000000000000000' } } } })

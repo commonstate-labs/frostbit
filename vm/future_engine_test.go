@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"dex/assetid"
 	"dex/db"
 	"dex/future"
 	"dex/keys"
@@ -1003,15 +1004,29 @@ func TestFutureOrderExpiryMainnetActivationAndCrossBoundary(t *testing.T) {
 		t.Fatal("upgraded mainnet future order should expire at +518400")
 	}
 
-	                                                               
+	                                                                                                                      
 	l20 := newMemStateView()
 	l20.(*overlayStateView).BindNetworkChainID(protocol.Local20ChainID)
-	l20.Set(keys.KeySpotLastPrice(pair), price.Bytes())
-	seedFutureOrderSpotMarketForTest(t, l20, pair)
-	giveBalance(t, l20, "maker", "USDT", initBal)
+	l20Pair := protocol.OraclePerpPair("BTC")
+	l20.Set(keys.KeySpotLastPrice(l20Pair), price.Bytes())
+	if err := registerNewOracleMarket(l20, &pb.OracleMarket{
+		Pair: l20Pair, BaseCode: "BTC", QuoteToken: assetid.ETHDAI,
+		FeedId: protocol.OracleCryptoFeedID("BTC"),
+		Status: pb.OracleMarketStatus_ORACLE_MARKET_ACTIVE, MaxLeverage: 20, MmRateBps: 250,
+		OiCap: "100000000000000000000000000", InsuranceFloor: "0", InsuranceOiBps: 500,
+	}, act, 1700000000); err != nil {
+		t.Fatalf("register local20 oracle market: %v", err)
+	}
+	if err := saveOracleMarketRuntime(l20, &pb.OracleMarketRuntimeState{
+		Pair: l20Pair, SessionMode: pb.OracleSessionMode_ORACLE_SESSION_NORMAL,
+		Protection: pb.OracleProtectionReason_ORACLE_PROTECT_NONE, AnchorIndexWad: price.String(), InternalRefWad: price.String(), LastPriceHeight: act,
+	}); err != nil {
+		t.Fatalf("save local20 oracle runtime: %v", err)
+	}
+	giveBalance(t, l20, "maker", assetid.ETHDAI, initBal)
 	l20Tx := &pb.AnyTx{Content: &pb.AnyTx_FutureOrderTx{FutureOrderTx: &pb.FutureOrderTx{
 		Base: &pb.BaseMessage{TxId: "l20_future_spoof", FromAddress: "maker", ExecutedHeight: act, ChainId: protocol.ProductionChainID},
-		Pair: pair, Side: int32(future.Long), Quantity: big.NewInt(1e8).String(), Price: price.String(), Leverage: leverage,
+		Pair: l20Pair, Side: int32(future.Long), Quantity: big.NewInt(1e8).String(), Price: price.String(), Leverage: leverage,
 	}}}
 	if _, rc, err := handler.DryRun(l20Tx, l20); err != nil || rc == nil || rc.Status != "SUCCEED" {
 		t.Fatalf("local20 future order failed rc=%+v err=%v", rc, err)

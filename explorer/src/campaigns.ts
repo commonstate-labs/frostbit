@@ -170,8 +170,8 @@ export interface MakerRebateActivityPage {
 const CAMPAIGN_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const DEX_ADDR_RE = /^0x[0-9a-f]{40}$/
 
-export function parseCampaignRoute(hash: string): { isCampaigns: boolean; campaignId: string } {
-  const cleaned = String(hash || '').replace(/^#/, '').split('?')[0]
+export function parseCampaignRoute(route: string): { isCampaigns: boolean; campaignId: string } {
+  const cleaned = String(route || '').replace(/^(?:\/#|#|\/)/, '').split(/[?#]/)[0]
   if (cleaned === 'campaigns') return { isCampaigns: true, campaignId: '' }
   if (!cleaned.startsWith('campaigns/')) return { isCampaigns: false, campaignId: '' }
   const id = decodeURIComponent(cleaned.slice('campaigns/'.length).split('/')[0] || '').trim()
@@ -180,7 +180,7 @@ export function parseCampaignRoute(hash: string): { isCampaigns: boolean; campai
 
 export function buildCampaignHash(campaignId?: string): string {
   const id = String(campaignId || '').trim()
-  return id && CAMPAIGN_ID_RE.test(id) ? `#campaigns/${id}` : '#campaigns'
+  return id && CAMPAIGN_ID_RE.test(id) ? `/campaigns/${id}` : '/campaigns'
 }
 
 export function normalizeCampaignAddress(raw: string): string {

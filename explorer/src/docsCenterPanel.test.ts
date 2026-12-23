@@ -5,14 +5,21 @@ import { createI18n } from 'vue-i18n'
 import DocsCenterPanel from './components/DocsCenterPanel.vue'
 
 vi.mock('md-editor-v3', () => ({
-  MdPreview: { props: ['modelValue'], template: '<div data-markdown>{{ modelValue }}</div>' },
+  MdPreview: {
+    props: { modelValue: String, noMermaid: Boolean, noHighlight: Boolean, noKatex: Boolean, noEcharts: Boolean },
+    template: '<div data-markdown :data-no-cdn="String(noMermaid && noHighlight && noKatex && noEcharts)">{{ modelValue }}</div>',
+  },
   MdCatalog: { template: '<div />' },
 }))
 
 let app: App | undefined
 let root: HTMLElement
 const clipboardWrite = vi.fn()
-async function flush() { await nextTick(); await nextTick() }
+async function flush() {
+  await nextTick()
+  await vi.waitFor(() => expect(root.querySelector('.doc-loading')).toBeNull())
+  await nextTick()
+}
 function mount(locale = 'zh') {
   root = document.createElement('div')
   document.body.append(root)
@@ -38,15 +45,15 @@ async function click(label: string) {
 
 describe('documentation navigation', () => {
   beforeEach(() => {
-    history.replaceState(null, '', '/#docs_center')
+    history.replaceState(null, '', '/docs_center')
     clipboardWrite.mockReset().mockResolvedValue(undefined)
     vi.spyOn(navigator.clipboard, 'writeText').mockImplementation(clipboardWrite)
     vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
   })
   afterEach(() => { app?.unmount(); root?.remove(); vi.restoreAllMocks() })
 
-  it.each(['#docs_center', '#docs_center/docs-home'])('opens the project introduction at %s in both languages', async (hash) => {
-    history.replaceState(null, '', '/' + hash)
+  it.each(['/docs_center', '/docs_center/docs-home'])('opens the project introduction at %s in both languages', async (path) => {
+    history.replaceState(null, '', path)
     const i18n = mount()
     for (const [locale, title, headings, features] of [
       ['zh', '介绍', ['定位', '特色', '愿景'], ['资产托管的完全去中心化', '高 TPS', '订单簿式撮合']],
@@ -56,16 +63,19 @@ describe('documentation navigation', () => {
       await flush()
       expect(article().getAttribute('aria-label')).toBe(title)
       expect(root.querySelector('.tree-row[aria-current="page"]')?.textContent?.trim()).toBe(title)
-      const markdown = article().querySelector('[data-markdown]')?.textContent
+      const preview = article().querySelector('[data-markdown]')
+      expect(preview?.getAttribute('data-no-cdn')).toBe('true')
+      const markdown = preview?.textContent
       for (const heading of headings) expect(markdown).toContain('## ' + heading)
       for (const feature of features) expect(markdown).toContain(feature)
-      expect(location.hash).toBe(hash)
+      expect(location.pathname).toBe(path)
     }
   })
 
   it('opens a shared article and keeps it selected when changing language', async () => {
-    history.replaceState(null, '', '/#docs_center/node-mining-hardware')
+    history.replaceState(null, '', '/docs_center/node-mining-hardware')
     const i18n = mount()
+    await flush()
     expect(article().textContent).toContain('4 核')
     expect(article().textContent).toContain('8 GB')
     expect(article().textContent).toContain('200 GB SSD')
@@ -79,12 +89,12 @@ describe('documentation navigation', () => {
     expect(article().textContent).toContain('200 GB SSD')
     expect(article().textContent).toContain('1.5')
     expect(article().getAttribute('aria-label')).toBe('Recommended Hardware and Capacity')
-    expect(location.hash).toBe('#docs_center/node-mining-hardware')
+    expect(location.pathname).toBe('/docs_center/node-mining-hardware')
   })
 
   it('opens the economic model as the second Quick Start article in both languages', async () => {
-    const hash = '#docs_center/economic-model'
-    history.replaceState(null, '', '/' + hash)
+    const path = '/docs_center/economic-model'
+    history.replaceState(null, '', path)
     const i18n = mount()
     for (const [locale, title, group, previous, account] of [
       ['zh', '经济学模型', '快速开始', '介绍', '独立套利账户'],
@@ -101,13 +111,13 @@ describe('documentation navigation', () => {
         expect(markdown).toContain(term)
       }
       expect(markdown).toContain('#docs_center/node-mining-sandwich-arbitrage')
-      expect(location.hash).toBe(hash)
+      expect(location.pathname).toBe(path)
     }
   })
 
   it('opens the standalone sandwich bot and arbitrage guide under Node Mining in both languages', async () => {
-    const hash = '#docs_center/node-mining-sandwich-arbitrage'
-    history.replaceState(null, '', '/' + hash)
+    const path = '/docs_center/node-mining-sandwich-arbitrage'
+    history.replaceState(null, '', path)
     const i18n = mount()
     for (const [locale, title, breadcrumb, previous, terms] of [
       ['zh', '夹子机器人与套利机制', '矿工 / 节点挖矿 / 夹子机器人与套利机制', '共识、出块与奖励', ['夹子', '20%', 'VRF', 'only_proposer', 'target_height', '--arbitrage-private-key-fd', 'minProfitBps', '独立套利账户']],
@@ -121,13 +131,13 @@ describe('documentation navigation', () => {
       expect(leaf?.previousElementSibling?.textContent?.trim()).toBe(previous)
       const markdown = article().querySelector('[data-markdown]')?.textContent
       for (const term of terms) expect(markdown).toContain(term)
-      expect(location.hash).toBe(hash)
+      expect(location.pathname).toBe(path)
     }
   })
 
   it('opens the token allocation article after economic model in both languages', async () => {
-    const hash = '#docs_center/token-allocation'
-    history.replaceState(null, '', '/' + hash)
+    const path = '/docs_center/token-allocation'
+    history.replaceState(null, '', path)
     const i18n = mount()
     for (const [locale, title, group, previous] of [
       ['zh', '代币分配', '快速开始', '经济学模型'],
@@ -165,13 +175,14 @@ describe('documentation navigation', () => {
       wrap.dispatchEvent(new MouseEvent('mouseleave'))
       await flush()
       expect(article().querySelector('.team-addr-popover')).toBeNull()
-      expect(location.hash).toBe(hash)
+      expect(location.pathname).toBe(path)
     }
   })
 
   it('keeps miner exit guidance on the host CLI in both languages', async () => {
-    history.replaceState(null, '', '/#docs_center/node-mining-exit-incident')
+    history.replaceState(null, '', '/docs_center/node-mining-exit-incident')
     const i18n = mount()
+    await flush()
     expect(article().textContent).toContain('无需连接钱包')
     expect(article().textContent).toContain('sudo ./frostbit-node exit --wait=2m')
     expect(article().textContent).toContain('不会暂停共识或关闭节点')
@@ -184,7 +195,7 @@ describe('documentation navigation', () => {
   })
 
   it('opens the Explorer backend guide in both languages', async () => {
-    history.replaceState(null, '', '/#docs_center/explorer-backend')
+    history.replaceState(null, '', '/docs_center/explorer-backend')
     const i18n = mount()
     for (const [locale, title] of [
       ['zh', '安装与运行 Explorer 后端'],
@@ -195,12 +206,12 @@ describe('documentation navigation', () => {
       expect(article().getAttribute('aria-label')).toBe(title)
       expect(article().textContent).toContain('/api/sync/status')
       expect(article().textContent).toContain('./cmd/explorer')
-      expect(location.hash).toBe('#docs_center/explorer-backend')
+      expect(location.pathname).toBe('/docs_center/explorer-backend')
     }
   })
 
   it('opens separate MetaMask and OKX mainnet instructions at the shared wallet URL', async () => {
-    history.replaceState(null, '', '/#docs_center/wallet-setup')
+    history.replaceState(null, '', '/docs_center/wallet-setup')
     const i18n = mount()
     for (const [locale, title, group, extension, explorerField, rpcStatus, oneClickHeading, decimalNote] of [
       ['zh', '钱包与连接', '账户与资产', '浏览器扩展', '区块浏览器 URL', '已上线', '网页一键连接（推荐）', '8 位小数'],
@@ -222,13 +233,14 @@ describe('documentation navigation', () => {
       }
       expect(markdown).toContain('| RPC URL | `https://frostbit.io/rpc`')
       expect(markdown).toContain(`| ${explorerField} | [https://frostbit.io](https://frostbit.io) |`)
-      expect(location.hash).toBe('#docs_center/wallet-setup')
+      expect(location.pathname).toBe('/docs_center/wallet-setup')
     }
   })
 
   it('explains the 51025 deposit bond and net credit in both languages', async () => {
-    history.replaceState(null, '', '/#docs_center/deposit-flow')
+    history.replaceState(null, '', '/docs_center/deposit-flow')
     const i18n = mount()
+    await flush()
     expect(article().textContent).toContain('0.01 FB')
     expect(article().textContent).toContain('10 FB')
     expect(article().textContent).toContain('归 operator')
@@ -283,8 +295,8 @@ describe('documentation navigation', () => {
     ]
 
     for (const c of cases) {
-      location.hash = `#docs_center/${c.docId}`
-      window.dispatchEvent(new HashChangeEvent('hashchange'))
+      history.replaceState(null, '', `/docs_center/${c.docId}`)
+      window.dispatchEvent(new PopStateEvent('popstate'))
       for (const [locale, expected, dateText] of [
         ['zh', c.zh, '文档更新于 2026-11-22'],
         ['en', c.en, 'Documentation updated 2026-11-22'],
@@ -299,8 +311,9 @@ describe('documentation navigation', () => {
   })
 
   it('explains spot fees, which assets pay, and who receives them', async () => {
-    history.replaceState(null, '', '/#docs_center/spot-trading')
+    history.replaceState(null, '', '/docs_center/spot-trading')
     const i18n = mount()
+    await flush()
     expect(article().textContent).toContain('吃单 0.05%、挂单 0%（获 0.04% 返佣）')
     expect(article().textContent).toContain('买方扣买到的币，卖方扣收到的报价币')
     expect(article().textContent).toContain('直接返佣给对手挂单方')
@@ -315,8 +328,9 @@ describe('documentation navigation', () => {
   })
 
   it('presents quick deployment as one preparation and two guarded commands', async () => {
-    history.replaceState(null, '', '/#docs_center/node-mining-deploy-join')
+    history.replaceState(null, '', '/docs_center/node-mining-deploy-join')
     const i18n = mount()
+    await flush()
     expect(article().textContent).toContain('准备（只做一次）')
     expect(article().textContent).toContain('./frostbit-node up')
     expect(article().textContent).toContain('--image "${FROSTBIT_NODE_IMAGE:?}"')
@@ -340,6 +354,7 @@ describe('documentation navigation', () => {
 
   it('searches body parameters and opens the selected result with a shareable URL', async () => {
     mount()
+    await flush()
     await search('Xeon 5115')
     const results = root.querySelectorAll<HTMLButtonElement>('.search-result')
     expect(results.length).toBeGreaterThan(0)
@@ -347,7 +362,7 @@ describe('documentation navigation', () => {
     expect(hardware).toBeDefined()
     hardware.click()
     await flush()
-    expect(location.hash).toBe('#docs_center/node-mining-hardware')
+    expect(location.pathname).toBe('/docs_center/node-mining-hardware')
     expect(article().textContent).toContain('SSD')
     await search('nothing-matches-this-document')
     expect(root.querySelector('[role="status"]')?.textContent).toContain('0')
@@ -361,13 +376,13 @@ describe('documentation navigation', () => {
   it('follows hash and history navigation without resetting to the introduction', async () => {
     mount()
     await click('推荐配置与容量规划')
-    expect(location.hash).toBe('#docs_center/node-mining-hardware')
-    history.replaceState(null, '', '/#docs_center/withdraw-flow')
+    expect(location.pathname).toBe('/docs_center/node-mining-hardware')
+    history.replaceState(null, '', '/docs_center/withdraw-flow')
     window.dispatchEvent(new PopStateEvent('popstate'))
     await flush()
     expect(article().getAttribute('aria-label')).toBe('提现流程')
-    location.hash = '#docs_center/faq'
-    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    history.replaceState(null, '', '/docs_center/faq')
+    window.dispatchEvent(new PopStateEvent('popstate'))
     await flush()
     expect(article().getAttribute('aria-label')).toBe('常见问题与故障处理')
   })
@@ -376,15 +391,16 @@ describe('documentation navigation', () => {
     mount()
     await click('升级、备份与换机恢复')
     await click('复制链接')
-    expect(clipboardWrite).toHaveBeenCalledWith(expect.stringContaining('#docs_center/node-mining-maintenance'))
+    expect(clipboardWrite).toHaveBeenCalledWith(expect.stringContaining('/docs_center/node-mining-maintenance'))
     clipboardWrite.mockRejectedValueOnce(new Error('Denied'))
     await click('复制链接')
-    expect(article().querySelector('a')?.getAttribute('href')).toBe('#docs_center/node-mining-maintenance')
+    expect(article().querySelector('a')?.getAttribute('href')).toBe('/docs_center/node-mining-maintenance')
   })
 
   it('renders all article destinations in both languages and handles an unknown article', async () => {
-    history.replaceState(null, '', '/#docs_center/unknown-article')
+    history.replaceState(null, '', '/docs_center/unknown-article')
     const i18n = mount()
+    await flush()
     expect(article().getAttribute('aria-label')).toBe('介绍')
     for (const locale of ['zh', 'en'] as const) {
       i18n.global.locale.value = locale
@@ -402,5 +418,28 @@ describe('documentation navigation', () => {
         expect(markdown).not.toMatch(/\blocalhost\b|\[::1\]|\b(?:127|10)\.\d+\.\d+\.\d+\b|\b(?:192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+\b/i)
       }
     }
+  })
+
+  it('toggles mobile navigation drawer and closes it after selecting an article or pressing Escape', async () => {
+    mount()
+    const trigger = root.querySelector<HTMLButtonElement>('.docs-mobile-trigger')!
+    const tree = root.querySelector<HTMLElement>('.docs-tree')!
+    expect(tree.classList.contains('is-mobile-open')).toBe(false)
+
+    trigger.click()
+    await flush()
+    expect(tree.classList.contains('is-mobile-open')).toBe(true)
+    expect(root.querySelector('.docs-tree-backdrop')).not.toBeNull()
+
+    await click('提现流程')
+    expect(article().getAttribute('aria-label')).toBe('提现流程')
+    expect(tree.classList.contains('is-mobile-open')).toBe(false)
+
+    trigger.click()
+    await flush()
+    expect(tree.classList.contains('is-mobile-open')).toBe(true)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flush()
+    expect(tree.classList.contains('is-mobile-open')).toBe(false)
   })
 })

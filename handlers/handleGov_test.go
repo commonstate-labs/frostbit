@@ -140,6 +140,47 @@ func TestHandleGovReadAPIsAndLocalMinerValidation(t *testing.T) {
 	if propResp.Proposal.ProposalID != 2 || len(propResp.Votes) != 1 || propResp.NextVoteAfter != "0x0000000000000000000000000000000000000001" {
 		t.Fatalf("unexpected proposal page 1: %+v", propResp)
 	}
+	                                                    
+	rec = httptest.NewRecorder()
+	hm.HandleGovProposal(rec, httptest.NewRequest(http.MethodGet, "/gov/proposal?id=2&include_votes=1&vote_after=not-an-address", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid vote_after status=%d, want 400", rec.Code)
+	}
+	                                                                                                              
+	wasm := []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00}
+	p3Raw, _ := proto.Marshal(&pb.GovProposal{
+		ProposalId: 3, Proposer: "0x0000000000000000000000000000000000000001",
+		Title: "wasm", Status: pb.GovProposalStatus_GOV_PROPOSAL_VOTING,
+		CreateHeight: 60, VotingEndHeight: 110,
+		OracleActions: []*pb.GovOracleAction{{
+			Kind:   pb.GovOracleActionKind_GOV_ORACLE_UPSERT_MODULE,
+			Module: &pb.OracleModule{ModuleId: "m1", Version: 1, AbiVersion: 1, WasmBytecode: wasm, Enabled: true},
+		}},
+	})
+	mgr.EnqueueSet(keys.KeyGovProposal(3), string(p3Raw))
+	if err := mgr.ForceFlush(); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	hm.HandleGovProposals(rec, httptest.NewRequest(http.MethodGet, "/gov/proposals?limit=1", nil))
+	var wasmList struct {
+		Proposals []govProposalJSON `json:"proposals"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &wasmList); err != nil || len(wasmList.Proposals) != 1 {
+		t.Fatalf("wasm list decode failed: %v body=%s", err, rec.Body.String())
+	}
+	wp := wasmList.Proposals[0]
+	if wp.ProposalID != 3 || wp.WasmSize != len(wasm) || len(wp.WasmSHA256) != 64 || len(wp.OracleActions[0].Module.WasmBytecode) != 0 {
+		t.Fatalf("expected stripped bytecode with digest in list, got %+v", wp)
+	}
+	rec = httptest.NewRecorder()
+	hm.HandleGovProposal(rec, httptest.NewRequest(http.MethodGet, "/gov/proposal?id=3", nil))
+	var wasmDetail struct {
+		Proposal govProposalJSON `json:"proposal"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &wasmDetail); err != nil || len(wasmDetail.Proposal.OracleActions[0].Module.WasmBytecode) != len(wasm) {
+		t.Fatalf("expected bytecode preserved in detail: err=%v prop=%+v", err, wasmDetail.Proposal)
+	}
 
 	                                                         
 	localH := hm.localMinerRPCHandler(protocol.Local20ChainID, func(*pb.AnyTx) {})

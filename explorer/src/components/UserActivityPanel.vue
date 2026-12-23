@@ -4,8 +4,8 @@ import { useI18n } from 'vue-i18n'
 import { wallet } from '../walletStore'
 import { assetDisplayLabel, formatAssetAmount } from '../assetMetadata'
 import { baseHttp } from '../explorerStore'
-import { isLocal20Node } from '../local20Network'
-import { local20ChainId, local20Wallet } from '../local20Wallet'
+import { activeWalletChainHex, isLocal20Node } from '../local20Network'
+import { local20Wallet } from '../local20Wallet'
 import { createSubscriptionTimeout, refreshSubscription, subscribe, unsubscribe } from '../useWebSocket'
 import { USER_ACTIVITY_KIND_OPTIONS } from '../userActivityKinds'
 import { detailRouteHref } from '../detailRoutes'
@@ -49,7 +49,7 @@ const cacheActive = computed(() => !!messageHistory.network && messageHistory.ad
 const activityAddress = computed(() => wallet.connected ? wallet.address : '')
 const walletNotice = computed(() => {
   if (!activityAddress.value) return 'userActivity.connectFirst'
-  if (local20Wallet.chainId !== local20ChainId) return 'userActivity.switchLocalNetwork'
+  if (local20Wallet.chainId !== activeWalletChainHex()) return 'userActivity.switchLocalNetwork'
   const backend = baseHttp()
   if ((backend && backend !== window.location.origin) || !isLocal20Node(props.node)) {
     return 'userActivity.selectLocalNode'
@@ -297,19 +297,19 @@ function fmtAmount(rec: ActivityRec): string {
         </thead>
         <tbody>
           <tr v-for="it in items" :key="it.key" class="ua-row">
-            <td class="mono">{{ it.record.height }}</td>
-            <td><span class="kind-tag" :class="kindClass(it.record.kind)">{{ kindLabel(it.record.kind) }}</span></td>
-            <td class="mono val">
+            <td class="mono ua-c-height">{{ it.record.height }}</td>
+            <td class="ua-c-kind"><span class="kind-tag" :class="kindClass(it.record.kind)">{{ kindLabel(it.record.kind) }}</span></td>
+            <td class="mono val ua-c-amount" :data-label="t('userActivity.amount')">
               <span class="ua-asset-amount">
                 <AssetIcon v-if="it.record.token" :asset="it.record.token" :size="18" />
                 <span>{{ fmtAmount(it.record) }}</span>
               </span>
             </td>
-            <td class="mono addr trunc" :title="it.record.ref || ''">
+            <td class="mono addr trunc ua-c-ref" :data-label="t('userActivity.ref')" :title="it.record.ref || ''">
               <a v-if="/^0x[0-9a-f]{64}$/i.test(it.record.tx_id || '')" :href="detailRouteHref('tx', it.record.tx_id!, props.node)">{{ it.record.ref || it.record.tx_id }}</a>
               <span v-else>{{ it.record.ref || '-' }}</span>
             </td>
-            <td class="addr trunc" :title="it.record.note || ''">{{ it.record.note || '-' }}</td>
+            <td class="addr trunc ua-c-note" :data-label="t('userActivity.note')" :title="it.record.note || ''">{{ it.record.note || '-' }}</td>
           </tr>
         </tbody>
       </table>
@@ -450,4 +450,37 @@ function fmtAmount(rec: ActivityRec): string {
 .kind-good { color: #34d399; border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.08); }
 .kind-bad  { color: #f87171; border-color: rgba(248, 113, 113, 0.35); background: rgba(248, 113, 113, 0.08); }
 .kind-neutral { color: #a5b4fc; border-color: rgba(165, 180, 252, 0.35); background: rgba(165, 180, 252, 0.08); }
+
+@media (max-width: 768px) {
+  .ua-panel { padding: 10px; gap: 8px; border-radius: 12px; box-sizing: border-box; }
+  .ua-toolbar { gap: 8px; }
+  .ua-subtitle, .ctrl-group label { display: none; }
+  .ua-controls { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+  .ctrl-group { min-width: 0; }
+  .type-select { min-width: 0; width: 100%; }
+  .ua-select { height: 34px; padding: 0 8px; }
+  .ua-btn { height: 34px; padding: 0 10px; font-size: 0.78rem; justify-content: center; }
+  .ua-table-wrap { overflow: visible; border: 0; border-radius: 0; }
+  .ua-table, .ua-table tbody { display: block; width: 100%; }
+  .ua-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+  .ua-table tbody { display: flex; flex-direction: column; gap: 7px; }
+  .ua-row {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 5px; column-gap: 0;
+    padding: 8px 10px; border-radius: 10px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(148, 163, 184, 0.14);
+  }
+  .ua-table td { display: block; padding: 0; white-space: normal; min-width: 0; max-width: none; overflow-wrap: anywhere; font-size: 0.75rem; }
+  .ua-table td[data-label]::before {
+    content: attr(data-label); display: block; font-family: var(--font-main, sans-serif);
+    font-size: 10px; line-height: 1.2; color: #64748b; margin-bottom: 1px;
+  }
+  .ua-c-kind { order: 1; padding-right: 6px; padding-bottom: 5px; border-bottom: 1px solid rgba(148, 163, 184, 0.12); align-self: center; }
+  .ua-c-height { order: 2; padding-left: 6px; padding-bottom: 5px; border-bottom: 1px solid rgba(148, 163, 184, 0.12); text-align: right; color: #94a3b8; align-self: center; }
+  .ua-c-amount {
+    order: 3; grid-column: 1 / -1; display: flex!important; justify-content: space-between; align-items: center; gap: 8px;
+    font-size: 0.86rem; font-weight: 700;
+  }
+  .ua-c-amount::before { display: inline!important; margin-bottom: 0!important; flex-shrink: 0; }
+  .ua-c-ref { order: 4; padding-right: 6px; }
+  .ua-c-note { order: 5; padding-left: 6px; }
+}
 </style>

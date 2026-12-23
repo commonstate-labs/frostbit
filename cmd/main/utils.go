@@ -34,7 +34,7 @@ func (v *TestValidator) expectedChainID() uint64 {
 }
 
 func (v *TestValidator) CheckAnyTx(tx *pb.AnyTx) error {
-	if v != nil && v.FinalizedHeight != nil && len(tx.GetTransaction().GetEvmRawTx()) != 0 {
+	if v != nil && v.FinalizedHeight != nil {
 		height := v.FinalizedHeight()
 		if height == ^uint64(0) {
 			return fmt.Errorf("finalized block height cannot advance")

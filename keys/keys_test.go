@@ -151,3 +151,42 @@ func TestBLS12381Keys(t *testing.T) {
 	assert.NotEqual(t, KeyProtocolUpgradeReceipt(0), receiptKey)
 	assert.True(t, IsStatefulKey(receiptKey))
 }
+
+func TestV11KeyPrefixesPairwisePrefixFree(t *testing.T) {
+	prefixes := []string{
+		pfxMinerSecp256k1Owner,
+		pfxSession,
+		pfxSessionOwner,
+		pfxSessionExpiry,
+		pfxSessionOpenSpot,
+		pfxSessionOpenFuture,
+		pfxOracleMeta,
+		pfxOracleModule,
+		pfxOracleSource,
+		pfxOracleFeed,
+		pfxOracleMarket,
+		pfxOracleFeedMarket,
+		pfxOracleFeedState,
+		pfxOracleMarketRT,
+		pfxOracleRoundReport,
+		pfxOracleScheduleDue,
+		pfxOracleLifecycleDue,
+		pfxOraclePendingSplit,
+		pfxFutureMarketOI,
+		pfxFuturePosFIFO,
+		pfxFuturePosMeta,
+		pfxBuybackConfig,
+		pfxBuybackState,
+		pfxOracleRoundHistory,
+		pfxBuybackHistory,
+	}
+	for i := 0; i < len(prefixes); i++ {
+		for j := 0; j < len(prefixes); j++ {
+			if i == j {
+				continue
+			}
+			assert.False(t, len(prefixes[i]) <= len(prefixes[j]) && prefixes[j][:len(prefixes[i])] == prefixes[i],
+				"v1.1 prefix collision: %q is a prefix of %q", prefixes[i], prefixes[j])
+		}
+	}
+}

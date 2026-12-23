@@ -110,7 +110,7 @@ describe('futures header subscription lifecycle', () => {
     expect(marketText()).toEqual(['--', '--', '--', '--', '--'])
     socket.push(payload()); await flush()
     const successful = marketText()
-    expect(successful[0]).toBe('0.5')
+    expect(successful[0]).toBe('0.500')
     expect(refresh().disabled).toBe(false)
     const walletRequests = socket.sent.filter(message => message.action === 'sub' && message.topic !== 'futures').length
     const addressRequests = mocks.address.mock.calls.length
@@ -139,7 +139,7 @@ describe('futures header subscription lifecycle', () => {
     expect(mocks.pairs).toHaveBeenCalledTimes(1)
     expect(marketText()).toEqual(['--', '--', '--', '--', '--'])
     socket.push(payload()); await flush()
-    expect(marketText()[0]).toBe('0.5')
+    expect(marketText()[0]).toBe('0.500')
     expect(root.textContent).not.toContain('Futures market request timed out')
   })
 
@@ -167,7 +167,7 @@ describe('futures header subscription lifecycle', () => {
     const { socket } = await mount()
     socket.push(payload(firstNode, firstPair, { mark_price: '0', spot_price: '0', insurance_fund: '0', funding_rate_bps: '0', settled_funding_rate_bps: '0', cumulative_long: '0', cumulative_short: '0', last_funding_height: 0, next_funding_height: 0 }))
     await flush()
-    expect(marketText()).toEqual(['0', '0', '0.0000%', '0.0000%', '0'])
+    expect(marketText()).toEqual(['0.000', '0.000', '0.0000%', '0.0000%', '0.000'])
     expect(root.querySelector('.market-inline')?.textContent).toContain('#0')
     socket.push(payload(firstNode, firstPair, { settled_funding_rate_bps: undefined, cumulative_long: undefined, cumulative_short: undefined, last_funding_height: undefined, next_funding_height: undefined }))
     await flush()
@@ -179,7 +179,7 @@ describe('futures header subscription lifecycle', () => {
     const { socket } = await mount()
     const unconfirmed = { future_price: futurePrice, funding_rate_bps: '0', settled_funding_rate_bps: '0', cumulative_long: '0', cumulative_short: '0', last_funding_height: 30, next_funding_height: 40 }
     socket.push(payload(firstNode, firstPair, unconfirmed)); await flush()
-    expect(marketText()).toEqual(['0.5', '0.4', '--', '--', '7'])
+    expect(marketText()).toEqual(['0.500', '0.400', '--', '--', '7.000'])
     const notice = root.querySelector('.funding-availability-notice')?.textContent
     expect(notice).toContain('No usable perpetual trade price is available')
     expect(notice).toContain('cannot currently be confirmed')
@@ -201,7 +201,7 @@ describe('futures header subscription lifecycle', () => {
     expect(summary.textContent).toContain('--')
     expect(summary.textContent).not.toContain('Flat')
     socket.push(payload(firstNode, firstPair, { ...unconfirmed, future_price: '50000000' })); await flush()
-    expect(marketText()).toEqual(['0.5', '0.4', '0.0000%', '0.0000%', '7'])
+    expect(marketText()).toEqual(['0.500', '0.400', '0.0000%', '0.0000%', '7.000'])
     expect(header.textContent).toContain('#30')
     expect(header.textContent).toContain('#40')
     expect(root.querySelector('.funding-availability-notice')).toBeNull()
@@ -224,14 +224,14 @@ describe('futures header subscription lifecycle', () => {
     expect(predicted.getAttribute('title')).not.toContain('#40')
     const settled = cell(en.futures.positions.settledFunding).querySelector('.pos-cell-value')?.textContent
     const lastSettled = cell(en.futures.positions.lastSettledFunding).querySelector('.pos-cell-value')?.textContent
-    expect(settled).toBe('+1')
-    expect(lastSettled).toBe('+2')
-    expect(root.textContent).toContain('Pending Funding +3')
+    expect(settled).toBe('+1.000')
+    expect(lastSettled).toBe('+2.000')
+    expect(root.textContent).toContain('Pending Funding +3.000')
     socket.push(payload(firstNode, firstPair, { future_price: '50000000', funding_rate_bps: '0' })); await flush()
-    expect(predicted.querySelector('.pos-cell-value')?.textContent).toBe('0')
+    expect(predicted.querySelector('.pos-cell-value')?.textContent).toBe('0.000')
     expect(cell(en.futures.positions.settledFunding).querySelector('.pos-cell-value')?.textContent).toBe(settled)
     expect(cell(en.futures.positions.lastSettledFunding).querySelector('.pos-cell-value')?.textContent).toBe(lastSettled)
-    expect(root.textContent).toContain('Pending Funding +3')
+    expect(root.textContent).toContain('Pending Funding +3.000')
   })
 
   it.each([null, {}, { mark_price: '-1' }, { spot_price: 'bad' }, { insurance_fund: 0 }, { funding_rate_bps: undefined }])('preserves a previous success on invalid market data %j', async invalid => {
@@ -291,17 +291,17 @@ describe('futures header subscription lifecycle', () => {
     root.querySelector<HTMLButtonElement>('[data-view="search"]')!.click(); await flush()
     const pairOption = root.querySelector<HTMLButtonElement>(`[data-pair="${secondPair}"]`)!
     pairOption.click(); await flush()
-    expect(last(socket.subscriptions()).params).toEqual({ node: firstNode, pair: secondPair })
+    expect(last(socket.subscriptions()).params).toEqual({ node: firstNode, pair: secondPair, optimistic: '1' })
     socket.push(payload()); socket.push({ ...payload(firstNode, secondPair), node: undefined }); await flush()
     expect(marketText()[0]).toBe('--'); expect(refresh().disabled).toBe(true)
     socket.push(payload(firstNode, secondPair)); await flush()
-    expect(marketText()[0]).toBe('0.5')
+    expect(marketText()[0]).toBe('0.500')
     props.defaultNode = 'node-2:6000'; await flush()
-    expect(last(socket.subscriptions()).params).toEqual({ node: 'node-2:6000', pair: secondPair })
+    expect(last(socket.subscriptions()).params).toEqual({ node: 'node-2:6000', pair: secondPair, optimistic: '1' })
     socket.push(payload(firstNode, secondPair)); await flush()
     expect(marketText()[0]).toBe('--'); expect(refresh().disabled).toBe(true)
     socket.push(payload('node-2:6000', secondPair)); await flush()
-    expect(marketText()[0]).toBe('0.5'); expect(refresh().disabled).toBe(false)
+    expect(marketText()[0]).toBe('0.500'); expect(refresh().disabled).toBe(false)
   })
 
   it('retains the snapshot across disconnect and waits once for transport replay on reconnect', async () => {

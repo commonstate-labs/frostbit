@@ -58,6 +58,12 @@ watch(() => props.disabled, disabled => {
 .icon-menu-trigger:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
 .icon-menu-trigger:disabled { opacity: .5; cursor: default; }
 .icon-menu-tooltip { position: absolute; z-index: 14; inset-inline-end: 0; inset-block-start: calc(100% + 6px); width: max-content; max-width: min(16rem, calc(100vw - 24px)); padding: 5px 8px; border: 1px solid #334762; border-radius: 6px; background: #0f172a; color: #e2e8f0; font-size: .76rem; line-height: 1.35; overflow-wrap: anywhere; opacity: 0; pointer-events: none; }
-.icon-menu-trigger:hover + .icon-menu-tooltip, .icon-menu-trigger:focus-visible + .icon-menu-tooltip { opacity: 1; }
+.icon-menu-trigger:focus-visible + .icon-menu-tooltip { opacity: 1; }
+@media (hover: hover) and (pointer: fine) {
+  .icon-menu-trigger:hover + .icon-menu-tooltip { opacity: 1; }
+}
 .icon-menu-content { position: absolute; inset-inline-end: 0; inset-block-start: calc(100% + 6px); width: max-content; max-width: calc(100vw - 24px); padding: 5px; border: 1px solid #334762; border-radius: 9px; background: #0f172a; box-shadow: 0 8px 24px rgba(0, 0, 0, .32); }
+@media (max-width: 768px) {
+  .icon-menu-trigger { min-width: 38px; min-height: 38px; padding: 0 9px; border-radius: 10px; }
+}
 </style>

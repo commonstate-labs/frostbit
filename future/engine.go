@@ -1,6 +1,7 @@
 package future
 
 import (
+	"dex/protocol"
 	"fmt"
 	"math/big"
 	"runtime"
@@ -43,6 +44,9 @@ type Engine struct {
 	                                                                                     
 	                                                                                                              
 	currentHeight uint64
+
+	                                                                                                                                                           
+	multiPositionMode bool
 
 	                                                                         
 	                                                                           
@@ -280,6 +284,19 @@ func (e *Engine) CommitRealizedPnLBatch() (*RealizedPnLBatchResult, error) {
 
                                                                           
 func (e *Engine) SetCurrentHeight(h uint64) { e.currentHeight = h }
+
+                                                                         
+func (e *Engine) SetMultiPositionMode(enabled bool) { e.multiPositionMode = enabled }
+
+                                                                                 
+func (e *Engine) MultiPositionMode() bool { return e.multiPositionMode }
+
+func (e *Engine) multiStore() MultiPositionStore {
+	if ms, ok := e.positions.(MultiPositionStore); ok {
+		return ms
+	}
+	return nil
+}
 
                                
 func NewEngine(ps PositionStore, ins InsuranceFundStore, ba BalanceAccessor, mp MarkPriceProvider, cf CumulativeFundingStore, li LiquidationIndex) *Engine {
@@ -866,11 +883,76 @@ func clonePositionForUpdate(pos *Position) *Position {
 	return &cloned
 }
 
+                                                                                                          
+type TradeOptions struct {
+	BindPositionID  string                                                                                           
+	ClosePositionID string                                                                               
+	ReduceOnly      bool                                                                                                 
+}
+
+                                                                                                                      
+func (e *Engine) WouldBankruptSpecificClose(positionID string, qty, price *big.Int) (bool, error) {
+	if positionID == "" || qty == nil || qty.Sign() <= 0 || price == nil || price.Sign() <= 0 {
+		return false, nil
+	}
+	pos, err := e.positions.GetPosition(positionID)
+	if err != nil {
+		return false, err
+	}
+	if pos == nil || pos.Status != StatusOpen || pos.Quantity == nil || pos.Quantity.Sign() <= 0 {
+		return false, nil
+	}
+	pending, err := e.PreviewPendingFundingStrict(pos)
+	if err != nil {
+		return false, err
+	}
+	return PreviewPositionCloseBankrupt(pos, pending, qty, price), nil
+}
+
                                                                            
-                                                                          
+                                                                             
                                                                
 func (e *Engine) WouldBankruptOppositeClose(owner, pair string, side Side, qty, price *big.Int) (bool, error) {
 	if qty == nil || qty.Sign() <= 0 || price == nil || price.Sign() <= 0 {
+		return false, nil
+	}
+	if e.multiPositionMode {
+		ms := e.multiStore()
+		if ms == nil {
+			return false, fmt.Errorf("multi-position store required in multi-position mode")
+		}
+		cnt, err := ms.GetOpenPositionCount(owner, pair, side.Opposite())
+		if err != nil {
+			return false, err
+		}
+		if cnt == 0 {
+			return false, nil
+		}
+		opps, err := ms.GetOpenPositionsFIFO(owner, pair, side.Opposite(), qty)
+		if err != nil {
+			return false, err
+		}
+		rem := new(big.Int).Set(qty)
+		for _, opp := range opps {
+			if rem.Sign() <= 0 {
+				break
+			}
+			if opp == nil || opp.Status != StatusOpen || opp.Quantity == nil || opp.Quantity.Sign() <= 0 {
+				continue
+			}
+			seg := new(big.Int).Set(rem)
+			if seg.Cmp(opp.Quantity) > 0 {
+				seg.Set(opp.Quantity)
+			}
+			pending, err := e.PreviewPendingFundingStrict(opp)
+			if err != nil {
+				return false, err
+			}
+			if PreviewPositionCloseBankrupt(opp, pending, seg, price) {
+				return true, nil
+			}
+			rem.Sub(rem, seg)
+		}
 		return false, nil
 	}
 	opposite, err := e.positions.GetPositionByOwnerAndPairSide(owner, pair, side.Opposite())
@@ -900,6 +982,40 @@ func (e *Engine) PreviewTradeClosePnL(owner, pair string, side Side, qty, price 
 	if price == nil || price.Sign() <= 0 {
 		return nil, fmt.Errorf("preview close PnL: price must be positive")
 	}
+	if e.multiPositionMode {
+		ms := e.multiStore()
+		if ms == nil {
+			return nil, fmt.Errorf("multi-position store required in multi-position mode")
+		}
+		cnt, err := ms.GetOpenPositionCount(owner, pair, side.Opposite())
+		if err != nil {
+			return nil, err
+		}
+		if cnt == 0 {
+			return new(big.Int), nil
+		}
+		opps, err := ms.GetOpenPositionsFIFO(owner, pair, side.Opposite(), qty)
+		if err != nil {
+			return nil, err
+		}
+		total := new(big.Int)
+		rem := new(big.Int).Set(qty)
+		for _, pos := range opps {
+			if rem.Sign() <= 0 {
+				break
+			}
+			if pos == nil || pos.Status != StatusOpen || pos.Quantity == nil || pos.Quantity.Sign() <= 0 {
+				continue
+			}
+			seg := new(big.Int).Set(rem)
+			if seg.Cmp(pos.Quantity) > 0 {
+				seg.Set(pos.Quantity)
+			}
+			total.Add(total, incrementalClosePnL(pos, seg, price))
+			rem.Sub(rem, seg)
+		}
+		return total, nil
+	}
 	pos, err := e.positions.GetPositionByOwnerAndPairSide(owner, pair, side.Opposite())
 	if err != nil {
 		return nil, err
@@ -914,7 +1030,304 @@ func (e *Engine) PreviewTradeClosePnL(owner, pair string, side Side, qty, price 
 	return incrementalClosePnL(pos, closeQty, price), nil
 }
 
+                                                                                                                                                             
+func (e *Engine) ProcessTradeWithOptions(
+	owner, pair string,
+	side Side,
+	tradeQty, tradePrice *big.Int,
+	frozenMargin *big.Int,
+	height uint64,
+	opts TradeOptions,
+) (string, error) {
+	if !e.multiPositionMode {
+		return "", e.processLegacySinglePositionTrade(owner, pair, side, tradeQty, tradePrice, frozenMargin, height)
+	}
+	return e.processMultiPositionTrade(owner, pair, side, tradeQty, tradePrice, frozenMargin, height, opts)
+}
+
 func (e *Engine) ProcessTradeForPosition(
+	owner, pair string,
+	side Side,
+	tradeQty, tradePrice *big.Int,
+	frozenMargin *big.Int,
+	height uint64,
+) error {
+	if e.multiPositionMode {
+		_, err := e.processMultiPositionTrade(owner, pair, side, tradeQty, tradePrice, frozenMargin, height, TradeOptions{})
+		return err
+	}
+	return e.processLegacySinglePositionTrade(owner, pair, side, tradeQty, tradePrice, frozenMargin, height)
+}
+
+func (e *Engine) processMultiPositionTrade(
+	owner, pair string,
+	side Side,
+	tradeQty, tradePrice *big.Int,
+	frozenMargin *big.Int,
+	height uint64,
+	opts TradeOptions,
+) (string, error) {
+	cfg, err := e.GetMarketConfig(pair)
+	if err != nil {
+		return "", err
+	}
+	ms := e.multiStore()
+	if ms == nil {
+		return "", fmt.Errorf("multi-position store required in multi-position mode")
+	}
+	if frozenMargin == nil {
+		frozenMargin = new(big.Int)
+	}
+	if frozenMargin.Sign() < 0 {
+		return "", fmt.Errorf("refuse negative margin: owner=%s pair=%s side=%d", owner, pair, side)
+	}
+	refundMargin := func(amount *big.Int) error {
+		if amount == nil || amount.Sign() <= 0 {
+			return nil
+		}
+		return e.balance.AddBalance(owner, cfg.QuoteToken, amount)
+	}
+
+	                                                                                                                       
+	if opts.ClosePositionID != "" {
+		target, err := e.positions.GetPosition(opts.ClosePositionID)
+		if err != nil {
+			return "", err
+		}
+		if target == nil || target.Status != StatusOpen || target.Owner != owner || target.Pair != pair || target.Side != side.Opposite() {
+			return "", fmt.Errorf("targeted close position unavailable: %s", opts.ClosePositionID)
+		}
+		if err := e.ApplyPendingFunding(target, cfg); err != nil {
+			return "", err
+		}
+		if target.Status != StatusOpen {
+			return "", fmt.Errorf("cannot close position %s: pending funding made it terminal", target.ID)
+		}
+		closeQty := new(big.Int).Set(tradeQty)
+		if closeQty.Cmp(target.Quantity) > 0 {
+			closeQty.Set(target.Quantity)
+		}
+		if err := e.closePositionSegmentSolvent(target, closeQty, tradePrice, cfg, height); err != nil {
+			return "", err
+		}
+		if err := refundMargin(frozenMargin); err != nil {
+			return "", fmt.Errorf("refund unused targeted close margin: %w", err)
+		}
+		return "", nil
+	}
+
+	                                                                                      
+	oppCount, err := ms.GetOpenPositionCount(owner, pair, side.Opposite())
+	if err != nil {
+		return "", err
+	}
+	remQty := new(big.Int).Set(tradeQty)
+	if oppCount > 0 {
+		opps, err := ms.GetOpenPositionsFIFO(owner, pair, side.Opposite(), remQty)
+		if err != nil {
+			return "", err
+		}
+		for _, opp := range opps {
+			if remQty.Sign() <= 0 {
+				break
+			}
+			if opp == nil || opp.Status != StatusOpen || opp.Quantity == nil || opp.Quantity.Sign() <= 0 {
+				continue
+			}
+			if err := e.ApplyPendingFunding(opp, cfg); err != nil {
+				return "", err
+			}
+			if opp.Status != StatusOpen {
+				return "", fmt.Errorf("cannot close position %s: pending funding made it terminal", opp.ID)
+			}
+			segQty := new(big.Int).Set(remQty)
+			if segQty.Cmp(opp.Quantity) > 0 {
+				segQty.Set(opp.Quantity)
+			}
+			if err := e.closePositionSegmentSolvent(opp, segQty, tradePrice, cfg, height); err != nil {
+				return "", err
+			}
+			remQty.Sub(remQty, segQty)
+		}
+	}
+
+	if opts.ReduceOnly || remQty.Sign() <= 0 {
+		if err := refundMargin(frozenMargin); err != nil {
+			return "", fmt.Errorf("refund unused close margin: %w", err)
+		}
+		return "", nil
+	}
+
+	                                                                                                                                    
+	openMargin := new(big.Int).Set(frozenMargin)
+	if remQty.Cmp(tradeQty) < 0 {
+		openMargin = MulDivCeil(frozenMargin, remQty, tradeQty)
+		refund := new(big.Int).Sub(frozenMargin, openMargin) // safe-math-ok: openMargin <= frozenMargin
+		if refund.Sign() > 0 {
+			if err := refundMargin(refund); err != nil {
+				return "", fmt.Errorf("refund reverse order margin: %w", err)
+			}
+		}
+	}
+	if openMargin.Sign() <= 0 {
+		return "", fmt.Errorf("refuse to open new position with non-positive margin: owner=%s pair=%s side=%d", owner, pair, side)
+	}
+	return e.openOrBindMultiPosition(owner, pair, side, remQty, tradePrice, openMargin, cfg, height, opts.BindPositionID)
+}
+
+func (e *Engine) closePositionSegmentSolvent(pos *Position, closeQty, tradePrice *big.Int, cfg *MarketConfig, height uint64) error {
+	if pos == nil || closeQty == nil || closeQty.Sign() <= 0 {
+		return nil
+	}
+	pnl, nextRemainder := previewIncrementalClosePnL(pos, closeQty, tradePrice)
+	releasedMargin := previewMarginRelease(pos, closeQty)
+	if err := validateSolventClose(pos, closeQty, tradePrice, pnl, releasedMargin); err != nil {
+		return err
+	}
+	actualPnL, err := e.settleRealizedPnL(pos, cfg.QuoteToken, pnl)
+	if err != nil {
+		return err
+	}
+	totalReturn := new(big.Int).Add(releasedMargin, actualPnL) // safe-math-ok: 允许负盈亏，仅正返还额经 BalanceAccessor 入账
+	if totalReturn.Sign() > 0 {
+		if err := e.balance.AddBalance(pos.Owner, cfg.QuoteToken, totalReturn); err != nil {
+			return fmt.Errorf("return close margin and PnL: %w", err)
+		}
+	}
+	e.accumulateClose(pos, closeQty, tradePrice, actualPnL)
+	reduceEntryNotional(pos, closeQty)
+	advanceMarginBasis(pos, closeQty)
+
+	if closeQty.Cmp(pos.Quantity) >= 0 {
+		e.removeLiqIndex(pos)
+		pos.Status = StatusClosed
+		pos.Quantity = new(big.Int)
+		pos.Margin = new(big.Int)
+		clearMarginBasis(pos)
+		pos.ClosePnLRemainder = new(big.Int)
+		pos.CloseHeight = height
+	} else {
+		pos.Quantity = new(big.Int).Sub(pos.Quantity, closeQty) // safe-math-ok: closeQty < pos.Quantity
+		pos.Margin = new(big.Int).Sub(pos.Margin, releasedMargin) // safe-math-ok: previewMarginRelease 已钳位 releasedMargin <= pos.Margin
+		pos.ClosePnLRemainder = nextRemainder
+	}
+	if err := e.setPosition(pos); err != nil {
+		return err
+	}
+	if pos.Status == StatusOpen {
+		e.updateLiqIndex(pos, cfg)
+	}
+	return nil
+}
+
+func (e *Engine) openOrBindMultiPosition(
+	owner, pair string,
+	side Side,
+	openQty, tradePrice, openMargin *big.Int,
+	cfg *MarketConfig,
+	height uint64,
+	bindPositionID string,
+) (string, error) {
+	ms := e.multiStore()
+	maxLev := cfg.MaxLeverageOrDefault()
+	minIncMargin := CalcRequiredMargin(openQty, tradePrice, maxLev)
+
+	                                                                                                                                                                             
+	if bindPositionID != "" {
+		bound, err := e.positions.GetPosition(bindPositionID)
+		if err != nil {
+			return "", err
+		}
+		if bound != nil && bound.Status == StatusOpen && bound.Owner == owner && bound.Pair == pair && bound.Side == side {
+			if err := e.ApplyPendingFunding(bound, cfg); err != nil {
+				return "", err
+			}
+			if bound.Status == StatusOpen {
+				newQuantity := new(big.Int).Add(bound.Quantity, openQty) // safe-math-ok: 非负仓位数量累加，未直接写余额
+				newEntryNotional := positionEntryNotionalNumerator(bound)
+				newEntryNotional.Add(newEntryNotional, new(big.Int).Mul(tradePrice, openQty)) // safe-math-ok: 成交价格乘数量计算名义分子
+				newMargin := new(big.Int).Add(bound.Margin, openMargin) // safe-math-ok: 保证金累加，已由上游账本扣款约束
+				                                                                                                                                                                 
+				aggReq := requiredMarginForEntryNotional(newEntryNotional, maxLev)
+				if openMargin.Cmp(minIncMargin) < 0 && newMargin.Cmp(aggReq) < 0 {
+					return "", fmt.Errorf("refuse to merge bound position %s: increment margin %s < %s and aggregate %s < %s", bound.ID, openMargin, minIncMargin, newMargin, aggReq)
+				}
+				bound.EntryPrice = new(big.Int).Quo(new(big.Int).Set(newEntryNotional), newQuantity)
+				bound.EntryNotionalNumerator = newEntryNotional
+				bound.Quantity = newQuantity
+				bound.Margin = newMargin
+				resetMarginBasis(bound)
+				bound.InitialMargin = biAdd(bound.InitialMargin, openMargin)
+				bound.MaxQuantity = biMax(bound.MaxQuantity, bound.Quantity)
+				if err := e.setPosition(bound); err != nil {
+					return "", err
+				}
+				e.updateLiqIndex(bound, cfg)
+				return bound.ID, nil
+			}
+		}
+	}
+
+	                                                                                      
+	sameCount, err := ms.GetOpenPositionCount(owner, pair, side)
+	if err != nil {
+		return "", err
+	}
+	if sameCount >= protocol.MaxOpenFuturePositionsPerMarket {
+		return "", fmt.Errorf("open position limit reached for %s on %s: count=%d max=%d", owner, pair, sameCount, protocol.MaxOpenFuturePositionsPerMarket)
+	}
+	if openMargin.Cmp(minIncMargin) < 0 {
+		return "", fmt.Errorf("refuse to open new position: margin %s below required %s", openMargin, minIncMargin)
+	}
+	lastCum := new(big.Int)
+	if e.funding != nil {
+		cumL, cumS, err := e.funding.GetCumulativeFunding(pair)
+		if err != nil {
+			return "", fmt.Errorf("snapshot cumulative funding for new position %s/%s: %w", owner, pair, err)
+		}
+		if side == Long {
+			lastCum = cumL
+		} else {
+			lastCum = cumS
+		}
+	}
+	positionID, fifoSeq, err := ms.AllocateMultiPositionID(owner, pair, side, height)
+	if err != nil {
+		return "", fmt.Errorf("allocate multi future position ID: %w", err)
+	}
+	pos := &Position{
+		ID:                     positionID,
+		Owner:                  owner,
+		Pair:                   pair,
+		Side:                   side,
+		EntryPrice:             new(big.Int).Set(tradePrice),
+		EntryNotionalNumerator: new(big.Int).Mul(tradePrice, openQty), // safe-math-ok: 成交价格乘数量计算名义分子
+		Quantity:               new(big.Int).Set(openQty),
+		Margin:                 new(big.Int).Set(openMargin),
+		MarginBasisAmount:      new(big.Int).Set(openMargin),
+		MarginBasisClosed:      new(big.Int),
+		Status:                 StatusOpen,
+		OpenHeight:             height,
+		LastCumulativeFunding:  lastCum,
+		FirstCumulativeFunding: new(big.Int).Set(lastCum),
+		SettledFunding:         new(big.Int),
+		LastSettledFunding:     new(big.Int),
+		RealizedPnL:            new(big.Int),
+		ClosedQty:              new(big.Int),
+		ExitNotional:           new(big.Int),
+		ClosePnLRemainder:      new(big.Int),
+		MaxQuantity:            new(big.Int).Set(openQty),
+		InitialMargin:          new(big.Int).Set(openMargin),
+		FifoSeq:                fifoSeq,
+	}
+	if err := e.setPosition(pos); err != nil {
+		return "", err
+	}
+	e.updateLiqIndex(pos, cfg)
+	return pos.ID, nil
+}
+
+func (e *Engine) processLegacySinglePositionTrade(
 	owner, pair string,
 	side Side,
 	tradeQty, tradePrice *big.Int,
@@ -1371,6 +1784,12 @@ func (e *Engine) reducePosition(
 
                             
 func (e *Engine) AddMargin(positionID string, amount *big.Int) error {
+	return e.AddMarginFrom("", positionID, amount)
+}
+
+                                                                                                              
+                                                                                                       
+func (e *Engine) AddMarginFrom(payer, positionID string, amount *big.Int) error {
 	pos, err := e.positions.GetPosition(positionID)
 	if err != nil {
 		return err
@@ -1388,7 +1807,10 @@ func (e *Engine) AddMargin(positionID string, amount *big.Int) error {
 	if pos.Status != StatusOpen {
 		return fmt.Errorf("cannot add margin to position %s: pending funding made it terminal", positionID)
 	}
-	if err := e.balance.DeductBalance(pos.Owner, cfg.QuoteToken, amount); err != nil {
+	if payer == "" {
+		payer = pos.Owner
+	}
+	if err := e.balance.DeductBalance(payer, cfg.QuoteToken, amount); err != nil {
 		return fmt.Errorf("insufficient balance to add margin: %w", err)
 	}
 	pos.Margin = new(big.Int).Add(pos.Margin, amount) // safe-math-ok: 前一步 DeductBalance 已成功扣款，保留仓位现有累计域
@@ -1402,6 +1824,11 @@ func (e *Engine) AddMargin(positionID string, amount *big.Int) error {
 
                                
 func (e *Engine) RemoveMargin(positionID string, amount *big.Int) error {
+	return e.RemoveMarginWithMaxLeverage(positionID, amount, 0)
+}
+
+                                                                                                                                                                         
+func (e *Engine) RemoveMarginWithMaxLeverage(positionID string, amount *big.Int, maxLeverageCap uint64) error {
 	pos, err := e.positions.GetPosition(positionID)
 	if err != nil {
 		return err
@@ -1431,6 +1858,17 @@ func (e *Engine) RemoveMargin(positionID string, amount *big.Int) error {
 	}
 	if ShouldLiquidatePosition(pos, newMargin, markPrice, cfg.MaintenanceMarginRateOrDefault()) {
 		return fmt.Errorf("cannot remove margin: would trigger liquidation")
+	}
+	if e.multiPositionMode {
+		effMaxLev := cfg.MaxLeverageOrDefault()
+		if maxLeverageCap > 0 && maxLeverageCap < effMaxLev {
+			effMaxLev = maxLeverageCap
+		}
+		minEntry := requiredMarginForEntryNotional(positionEntryNotionalNumerator(pos), effMaxLev)
+		minMark := CalcRequiredMargin(pos.Quantity, markPrice, effMaxLev)
+		if newMargin.Cmp(minEntry) < 0 || newMargin.Cmp(minMark) < 0 {
+			return fmt.Errorf("cannot remove margin: resulting leverage exceeds max %d (new_margin=%s min_entry=%s min_mark=%s)", effMaxLev, newMargin, minEntry, minMark)
+		}
 	}
 
 	pos.Margin = newMargin

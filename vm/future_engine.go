@@ -173,6 +173,13 @@ func writeFutureOrderSnapshot(sv StateView, st *pb.FutureOrderState, oldStates .
 		sv.Set(newHistoryKey, data)
 	}
 	syncFutureOrderExpiryIndex(sv, st, oldStates...)
+	if sid, ok := protocol.SessionIDFromAddress(futureOrderOwner(st)); ok {
+		if futureOrderIsOpen(st) {
+			sv.Set(keys.KeySessionOpenFutureOrder(sid, st.OrderId), []byte{1})
+		} else {
+			sv.Del(keys.KeySessionOpenFutureOrder(sid, st.OrderId))
+		}
+	}
 	return nil
 }
 
@@ -186,19 +193,24 @@ func futureOrderOwner(st *pb.FutureOrderState) string {
 	return st.Owner
 }
 
-var futureReservedMarginAllocationMagic = []byte{0, 'F', 'M', 'R', 3}
+var (
+	futureReservedMarginAllocationMagic   = []byte{0, 'F', 'M', 'R', 3}
+	futureReservedMarginAllocationMagicV4 = []byte{0, 'F', 'M', 'R', 4}
+)
 
 type futureReservedMarginAllocation struct {
-	Remaining       *big.Int
-	BaselineReserve *big.Int
-	BaselineQty     *big.Int
-	ConsumedQty     *big.Int
-	OpenConsumedQty *big.Int
-	MakerPrice      *big.Int
-	MakerLeverage   uint64
+	Remaining        *big.Int
+	BaselineReserve  *big.Int
+	BaselineQty      *big.Int
+	ConsumedQty      *big.Int
+	OpenConsumedQty  *big.Int
+	MakerPrice       *big.Int
+	MakerLeverage    uint64
+	OpenedPositionID string                                                                  
 }
 
 func encodeFutureReservedMarginAllocation(state *futureReservedMarginAllocation) []byte {
+	magic := futureReservedMarginAllocationMagic
 	payload := fmt.Sprintf("%s:%s:%s:%s:%s:%s:%d",
 		state.Remaining.String(),
 		state.BaselineReserve.String(),
@@ -208,8 +220,12 @@ func encodeFutureReservedMarginAllocation(state *futureReservedMarginAllocation)
 		state.MakerPrice.String(),
 		state.MakerLeverage,
 	)
-	out := make([]byte, 0, len(futureReservedMarginAllocationMagic)+len(payload))
-	out = append(out, futureReservedMarginAllocationMagic...)
+	if state.OpenedPositionID != "" {
+		magic = futureReservedMarginAllocationMagicV4
+		payload = payload + ":" + state.OpenedPositionID
+	}
+	out := make([]byte, 0, len(magic)+len(payload))
+	out = append(out, magic...)
 	return append(out, payload...)
 }
 
@@ -221,17 +237,29 @@ func parseFutureReservedMarginUint(field, raw string) (*big.Int, error) {
 	return v, nil
 }
 
-                                                                       
-                                                                             
-                                                                            
-                                                       
+                                                                          
+                                                                        
+                                                      
 func decodeFutureReservedMarginAllocation(data []byte) (*futureReservedMarginAllocation, bool, error) {
-	if len(data) < len(futureReservedMarginAllocationMagic) || string(data[:len(futureReservedMarginAllocationMagic)]) != string(futureReservedMarginAllocationMagic) {
+	isV3 := len(data) >= len(futureReservedMarginAllocationMagic) && string(data[:len(futureReservedMarginAllocationMagic)]) == string(futureReservedMarginAllocationMagic)
+	isV4 := len(data) >= len(futureReservedMarginAllocationMagicV4) && string(data[:len(futureReservedMarginAllocationMagicV4)]) == string(futureReservedMarginAllocationMagicV4)
+	if !isV3 && !isV4 {
 		return &futureReservedMarginAllocation{Remaining: new(big.Int).SetBytes(data)}, false, nil
 	}
-	parts := strings.Split(string(data[len(futureReservedMarginAllocationMagic):]), ":")
-	if len(parts) != 7 {
-		return nil, true, fmt.Errorf("malformed future reserved margin allocation: field count=%d", len(parts))
+	body := string(data[len(futureReservedMarginAllocationMagic):])
+	var parts []string
+	var openedPosID string
+	if isV4 {
+		parts = strings.SplitN(body, ":", 8)
+		if len(parts) != 8 {
+			return nil, true, fmt.Errorf("malformed future reserved margin v4 allocation: field count=%d", len(parts))
+		}
+		openedPosID = parts[7]
+	} else {
+		parts = strings.Split(body, ":")
+		if len(parts) != 7 {
+			return nil, true, fmt.Errorf("malformed future reserved margin allocation: field count=%d", len(parts))
+		}
 	}
 	remaining, err := parseFutureReservedMarginUint("remaining", parts[0])
 	if err != nil {
@@ -280,14 +308,51 @@ func decodeFutureReservedMarginAllocation(data []byte) (*futureReservedMarginAll
 		return nil, true, fmt.Errorf("future reserved margin maker leverage is invalid: %s", makerLeverageBI)
 	}
 	return &futureReservedMarginAllocation{
-		Remaining:       remaining,
-		BaselineReserve: baselineReserve,
-		BaselineQty:     baselineQty,
-		ConsumedQty:     consumedQty,
-		OpenConsumedQty: openConsumedQty,
-		MakerPrice:      makerPrice,
-		MakerLeverage:   makerLeverageBI.Uint64(),
+		Remaining:        remaining,
+		BaselineReserve:  baselineReserve,
+		BaselineQty:      baselineQty,
+		ConsumedQty:      consumedQty,
+		OpenConsumedQty:  openConsumedQty,
+		MakerPrice:       makerPrice,
+		MakerLeverage:    makerLeverageBI.Uint64(),
+		OpenedPositionID: openedPosID,
 	}, true, nil
+}
+
+func loadFutureOrderOpenedPositionID(sv StateView, orderID string) (string, error) {
+	if sv == nil || orderID == "" {
+		return "", nil
+	}
+	data, exists, err := sv.Get(keys.KeyFutureOrderReservedMargin(orderID))
+	if err != nil || !exists || len(data) == 0 {
+		return "", err
+	}
+	alloc, versioned, err := decodeFutureReservedMarginAllocation(data)
+	if err != nil || !versioned || alloc == nil {
+		return "", err
+	}
+	return alloc.OpenedPositionID, nil
+}
+
+func setFutureOrderOpenedPositionID(sv StateView, orderID, posID string) error {
+	if sv == nil || orderID == "" || posID == "" {
+		return nil
+	}
+	key := keys.KeyFutureOrderReservedMargin(orderID)
+	data, exists, err := sv.Get(key)
+	if err != nil || !exists || len(data) == 0 {
+		return err
+	}
+	alloc, versioned, err := decodeFutureReservedMarginAllocation(data)
+	if err != nil || !versioned || alloc == nil {
+		return err
+	}
+	if alloc.OpenedPositionID == posID {
+		return nil
+	}
+	alloc.OpenedPositionID = posID
+	sv.Set(key, encodeFutureReservedMarginAllocation(alloc))
+	return nil
 }
 
 func futureReservedMarginAmount(data []byte) (*big.Int, error) {
@@ -305,6 +370,31 @@ func futureTradeExposureSplit(sv StateView, owner, pair string, side future.Side
 		return closeQty, openQty, fmt.Errorf("future trade quantity must be positive")
 	}
 	store := &svPositionStore{sv: sv}
+	if isMultiPositionV11(sv, 0) {
+		oppCount, cntErr := store.GetOpenPositionCount(owner, pair, side.Opposite())
+		if cntErr != nil {
+			return nil, nil, cntErr
+		}
+		if oppCount == 0 {
+			return closeQty, new(big.Int).Set(qty), nil
+		}
+		opps, fErr := store.GetOpenPositionsFIFO(owner, pair, side.Opposite(), qty)
+		if fErr != nil {
+			return nil, nil, fErr
+		}
+		totalOpp := new(big.Int)
+		for _, p := range opps {
+			if p != nil && p.Status == future.StatusOpen && p.Quantity != nil && p.Quantity.Sign() > 0 {
+				totalOpp.Add(totalOpp, p.Quantity)
+			}
+		}
+		closeQty.Set(qty)
+		if closeQty.Cmp(totalOpp) > 0 {
+			closeQty.Set(totalOpp)
+		}
+		openQty.Sub(qty, closeQty)
+		return closeQty, openQty, nil
+	}
 	sameSide, err := store.GetPositionByOwnerAndPairSide(owner, pair, side)
 	if err != nil {
 		return nil, nil, err
@@ -429,13 +519,30 @@ func consumeFutureOrderReservedMargin(
 	makerFilled bool,
 	height uint64,
 ) (*big.Int, error) {
+	portion, _, err := consumeFutureOrderReservedMarginDetailed(
+		sv, orderID, owner, pair, quoteToken, makerSide,
+		tradeQty, makerRemainBefore, makerOpenQty, makerPrice,
+		makerLeverage, makerFilled, height,
+	)
+	return portion, err
+}
+
+func consumeFutureOrderReservedMarginDetailed(
+	sv StateView,
+	orderID, owner, pair, quoteToken string,
+	makerSide future.Side,
+	tradeQty, makerRemainBefore, makerOpenQty, makerPrice *big.Int,
+	makerLeverage uint64,
+	makerFilled bool,
+	height uint64,
+) (*big.Int, bool, error) {
 	key := keys.KeyFutureOrderReservedMargin(orderID)
 	data, exists, err := sv.Get(key)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if tradeQty == nil || tradeQty.Sign() <= 0 {
-		return nil, fmt.Errorf("future maker trade quantity must be positive: order=%s", orderID)
+		return nil, false, fmt.Errorf("future maker trade quantity must be positive: order=%s", orderID)
 	}
 	baselineQty := makerRemainBefore
 	if baselineQty == nil || baselineQty.Sign() <= 0 {
@@ -443,79 +550,143 @@ func consumeFutureOrderReservedMargin(
 	}
 	var allocation *futureReservedMarginAllocation
 	if !exists {
-		                                                                      
-		                                                                        
-		                                                                       
-		                                                       
 		derivedRemaining := future.CalcRequiredMargin(baselineQty, makerPrice, makerLeverage)
 		allocation, err = newFutureReservedMarginAllocation(derivedRemaining, baselineQty, makerPrice, makerLeverage)
 		if err != nil {
-			return nil, fmt.Errorf("reconstruct future maker reserved margin: order=%s: %w", orderID, err)
+			return nil, false, fmt.Errorf("reconstruct future maker reserved margin: order=%s: %w", orderID, err)
 		}
 	} else {
 		var versioned bool
 		allocation, versioned, err = decodeFutureReservedMarginAllocation(data)
 		if err != nil {
-			return nil, fmt.Errorf("decode future maker reserved margin failed: order=%s: %w", orderID, err)
+			return nil, false, fmt.Errorf("decode future maker reserved margin failed: order=%s: %w", orderID, err)
 		}
 		if !versioned {
 			allocation, err = newFutureReservedMarginAllocation(allocation.Remaining, baselineQty, makerPrice, makerLeverage)
 			if err != nil {
-				return nil, fmt.Errorf("initialize future maker reserved margin: order=%s: %w", orderID, err)
+				return nil, false, fmt.Errorf("initialize future maker reserved margin: order=%s: %w", orderID, err)
 			}
 		}
 	}
 	if makerPrice == nil || allocation.MakerPrice.Cmp(makerPrice) != 0 {
-		return nil, fmt.Errorf("future maker allocation price mismatch: order=%s got=%v want=%s", orderID, makerPrice, allocation.MakerPrice)
+		return nil, false, fmt.Errorf("future maker allocation price mismatch: order=%s got=%v want=%s", orderID, makerPrice, allocation.MakerPrice)
 	}
 	if allocation.MakerLeverage != makerLeverage {
-		return nil, fmt.Errorf("future maker allocation leverage mismatch: order=%s got=%d want=%d", orderID, makerLeverage, allocation.MakerLeverage)
+		return nil, false, fmt.Errorf("future maker allocation leverage mismatch: order=%s got=%d want=%d", orderID, makerLeverage, allocation.MakerLeverage)
 	}
 
-	expectedRemain := new(big.Int).Sub(allocation.BaselineQty, allocation.ConsumedQty) // safe-math-ok: 随后拒绝非正剩余量并校验 maker 剩余数量一致
-	if expectedRemain.Sign() <= 0 {
-		return nil, fmt.Errorf("future maker allocation already exhausted: order=%s", orderID)
+	expectedRemain, err := SafeSub(allocation.BaselineQty, allocation.ConsumedQty)
+	if err != nil || expectedRemain.Sign() <= 0 {
+		return nil, false, fmt.Errorf("future maker allocation already exhausted: order=%s", orderID)
 	}
 	if makerRemainBefore != nil && makerRemainBefore.Sign() > 0 && makerRemainBefore.Cmp(expectedRemain) != 0 {
-		return nil, fmt.Errorf("future maker remaining quantity mismatch: order=%s got=%s want=%s", orderID, makerRemainBefore, expectedRemain)
+		return nil, false, fmt.Errorf("future maker remaining quantity mismatch: order=%s got=%s want=%s", orderID, makerRemainBefore, expectedRemain)
 	}
 	if tradeQty.Cmp(expectedRemain) > 0 {
-		return nil, fmt.Errorf("future maker trade quantity exceeds remaining: order=%s trade=%s remain=%s", orderID, tradeQty, expectedRemain)
+		return nil, false, fmt.Errorf("future maker trade quantity exceeds remaining: order=%s trade=%s remain=%s", orderID, tradeQty, expectedRemain)
 	}
 	if makerOpenQty == nil || makerOpenQty.Sign() < 0 || makerOpenQty.Cmp(tradeQty) > 0 {
-		return nil, fmt.Errorf("future maker open quantity invalid: order=%s open=%v trade=%s", orderID, makerOpenQty, tradeQty)
+		return nil, false, fmt.Errorf("future maker open quantity invalid: order=%s open=%v trade=%s", orderID, makerOpenQty, tradeQty)
 	}
 
-	nextConsumed := new(big.Int).Add(allocation.ConsumedQty, tradeQty) // safe-math-ok: tradeQty 已限制为不超过 expectedRemain，累计值不超 BaselineQty
-	nextOpenConsumed := new(big.Int).Add(allocation.OpenConsumedQty, makerOpenQty) // safe-math-ok: 下一步校验累计开仓量不超累计成交量与 BaselineQty
-	if nextOpenConsumed.Cmp(nextConsumed) > 0 || nextOpenConsumed.Cmp(allocation.BaselineQty) > 0 {
-		return nil, fmt.Errorf("future maker cumulative open quantity invalid: order=%s open=%s consumed=%s baseline=%s", orderID, nextOpenConsumed, nextConsumed, allocation.BaselineQty)
-	}
-	consume, err := futureMakerOpenMarginNeeded(sv, owner, pair, makerSide, makerOpenQty, allocation.MakerPrice, allocation.MakerLeverage)
+	nextConsumed, err := SafeAdd(allocation.ConsumedQty, tradeQty)
 	if err != nil {
-		return nil, fmt.Errorf("calculate future maker live margin: order=%s: %w", orderID, err)
+		return nil, false, fmt.Errorf("future maker consumed quantity overflow: order=%s: %w", orderID, err)
 	}
-	previousOrderTarget := future.CalcRequiredMargin(allocation.OpenConsumedQty, allocation.MakerPrice, allocation.MakerLeverage)
-	nextOrderTarget := future.CalcRequiredMargin(nextOpenConsumed, allocation.MakerPrice, allocation.MakerLeverage)
-	orderDelta := new(big.Int).Sub(nextOrderTarget, previousOrderTarget) // safe-math-ok: 随后显式拒绝负的累计保证金差额
-	if orderDelta.Sign() < 0 {
-		return nil, fmt.Errorf("future maker cumulative margin regressed: order=%s previous=%s next=%s", orderID, previousOrderTarget, nextOrderTarget)
+	nextOpenConsumed, err := SafeAdd(allocation.OpenConsumedQty, makerOpenQty)
+	if err != nil {
+		return nil, false, fmt.Errorf("future maker open consumed quantity overflow: order=%s: %w", orderID, err)
 	}
-	if orderDelta.Cmp(consume) > 0 {
-		consume.Set(orderDelta)
-	}
-	remainAfter := new(big.Int).Sub(allocation.BaselineQty, nextConsumed) // safe-math-ok: 本次成交已限制为不超剩余量，nextConsumed 不超 BaselineQty
-	reserveAfter := future.CalcRequiredMargin(remainAfter, allocation.MakerPrice, allocation.MakerLeverage)
-	requiredNow := new(big.Int).Add(consume, reserveAfter) // safe-math-ok: 仅计算资金需求，随后要求不超过已预留 Remaining
-	if consume.Sign() < 0 || requiredNow.Cmp(allocation.Remaining) > 0 {
-		return nil, fmt.Errorf("future maker reserve cannot independently cover fill and remainder: order=%s fill=%s remainder=%s remaining=%s", orderID, consume, reserveAfter, allocation.Remaining)
+	if nextOpenConsumed.Cmp(nextConsumed) > 0 || nextOpenConsumed.Cmp(allocation.BaselineQty) > 0 {
+		return nil, false, fmt.Errorf("future maker cumulative open quantity invalid: order=%s open=%s consumed=%s baseline=%s", orderID, nextOpenConsumed, nextConsumed, allocation.BaselineQty)
 	}
 	if makerFilled && nextConsumed.Cmp(allocation.BaselineQty) != 0 {
-		return nil, fmt.Errorf("future maker filled flag before allocation end: order=%s consumed=%s baseline=%s", orderID, nextConsumed, allocation.BaselineQty)
+		return nil, false, fmt.Errorf("future maker filled flag before allocation end: order=%s consumed=%s baseline=%s", orderID, nextConsumed, allocation.BaselineQty)
 	}
 	if !makerFilled && nextConsumed.Cmp(allocation.BaselineQty) == 0 {
-		return nil, fmt.Errorf("future maker allocation ended without filled flag: order=%s", orderID)
+		return nil, false, fmt.Errorf("future maker allocation ended without filled flag: order=%s", orderID)
 	}
+
+	previousOrderTarget := future.CalcRequiredMargin(allocation.OpenConsumedQty, allocation.MakerPrice, allocation.MakerLeverage)
+	nextOrderTarget := future.CalcRequiredMargin(nextOpenConsumed, allocation.MakerPrice, allocation.MakerLeverage)
+	orderDelta, err := SafeSub(nextOrderTarget, previousOrderTarget)
+	if err != nil {
+		return nil, false, fmt.Errorf("future maker cumulative margin regressed: order=%s previous=%s next=%s", orderID, previousOrderTarget, nextOrderTarget)
+	}
+	remainAfter, err := SafeSub(allocation.BaselineQty, nextConsumed)
+	if err != nil {
+		return nil, false, fmt.Errorf("future maker remaining quantity underflow: order=%s: %w", orderID, err)
+	}
+	reserveAfter := future.CalcRequiredMargin(remainAfter, allocation.MakerPrice, allocation.MakerLeverage)
+
+	var consume *big.Int
+	dustCancel := false
+	if isMultiPositionV11(sv, height) {
+		if makerOpenQty.Sign() == 0 {
+			consume = new(big.Int)
+			if !makerFilled {
+				if remNotional, _ := QuoteFromBasePrice(remainAfter, allocation.MakerPrice); remNotional == nil || remNotional.Sign() == 0 {
+					dustCancel = true
+				}
+			}
+		} else {
+			cfg, cfgErr := loadFutureMarketConfigAt(sv, pair, height)
+			if cfgErr != nil || cfg == nil {
+				return nil, false, fmt.Errorf("load future market config for v1.1 maker margin: %w", cfgErr)
+			}
+			maxLev := cfg.MaxLeverageOrDefault()
+			minMaxLevMargin := future.CalcRequiredMargin(makerOpenQty, allocation.MakerPrice, maxLev)
+			consumedMargin, subErr := SafeSub(allocation.BaselineReserve, allocation.Remaining)
+			if subErr != nil {
+				return nil, false, fmt.Errorf("future maker remaining exceeds baseline reserve: order=%s remaining=%s baseline=%s", orderID, allocation.Remaining, allocation.BaselineReserve)
+			}
+			if orderDelta, subErr = SafeSub(nextOrderTarget, consumedMargin); subErr != nil {
+				orderDelta = new(big.Int)
+			}
+			consume = new(big.Int).Set(orderDelta)
+			if minMaxLevMargin.Cmp(consume) > 0 {
+				consume.Set(minMaxLevMargin)
+			}
+			if consume.Cmp(allocation.Remaining) > 0 {
+				return nil, false, fmt.Errorf("future maker reserve cannot cover v1.1 fill: order=%s fill=%s remaining=%s", orderID, consume, allocation.Remaining)
+			}
+			if !makerFilled {
+				minRemainAfter := future.CalcRequiredMargin(remainAfter, allocation.MakerPrice, maxLev)
+				consumePlusReserve, addErr := SafeAdd(consume, reserveAfter)
+				if addErr != nil || consumePlusReserve.Cmp(allocation.Remaining) > 0 {
+					                                                                                                                  
+					if maxFeasible, fErr := SafeSub(allocation.Remaining, reserveAfter); fErr == nil && maxFeasible.Cmp(minMaxLevMargin) >= 0 {
+						consume.Set(maxFeasible)
+					} else {
+						remLeft, _ := SafeSub(allocation.Remaining, consume)
+						remNotional, _ := QuoteFromBasePrice(remainAfter, allocation.MakerPrice)
+						if remLeft == nil || remLeft.Cmp(minRemainAfter) < 0 || remNotional == nil || remNotional.Sign() == 0 {
+							                                                                                                              
+							dustCancel = true
+						}
+					}
+				} else if remNotional, _ := QuoteFromBasePrice(remainAfter, allocation.MakerPrice); remNotional == nil || remNotional.Sign() == 0 {
+					dustCancel = true
+				}
+			}
+		}
+	} else {
+		consume, err = futureMakerOpenMarginNeeded(sv, owner, pair, makerSide, makerOpenQty, allocation.MakerPrice, allocation.MakerLeverage)
+		if err != nil {
+			return nil, false, fmt.Errorf("calculate future maker live margin: order=%s: %w", orderID, err)
+		}
+		if orderDelta.Cmp(consume) > 0 {
+			consume.Set(orderDelta)
+		}
+		requiredNow, addErr := SafeAdd(consume, reserveAfter)
+		if addErr != nil || consume.Sign() < 0 || requiredNow.Cmp(allocation.Remaining) > 0 {
+			return nil, false, fmt.Errorf("future maker reserve cannot independently cover fill and remainder: order=%s fill=%s remainder=%s remaining=%s", orderID, consume, reserveAfter, allocation.Remaining)
+		}
+	}
+	if makerOpenQty.Sign() == 0 && consume.Sign() > 0 {
+		return nil, false, fmt.Errorf("future maker pure-close fill cannot consume margin: order=%s consume=%s", orderID, consume)
+	}
+
 	if consume.Sign() > 0 {
 		if err := NewLedger(sv).Move(MoveRequest{
 			Account: owner, Token: quoteToken, Amount: consume,
@@ -523,13 +694,13 @@ func consumeFutureOrderReservedMargin(
 			Reason: "future_maker_margin_fill",
 			Height: height, Ref: orderID,
 		}); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	allocation.Remaining.Sub(allocation.Remaining, consume)
 	allocation.ConsumedQty.Set(nextConsumed)
 	allocation.OpenConsumedQty.Set(nextOpenConsumed)
-	if makerFilled {
+	if makerFilled || dustCancel {
 		if allocation.Remaining.Sign() > 0 {
 			if err := NewLedger(sv).Move(MoveRequest{
 				Account: owner, Token: quoteToken, Amount: allocation.Remaining,
@@ -537,20 +708,17 @@ func consumeFutureOrderReservedMargin(
 				Reason: "future_maker_margin_refund",
 				Height: height, Ref: orderID,
 			}); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 		sv.Del(key)
 	} else {
-		if allocation.Remaining.Cmp(reserveAfter) < 0 {
-			return nil, fmt.Errorf("future maker remainder became under-reserved: order=%s have=%s need=%s", orderID, allocation.Remaining, reserveAfter)
+		if !isMultiPositionV11(sv, height) && allocation.Remaining.Cmp(reserveAfter) < 0 {
+			return nil, false, fmt.Errorf("future maker remainder became under-reserved: order=%s have=%s need=%s", orderID, allocation.Remaining, reserveAfter)
 		}
-		                                                                       
-		                                                                        
-		                                                                  
 		sv.Set(key, encodeFutureReservedMarginAllocation(allocation))
 	}
-	return consume, nil
+	return consume, dustCancel, nil
 }
 
                                                                                          
@@ -579,13 +747,15 @@ type FutureMatchEngine struct {
                                                                              
                                                  
 type futureOrderExecutionMode struct {
+	reduceOnly           bool
 	reduceOnlyPositionID string
 	immediateOrCancel    bool
 	orderAmount          *big.Int
+	feePayer             string                                                                                       
 }
 
 func (m futureOrderExecutionMode) isReduceOnly() bool {
-	return m.reduceOnlyPositionID != ""
+	return m.reduceOnly || m.reduceOnlyPositionID != ""
 }
 
                                                                                                      
@@ -595,13 +765,14 @@ func NewFutureMatchEngine(sv StateView, height uint64) *FutureMatchEngine {
 
                                                                              
 type OpenOrderResult struct {
-	MatchedQty      *big.Int
-	MatchedQuote    *big.Int
-	RemainQty       *big.Int
-	RemainingMargin *big.Int
-	Status          pb.FutureOrderStatus
-	PnLBatch        *future.RealizedPnLBatchResult
-	Events          []Event
+	MatchedQty       *big.Int
+	MatchedQuote     *big.Int
+	RemainQty        *big.Int
+	RemainingMargin  *big.Int
+	Status           pb.FutureOrderStatus
+	OpenedPositionID string                                                                                               
+	PnLBatch         *future.RealizedPnLBatchResult
+	Events           []Event
 }
 
                                                                                                                                     
@@ -646,14 +817,21 @@ func (f *FutureMatchEngine) executeOrder(
 	if side == future.Short {
 		obSide = pb.OrderSide_SELL
 	}
-	var trades []TradeResult
+	var (
+		trades   []TradeResult
+		matchRes futureMatchOutcome
+	)
 	if mode.isReduceOnly() {
-		trades, err = MatchFutureReduceOnlyOrderAtHeight(f.sv, pair, obSide, qty, price, isMarket, maxSlippageBps, from, base.ExecutedHeight)
+		matchRes, err = matchFutureOrderDetailedAtHeight(f.sv, pair, obSide, qty, price, isMarket, maxSlippageBps, from, true, base.ExecutedHeight, 0)
 	} else {
-		trades, err = MatchFutureOrderAtHeight(f.sv, pair, obSide, qty, price, isMarket, maxSlippageBps, from, base.ExecutedHeight)
+		matchRes, err = matchFutureOrderDetailedAtHeight(f.sv, pair, obSide, qty, price, isMarket, maxSlippageBps, from, false, base.ExecutedHeight, 0)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("matching failed: %w", err)
+	}
+	trades = matchRes.trades
+	if matchRes.forceIOC {
+		mode.immediateOrCancel = true
 	}
 
 	matchedQty := new(big.Int)
@@ -680,7 +858,8 @@ func (f *FutureMatchEngine) executeOrder(
 		fundedMargin.Add(fundedMargin, extra)
 		return nil
 	}
-	events := make([]Event, 0, len(trades)*2)
+	events := make([]Event, 0, len(trades)*2+len(matchRes.events))
+	events = append(events, matchRes.events...)
 	refEng := newReferralEngine(f.sv, base.ExecutedHeight, base.TxId)
 	feeSeq := 0
 	type pendingFutureFee struct {
@@ -705,9 +884,26 @@ func (f *FutureMatchEngine) executeOrder(
 	                                                                        
 	                                    
 	takerCloseRemaining := new(big.Int)
-	positionStore := &svPositionStore{sv: f.sv}
+	positionStore := &svPositionStore{sv: f.sv, height: base.ExecutedHeight}
+	multiPos := f.eng.MultiPositionMode()
 	if mode.isReduceOnly() {
 		takerCloseRemaining.Set(qty)
+	} else if multiPos {
+		oppCnt, cntErr := positionStore.GetOpenPositionCount(from, pair, side.Opposite())
+		if cntErr != nil {
+			return nil, fmt.Errorf("load taker opposite position count: %w", cntErr)
+		}
+		if oppCnt > 0 {
+			opps, oppErr := positionStore.GetOpenPositionsFIFO(from, pair, side.Opposite(), qty)
+			if oppErr != nil {
+				return nil, fmt.Errorf("load taker opposite FIFO positions: %w", oppErr)
+			}
+			for _, p := range opps {
+				if p != nil && p.Status == future.StatusOpen && p.Quantity != nil {
+					takerCloseRemaining.Add(takerCloseRemaining, p.Quantity)
+				}
+			}
+		}
 	} else {
 		sameSidePosition, positionErr := positionStore.GetPositionByOwnerAndPairSide(from, pair, side)
 		if positionErr != nil {
@@ -723,6 +919,7 @@ func (f *FutureMatchEngine) executeOrder(
 			}
 		}
 	}
+	takerOpenedPosID := ""
 
 	for i, tr := range trades {
 		matchedQty.Add(matchedQty, tr.Quantity)
@@ -774,19 +971,40 @@ func (f *FutureMatchEngine) executeOrder(
 		}
 		processTaker := func() error {
 			if takerCloseQty.Sign() > 0 {
-				bankrupt, err := f.eng.WouldBankruptOppositeClose(from, pair, side, takerCloseQty, tr.Price)
+				var (
+					bankrupt bool
+					err      error
+				)
+				if multiPos && mode.reduceOnlyPositionID != "" {
+					bankrupt, err = f.eng.WouldBankruptSpecificClose(mode.reduceOnlyPositionID, takerCloseQty, tr.Price)
+				} else {
+					bankrupt, err = f.eng.WouldBankruptOppositeClose(from, pair, side, takerCloseQty, tr.Price)
+				}
 				if err != nil {
 					return fmt.Errorf("check taker close solvency failed: %w", err)
 				}
 				if bankrupt {
 					return fmt.Errorf("bankrupt taker close rejected: owner=%s pair=%s price=%s qty=%s", from, pair, tr.Price, takerCloseQty)
 				}
-				if err := f.eng.ProcessTradeForPosition(from, pair, side, takerCloseQty, tr.Price, new(big.Int), base.ExecutedHeight); err != nil {
+				if multiPos {
+					closeOpts := future.TradeOptions{ClosePositionID: mode.reduceOnlyPositionID, ReduceOnly: true}
+					if _, err := f.eng.ProcessTradeWithOptions(from, pair, side, takerCloseQty, tr.Price, new(big.Int), base.ExecutedHeight, closeOpts); err != nil {
+						return fmt.Errorf("taker close segment ProcessTradeWithOptions failed: %w", err)
+					}
+				} else if err := f.eng.ProcessTradeForPosition(from, pair, side, takerCloseQty, tr.Price, new(big.Int), base.ExecutedHeight); err != nil {
 					return fmt.Errorf("taker close segment ProcessTradeForPosition failed: %w", err)
 				}
 			}
 			if takerOpenQty.Sign() > 0 {
-				if err := f.eng.ProcessTradeForPosition(from, pair, side, takerOpenQty, tr.Price, portionMargin, base.ExecutedHeight); err != nil {
+				if multiPos {
+					posID, err := f.eng.ProcessTradeWithOptions(from, pair, side, takerOpenQty, tr.Price, portionMargin, base.ExecutedHeight, future.TradeOptions{BindPositionID: takerOpenedPosID})
+					if err != nil {
+						return fmt.Errorf("taker open segment ProcessTradeWithOptions failed: %w", err)
+					}
+					if posID != "" {
+						takerOpenedPosID = posID
+					}
+				} else if err := f.eng.ProcessTradeForPosition(from, pair, side, takerOpenQty, tr.Price, portionMargin, base.ExecutedHeight); err != nil {
 					return fmt.Errorf("taker open segment ProcessTradeForPosition failed: %w", err)
 				}
 			}
@@ -796,11 +1014,15 @@ func (f *FutureMatchEngine) executeOrder(
 			if tr.MakerOwner == "" {
 				return nil
 			}
+			makerBoundPosID := ""
+			if multiPos {
+				makerBoundPosID, _ = loadFutureOrderOpenedPositionID(f.sv, tr.MakerOrderID)
+			}
 			makerCloseQty, makerOpenQty, err := futureTradeExposureSplit(f.sv, tr.MakerOwner, pair, makerSide, tr.Quantity)
 			if err != nil {
 				return fmt.Errorf("split maker close/open exposure failed: %w", err)
 			}
-			makerPortion, err := consumeFutureOrderReservedMargin(
+			makerPortion, dustCancelled, err := consumeFutureOrderReservedMarginDetailed(
 				f.sv, tr.MakerOrderID, tr.MakerOwner, pair, quoteToken, makerSide,
 				tr.Quantity, tr.MakerRemainBefore, makerOpenQty, tr.Price, tr.MakerLeverage,
 				tr.MakerFilled, base.ExecutedHeight,
@@ -816,13 +1038,55 @@ func (f *FutureMatchEngine) executeOrder(
 				if bankrupt {
 					return fmt.Errorf("bankrupt maker close rejected: order=%s owner=%s pair=%s price=%s qty=%s", tr.MakerOrderID, tr.MakerOwner, pair, tr.Price, makerCloseQty)
 				}
-				if err := f.eng.ProcessTradeForPosition(tr.MakerOwner, pair, makerSide, makerCloseQty, tr.Price, new(big.Int), base.ExecutedHeight); err != nil {
+				if multiPos {
+					if _, err := f.eng.ProcessTradeWithOptions(tr.MakerOwner, pair, makerSide, makerCloseQty, tr.Price, new(big.Int), base.ExecutedHeight, future.TradeOptions{ReduceOnly: true}); err != nil {
+						return fmt.Errorf("maker close segment ProcessTradeWithOptions failed: %w", err)
+					}
+				} else if err := f.eng.ProcessTradeForPosition(tr.MakerOwner, pair, makerSide, makerCloseQty, tr.Price, new(big.Int), base.ExecutedHeight); err != nil {
 					return fmt.Errorf("maker close segment ProcessTradeForPosition failed: %w", err)
 				}
 			}
 			if makerOpenQty.Sign() > 0 {
-				if err := f.eng.ProcessTradeForPosition(tr.MakerOwner, pair, makerSide, makerOpenQty, tr.Price, makerPortion, base.ExecutedHeight); err != nil {
+				if multiPos {
+					openedID, err := f.eng.ProcessTradeWithOptions(tr.MakerOwner, pair, makerSide, makerOpenQty, tr.Price, makerPortion, base.ExecutedHeight, future.TradeOptions{BindPositionID: makerBoundPosID})
+					if err != nil {
+						return fmt.Errorf("maker open segment ProcessTradeWithOptions failed: %w", err)
+					}
+					if !tr.MakerFilled && !dustCancelled && openedID != "" && openedID != makerBoundPosID {
+						if err := setFutureOrderOpenedPositionID(f.sv, tr.MakerOrderID, openedID); err != nil {
+							return fmt.Errorf("bind maker opened position id: %w", err)
+						}
+					}
+				} else if err := f.eng.ProcessTradeForPosition(tr.MakerOwner, pair, makerSide, makerOpenQty, tr.Price, makerPortion, base.ExecutedHeight); err != nil {
 					return fmt.Errorf("maker open segment ProcessTradeForPosition failed: %w", err)
+				}
+			}
+			if dustCancelled && !tr.MakerFilled {
+				rawSt, ok, gErr := f.sv.Get(keys.KeyFutureOrderState(tr.MakerOrderID))
+				if gErr != nil {
+					return fmt.Errorf("load dust maker order %s: %w", tr.MakerOrderID, gErr)
+				}
+				if ok && len(rawSt) > 0 {
+					var st pb.FutureOrderState
+					if uErr := proto.Unmarshal(rawSt, &st); uErr != nil {
+						return fmt.Errorf("unmarshal dust maker order %s: %w", tr.MakerOrderID, uErr)
+					}
+					if st.Status == pb.FutureOrderStatus_FUTURE_ORDER_OPEN {
+						cancelled := proto.Clone(&st).(*pb.FutureOrderState)
+						cancelled.Status = pb.FutureOrderStatus_FUTURE_ORDER_CANCELLED
+						if wErr := writeFutureOrderSnapshot(f.sv, cancelled, &st); wErr != nil {
+							return fmt.Errorf("cancel dust maker remainder %s: %w", tr.MakerOrderID, wErr)
+						}
+						events = append(events, Event{
+							Kind: EventOrderCancelled,
+							Payload: map[string]string{
+								"order_id": tr.MakerOrderID,
+								"owner":    tr.MakerOwner,
+								"pair":     pair,
+								"reason":   "dust_remainder",
+							},
+						})
+					}
 				}
 			}
 			return nil
@@ -885,9 +1149,13 @@ func (f *FutureMatchEngine) executeOrder(
 	batchActive = false
 	for _, pending := range pendingFees {
 		if pending.taker != "" {
-			feeResult, feeErr := refEng.CalcAndDistributeTradeFee(pending.taker, pending.maker, pair, quoteToken, pending.notional)
+			feeTaker := pending.taker
+			if mode.feePayer != "" {
+				feeTaker = mode.feePayer
+			}
+			feeResult, feeErr := refEng.CalcAndDistributeTradeFee(feeTaker, pending.maker, pair, quoteToken, pending.notional)
 			if feeErr != nil {
-				return nil, fmt.Errorf("future trading fee failed taker=%s maker=%s: %w", pending.taker, pending.maker, feeErr)
+				return nil, fmt.Errorf("future trading fee failed taker=%s maker=%s: %w", feeTaker, pending.maker, feeErr)
 			}
 			if feeResult != nil {
 				writeTradingFeeRecord(f.sv, feeResult, pair, pending.notional, base.ExecutedHeight, base.TxId, feeSeq)
@@ -896,7 +1164,7 @@ func (f *FutureMatchEngine) executeOrder(
 					Kind: EventFeeCharged,
 					Payload: map[string]string{
 						"pair":            pair,
-						"owner":           pending.taker,
+						"owner":           feeTaker,
 						"token":           quoteToken,
 						"notional":        pending.notional.String(),
 						"role":            "taker",
@@ -992,13 +1260,14 @@ func (f *FutureMatchEngine) executeOrder(
 	}
 
 	return &OpenOrderResult{
-		MatchedQty:      matchedQty,
-		MatchedQuote:    matchedQuote,
-		RemainQty:       remainQty,
-		RemainingMargin: remainingMargin,
-		Status:          status,
-		PnLBatch:        pnlBatch,
-		Events:          events,
+		MatchedQty:       matchedQty,
+		MatchedQuote:     matchedQuote,
+		RemainQty:        remainQty,
+		RemainingMargin:  remainingMargin,
+		Status:           status,
+		OpenedPositionID: takerOpenedPosID,
+		PnLBatch:         pnlBatch,
+		Events:           events,
 	}, nil
 }
 
@@ -1039,16 +1308,139 @@ func (f *FutureMatchEngine) CloseOrder(
 		}
 	}()
 
-	if closePositionID == "" {
-		return nil, fmt.Errorf("close_position_id is required")
-	}
 	if base == nil {
 		return nil, fmt.Errorf("close order base message is required")
 	}
 	if price == nil || price.Sign() <= 0 {
 		return nil, fmt.Errorf("close order price/reference price must be positive")
 	}
-	positionStore := &svPositionStore{sv: f.sv}
+	if qty == nil || qty.Sign() <= 0 {
+		return nil, fmt.Errorf("close quantity must be positive")
+	}
+	positionStore := &svPositionStore{sv: f.sv, height: base.ExecutedHeight}
+	multiPos := f.eng.MultiPositionMode()
+	if closePositionID == "" {
+		if !multiPos {
+			return nil, fmt.Errorf("close_position_id is required")
+		}
+		                                                                                                                                 
+		oppCnt, cntErr := positionStore.GetOpenPositionCount(from, pair, side.Opposite())
+		if cntErr != nil {
+			return nil, cntErr
+		}
+		if oppCnt == 0 {
+			return nil, fmt.Errorf("no open opposite position to close for %s on %s", from, pair)
+		}
+		opps, oppErr := positionStore.GetOpenPositionsFIFO(from, pair, side.Opposite(), qty)
+		if oppErr != nil {
+			return nil, oppErr
+		}
+		totalOppQty := new(big.Int)
+		touchedIDs := make([]string, 0, len(opps))
+		for _, p := range opps {
+			if p != nil && p.Status == future.StatusOpen && p.Quantity != nil && p.Quantity.Sign() > 0 {
+				totalOppQty.Add(totalOppQty, p.Quantity)
+				touchedIDs = append(touchedIDs, p.ID)
+			}
+		}
+		if totalOppQty.Sign() <= 0 {
+			return nil, fmt.Errorf("no open opposite position to close for %s on %s", from, pair)
+		}
+		effectiveQty := new(big.Int).Set(qty)
+		if effectiveQty.Cmp(totalOppQty) > 0 {
+			effectiveQty.Set(totalOppQty)
+		}
+		orderRes, err := f.executeOrder(
+			from, pair, quoteToken, side, effectiveQty, price, leverage, isMarket,
+			maxSlippageBps, new(big.Int), base,
+			futureOrderExecutionMode{reduceOnly: true, immediateOrCancel: true, orderAmount: qty},
+		)
+		if err != nil {
+			return nil, err
+		}
+		averagePrice := new(big.Int)
+		if orderRes.MatchedQty.Sign() > 0 {
+			averagePrice.Mul(orderRes.MatchedQuote, future.PriceScale)
+			averagePrice.Quo(averagePrice, orderRes.MatchedQty)
+		}
+		realizedPnL := new(big.Int)
+		pnlShortfall := new(big.Int)
+		for _, pid := range touchedIDs {
+			realizedPnL.Add(realizedPnL, orderRes.PnLBatch.ActualPnLForPosition(pid))
+			pnlShortfall.Add(pnlShortfall, orderRes.PnLBatch.ShortfallForPosition(pid))
+		}
+		requestedRemain, subErr := SafeSub(qty, orderRes.MatchedQty)
+		if subErr != nil {
+			requestedRemain = new(big.Int)
+		}
+		afterCnt, _ := positionStore.GetOpenPositionCount(from, pair, side.Opposite())
+		fullyClosed := orderRes.MatchedQty.Sign() > 0 && afterCnt == 0
+		events := append([]Event(nil), orderRes.Events...)
+		if orderRes.MatchedQty.Sign() > 0 {
+			positionEvent := EventPositionReduced
+			if fullyClosed {
+				positionEvent = EventPositionClosed
+			}
+			events = append(events, Event{
+				Kind: positionEvent,
+				Payload: map[string]string{
+					"pair":               pair,
+					"owner":              from,
+					"side":               side.String(),
+					"quantity":           orderRes.MatchedQty.String(),
+					"requested_quantity": qty.String(),
+					"effective_quantity": effectiveQty.String(),
+					"unfilled_quantity":  requestedRemain.String(),
+					"average_price":      averagePrice.String(),
+					"notional":           orderRes.MatchedQuote.String(),
+					"realized_pnl":       realizedPnL.String(),
+					"pnl_shortfall":      pnlShortfall.String(),
+					"fully_closed":       strconv.FormatBool(fullyClosed),
+				},
+			})
+		}
+		if requestedRemain.Sign() > 0 {
+			events = append(events, Event{
+				Kind: EventOrderCancelled,
+				Payload: map[string]string{
+					"pair":               pair,
+					"owner":              from,
+					"order_id":           base.TxId,
+					"requested_quantity": qty.String(),
+					"effective_quantity": effectiveQty.String(),
+					"matched_quantity":   orderRes.MatchedQty.String(),
+					"matched_quote":      orderRes.MatchedQuote.String(),
+					"unfilled_quantity":  requestedRemain.String(),
+					"realized_pnl":       realizedPnL.String(),
+					"pnl_shortfall":      pnlShortfall.String(),
+					"fully_closed":       strconv.FormatBool(fullyClosed),
+					"reason":             "ioc_remainder",
+					"is_close":           "true",
+				},
+			})
+		}
+		feePaid := false
+		for _, event := range orderRes.Events {
+			if event.Kind == EventFeeCharged && event.Payload["owner"] == from && event.Payload["role"] == "taker" {
+				feePaid = true
+				break
+			}
+		}
+		return &CloseOrderResult{
+			AveragePrice: averagePrice,
+			RequestedQty: new(big.Int).Set(qty),
+			EffectiveQty: new(big.Int).Set(effectiveQty),
+			MatchedQty:   new(big.Int).Set(orderRes.MatchedQty),
+			RemainQty:    requestedRemain,
+			Notional:     new(big.Int).Set(orderRes.MatchedQuote),
+			RealizedPnL:  realizedPnL,
+			PnLShortfall: pnlShortfall,
+			FullyClosed:  fullyClosed,
+			FeePaid:      feePaid,
+			Status:       orderRes.Status,
+			Events:       events,
+		}, nil
+	}
 	pos, err := positionStore.GetPosition(closePositionID)
 	if err != nil {
 		return nil, err
@@ -1056,8 +1448,19 @@ func (f *FutureMatchEngine) CloseOrder(
 	if pos == nil || pos.Status != future.StatusOpen {
 		return nil, fmt.Errorf("position not found or not open: %s", closePositionID)
 	}
-	if pos.Owner != from {
-		return nil, fmt.Errorf("position owner mismatch: position=%s owner=%s tx_from=%s", closePositionID, pos.Owner, from)
+	posOwner := pos.Owner
+	takeoverSID := ""
+	feePayer := ""
+	if posOwner != from {
+		sid, canTakeover, takeoverErr := canOwnerTakeoverClosingSession(f.sv, from, posOwner)
+		if takeoverErr != nil {
+			return nil, takeoverErr
+		}
+		if !canTakeover {
+			return nil, fmt.Errorf("position owner mismatch: position=%s owner=%s tx_from=%s", closePositionID, pos.Owner, from)
+		}
+		takeoverSID = sid
+		feePayer = from
 	}
 	if pos.Pair != pair {
 		return nil, fmt.Errorf("position pair mismatch: position=%s pair=%s tx_pair=%s", closePositionID, pos.Pair, pair)
@@ -1065,22 +1468,29 @@ func (f *FutureMatchEngine) CloseOrder(
 	if pos.Side.Opposite() != side {
 		return nil, fmt.Errorf("close side must be opposite to position side: position=%s pos_side=%s close_side=%s", closePositionID, pos.Side.String(), side.String())
 	}
-	if qty == nil || qty.Sign() <= 0 {
-		return nil, fmt.Errorf("close quantity must be positive")
-	}
 	if pos.Quantity == nil || pos.Quantity.Sign() <= 0 {
 		return nil, fmt.Errorf("open position has invalid quantity: %s", closePositionID)
 	}
-	indexed, err := positionStore.GetPositionByOwnerAndPairSide(from, pair, pos.Side)
-	if err != nil {
-		return nil, fmt.Errorf("load indexed close position: %w", err)
-	}
-	if indexed == nil || indexed.Status != future.StatusOpen || indexed.ID != closePositionID {
-		indexedID := ""
-		if indexed != nil {
-			indexedID = indexed.ID
+	if multiPos {
+		indexedID, exists, idxErr := f.sv.Get(keys.KeyFuturePosFIFO(posOwner, pair, int32(pos.Side), pos.FifoSeq))
+		if idxErr != nil {
+			return nil, fmt.Errorf("load FIFO close position index: %w", idxErr)
 		}
-		return nil, fmt.Errorf("close position is not the active indexed position: requested=%s indexed=%s", closePositionID, indexedID)
+		if !exists || string(indexedID) != closePositionID {
+			return nil, fmt.Errorf("close position is not active in FIFO index: requested=%s indexed=%s", closePositionID, string(indexedID))
+		}
+	} else {
+		indexed, err := positionStore.GetPositionByOwnerAndPairSide(posOwner, pair, pos.Side)
+		if err != nil {
+			return nil, fmt.Errorf("load indexed close position: %w", err)
+		}
+		if indexed == nil || indexed.Status != future.StatusOpen || indexed.ID != closePositionID {
+			indexedID := ""
+			if indexed != nil {
+				indexedID = indexed.ID
+			}
+			return nil, fmt.Errorf("close position is not the active indexed position: requested=%s indexed=%s", closePositionID, indexedID)
+		}
 	}
 
 	                                                                         
@@ -1091,12 +1501,17 @@ func (f *FutureMatchEngine) CloseOrder(
 	}
 
 	orderRes, err := f.executeOrder(
-		from, pair, quoteToken, side, effectiveQty, price, leverage, isMarket,
+		posOwner, pair, quoteToken, side, effectiveQty, price, leverage, isMarket,
 		maxSlippageBps, new(big.Int), base,
-		futureOrderExecutionMode{reduceOnlyPositionID: closePositionID, immediateOrCancel: true, orderAmount: qty},
+		futureOrderExecutionMode{reduceOnlyPositionID: closePositionID, immediateOrCancel: true, orderAmount: qty, feePayer: feePayer},
 	)
 	if err != nil {
 		return nil, err
+	}
+	if takeoverSID != "" {
+		if err := sweepClosingSession(f.sv, takeoverSID, base.ExecutedHeight); err != nil {
+			return nil, fmt.Errorf("sweep closing session %s after takeover close: %w", takeoverSID, err)
+		}
 	}
 
 	averagePrice := new(big.Int)
@@ -1166,8 +1581,12 @@ func (f *FutureMatchEngine) CloseOrder(
 	}
 
 	feePaid := false
+	feeOwnerCheck := from
+	if feePayer != "" {
+		feeOwnerCheck = feePayer
+	}
 	for _, event := range orderRes.Events {
-		if event.Kind == EventFeeCharged && event.Payload["owner"] == from && event.Payload["role"] == "taker" {
+		if event.Kind == EventFeeCharged && event.Payload["owner"] == feeOwnerCheck && event.Payload["role"] == "taker" {
 			feePaid = true
 			break
 		}

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Maximize2, Minimize2, Ruler } from 'lucide-vue-next'
-import { ActionType, FormatDateType, TooltipShowRule, type Chart, type VisibleRange } from 'klinecharts'
+import { ActionType, FormatDateType, TooltipShowRule, type Chart, type KLineData, type VisibleRange } from 'klinecharts'
 import type { KLineChartPro, Datafeed } from '@klinecharts/pro'
 import { BlockChartDrawings } from '../blockChartDrawings'
 import {
@@ -14,10 +14,14 @@ import {
   type BlockCandle, type BlockSnapshot, type BlockTrade,
 } from '../blockChartData'
 import {
+  alignOracleToCandles, buildOracleSkeletonBars, oracleLineIndicatorName, planOracleSkeletonUpdate,
+  type OracleChartPoint, type OracleIndicatorExtendData,
+} from '../blockChartOracleLine'
+import {
   dexPriceLineGroupId, planPriceLineOverlayDiff, selectVisiblePriceLines, toPriceLineOverlayCreate,
   type ChartPriceLine,
 } from '../blockChartPriceLines'
-import { fmtAmt, getDecimals, getKnownDecimals, PRICE_SCALE_DECIMALS } from '../utils'
+import { fmtAmt, fmtRawFixed, getDecimals, getKnownDecimals, PRICE_SCALE_DECIMALS } from '../utils'
 
 const props = defineProps<{
   marketKey: string
@@ -26,9 +30,12 @@ const props = defineProps<{
   subtitle?: string
   baseToken?: string | number
   quoteToken?: string | number
+  priceDecimals?: number
+  volumeDecimals?: number
   emptyText: string
   klineBuckets?: Record<string, BlockSnapshot[]>
   priceLines?: ChartPriceLine[]
+  oraclePoints?: OracleChartPoint[]
 }>()
 const emit = defineEmits<{ cancelOrder: [orderId: string] }>()
 
@@ -52,6 +59,7 @@ const fullscreen = ref(false)
 const measuring = ref('')
 const ready = ref(false)
 const loadFailed = ref(false)
+const showOracleLine = ref(true)
 const range = ref<Pick<VisibleRange, 'from' | 'to'>>()
 const snapshot = computed(() => {
   const rows = props.klineBuckets?.[selectedBucket.value]
@@ -64,6 +72,8 @@ const mergeTrades = computed(() => createBlockTradeMerger(
   snapshot.value, selectedBucket.value, props.baseToken, props.quoteToken,
 ))
 const candles = computed(() => mergeTrades.value(props.trades))
+const hasOraclePoints = computed(() => (props.oraclePoints?.length ?? 0) > 0)
+const isOracleOnlyMode = computed(() => !candles.value.length && showOracleLine.value && hasOraclePoints.value)
 
 const stats = computed(() => {
   const bars = candles.value
@@ -93,9 +103,15 @@ const formatBlockTime = createBlockTimeFormatter(localTimeZone)
 let widget: KLineChartPro | undefined
 let chart: Chart | undefined
 let drawn: readonly BlockCandle[] = []
+let drawnSkeleton: KLineData[] = []
+let renderedMode: 'none' | 'candles' | 'oracle_only' = 'none'
+let oracleIndicatorActive = false
 const heightTimeMap = new Map<number, number>()
 let lastBucket = selectedBucket.value
 let resize: ResizeObserver | undefined
+let mountPromise: Promise<void> | undefined
+let lastObservedWidth = 0
+let resizeRaf = 0
 let unmounted = false
 let measureName = ''
 let drawings = new BlockChartDrawings(drawingScope())
@@ -114,50 +130,183 @@ const priceScale = computed(() => {
 function symbol() {
   return {
     ticker: [props.baseToken, props.quoteToken].filter(Boolean).join('/'),
-    pricePrecision: Math.max(0, Math.min(100, priceScale.value)),
-    volumePrecision: Math.min(100, getDecimals(props.baseToken)),
+    pricePrecision: props.priceDecimals ?? Math.max(0, Math.min(100, priceScale.value)),
+    volumePrecision: props.volumeDecimals ?? Math.min(100, getDecimals(props.baseToken)),
   }
 }
 
 function formatPrice(raw: bigint) {
-  return priceScale.value < 0
-    ? fmtAmt(raw * 10n ** BigInt(-priceScale.value), 0)
-    : fmtAmt(raw, priceScale.value)
+  const scale = priceScale.value
+  const scaled = scale < 0 ? raw * 10n ** BigInt(-scale) : raw
+  return props.priceDecimals !== undefined
+    ? fmtRawFixed(scaled.toString(), Math.max(0, scale), props.priceDecimals)
+    : fmtAmt(scaled, Math.max(0, scale))
+}
+
+function formatVolume(raw: bigint) {
+  return props.volumeDecimals !== undefined
+    ? fmtRawFixed(raw.toString(), getDecimals(props.baseToken), props.volumeDecimals)
+    : fmtAmt(raw, props.baseToken)
+}
+
+function tooltipCustomForMode(oracleOnly: boolean) {
+  if (oracleOnly) {
+    return [{ title: ui('块高 / 时间', 'Block / Time'), value: '{time}' }]
+  }
+  return [
+    { title: ui('块高 / 时间', 'Block / Time'), value: '{time}' },
+    ...['open', 'high', 'low', 'close', 'volume'].map(key => ({ title: key, value: '{' + key + '}' })),
+  ]
+}
+
+function applyVisualMode(oracleOnly: boolean) {
+  if (!chart) return
+  if (oracleOnly) {
+    chart.setStyles({
+      candle: {
+        bar: {
+          upColor: 'transparent', downColor: 'transparent', noChangeColor: 'transparent',
+          upBorderColor: 'transparent', downBorderColor: 'transparent', noChangeBorderColor: 'transparent',
+          upWickColor: 'transparent', downWickColor: 'transparent', noChangeWickColor: 'transparent',
+        },
+        priceMark: { high: { show: false }, low: { show: false }, last: { show: false } },
+        tooltip: { custom: tooltipCustomForMode(true) },
+      },
+      indicator: {
+        lastValueMark: {
+          show: true,
+          text: { show: true, color: '#ecfdf5' },
+        },
+      },
+    })
+    if (chart.getIndicatorByPaneId?.('candle_pane', 'MA')) {
+      chart.overrideIndicator?.({ name: 'MA', visible: false }, 'candle_pane')
+    }
+  } else {
+    chart.setStyles({
+      candle: {
+        bar: {
+          upColor: '#10b981', downColor: '#ef4444', noChangeColor: '#888888',
+          upBorderColor: '#10b981', downBorderColor: '#ef4444', noChangeBorderColor: '#888888',
+          upWickColor: '#10b981', downWickColor: '#ef4444', noChangeWickColor: '#888888',
+        },
+        priceMark: { high: { show: true }, low: { show: true }, last: { show: true } },
+        tooltip: { custom: tooltipCustomForMode(false) },
+      },
+      indicator: { lastValueMark: { show: false } },
+    })
+    if (chart.getIndicatorByPaneId?.('candle_pane', 'MA')) {
+      chart.overrideIndicator?.({ name: 'MA', visible: true }, 'candle_pane')
+    }
+  }
+}
+
+function syncOracleIndicator(extendData: OracleIndicatorExtendData | null) {
+  if (!chart) {
+    oracleIndicatorActive = false
+    return
+  }
+  if (!extendData) {
+    if (oracleIndicatorActive || chart.getIndicatorByPaneId?.('candle_pane', oracleLineIndicatorName)) {
+      chart.removeIndicator?.('candle_pane', oracleLineIndicatorName)
+    }
+    oracleIndicatorActive = false
+    return
+  }
+  if (!oracleIndicatorActive || !chart.getIndicatorByPaneId?.('candle_pane', oracleLineIndicatorName)) {
+    chart.createIndicator?.({ name: oracleLineIndicatorName, extendData }, true, { id: 'candle_pane' })
+    oracleIndicatorActive = true
+  } else {
+    chart.overrideIndicator?.({ name: oracleLineIndicatorName, extendData }, 'candle_pane')
+  }
 }
 
 function syncBars() {
   if (!chart) return
   const next = candles.value
+  const oraclePts = props.oraclePoints ?? []
   const bucketChanged = lastBucket !== selectedBucket.value
-  const update = bucketChanged ? 'replace' : planBlockChartUpdate(drawn, next)
-  const firstLoad = !drawn.length && next.length > 0
+  const targetMode: 'none' | 'candles' | 'oracle_only' = next.length > 0
+    ? 'candles'
+    : (showOracleLine.value && oraclePts.length > 0 ? 'oracle_only' : 'none')
+  const modeChanged = renderedMode !== targetMode
+
   if (bucketChanged) {
     cancelMeasure()
     drawings.detach(chart)
     drawings = new BlockChartDrawings(drawingScope())
   }
-  if (update === 'tail') {
-    const tail = next[next.length - 1]
-    if (tail.startTimeMs) heightTimeMap.set(tail.startHeight, tail.startTimeMs)
-    else heightTimeMap.delete(tail.startHeight)
-    chart.updateData(tail.bar)
-  } else if (update === 'replace') {
-    heightTimeMap.clear()
-    for (const c of next) if (c.startTimeMs) heightTimeMap.set(c.startHeight, c.startTimeMs)
-    const right = chart.getVisibleRange().to
-    const anchor = !bucketChanged && right < drawn.length ? drawn[right - 1]?.startHeight : undefined
-    chart.applyNewData(next.map(c => c.bar), false)
-    if (anchor !== undefined && next.length) chart.scrollToTimestamp(anchor)
+
+  if (targetMode === 'candles') {
+    if (modeChanged) {
+      applyVisualMode(false)
+      drawnSkeleton = []
+    }
+    const update = (bucketChanged || modeChanged) ? 'replace' : planBlockChartUpdate(drawn, next)
+    const firstLoad = (!drawn.length || modeChanged) && next.length > 0
+    if (update === 'tail') {
+      const tail = next[next.length - 1]
+      if (tail.startTimeMs) heightTimeMap.set(tail.startHeight, tail.startTimeMs)
+      else heightTimeMap.delete(tail.startHeight)
+      chart.updateData(tail.bar)
+    } else if (update === 'replace') {
+      heightTimeMap.clear()
+      for (const c of next) if (c.startTimeMs) heightTimeMap.set(c.startHeight, c.startTimeMs)
+      const right = chart.getVisibleRange().to
+      const anchor = !bucketChanged && !modeChanged && right < drawn.length ? drawn[right - 1]?.startHeight : undefined
+      chart.applyNewData(next.map(c => c.bar), false)
+      if (anchor !== undefined && next.length) chart.scrollToTimestamp(anchor)
+    }
+    if (firstLoad || bucketChanged) {
+      const width = chartHost.value?.clientWidth ?? 0
+      if (width) chart.setBarSpace(Math.max(2, (width - 130) / 100))
+      chart.scrollToRealTime()
+    }
+    if (update === 'replace' && next.length) drawings.restore(chart)
+    drawn = next
+    syncOracleIndicator(showOracleLine.value && oraclePts.length > 0
+      ? { mode: 'candles', aligned: alignOracleToCandles(next, oraclePts) }
+      : null)
+    syncPriceLines(update === 'replace')
+  } else if (targetMode === 'oracle_only') {
+    if (modeChanged) {
+      cancelMeasure()
+      clearPriceLines()
+      drawings.detach(chart)
+      applyVisualMode(true)
+    }
+    const nextSkel = buildOracleSkeletonBars(oraclePts, selectedBucket.value)
+    const update = (bucketChanged || modeChanged) ? 'replace' : planOracleSkeletonUpdate(drawnSkeleton, nextSkel)
+    const firstSkel = (!drawnSkeleton.length || modeChanged) && nextSkel.length > 0
+    if (update === 'tail') {
+      chart.updateData(nextSkel[nextSkel.length - 1])
+    } else if (update === 'replace') {
+      heightTimeMap.clear()
+      chart.applyNewData(nextSkel, false)
+    }
+    if (firstSkel || bucketChanged) {
+      const width = chartHost.value?.clientWidth ?? 0
+      if (width) chart.setBarSpace(Math.max(4, (width - 130) / Math.max(20, Math.min(100, nextSkel.length + 4))))
+      chart.scrollToRealTime()
+    }
+                                                                                              
+    drawn = []
+    drawnSkeleton = nextSkel
+    syncOracleIndicator({ mode: 'oracle_only' })
+  } else {
+    if (modeChanged || drawn.length || drawnSkeleton.length) {
+      syncOracleIndicator(null)
+      applyVisualMode(false)
+      heightTimeMap.clear()
+      chart.applyNewData([], false)
+    }
+    drawn = []
+    drawnSkeleton = []
+    clearPriceLines()
   }
-  if (firstLoad || bucketChanged) {
-    const width = chartHost.value?.clientWidth ?? 0
-    if (width) chart.setBarSpace(Math.max(2, (width - 130) / 100))
-    chart.scrollToRealTime()
-  }
-  if (update === 'replace' && next.length) drawings.restore(chart)
-  drawn = next
+
+  renderedMode = targetMode
   lastBucket = selectedBucket.value
-  syncPriceLines(update === 'replace')
 }
 
 let renderedPriceLines = new Map<string, string>()
@@ -202,76 +351,76 @@ const localFeed: Datafeed = {
 function applyLocale() {
   widget?.setLocale(chartLocale.value)
   if (measureName) chart?.overrideOverlay({ name: measureName, extendData: { locale: locale.value } })
-  chart?.setStyles({ candle: { tooltip: { custom: [
-    { title: ui('块高 / 时间', 'Block / Time'), value: '{time}' },
-    ...['open', 'high', 'low', 'close', 'volume'].map(key => ({ title: key, value: '{' + key + '}' })),
-  ] } } })
+  chart?.setStyles({ candle: { tooltip: { custom: tooltipCustomForMode(renderedMode === 'oracle_only') } } })
 }
 
-async function mountChart() {
+function mountChart(): Promise<void> {
+  if (chart) return Promise.resolve()
+  if (mountPromise) return mountPromise
   loadFailed.value = false
-  try {
-    const [pro] = await Promise.all([
-      import('@klinecharts/pro'),
-      import('@klinecharts/pro/dist/klinecharts-pro.css'),
-    ])
-    if (unmounted || !chartHost.value) return
-    registerBlockChartTools()
-    measureName = blockMeasureName
-    const compact = chartHost.value.clientWidth < 440
-    widget = new pro.KLineChartPro({
-      container: chartHost.value,
-      managedData: true,
-      onCreateOverlay: (instance, overlay) => { drawings.create(instance, overlay) },
-      onRemoveDrawings: instance => { drawings.clear(instance) },
-      datafeed: localFeed,
-      theme: 'dark',
-      locale: chartLocale.value,
-      ...(localTimeZone ? { timezone: localTimeZone } : {}),
-      symbol: symbol(),
-      period: { multiplier: selectedBucket.value, timespan: 'block', text: '' },
-      periods: [],
-      drawingBarVisible: !compact,
-      mainIndicators: ['MA'],
-      subIndicators: ['VOL'],
-      watermark: '',
-      styles: {
-        grid: { horizontal: { color: '#212b3a' }, vertical: { color: '#1b2532' } },
-        candle: {
-          bar: {
-            upColor: '#10b981', downColor: '#ef4444',
-            upBorderColor: '#10b981', downBorderColor: '#ef4444',
-            upWickColor: '#10b981', downWickColor: '#ef4444',
+  mountPromise = (async () => {
+    try {
+      const [pro] = await Promise.all([
+        import('@klinecharts/pro'),
+        import('@klinecharts/pro/dist/klinecharts-pro.css'),
+      ])
+      if (unmounted || !chartHost.value) return
+      registerBlockChartTools()
+      measureName = blockMeasureName
+      const compact = chartHost.value.clientWidth < 520
+      widget = new pro.KLineChartPro({
+        container: chartHost.value,
+        managedData: true,
+        onCreateOverlay: (instance, overlay) => { drawings.create(instance, overlay) },
+        onRemoveDrawings: instance => { drawings.clear(instance) },
+        datafeed: localFeed,
+        theme: 'dark',
+        locale: chartLocale.value,
+        ...(localTimeZone ? { timezone: localTimeZone } : {}),
+        symbol: symbol(),
+        period: { multiplier: selectedBucket.value, timespan: 'block', text: '' },
+        periods: [],
+        drawingBarVisible: !compact,
+        mainIndicators: ['MA'],
+        subIndicators: ['VOL'],
+        watermark: '',
+        styles: {
+          grid: { horizontal: { color: '#212b3a' }, vertical: { color: '#1b2532' } },
+          candle: {
+            bar: {
+              upColor: '#10b981', downColor: '#ef4444',
+              upBorderColor: '#10b981', downBorderColor: '#ef4444',
+              upWickColor: '#10b981', downWickColor: '#ef4444',
+            },
+            tooltip: { showRule: compact ? TooltipShowRule.FollowCross : TooltipShowRule.Always },
           },
-          tooltip: { showRule: compact ? TooltipShowRule.FollowCross : TooltipShowRule.Always },
         },
-      },
-    })
-    chart = widget.getChart()
-    chart.setCustomApi({
-      formatDate: (_, height, __, type) =>
-        formatBlockTime(height, heightTimeMap.get(height), type === FormatDateType.XAxis ? 'axis' : 'detail'),
-    })
-    chart.setPaneOptions({ id: 'x_axis_pane', axisOptions: { name: blockTimeXAxisName } })
-    applyLocale()
-    chart.setOffsetRightDistance(6)
-    chart.subscribeAction(ActionType.OnVisibleRangeChange, (next: VisibleRange) => {
-      if (next.from !== range.value?.from || next.to !== range.value?.to) {
-        range.value = { from: next.from, to: next.to }
-      }
-    })
-    syncBars()
-    if (typeof ResizeObserver !== 'undefined') {
-      resize = new ResizeObserver(() => chart?.resize())
-      resize.observe(chartHost.value)
+      })
+      chart = widget.getChart()
+      chart.setCustomApi({
+        formatDate: (_, height, __, type) =>
+          formatBlockTime(height, heightTimeMap.get(height), type === FormatDateType.XAxis ? 'axis' : 'detail'),
+      })
+      chart.setPaneOptions({ id: 'x_axis_pane', axisOptions: { name: blockTimeXAxisName } })
+      applyLocale()
+      chart.setOffsetRightDistance(6)
+      chart.subscribeAction(ActionType.OnVisibleRangeChange, (next: VisibleRange) => {
+        if (next.from !== range.value?.from || next.to !== range.value?.to) {
+          range.value = { from: next.from, to: next.to }
+        }
+      })
+      syncBars()
+      ready.value = true
+    } catch {
+      chart = undefined
+      widget?.dispose()
+      widget = undefined
+      if (!unmounted) loadFailed.value = true
+    } finally {
+      mountPromise = undefined
     }
-    ready.value = true
-  } catch {
-    chart = undefined
-    widget?.dispose()
-    widget = undefined
-    if (!unmounted) loadFailed.value = true
-  }
+  })()
+  return mountPromise
 }
 
 function cancelMeasure() {
@@ -304,9 +453,16 @@ function toggleFullscreen() {
   action?.catch(() => {})
 }
 
-watch([selectedBucket, candles], syncBars)
+watch([selectedBucket, candles, () => props.oraclePoints, showOracleLine], syncBars)
 watch(() => props.priceLines, () => syncPriceLines(false), { deep: true })
-watch(() => props.marketKey, () => clearPriceLines())
+watch(() => props.marketKey, () => {
+  clearPriceLines()
+  syncOracleIndicator(null)
+  if (renderedMode === 'oracle_only') applyVisualMode(false)
+  drawn = []
+  drawnSkeleton = []
+  renderedMode = 'none'
+})
 watch(selectedBucket, (value) => {
   try { localStorage.setItem(bucketKey, String(value)) } catch {                           }
 })
@@ -315,13 +471,44 @@ watch(symbol, value => widget?.setSymbol(value))
 
 onMounted(() => {
   document.addEventListener('fullscreenchange', onFullscreen)
-  void mountChart()
+  if (typeof ResizeObserver !== 'undefined' && chartHost.value) {
+    resize = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect
+      const width = rect ? rect.width : (chartHost.value?.clientWidth ?? 0)
+      const height = rect ? rect.height : (chartHost.value?.clientHeight ?? 0)
+      const wasHidden = lastObservedWidth <= 0
+      lastObservedWidth = width
+      if (width <= 0 || height <= 0) return
+      if (!chart && !mountPromise) {
+        void mountChart()
+        return
+      }
+      if (chart) {
+        if (resizeRaf) cancelAnimationFrame(resizeRaf)
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = 0
+          if (unmounted || !chart) return
+          chart.resize()
+          if (wasHidden) syncPriceLines(false)
+        })
+      }
+    })
+    resize.observe(chartHost.value)
+    if (chartHost.value.clientWidth > 0 && chartHost.value.clientHeight > 0) {
+      lastObservedWidth = chartHost.value.clientWidth
+      void mountChart()
+    }
+  } else {
+    void mountChart()
+  }
 })
 onBeforeUnmount(() => {
   unmounted = true
+  if (resizeRaf) cancelAnimationFrame(resizeRaf)
   resize?.disconnect()
   document.removeEventListener('fullscreenchange', onFullscreen)
   if (chart) {
+    syncOracleIndicator(null)
     clearPriceLines()
     drawings.detach(chart)
   }
@@ -344,6 +531,13 @@ onBeforeUnmount(() => {
             :title="ui(`每根 K 线聚合 ${bucket} 个区块（按约 5 秒/块估算 ${bucketApproxLabel[bucket]}，空块节能期会拉长）`, `${bucket} blocks per bar (~${bucketApproxLabel[bucket].slice(1)} at ~5s/block; longer during idle blocks)`)"
             @click="selectedBucket = bucket">{{ bucket }}{{ ui('块', 'B') }}<span class="bucket-approx"> · {{ bucketApproxLabel[bucket] }}</span></button>
         </div>
+        <button v-if="hasOraclePoints" type="button" class="kline-tool oracle-toggle"
+          :class="{ active: showOracleLine }" :aria-pressed="showOracleLine"
+          data-testid="kline-oracle-toggle"
+          :title="ui('显示/隐藏预言机指数报价折线', 'Toggle oracle index line')"
+          @click="showOracleLine = !showOracleLine">
+          <span class="oracle-line-swatch" aria-hidden="true"></span>{{ ui('指数报价', 'Oracle') }}
+        </button>
         <button type="button" class="kline-tool measure" :class="{ active: measuring }"
           :aria-pressed="!!measuring" :disabled="!ready || !candles.length"
           :title="ui('选择两个点，测量块高差、价差与涨跌幅', 'Select two points to measure blocks, price and percent change')"
@@ -362,7 +556,7 @@ onBeforeUnmount(() => {
       <div><span>{{ ui('收盘', 'Close') }}</span><b :class="stats.last.close >= stats.last.open ? 'up' : 'down'">{{ formatPrice(stats.last.close) }}</b></div>
       <div><span>{{ ui('高', 'High') }}</span><b>{{ formatPrice(stats.high) }}</b></div>
       <div><span>{{ ui('低', 'Low') }}</span><b>{{ formatPrice(stats.low) }}</b></div>
-      <div><span>{{ ui('量', 'Vol') }}</span><b>{{ fmtAmt(stats.volume, baseToken) }}</b></div>
+      <div><span>{{ ui('量', 'Vol') }}</span><b>{{ formatVolume(stats.volume) }}</b></div>
     </div>
 
     <div class="kline-canvas" @pointerdown.capture="onToolClick">
@@ -371,7 +565,7 @@ onBeforeUnmount(() => {
         {{ ui('图表加载失败', 'Chart could not load') }}
         <button type="button" class="kline-tool" @click="mountChart">{{ ui('重试', 'Retry') }}</button>
       </div>
-      <div v-else-if="!candles.length" class="kline-empty">{{ emptyText }}</div>
+      <div v-else-if="!candles.length && !isOracleOnlyMode" class="kline-empty">{{ emptyText }}</div>
     </div>
     <div class="kline-foot">
       <span v-if="measuring" role="status">{{ ui('在主图上选择两个点', 'Select two points on the price chart') }}</span>
@@ -438,6 +632,8 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .kline-tool:hover, .kline-tool.active { color: #eef2ff; border-color: #818cf8; background: #272943; }
+.kline-tool.oracle-toggle.active { color: #a7f3d0; border-color: rgba(16,185,129,.48); background: rgba(16,185,129,.14); }
+.oracle-line-swatch { display: inline-block; width: 14px; border-top: 2px solid rgba(16,185,129,.65); }
 .kline-tool:disabled { opacity: .45; cursor: default; }
 .kline-buckets button {
   border: 0;
@@ -558,18 +754,20 @@ onBeforeUnmount(() => {
   font-family: 'JetBrains Mono', monospace;
 }
 
-@media (max-width: 720px) {
-  .kline-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 6px; }
+@media (max-width: 768px) {
+  .kline-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 6px; }
   .kline-controls { display: contents; }
   .kline-title-group { grid-area: 1 / 1; }
+  .kline-tool { min-height: 32px; }
   .kline-tool.fullscreen { grid-area: 1 / 2; justify-self: end; }
   .kline-buckets { grid-area: 2 / 1; justify-self: start; gap: 2px; }
   .bucket-approx { display: none; }
   .kline-tool.measure { grid-area: 2 / 2; justify-self: end; }
-  .kline-stats { gap: 1px 10px; }
+  .kline-tool.oracle-toggle { grid-area: 3 / 1 / 3 / 3; justify-self: start; }
+  .kline-stats { gap: 2px 10px; }
   .kline-stats div { gap: 3px; }
-  .kline-stats b { font-size: .66rem; }
-  .kline-canvas { min-height: 470px; }
+  .kline-stats b { font-size: .68rem; }
+  .kline-canvas { min-height: 300px; }
 }
 @media (max-height: 520px) { .kline-chart:fullscreen, .kline-chart:fullscreen .kline-canvas { min-height: 0; } }
 </style>

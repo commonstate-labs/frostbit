@@ -64,6 +64,8 @@ type overlayStateView struct {
 	networkChainID           uint64                                                                     
 	executionHeight          uint64
 	executionHeightBound     bool
+	executionTimestamp       int64
+	executionTimestampBound  bool
 	read                     ReadThroughFn
 	baseBatchRead            BatchReadFn
 	scan                     ScanFn
@@ -126,6 +128,19 @@ func (s *overlayStateView) ExecutionHeight() (uint64, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.executionHeight, s.executionHeightBound
+}
+
+                                                                                  
+func (s *overlayStateView) BindExecutionTimestamp(ts int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.executionTimestamp, s.executionTimestampBound = ts, true
+}
+
+func (s *overlayStateView) ExecutionTimestamp() (int64, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.executionTimestamp, s.executionTimestampBound
 }
 
 type orderedScanCacheKey struct {

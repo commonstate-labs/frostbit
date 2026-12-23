@@ -76,3 +76,20 @@ it('keeps confirmed metadata and arithmetic when icon download or decoding fails
   expect(getKnownDecimals(address)).toBe(6)
   app.unmount()
 })
+
+it('renders bundled stock/metal/crypto logos for canonical Oracle codes while still blocking 0x spoof tokens', () => {
+  for (const code of ['NVDA', 'AAPL', 'TSLA', 'MSFT', 'GOOG', 'BRK.B', 'XAU', 'XAG', 'SOL', 'SPY']) {
+    const root = document.createElement('div')
+    const app = createApp({ render: () => h(AssetIcon, { asset: code }) })
+    app.mount(root)
+    expect(root.querySelector('.asset-icon-img')?.getAttribute('src'), `missing bundled icon for ${code}`).toBeTruthy()
+    app.unmount()
+  }
+  const spoof = '0x' + 'a'.repeat(64)
+  enrichAsset({ address: spoof, type: 'native', metadata: { version: 1, name: 'Fake Nvidia', symbol: 'NVDA', decimals: 8 } })
+  const root = document.createElement('div')
+  const app = createApp({ render: () => h(AssetIcon, { asset: spoof }) })
+  app.mount(root)
+  expect(root.querySelector('img')).toBeNull()
+  app.unmount()
+})

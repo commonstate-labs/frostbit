@@ -1025,16 +1025,25 @@ func (sm *SyncManager) invokeSafetyFaultHandler(err error) {
 	}
 }
 
+type preferredSyncPeerTransport interface {
+	IsPreferredSyncSupporter(peer types.NodeID) bool
+}
+
 func (sm *SyncManager) nextFrontierSupporter(session *SyncSession) (types.NodeID, bool) {
 	if sm == nil || session == nil {
 		return "", false
 	}
-	sm.Mu.Lock()
-	defer sm.Mu.Unlock()
+	type supporterCandidate struct {
+		id        types.NodeID
+		preferred bool
+		relayed   bool
+	}
+	sm.Mu.RLock()
 	if sm.activeSession != session || session.Stage != SyncStageBlockCatchUp {
+		sm.Mu.RUnlock()
 		return "", false
 	}
-	peers := make([]types.NodeID, 0, len(session.frontierSupporters))
+	candidates := make([]supporterCandidate, 0, len(session.frontierSupporters))
 	for peer := range session.frontierSupporters {
 		if session.frontierTried != nil {
 			if _, tried := session.frontierTried[peer]; tried {
@@ -1044,25 +1053,47 @@ func (sm *SyncManager) nextFrontierSupporter(session *SyncSession) (types.NodeID
 		if sm.isPeerBanned(peer) {
 			continue
 		}
-		peers = append(peers, peer)
+		_, relayed := session.frontierRelayedSupporters[peer]
+		candidates = append(candidates, supporterCandidate{id: peer, relayed: relayed})
 	}
-	sort.Slice(peers, func(i, j int) bool {
-		_, ri := session.frontierRelayedSupporters[peers[i]]
-		_, rj := session.frontierRelayedSupporters[peers[j]]
-		if ri != rj {
-			return !ri                                                
-		}
-		return peers[i] < peers[j]
-	})
-	if len(peers) == 0 {
+	preferredChecker, _ := sm.transport.(preferredSyncPeerTransport)
+	sm.Mu.RUnlock()
+	if len(candidates) == 0 {
 		return "", false
 	}
-	if session.frontierTried == nil {
-		session.frontierTried = make(map[types.NodeID]struct{})
+	if preferredChecker != nil {
+		for i := range candidates {
+			candidates[i].preferred = preferredChecker.IsPreferredSyncSupporter(candidates[i].id)
+		}
 	}
-	peer := peers[0]
-	session.frontierTried[peer] = struct{}{}
-	return peer, true
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].preferred != candidates[j].preferred {
+			return candidates[i].preferred                                                       
+		}
+		if candidates[i].relayed != candidates[j].relayed {
+			return !candidates[i].relayed                                                
+		}
+		return candidates[i].id < candidates[j].id
+	})
+	sm.Mu.Lock()
+	defer sm.Mu.Unlock()
+	if sm.activeSession != session || session.Stage != SyncStageBlockCatchUp {
+		return "", false
+	}
+	for _, c := range candidates {
+		if _, ok := session.frontierSupporters[c.id]; !ok || sm.isPeerBanned(c.id) {
+			continue
+		}
+		if _, tried := session.frontierTried[c.id]; tried {
+			continue
+		}
+		if session.frontierTried == nil {
+			session.frontierTried = make(map[types.NodeID]struct{})
+		}
+		session.frontierTried[c.id] = struct{}{}
+		return c.id, true
+	}
+	return "", false
 }
 
 const serviceSyncProviderAttemptsPerRound = 2

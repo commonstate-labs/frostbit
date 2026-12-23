@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { builtinAssetForAddress, isAssetID } from '../../../shared/assetMetadata.mjs'
-import { normalizeDexAccountAddress } from '../dexAccountAddress'
+import { isCanonicalSessionAddress, normalizeDexAccountAddress } from '../dexAccountAddress'
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Box, Info, Leaf, Search } from 'lucide-vue-next'
@@ -184,6 +184,7 @@ async function handleSearch() {
   const account = normalizeDexAccountAddress(query)
   const hex = query.replace(/^0x/i, '')
   if (account) navigateToDetail('address', account)
+  else if (isCanonicalSessionAddress(query)) navigateToDetail('address', query)
   else if (/^\d+$/.test(query) || /^block-/i.test(query)) navigateToDetail('block', query)
   else if (/^(bc1|tb1)[0-9a-z]{10,}$/i.test(query)) navigateToDetail('address', query)
   else if (/^[0-9a-f]{64}$/i.test(hex)) navigateToDetail('tx', '0x' + hex.toLowerCase())
@@ -535,30 +536,49 @@ async function handleSearch() {
 }
 
 @media (max-width: 780px) {
+  .explorer-view { gap: 8px; }
+  .block-search { padding: 4px 4px 4px 10px; gap: 6px; border-radius: 10px; }
+  .block-search input { padding-block: 5px; font-size: 16px; min-height: 34px; }
+  .search-btn { padding: 6px 12px; min-height: 34px; font-size: 0.8rem; }
+  .blocks-dashboard { border-radius: 12px; --row-padding: 10px; }
+  .blocks-header { padding: 8px 10px; }
+  .blocks-heading { gap: 8px; }
+  .blocks-icon { width: 28px; height: 28px; border-radius: 8px; }
+  .blocks-heading h2 { font-size: 0.96rem; }
+  .blocks-heading p { display: none; }
+  .block-count { padding: 2px 8px; font-size: 0.7rem; }
   .block-columns { display: none; }
   .block-row {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     grid-template-areas: 'identity reward' 'identifiers identifiers' 'miner tx';
-    gap: 10px 12px;
+    gap: 4px 8px;
+    padding-block: 7px;
+    font-size: 0.8rem;
   }
   .block-identity { grid-area: identity; }
   .block-identifiers { grid-area: identifiers; }
   .miner-cell { grid-area: miner; }
   .tx-cell { grid-area: tx; }
   .reward-cell { grid-area: reward; }
+  .block-height { font-size: 0.88rem; }
+  .block-time { margin-top: 1px; font-size: 0.68rem; }
+  .fingerprint { margin-top: 1px; font-size: 0.66rem; }
+  .tx-val-wrap { flex-direction: row; align-items: center; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
+  .eco-badge { padding: 1px 6px; font-size: 0.64rem; }
   .cell-label {
     position: static;
     display: block;
     width: auto;
     height: auto;
-    margin-bottom: 2px;
+    margin-bottom: 1px;
     overflow: visible;
     clip-path: none;
     white-space: normal;
     color: var(--muted);
-    font-size: 0.7rem;
-    font-weight: 500;
+    font-size: 0.64rem;
+    font-weight: 600;
   }
+  .blocks-state { padding: 18px 10px; }
 }
 
 @media (max-width: 360px) {

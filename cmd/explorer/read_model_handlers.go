@@ -86,15 +86,30 @@ func (s *server) handleSpotOrdersReadModel(w http.ResponseWriter, r *http.Reques
 		writeReadModelUnavailable(w)
 		return
 	}
-	rows, err := s.indexDB.ScanSpotAccountOrders(address, pair, status, limit)
-	if err != nil {
-		writeReadModelError(w, err)
-		return
+	includeSessions := r.URL.Query().Get("include_sessions") == "1"
+	var sessionAddrs []string
+	targets := []string{address}
+	if includeSessions {
+		sessionAddrs = s.fetchOwnerSessionAddresses(r.Context(), r.URL.Query().Get("node"), address)
+		targets = append(targets, sessionAddrs...)
+	}
+	rows := make(map[string][]byte)
+	allowedOwners := make(map[string]struct{}, len(targets))
+	for _, target := range targets {
+		allowedOwners[target] = struct{}{}
+		part, err := s.indexDB.ScanSpotAccountOrders(target, pair, status, limit)
+		if err != nil {
+			writeReadModelError(w, err)
+			return
+		}
+		for k, v := range part {
+			rows[k] = v
+		}
 	}
 	view := s.historyView()
 	writeExplorerJSON(w, http.StatusOK, orderHistoryPage[explorerSpotOrderEntry]{
-		historyView: view, Orders: materializeSpotOrders(rows, address, pair, status, limit),
-		Partial: view.partial(), OpenOrdersUnverified: view.catchingUp(),
+		historyView: view, Orders: materializeSpotOrdersMulti(rows, allowedOwners, pair, status, limit),
+		SessionAddresses: sessionAddrs, Partial: view.partial(), OpenOrdersUnverified: view.catchingUp(),
 	})
 }
 
@@ -108,18 +123,36 @@ func (s *server) handleFutureOrdersReadModel(w http.ResponseWriter, r *http.Requ
 		writeReadModelUnavailable(w)
 		return
 	}
-	rows, err := s.indexDB.ScanFutureAccountOrders(address, pair, status, limit)
-	if err != nil {
-		writeReadModelError(w, err)
-		return
+	includeSessions := r.URL.Query().Get("include_sessions") == "1"
+	var sessionAddrs []string
+	targets := []string{address}
+	if includeSessions {
+		sessionAddrs = s.fetchOwnerSessionAddresses(r.Context(), r.URL.Query().Get("node"), address)
+		targets = append(targets, sessionAddrs...)
+	}
+	rows := make(map[string][]byte)
+	allowedOwners := make(map[string]struct{}, len(targets))
+	for _, target := range targets {
+		allowedOwners[target] = struct{}{}
+		part, err := s.indexDB.ScanFutureAccountOrders(target, pair, status, limit)
+		if err != nil {
+			writeReadModelError(w, err)
+			return
+		}
+		for k, v := range part {
+			rows[k] = v
+		}
 	}
 	view := s.historyView()
 	page := orderHistoryPage[explorerFutureOrderEntry]{historyView: view,
-		Orders: materializeFutureOrders(rows, address, pair, status, limit), Partial: view.partial()}
+		Orders: materializeFutureOrdersMulti(rows, allowedOwners, pair, status, limit), SessionAddresses: sessionAddrs, Partial: view.partial()}
 	if page.Partial && pair != "" {
-		live, err := s.nodeFutureOrderPage(r.Context(), r.URL.Query().Get("node"), address, pair, status, limit)
+		live, nodeSessions, err := s.nodeFutureOrderPageWithSessions(r.Context(), r.URL.Query().Get("node"), address, pair, status, limit, includeSessions)
 		if err == nil {
 			page.Orders = mergePartialFutureOrders(page.Orders, live, limit)
+			if len(nodeSessions) > 0 && len(page.SessionAddresses) == 0 {
+				page.SessionAddresses = nodeSessions
+			}
 		} else {
 			page.OpenOrdersUnverified = true
 			page.NodeOrdersUnavailable = true
@@ -289,12 +322,19 @@ func boundedReadModelInt(raw string, fallback, minimum, maximum int) int {
 }
 
 func materializeSpotOrders(rows map[string][]byte, address, pair, status string, limit int) []explorerSpotOrderEntry {
+	return materializeSpotOrdersMulti(rows, map[string]struct{}{address: {}}, pair, status, limit)
+}
+
+func materializeSpotOrdersMulti(rows map[string][]byte, allowedOwners map[string]struct{}, pair, status string, limit int) []explorerSpotOrderEntry {
 	keys := sortedReadModelKeys(rows)
 	orders := make([]explorerSpotOrderEntry, 0, minInt(len(keys), limit))
 	seen := make(map[string]struct{}, len(keys))
 	for _, key := range keys {
 		var state pb.OrderState
-		if err := proto.Unmarshal(rows[key], &state); err != nil || state.OrderId == "" || state.Owner != address {
+		if err := proto.Unmarshal(rows[key], &state); err != nil || state.OrderId == "" {
+			continue
+		}
+		if _, ok := allowedOwners[state.Owner]; !ok {
 			continue
 		}
 		orderPair := state.BaseToken + "_" + state.QuoteToken
@@ -329,6 +369,10 @@ func materializeSpotOrders(rows map[string][]byte, address, pair, status string,
 }
 
 func materializeFutureOrders(rows map[string][]byte, address, pair, status string, limit int) []explorerFutureOrderEntry {
+	return materializeFutureOrdersMulti(rows, map[string]struct{}{address: {}}, pair, status, limit)
+}
+
+func materializeFutureOrdersMulti(rows map[string][]byte, allowedOwners map[string]struct{}, pair, status string, limit int) []explorerFutureOrderEntry {
 	keys := sortedReadModelKeys(rows)
 	orders := make([]explorerFutureOrderEntry, 0, minInt(len(keys), limit))
 	seen := make(map[string]struct{}, len(keys))
@@ -341,7 +385,7 @@ func materializeFutureOrders(rows map[string][]byte, address, pair, status strin
 		if owner == "" {
 			owner = state.Owner
 		}
-		if owner != address {
+		if _, ok := allowedOwners[owner]; !ok {
 			continue
 		}
 		orderStatus := explorerFutureOrderStatus(state.Status)

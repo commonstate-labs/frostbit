@@ -5,6 +5,7 @@ import (
 	"dex/interfaces"
 	"dex/logs"
 	"dex/pb"
+	"dex/sender"
 	"dex/servicepeer"
 	"dex/types"
 	"dex/utils"
@@ -1790,5 +1791,309 @@ func TestFrontierAnchorMismatchInvokesSafetyHandlerBeforeSessionFinish(t *testin
 				t.Fatalf("handler must run once before finish: called=%d sawActive=%t", called, handlerSawActive)
 			}
 		})
+	}
+}
+
+type preferredFrontierTestTransport struct {
+	*frontierCoreTestTransport
+	preferred map[types.NodeID]bool
+	mu        sync.Mutex
+	calls     map[types.NodeID]int
+	sm        *SyncManager
+	sawLocked bool
+}
+
+func (p *preferredFrontierTestTransport) IsPreferredSyncSupporter(peer types.NodeID) bool {
+	if p.sm != nil {
+		if p.sm.Mu.TryLock() {
+			p.sm.Mu.Unlock()
+		} else {
+			p.mu.Lock()
+			p.sawLocked = true
+			p.mu.Unlock()
+		}
+	}
+	p.mu.Lock()
+	if p.calls == nil {
+		p.calls = make(map[types.NodeID]int)
+	}
+	p.calls[peer]++
+	p.mu.Unlock()
+	return p.preferred[peer]
+}
+
+func TestNextFrontierSupporterPrefersPinnedAndAvoidsHoldingMutex(t *testing.T) {
+	store := newFrontierCoreTestStore("block-5", 5)
+	base := &frontierCoreTestTransport{}
+	tr := &preferredFrontierTestTransport{
+		frontierCoreTestTransport: base,
+		preferred: map[types.NodeID]bool{
+			"0xb2bb": true,
+			"0xd5db": true,
+		},
+	}
+	sm := newFrontierCoreSyncManager(store, tr, 4, 3)
+	tr.sm = sm
+	session := &SyncSession{
+		ID: 31, Stage: SyncStageBlockCatchUp,
+		FrontierAnchorHeight: 5, FrontierAnchorID: "block-5",
+		FrontierTargetHeight: 6, FrontierTargetID: "block-6",
+		frontierSupporters: map[types.NodeID]struct{}{
+			"0x0a8b": {},
+			"0x0e4e": {},
+			"0xb2bb": {},
+			"0xd5db": {},
+		},
+		frontierRelayedSupporters: map[types.NodeID]struct{}{
+			"0x0e4e": {},
+			"0xd5db": {},
+		},
+	}
+	sm.activeSession = session
+	sm.Syncing = true
+
+	var got []types.NodeID
+	for {
+		peer, ok := sm.nextFrontierSupporter(session)
+		if !ok {
+			break
+		}
+		got = append(got, peer)
+	}
+	want := []types.NodeID{"0xb2bb", "0xd5db", "0x0a8b", "0x0e4e"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("supporter order=%v want=%v", got, want)
+	}
+	if tr.sawLocked {
+		t.Fatal("IsPreferredSyncSupporter must not be called while holding sm.Mu")
+	}
+
+	                                                  
+	session.frontierTried = nil
+	tr.mu.Lock()
+	tr.calls = make(map[types.NodeID]int)
+	tr.mu.Unlock()
+	peer, ok := sm.nextFrontierSupporter(session)
+	if !ok || peer != "0xb2bb" {
+		t.Fatalf("first supporter=%s ok=%t want=0xb2bb", peer, ok)
+	}
+	for id := range session.frontierSupporters {
+		if tr.calls[id] != 1 {
+			t.Fatalf("peer %s preferred check count=%d want=1", id, tr.calls[id])
+		}
+	}
+
+	                                                                 
+	session.frontierTried = nil
+	picked := make(chan types.NodeID, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if p, ok := sm.nextFrontierSupporter(session); ok {
+				picked <- p
+			}
+		}()
+	}
+	wg.Wait()
+	close(picked)
+	var concurrent []types.NodeID
+	for p := range picked {
+		concurrent = append(concurrent, p)
+	}
+	if len(concurrent) != 2 || concurrent[0] == concurrent[1] {
+		t.Fatalf("concurrent nextFrontierSupporter returned duplicate or missing peers: %v", concurrent)
+	}
+
+	                                                                           
+	plainSM := newFrontierCoreSyncManager(store, &frontierCoreTestTransport{}, 4, 3)
+	plainSession := &SyncSession{
+		ID: 32, Stage: SyncStageBlockCatchUp,
+		FrontierAnchorHeight: 5, FrontierAnchorID: "block-5",
+		FrontierTargetHeight: 6, FrontierTargetID: "block-6",
+		frontierSupporters: map[types.NodeID]struct{}{
+			"0x0a8b": {}, "0x0e4e": {}, "0xb2bb": {}, "0xd5db": {},
+		},
+		frontierRelayedSupporters: map[types.NodeID]struct{}{
+			"0x0e4e": {}, "0xd5db": {},
+		},
+	}
+	plainSM.activeSession = plainSession
+	var plainOrder []types.NodeID
+	for {
+		p, ok := plainSM.nextFrontierSupporter(plainSession)
+		if !ok {
+			break
+		}
+		plainOrder = append(plainOrder, p)
+	}
+	plainWant := []types.NodeID{"0x0a8b", "0xb2bb", "0x0e4e", "0xd5db"}
+	if fmt.Sprint(plainOrder) != fmt.Sprint(plainWant) {
+		t.Fatalf("plain supporter order=%v want=%v", plainOrder, plainWant)
+	}
+}
+
+func TestSupporterSyncFailedSwitchesImmediatelyWithoutBanningPeer(t *testing.T) {
+	store := newFrontierCoreTestStore("block-5", 5)
+	transport := &frontierCoreTestTransport{}
+	sm := newFrontierCoreSyncManager(store, transport, 6, 4)
+	supporters := []types.NodeID{"0x01", "0x02", "0x03", "0x04", "0x05", "0x06"}
+	supporterSet := make(map[types.NodeID]struct{}, len(supporters))
+	for _, p := range supporters {
+		supporterSet[p] = struct{}{}
+	}
+	session := &SyncSession{
+		ID: 33, Stage: SyncStageBlockCatchUp,
+		FrontierAnchorHeight: 5, FrontierAnchorID: "block-5",
+		FrontierTargetHeight: 6, FrontierTargetID: "block-6",
+		frontierNonce:      bytes.Repeat([]byte{0x33}, AcceptedFrontierNonceSize),
+		frontierSupporters: supporterSet,
+	}
+	sm.activeSession = session
+	sm.Syncing = true
+
+	if serr := sm.execBlockCatchUpStage(session); serr != nil {
+		t.Fatalf("initial supporter dispatch failed: %v", serr)
+	}
+	activeSyncID := func() (uint32, types.NodeID, bool) {
+		sm.Mu.RLock()
+		defer sm.Mu.RUnlock()
+		for id, meta := range sm.SyncRequestMeta {
+			return id, meta.Peer, true
+		}
+		return 0, "", false
+	}
+	id, peer, ok := activeSyncID()
+	if !ok || peer != supporters[0] {
+		t.Fatalf("initial in-flight sync=(%d,%s,%t) want %s", id, peer, ok, supporters[0])
+	}
+	                                                                              
+	for _, bad := range []types.Message{
+		{Type: types.MsgSyncResponse, From: peer, SyncID: id + 1, FromHeight: 6, ToHeight: 6, SyncFailed: true, SyncError: "wrong id"},
+		{Type: types.MsgSyncResponse, From: "0x99", SyncID: id, FromHeight: 6, ToHeight: 6, SyncFailed: true, SyncError: "wrong peer"},
+		{Type: types.MsgSyncResponse, From: peer, SyncID: id, FromHeight: 5, ToHeight: 6, SyncFailed: true, SyncError: "wrong from"},
+		{Type: types.MsgSyncResponse, From: peer, SyncID: id, FromHeight: 6, ToHeight: 7, SyncFailed: true, SyncError: "wrong to"},
+	} {
+		sm.HandleSyncResponse(bad)
+	}
+	if stillID, stillPeer, stillOK := activeSyncID(); !stillOK || stillID != id || stillPeer != peer {
+		t.Fatalf("mismatched SyncFailed consumed active request: (%d,%s,%t)", stillID, stillPeer, stillOK)
+	}
+
+	                                                                                                   
+	for i, wantPeer := range supporters {
+		deadline := time.Now().Add(time.Second)
+		var curID uint32
+		var curPeer types.NodeID
+		for {
+			curID, curPeer, ok = activeSyncID()
+			if ok && curPeer == wantPeer {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("step %d: timed out waiting for dispatch to %s (got id=%d peer=%s ok=%t)", i, wantPeer, curID, curPeer, ok)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		sm.HandleSyncResponse(types.Message{
+			Type: types.MsgSyncResponse, From: curPeer, SyncID: curID,
+			FromHeight: 6, ToHeight: 6, SyncFailed: true, SyncError: "status 403",
+		})
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		sm.Mu.RLock()
+		done := sm.activeSession == nil && sm.lastSession != nil && sm.lastSession.ID == session.ID && sm.lastSession.Stage == SyncStageFailed
+		sm.Mu.RUnlock()
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("session did not terminate cleanly after exhausting all supporters: active=%v stage=%s", sm.activeSession, session.Stage)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	transport.mu.Lock()
+	gotSends := append([]types.NodeID(nil), transport.sends...)
+	transport.mu.Unlock()
+	if fmt.Sprint(gotSends) != fmt.Sprint(supporters) {
+		t.Fatalf("sends=%v want=%v", gotSends, supporters)
+	}
+	if banned, tracking := sm.peerRep.Snapshot(); banned != 0 || tracking != 0 {
+		t.Fatalf("supporter SyncFailed must not record peerRep failures: banned=%d tracking=%d", banned, tracking)
+	}
+	                                                                                                             
+	for i := 0; i <= peerBanFailThreshold; i++ {
+		repSession := &SyncSession{
+			ID: uint64(100 + i), Stage: SyncStageBlockCatchUp,
+			FrontierAnchorHeight: 5, FrontierAnchorID: "block-5",
+			FrontierTargetHeight: 6, FrontierTargetID: "block-6",
+			frontierNonce:      bytes.Repeat([]byte{byte(0x40 + i)}, AcceptedFrontierNonceSize),
+			frontierSupporters: map[types.NodeID]struct{}{"0x01": {}},
+		}
+		sm.Mu.Lock()
+		sm.activeSession = repSession
+		sm.Syncing = true
+		sm.Mu.Unlock()
+		if serr := sm.execBlockCatchUpStage(repSession); serr != nil {
+			t.Fatalf("repeat session %d dispatch failed: %v", i, serr)
+		}
+		curID, curPeer, ok := activeSyncID()
+		if !ok || curPeer != "0x01" {
+			t.Fatalf("repeat session %d active=(%d,%s,%t)", i, curID, curPeer, ok)
+		}
+		sm.HandleSyncResponse(types.Message{
+			Type: types.MsgSyncResponse, From: curPeer, SyncID: curID,
+			FromHeight: 6, ToHeight: 6, SyncFailed: true, SyncError: "status 403",
+		})
+		if sm.isPeerBanned("0x01") {
+			t.Fatalf("supporter 0x01 was banned on repeated SyncFailed #%d", i+1)
+		}
+	}
+	if banned, tracking := sm.peerRep.Snapshot(); banned != 0 || tracking != 0 {
+		t.Fatalf("repeated supporter SyncFailed polluted peerRep: banned=%d tracking=%d", banned, tracking)
+	}
+	for _, p := range supporters {
+		if sm.isPeerBanned(p) {
+			t.Fatalf("supporter %s must not be banned by SyncFailed", p)
+		}
+	}
+}
+
+func TestRealTransportSyncFailureCallbackNonBlockingAndStopSafe(t *testing.T) {
+	sm := &sender.SenderManager{}
+	                                                                                     
+	rt := &RealTransport{
+		inbox:         make(chan types.Message, 1),
+		stopChan:      make(chan struct{}),
+		senderManager: sm,
+		Logger:        logs.NewNodeLogger("sync-fail-cb-test", 0),
+	}
+	if rt.IsPreferredSyncSupporter("0x01") {
+		t.Fatal("ordinary sender without observer pins must not mark peers as preferred")
+	}
+	                                                                                         
+	stoppedQ := sender.NewSendQueue(1, 128, nil, 0, "local", logs.NewNodeLogger("sync-fail-cb-test", 0), nil)
+	stoppedQ.Stop()
+	rt.senderManager = &sender.SenderManager{SendQueue: stoppedQ}
+	msg := types.Message{Type: types.MsgSyncRequest, SyncID: 7, FromHeight: 1, ToHeight: 2}
+	                                            
+	rt.inbox <- types.Message{Type: types.MsgSyncResponse}
+	done := make(chan error, 1)
+	go func() { done <- rt.sendSyncRequest("0x01", "127.0.0.1:65535", msg) }()
+	select {
+	case sendErr := <-done:
+		if sendErr == nil {
+			t.Fatal("expected queue rejection error")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("sendSyncRequest blocked when inbox was full")
+	}
+	                                            
+	close(rt.stopChan)
+	close(rt.inbox)
+	if sendErr := rt.sendSyncRequest("0x01", "127.0.0.1:65535", msg); sendErr == nil {
+		t.Fatal("expected queue rejection error after stop")
 	}
 }

@@ -40,7 +40,7 @@ describe('static SEO documentation generator', () => {
     expect(rewriteDocHref('#docs_center', 'zh', validIds)).toBe('/zh/docs/')
     expect(rewriteDocHref('#docs_center/wallet-setup', 'en', validIds)).toBe('/docs/wallet-setup/')
     expect(rewriteDocHref('#docs_center/wallet-setup', 'zh', validIds)).toBe('/zh/docs/wallet-setup/')
-    expect(rewriteDocHref('#trading', 'en', validIds)).toBe('/#trading')
+    expect(rewriteDocHref('#trading', 'en', validIds)).toBe('/trading')
     expect(() => rewriteDocHref('#docs_center/does-not-exist', 'en', validIds)).toThrow(/Broken internal documentation link/)
   })
 
@@ -74,6 +74,7 @@ describe('static SEO documentation generator', () => {
       expect(html).toContain('<meta property="og:image" content="https://frostbit.io/og-image.png">')
       expect(html).toContain('<meta name="twitter:card" content="summary_large_image">')
       expect(html).not.toContain('href="#docs_center')
+      expect(html).not.toContain('href="/#')
 
       const ld = extractJsonLd(html)
       expect(ld['@context']).toBe('https://schema.org')
@@ -101,7 +102,7 @@ describe('static SEO documentation generator', () => {
       const html = fs.readFileSync(path.join(tmp, rel), 'utf8')
       for (const addr of allAddresses) {
         expect(html).toContain(addr)
-        expect(html).toContain(`href="/#address/${addr}"`)
+        expect(html).toContain(`href="/address/${addr}"`)
       }
     }
 

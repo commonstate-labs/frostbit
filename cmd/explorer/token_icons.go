@@ -44,6 +44,16 @@ type tokenIconResult struct {
 	digest string
 }
 
+func tokenIconNodeParam(rawNode, resolvedNode string) string {
+	if isAutoNodeToken(rawNode) {
+		return explorerAutoNode
+	}
+	if isLoopbackExplorerNode(resolvedNode) && !isLoopbackExplorerNode(rawNode) {
+		return strings.TrimSpace(rawNode)
+	}
+	return resolvedNode
+}
+
                                                                             
                                                                               
 func tokenWithIconURL(node string, token tradingPairToken) tradingPairToken {
@@ -55,6 +65,9 @@ func tokenWithIconURL(node string, token tradingPairToken) tradingPairToken {
 	identity, err := bridgeasset.Resolve(token.NativeChain, token.NativeContract)
 	if err != nil || identity.ID != token.Address || trustWalletChain(identity.Chain) == "" {
 		return token
+	}
+	if isAutoNodeToken(node) {
+		node = explorerAutoNode
 	}
 	query := url.Values{"node": {node}, "addr": {token.Address}}
 	token.IconURL = "/api/token-icon?" + query.Encode()

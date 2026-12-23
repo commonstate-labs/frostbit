@@ -248,19 +248,25 @@ func (sm *SyncManager) HandleSyncResponse(msg types.Message) {
 		return
 	}
 	if msg.SyncFailed {
-		if meta.ProviderRole != syncProviderService {
-			sm.Logger.Warn("[SyncFrontier] discard local failure notification for non-service provider %s id=%d", msg.From, msg.SyncID)
+		if meta.ProviderRole != syncProviderService && meta.ProviderRole != syncProviderFrontierSupporter {
+			sm.Logger.Warn("[SyncFrontier] discard local failure notification for unsupported provider role %d peer=%s id=%d",
+				meta.ProviderRole, msg.From, msg.SyncID)
 			return
 		}
 		session, err := sm.validateFrontierResponseContext(msg, meta)
 		if err != nil {
-			sm.Logger.Warn("[SyncFrontier] discard stale service failure from %s id=%d: %v", msg.From, msg.SyncID, err)
+			sm.Logger.Warn("[SyncFrontier] discard stale sync failure from %s id=%d: %v", msg.From, msg.SyncID, err)
 			return
 		}
-		_, acceptedHeight := sm.store.GetLastAccepted()
-		sm.markServiceProviderFailure(meta, acceptedHeight)
-		sm.Logger.Warn("[SyncFrontier] service provider %s failed range=%d-%d: %s; trying another authorized provider",
-			msg.From, msg.FromHeight, msg.ToHeight, msg.SyncError)
+		if meta.ProviderRole == syncProviderService {
+			_, acceptedHeight := sm.store.GetLastAccepted()
+			sm.markServiceProviderFailure(meta, acceptedHeight)
+			sm.Logger.Warn("[SyncFrontier] service provider %s failed range=%d-%d: %s; trying another authorized provider",
+				msg.From, msg.FromHeight, msg.ToHeight, msg.SyncError)
+		} else {
+			sm.Logger.Warn("[SyncFrontier] supporter %s failed range=%d-%d: %s; trying another authorized provider",
+				msg.From, msg.FromHeight, msg.ToHeight, msg.SyncError)
+		}
 		go sm.runStateMachine(session)
 		return
 	}

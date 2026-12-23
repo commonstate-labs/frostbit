@@ -225,7 +225,7 @@
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   color: #f1f5f9;
-  font-family: var(--font-main, 'Outfit', 'Inter', system-ui, sans-serif);
+  font-family: var(--font-main, system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif);
   font-size: 0.78rem;
   line-height: 1.45;
   letter-spacing: 0.01em;
@@ -241,4 +241,28 @@
   pointer-events: auto;
   opacity: 1;
 }
+
+                                  
+html, body {
+  -webkit-text-size-adjust: 100%;
+  overflow-x: clip;
+}
+
+button, a, [role="button"] {
+  -webkit-tap-highlight-color: rgba(99, 102, 241, 0.18);
+  touch-action: manipulation;
+}
+
+.m-scroll-lock {
+  overflow: hidden;
+}
+
+@media (max-width: 768px) and (hover: none) and (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
 

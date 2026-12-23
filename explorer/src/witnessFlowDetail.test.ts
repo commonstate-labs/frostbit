@@ -100,8 +100,8 @@ describe('standalone recharge evidence page', () => {
     const callback = mocks.subscribe.mock.calls[0]![2] as (items: WitnessRequest[]) => void
     callback([request('case-1')])
     await flush()
-    expect(element.querySelector('.flow-entry-link')?.getAttribute('href')).toBe('#recharge/case-1?node=node-1')
-    expect(element.querySelector('.req-id-short')?.getAttribute('href')).toBe('#recharge/case-1?node=node-1')
+    expect(element.querySelector('.flow-entry-link')?.getAttribute('href')).toBe('/recharge/case-1?node=node-1')
+    expect(element.querySelector('.req-id-short')?.getAttribute('href')).toBe('/recharge/case-1?node=node-1')
     expect(mocks.fetchRequests).not.toHaveBeenCalled()
     expect(element.querySelector('.protocol-modal')).toBeNull()
                                                                                 

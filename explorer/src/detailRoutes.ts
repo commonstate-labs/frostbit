@@ -1,9 +1,10 @@
 import { isAssetID } from '../../shared/assetMetadata.mjs'
+import { navigateTo, normalizeSpaRoute } from './route'
 
 export type DetailKind = 'tx' | 'block' | 'address' | 'recharge' | 'withdraw' | 'migration' | 'withdraw-part' | 'holders' | 'asset'
 export interface DetailRoute { kind: DetailKind; id: string; node: string; valid: boolean }
 
-const kinds = new Set<DetailKind>(['tx', 'block', 'address', 'recharge', 'withdraw', 'migration', 'withdraw-part', 'holders', 'asset'])
+export const DETAIL_KINDS: ReadonlySet<DetailKind> = new Set<DetailKind>(['tx', 'block', 'address', 'recharge', 'withdraw', 'migration', 'withdraw-part', 'holders', 'asset'])
 let contextNode = ''
 export function setDetailNodeContext(node: string) { contextNode = node }
 
@@ -30,10 +31,10 @@ function routeIdentity(hash: string): string {
   return detail ? `detail:${detail.kind}:${detail.id.toLowerCase()}` : `hash:${hash}`
 }
 
-export function recordRouteTrail(trail: readonly string[], rawHash: string, max = 32): string[] {
-  const trimmed = rawHash.trim()
+export function recordRouteTrail(trail: readonly string[], rawRoute: string, max = 32): string[] {
+  const trimmed = rawRoute.trim()
   if (!trimmed) return [...trail]
-  const next = trimmed.startsWith('#') ? trimmed : '#' + trimmed
+  const next = normalizeSpaRoute(trimmed)
   if (!trail.length) return [next]
   const id = routeIdentity(next)
   for (let i = trail.length - 1; i >= 0; i--) {
@@ -46,11 +47,11 @@ export function resolveDetailBackHash(trail: readonly string[], fallbackParentHa
   return trail.length >= 2 ? trail[trail.length - 2]! : fallbackParentHash
 }
 
-export function parseDetailRoute(hash: string): DetailRoute | null {
-  const raw = hash.replace(/^#/, '').replace(/^search\/tx\//, 'tx/')
+export function parseDetailRoute(route: string): DetailRoute | null {
+  const raw = route.replace(/^(?:\/#|#|\/)/, '').replace(/^search\/tx\//, 'tx/')
   const [path, query = ''] = raw.split('?')
   const [prefix, encoded = '', ...extra] = path.split('/')
-  if (!kinds.has(prefix as DetailKind)) return null
+  if (!DETAIL_KINDS.has(prefix as DetailKind)) return null
   const kind = prefix as DetailKind
   let id = ''
   try { id = decodeURIComponent(encoded) } catch {                                                   }
@@ -59,7 +60,7 @@ export function parseDetailRoute(hash: string): DetailRoute | null {
 
 export function detailRouteHref(kind: DetailKind, id: string, node = contextNode): string {
   const query = node && node !== 'auto' ? `?${new URLSearchParams({ node })}` : ''
-  return `#${kind}/${encodeURIComponent(id)}${query}`
+  return `/${kind}/${encodeURIComponent(id)}${query}`
 }
 
 export function detailRouteUrl(kind: DetailKind, id: string, node = contextNode, loc?: Pick<Location, 'origin' | 'pathname' | 'href'>): string {
@@ -68,10 +69,10 @@ export function detailRouteUrl(kind: DetailKind, id: string, node = contextNode,
   const href = detailRouteHref(kind, resolvedId, node)
   const current = loc ?? (typeof window !== 'undefined' ? window.location : undefined)
   if (!current) return href
-  if (current.origin && current.origin !== 'null') return `${current.origin}${current.pathname || '/'}${href}`
+  if (current.origin && current.origin !== 'null') return `${current.origin}${href}`
   try { return new URL(href, current.href).href } catch { return href }
 }
 
 export function navigateToDetail(kind: DetailKind, id: string, node = contextNode) {
-  window.location.hash = detailRouteHref(kind, id, node)
+  navigateTo(detailRouteHref(kind, id, node))
 }

@@ -12,6 +12,7 @@ import (
 	"dex/keys"
 	"dex/logs"
 	"dex/pb"
+	"dex/txverify"
 	"dex/utils"
 	"errors"
 	"fmt"
@@ -669,10 +670,11 @@ func TestWithdrawWorker(t *testing.T) {
 	var signingService workers.SigningService = &fakeSigningService{}
 	var vaultProvider VaultCommitteeProvider = newFakeVaultProvider()
 
-	localIdentity := utils.NewKeyManager()
-	if err := localIdentity.InitKey(utils.GenerateTestIdentity(1).PrivateKeyHex); err != nil {
+	km := utils.NewKeyManager()
+	if err := km.InitKey(utils.GenerateTestIdentity(1).PrivateKeyHex); err != nil {
 		t.Fatalf("initialize fixture identity: %v", err)
 	}
+	localIdentity := &testRuntimeLocalIdentity{KeyManager: km}
 	                                                
 	worker := workers.NewWithdrawWorker(reader, factory, submitter, &fakeLogReporter{}, signingService, vaultProvider, 1, "member1", localIdentity, logs.NewNodeLogger("test", 0))
 
@@ -829,4 +831,12 @@ func (p *fakeVaultProvider) CurrentEpoch(height uint64) uint64 {
 
 func (p *fakeVaultProvider) TopK(height uint64) ([]SignerInfo, error) {
 	return []SignerInfo{{ID: "member1", Index: 1, Weight: 1}}, nil
+}
+
+type testRuntimeLocalIdentity struct {
+	*utils.KeyManager
+}
+
+func (i *testRuntimeLocalIdentity) SignAnyTx(tx *pb.AnyTx) (string, error) {
+	return txverify.SignWithKeyManager(tx, i.KeyManager)
 }

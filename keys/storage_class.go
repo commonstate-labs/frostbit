@@ -63,6 +63,8 @@ var (
 		withVer("transfer_history_"),
 		withVer("block_reward_"),
 		withVer("frost_planning_log_"),
+		withVer("oracle_hist_rnd_"),
+		withVer("buyback_hist_"),
 	}
 	storageArchivePrefixes = []string{
 		withVer("archive_recharge_request_"),
@@ -164,7 +166,9 @@ func IsPrunableQueryHistoryKey(key string) bool {
 		strings.HasPrefix(key, pfxFutureTrade),
 		strings.HasPrefix(key, pfxFuturePositionHistory),
 		strings.HasPrefix(key, pfxTradingFee),
-		strings.HasPrefix(key, pfxReferralRebateRecord):
+		strings.HasPrefix(key, pfxReferralRebateRecord),
+		strings.HasPrefix(key, pfxOracleRoundHistory),
+		strings.HasPrefix(key, pfxBuybackHistory):
 		return true
 	case strings.HasPrefix(key, pfxFrostWithdrawQuery):
 		                                                                       

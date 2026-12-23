@@ -532,6 +532,9 @@ func TestFormalOrderExpiryTTLUpgradeExecutorCrossBoundaryAndIsolation(t *testing
 	})
 
 	t.Run("Local20_50120_Isolation_And_SpoofedTxChainID", func(t *testing.T) {
+		defer protocol.SetUpgradeScheduleForTest(protocol.Local20ChainID, []protocol.Upgrade{
+			{Version: 2, ActivationHeight: protocol.Local20EVMFeeActivationHeight, ID: protocol.UpgradeLocal20EVMFee},
+		})()
 		env := newFormalOrderExpiryEnv(t, "formal-exp-50120", protocol.Local20ChainID, true)
 		unit := big.NewInt(1e8)
 		makerBTCInit, _ := env.readBalance(formalMakerAddr, "BTC")

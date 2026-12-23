@@ -55,6 +55,7 @@ type server struct {
 	wsHub                   *wsHub
 	recentTipCache          *boundedTTLCache[recentNodeTip]
 	recentTxCache           *boundedTTLCache[[]*txRecord]
+	readAPICache            *boundedTTLCache[[]byte]
 	recentBlocks            recentBlockCache
 	tokenDirectoryCache     *boundedTTLCache[*tradingTokenDirectory]
 	tokenDirectoryCacheOnce sync.Once
@@ -276,18 +277,53 @@ func rankTradingPairs(pairs []tradingPairInfo, activity map[string]uint64, limit
 }
 
 func (s *server) fetchLatestFinalizedMarketActivity(ctx context.Context, node, market string) (map[string]uint64, uint64, error) {
-	height, err := s.fetchHeight(ctx, node)
+	var tipHeight uint64
+	if tip, ok := s.cachedRecentTipHeader(node); ok {
+		if tip.TxCount == 0 {
+			return map[string]uint64{}, tip.Height, nil
+		}
+		tipHeight = tip.Height
+	} else if s.recentTipCache != nil {
+		if cached, ok := s.recentTipCache.Get(node); ok && cached.height > 0 {
+			tipHeight = cached.height
+		}
+	}
+	if tipHeight == 0 && s.indexDB != nil && s.syncer != nil && s.syncer.GetNode() == node {
+		if status, lastSync := s.syncer.GetStatus(); status == "synced" && !lastSync.IsZero() && time.Since(lastSync) < 3*time.Second {
+			if syncH, err := s.indexDB.GetSyncHeight(); err == nil && syncH > 0 {
+				tipHeight = syncH
+			}
+		}
+	}
+	if tipHeight == 0 {
+		height, err := s.fetchHeight(ctx, node)
+		if err != nil {
+			return nil, 0, err
+		}
+		tipHeight = height.LastAcceptedHeight
+	}
+	if s.indexDB != nil && tipHeight > 0 {
+		txType := "Order"
+		if market == "future" {
+			txType = "FutureOrder"
+		}
+		if records, syncH, err := s.indexDB.GetRecentTxsWithHeight(txType, 1); err == nil && syncH == tipHeight && (len(records) == 0 || records[0].Height < tipHeight) {
+			return map[string]uint64{}, tipHeight, nil
+		}
+	}
+	if s.nodeDB != nil && tipHeight > 0 {
+		if block, err := localGetBlockByHeight(s.nodeDB, tipHeight); err == nil && block.GetHeader().GetHeight() == tipHeight {
+			return marketActivityFromBlock(block, market), tipHeight, nil
+		}
+	}
+	block, err := s.fetchBlockByHeight(ctx, node, tipHeight)
 	if err != nil {
 		return nil, 0, err
 	}
-	block, err := s.fetchBlockByHeight(ctx, node, height.LastAcceptedHeight)
-	if err != nil {
-		return nil, 0, err
-	}
-	if block.Header == nil || block.Header.Height != height.LastAcceptedHeight {
+	if block.Header == nil || block.Header.Height != tipHeight {
 		return nil, 0, fmt.Errorf("latest finalized block height mismatch")
 	}
-	return marketActivityFromBlock(block, market), height.LastAcceptedHeight, nil
+	return marketActivityFromBlock(block, market), tipHeight, nil
 }
 
 type registeredMarketDirectory struct {
@@ -701,6 +737,7 @@ type addressResponse struct {
 
 type accountInfo struct {
 	Address               string                   `json:"address"`
+	AccountType           string                   `json:"account_type,omitempty"`
 	AccountKind           string                   `json:"account_kind,omitempty"`
 	BalancesComplete      *bool                    `json:"balances_complete,omitempty"`
 	Exists                bool                     `json:"exists"`
@@ -1046,6 +1083,7 @@ func main() {
 		guard:                guard,
 		recentTipCache:       newBoundedTTLCache[recentNodeTip](len(defaultNodes)*2+1, 64<<10, 4),
 		recentTxCache:        newBoundedTTLCache[[]*txRecord](128, 32<<20, 4),
+		readAPICache:         newBoundedTTLCache[[]byte](128, 16<<20, 8),
 		tokenDirectoryCache:  newBoundedTTLCache[*tradingTokenDirectory](maxInt(1, len(defaultNodes)), tradingTokenDirectoryCacheBytes, 2),
 		tokenIconDir:         filepath.Join(*dataDir, "token-icons"),
 		withdrawMonitorCache: newBoundedTTLCache[*frostWithdrawMonitorSnapshot](128, 32<<20, 4),
@@ -1080,14 +1118,17 @@ func main() {
 	}
 	defer srv.recentBlocks.stopLocalReads()
 	minerVersions := newMinerVersionProber(srv.invalidateMinerListCache)
+	if len(defaultNodes) > 0 {
+		minerVersions.SetWarmupFetcher(srv.fetchWarmupMinerVersions)
+	}
 	srv.minerVersions = minerVersions
-	minerVersions.Start()
-	defer minerVersions.Stop()
 	gateway.SetOnHeightProbe(func(node string, hr *pb.HeightResponse) {
 		minerVersions.RecordObserved(hr.GetAddress(), node, hr.GetDexVersion(), hr.GetBuildCommit())
 	})
 	gateway.StartHealthProbe(explorerDefaultHealthProbeInterval)
 	defer gateway.Stop()
+	minerVersions.Start()
+	defer minerVersions.Stop()
 	if walletDeployment != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 		err := srv.verifyWalletDeployment(ctx)
@@ -1122,16 +1163,13 @@ func main() {
 
 	                                                    
 	eventNodes := append([]string(nil), defaultNodes...)
-	if syncNodeAddr != "" {
-		found := false
-		for _, n := range eventNodes {
-			if n == syncNodeAddr {
-				found = true
-				break
-			}
-		}
-		if !found {
-			eventNodes = append(eventNodes, syncNodeAddr)
+	preferredEventNode := syncNodeAddr
+	if *maxEventStreams == 1 && walletDeployment != nil && walletDeployment.WalletNode != "" {
+		preferredEventNode = walletDeployment.WalletNode
+	}
+	for _, candidate := range []string{syncNodeAddr, preferredEventNode} {
+		if candidate != "" && !containsExplorerNode(eventNodes, candidate) {
+			eventNodes = append(eventNodes, candidate)
 		}
 	}
 	if *maxEventStreams <= 0 {
@@ -1140,13 +1178,14 @@ func main() {
 		                                                                         
 		                                                                          
 		                                                                 
-		if syncNodeAddr != "" && !containsExplorerNode(eventNodes[:*maxEventStreams], syncNodeAddr) {
-			eventNodes = append(eventNodes[:*maxEventStreams-1], syncNodeAddr)
+		if preferredEventNode != "" && !containsExplorerNode(eventNodes[:*maxEventStreams], preferredEventNode) {
+			eventNodes = append(eventNodes[:*maxEventStreams-1], preferredEventNode)
 		} else {
 			eventNodes = eventNodes[:*maxEventStreams]
 		}
 	}
 	nodeEvents := newNodeEventsClient(eventNodes)
+	nodeEvents.marketChanged = hub.triggerPreview
 	nodeEvents.Start()
 	defer nodeEvents.Stop()
 	go func() {
@@ -1166,6 +1205,7 @@ func main() {
 				continue
 			}
 			srv.noteRecentBlockFinalized(msg.Height, msg.BlockID)
+			hub.notePreviewTip(msg.Height, msg.BlockID)
 			hub.InvalidateRecentBlocksCache()
 			hub.TriggerRecentBlocks()
 			hub.OnSummaryBlockHeight(msg.Height)
@@ -2613,6 +2653,7 @@ func (s *server) handleAddress(w http.ResponseWriter, r *http.Request) {
 		                                                                        
 		writeJSON(w, addressResponse{Account: &accountInfo{
 			Address:          req.Address,
+			AccountType:      classifyAccountType(req.Address),
 			Exists:           false,
 			Nonce:            0,
 			Balances:         map[string]*tokenBalance{},
@@ -2842,6 +2883,7 @@ func convertAccountToInfo(account *pb.Account, balances map[string]*pb.TokenBala
 	bls12381Ready := account.PublicKeys != nil && len(account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2)]) == utils.BLS12381PublicKeySize
 	info := &accountInfo{
 		Address:               account.Address,
+		AccountType:           classifyAccountType(account.Address),
 		Exists:                true,
 		Nonce:                 account.Nonce,
 		UnclaimedReward:       account.UnclaimedReward,
@@ -2994,6 +3036,20 @@ func generateTxSummary(tx *pb.AnyTx) string {
 		return fmt.Sprintf("Frost withdraw claim: job %s, %d withdraws", c.FrostWithdrawClaimTx.JobId, len(c.FrostWithdrawClaimTx.WithdrawIds))
 	case *pb.AnyTx_FrostWithdrawCancelTx:
 		return fmt.Sprintf("Cancel Frost withdrawal: %s", c.FrostWithdrawCancelTx.WithdrawId)
+	case *pb.AnyTx_SessionCreateTx:
+		return fmt.Sprintf("Create session (%d pairs, max %dx)", len(c.SessionCreateTx.AllowedPairs), c.SessionCreateTx.MaxLeverage)
+	case *pb.AnyTx_SessionFundTx:
+		return fmt.Sprintf("Fund session %s (%d assets)", c.SessionFundTx.SessionId, len(c.SessionFundTx.Funds))
+	case *pb.AnyTx_SessionWithdrawTx:
+		return fmt.Sprintf("Withdraw session %s", c.SessionWithdrawTx.SessionId)
+	case *pb.AnyTx_SessionRevokeTx:
+		return fmt.Sprintf("Revoke session %s", c.SessionRevokeTx.SessionId)
+	case *pb.AnyTx_OracleReportTx:
+		return fmt.Sprintf("Oracle report round %d (%d quotes)", c.OracleReportTx.Round, len(c.OracleReportTx.Quotes))
+	case *pb.AnyTx_GovProposalTx:
+		return fmt.Sprintf("Gov proposal: %s", c.GovProposalTx.Title)
+	case *pb.AnyTx_GovVoteTx:
+		return fmt.Sprintf("Gov vote #%d: %s", c.GovVoteTx.ProposalId, c.GovVoteTx.Option.String())
 	}
 	return indexdb.ExtractTxType(tx)
 }
@@ -4496,44 +4552,103 @@ func (s *server) handleTokenQuery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]interface{}{"token": info})
 }
 
+const (
+	readAPICacheDKGTTL           = 3 * time.Second
+	readAPICacheVaultsTTL        = 5 * time.Second
+	readAPICacheWithdrawAvailTTL = 3 * time.Second
+	readAPICacheTradingPairsTTL  = 3 * time.Second
+	readAPICacheTokenRegTTL      = 5 * time.Second
+)
+
+type readAPIError struct {
+	status int
+	err    error
+}
+
+func (e *readAPIError) Error() string { return e.err.Error() }
+func (e *readAPIError) Unwrap() error { return e.err }
+
+func readAPICacheKey(route, rawNode, resolvedNode, canonicalParams string) string {
+	scope := resolvedNode
+	if isAutoNodeToken(rawNode) {
+		scope = explorerAutoNode
+	}
+	return route + "|" + scope + "|" + canonicalParams
+}
+
+func (s *server) loadReadAPIJSON(ctx context.Context, key string, ttl time.Duration, load func(context.Context) (any, error)) ([]byte, error) {
+	run := func(runCtx context.Context) ([]byte, error) {
+		payload, err := load(runCtx)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(payload)
+	}
+	timeout := s.timeoutOrDefault()
+	if s.readAPICache == nil {
+		runCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return run(runCtx)
+	}
+	data, err := s.readAPICache.GetOrLoad(ctx, key, ttl, func(loadCtx context.Context) ([]byte, int64, error) {
+		detached, cancel := context.WithTimeout(context.WithoutCancel(loadCtx), timeout)
+		defer cancel()
+		raw, loadErr := run(detached)
+		if loadErr != nil {
+			return nil, 1, loadErr
+		}
+		return raw, int64(len(raw)) + int64(len(key)) + 64, nil
+	})
+	if errors.Is(err, errExplorerCacheBusy) {
+		runCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return run(runCtx)
+	}
+	return data, err
+}
+
+func writeJSONBytes(w http.ResponseWriter, raw []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(raw)
+}
+
                                                               
 func (s *server) handleTokenRegistryQuery(w http.ResponseWriter, r *http.Request) {
-	node := r.URL.Query().Get("node")
-	node = s.pickNode(node)
+	rawNode := r.URL.Query().Get("node")
+	node := s.pickNode(rawNode)
 	if node == "" {
 		writeJSON(w, map[string]string{"error": "node is required"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
-	defer cancel()
-
-	var resp pb.GetTokenRegistryResponse
-	if err := s.fetchProto(ctx, node, "/gettokenregistry", nil, &resp); err != nil {
+	key := readAPICacheKey("/api/tokenregistry", rawNode, node, "")
+	raw, err := s.loadReadAPIJSON(r.Context(), key, readAPICacheTokenRegTTL, func(ctx context.Context) (any, error) {
+		var resp pb.GetTokenRegistryResponse
+		if err := s.fetchProto(ctx, node, "/gettokenregistry", nil, &resp); err != nil {
+			return nil, err
+		}
+		info := map[string]interface{}{"token_count": 0}
+		if resp.Registry != nil {
+			info["token_count"] = resp.Registry.TokenCount
+		}
+		return info, nil
+	})
+	if err != nil {
 		writeJSON(w, map[string]string{"error": err.Error()})
 		return
 	}
-	info := map[string]interface{}{
-		"token_count": 0,
-	}
-	if resp.Registry != nil {
-		info["token_count"] = resp.Registry.TokenCount
-	}
-	writeJSON(w, info)
+	writeJSONBytes(w, raw)
 }
 
                                                        
                                                                      
                                                                                
 func (s *server) handleTradingPairs(w http.ResponseWriter, r *http.Request) {
-	node := r.URL.Query().Get("node")
-	node = s.pickNode(node)
+	rawNode := r.URL.Query().Get("node")
+	node := s.pickNode(rawNode)
 	if node == "" {
 		writeJSON(w, map[string]string{"error": "node is required"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
-	defer cancel()
-
 	market := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("market")))
 	if market == "" {
 		market = "spot"
@@ -4542,56 +4657,80 @@ func (s *server) handleTradingPairs(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "market must be spot or future"})
 		return
 	}
-
-	tokenDirectory, err := s.getTradingTokenDirectory(ctx, node)
-	if err != nil {
-		writeJSONStatus(w, tradingTokenDirectoryStatus(err), map[string]string{"error": err.Error()})
-		return
-	}
-
-	var registered registeredMarketDirectory
-	var upstreamStatus int
-	var marketErr error
-	switch market {
-	case "spot":
-		registered, upstreamStatus, marketErr = s.fetchRegisteredSpotMarkets(ctx, node)
-	case "future":
-		registered, upstreamStatus, marketErr = s.fetchRegisteredFutureMarkets(ctx, node)
-	}
-	if marketErr != nil {
-		status := http.StatusBadGateway
-		if upstreamStatus == http.StatusRequestEntityTooLarge {
-			status = upstreamStatus
+	iconNode := tokenIconNodeParam(rawNode, node)
+	key := readAPICacheKey("/api/tradingpairs", rawNode, node, "market="+market)
+	raw, err := s.loadReadAPIJSON(r.Context(), key, readAPICacheTradingPairsTTL, func(ctx context.Context) (any, error) {
+		var (
+			tokenDirectory *tradingTokenDirectory
+			dirErr         error
+			registered     registeredMarketDirectory
+			upstreamStatus int
+			marketErr      error
+			activity       map[string]uint64
+			activityHeight uint64
+			activityErr    error
+			wg             sync.WaitGroup
+		)
+		wg.Add(3)
+		go func() { defer wg.Done(); tokenDirectory, dirErr = s.getTradingTokenDirectory(ctx, node) }()
+		go func() {
+			defer wg.Done()
+			if market == "spot" {
+				registered, upstreamStatus, marketErr = s.fetchRegisteredSpotMarkets(ctx, node)
+			} else {
+				registered, upstreamStatus, marketErr = s.fetchRegisteredFutureMarkets(ctx, node)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			activity, activityHeight, activityErr = s.fetchLatestFinalizedMarketActivity(ctx, node, market)
+		}()
+		wg.Wait()
+		if dirErr != nil {
+			return nil, &readAPIError{status: tradingTokenDirectoryStatus(dirErr), err: dirErr}
 		}
-		writeJSONStatus(w, status, map[string]string{"error": marketErr.Error()})
-		return
-	}
-	pairs := append(make([]tradingPairInfo, 0, len(registered.Markets)), registered.Markets...)
-	seenPairs := make(map[string]struct{}, len(pairs))
-	for _, pair := range pairs {
-		seenPairs[pair.Pair] = struct{}{}
-	}
-	for _, pair := range selectRegisteredTradingPairsByAddress(tokenDirectory.byAddress, registered.PairKeys) {
-		if _, covered := seenPairs[pair.Pair]; covered {
-			continue
+		if marketErr != nil {
+			status := http.StatusBadGateway
+			if upstreamStatus == http.StatusRequestEntityTooLarge {
+				status = upstreamStatus
+			}
+			return nil, &readAPIError{status: status, err: marketErr}
 		}
-		seenPairs[pair.Pair] = struct{}{}
-		pairs = append(pairs, pair)
-	}
-	activity, activityHeight, activityErr := s.fetchLatestFinalizedMarketActivity(ctx, node, market)
-	if activityErr != nil {
-		activity = map[string]uint64{}
-		activityHeight = 0
-	}
-	pairs = rankTradingPairs(pairs, activity, hotTradingPairLimit)
-	tokens := tokensReferencedByPairs(tokenDirectory, pairs)
-	for i := range tokens {
-		tokens[i] = tokenWithIconURL(node, tokens[i])
-	}
-
-	writeJSON(w, map[string]interface{}{
-		"tokens":          tokens,
-		"pairs":           pairs,
-		"activity_height": activityHeight,
+		pairs := append(make([]tradingPairInfo, 0, len(registered.Markets)), registered.Markets...)
+		seenPairs := make(map[string]struct{}, len(pairs))
+		for _, pair := range pairs {
+			seenPairs[pair.Pair] = struct{}{}
+		}
+		for _, pair := range selectRegisteredTradingPairsByAddress(tokenDirectory.byAddress, registered.PairKeys) {
+			if _, covered := seenPairs[pair.Pair]; covered {
+				continue
+			}
+			seenPairs[pair.Pair] = struct{}{}
+			pairs = append(pairs, pair)
+		}
+		if activityErr != nil {
+			activity = map[string]uint64{}
+			activityHeight = 0
+		}
+		pairs = rankTradingPairs(pairs, activity, hotTradingPairLimit)
+		tokens := tokensReferencedByPairs(tokenDirectory, pairs)
+		for i := range tokens {
+			tokens[i] = tokenWithIconURL(iconNode, tokens[i])
+		}
+		return map[string]interface{}{
+			"tokens":          tokens,
+			"pairs":           pairs,
+			"activity_height": activityHeight,
+		}, nil
 	})
+	if err != nil {
+		status := http.StatusBadGateway
+		var apiErr *readAPIError
+		if errors.As(err, &apiErr) {
+			status = apiErr.status
+		}
+		writeJSONStatus(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSONBytes(w, raw)
 }

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, type App } from 'vue'
 import { createI18n } from 'vue-i18n'
 import en from './locales/en'
+import zh from './locales/zh'
 import type { AccountInfo, RentStatus } from './types'
 import { enrichAsset } from './assetMetadata'
 import { wallet } from './walletStore'
@@ -118,11 +119,11 @@ function unmanagedAccount(): AccountInfo {
   }
 }
 
-function mount(component: any, props: Record<string, unknown>) {
+function mount(component: any, props: Record<string, unknown>, locale: 'en' | 'zh' = 'en') {
   root = document.createElement('div')
   document.body.append(root)
   app = createApp({ render: () => h(component, props) })
-  app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }))
+  app.use(createI18n({ legacy: false, locale, messages: { en, zh } }))
   app.mount(root)
 }
 
@@ -183,24 +184,26 @@ describe('lazy rent status display', () => {
     push({ info: {}, address: { account: account(rentStatus({ state: 'renting', work: { next_action_height: 101, phase: 'sweep_balances' } })) } })
     await flush()
 
-    expect(root.querySelector('[data-testid="rent-state"]')?.textContent).toContain('清理中')
+    expect(root.querySelector('[data-testid="rent-state"]')?.textContent).toContain('Sweeping')
     expect(root.querySelector('[data-testid="rent-available"]')?.textContent).toContain('9')
     expect(root.querySelector('[data-testid="rent-spendable"]')?.textContent).toContain('0')
     expect(root.querySelector('[data-testid="rent-pending"]')?.textContent).toContain('10')
     expect(root.querySelector('[data-testid="rent-unpaid"]')?.textContent).toContain('1')
     expect(root.querySelector('[data-testid="rent-required"]')?.textContent).toContain('1.01')
     expect(root.querySelector('[data-testid="rent-as-of"]')?.textContent).toContain('#100')
-    expect(root.textContent).toContain('账面可用 FB（已落账）')
-    expect(root.textContent).toContain('预计可花 FB（按查询高度，未落账）')
-    expect(root.textContent).toContain('待结租 FB（未落账）')
+    expect(root.textContent).toContain('Account Rent Safety')
+    expect(root.textContent).toContain('Ledger Available FB (persisted)')
+    expect(root.textContent).toContain('Projected Spendable FB (as of height, not settled)')
+    expect(root.textContent).toContain('Rent Pending Settlement')
 
     const primaryMetric = root.querySelector('.rent-metric.primary')
     expect(primaryMetric?.querySelector('[data-testid="rent-available"]')).not.toBeNull()
     expect(root.querySelector('[data-testid="rent-available"] .flash-num')).not.toBeNull()
     expect(root.querySelector('[data-testid="rent-spendable"] .flash-num')).toBeNull()
     expect(root.querySelector('[data-testid="rent-pending"] .flash-num')).toBeNull()
-    expect(root.textContent).toContain('只会更新预计可花 FB 与待结租 FB 的投影')
-    expect(root.textContent).toContain('才会把待结租金额落账')
+    expect(root.textContent).toContain('only updates the projected spendable and pending rent amounts')
+    expect(root.textContent).toContain('Pending rent settles when account funds move')
+    expect(root.textContent).not.toMatch(/[\u4e00-\u9fff]/)
     expect(root.querySelector('.token-list')).toBeNull()
   })
 
@@ -230,15 +233,15 @@ describe('lazy rent status display', () => {
     push({ info: {}, address: { account: info } })
     await flush()
 
-    expect(root.querySelector('[data-testid="rent-state"]')?.textContent).toContain('不纳入租金')
+    expect(root.querySelector('[data-testid="rent-state"]')?.textContent).toContain('Unmanaged')
     expect(root.querySelector('[data-testid="rent-available"]')?.textContent?.trim()).toBe('6.99997992 FB')
     expect(root.querySelector('[data-testid="rent-total"]')?.textContent?.trim()).toBe('38.99997992 FB')
     expect(root.querySelector('[data-testid="rent-spendable"]')).toBeNull()
     expect(root.querySelector('[data-testid="rent-pending"]')).toBeNull()
     expect(root.querySelector('[data-testid="rent-as-of"]')).toBeNull()
-    expect(root.textContent).not.toContain('每区块租金')
-    expect(root.textContent).not.toContain('免租条件')
-    expect(root.textContent).not.toContain('不是本链用户账户')
+    expect(root.textContent).not.toContain('Rent Per Block')
+    expect(root.textContent).not.toContain('Rent Exemption')
+    expect(root.textContent).not.toMatch(/[\u4e00-\u9fff]/)
     expect(root.querySelector('.token-list')).toBeNull()
   })
 
@@ -323,9 +326,36 @@ describe('lazy rent status display', () => {
     push({ info: {}, address: { account: { ...account(rentStatus()), exists: false } } })
     await flush()
 
-    expect(root.querySelector('[data-testid="rent-state"]')?.textContent).toContain('已清理 / 当前不存在')
-    expect(root.querySelector('[data-testid="account-absent"]')?.textContent).toContain('没有这个地址的实时账户状态')
+    expect(root.querySelector('[data-testid="rent-state"]')?.textContent).toContain('Cleared / Not Present')
+    expect(root.querySelector('[data-testid="account-absent"]')?.textContent).toContain('no live account state')
     expect(root.querySelector('[data-testid="rent-required"]')).toBeNull()
-    expect(root.textContent).not.toContain('还需补入')
+    expect(root.textContent).not.toContain('Required Funding')
+    expect(root.textContent).not.toMatch(/[\u4e00-\u9fff]/)
+  })
+
+  it('renders Chinese rent copy on ReferralPanel and AddressDetail in zh locale', async () => {
+    mount(ReferralPanel, { node: 'node-1' }, 'zh')
+    await flush()
+    const call = mocks.subscribe.mock.calls.find(call => call[0] === 'referral')
+    expect(call).toBeDefined()
+    ;(call![2] as (data: unknown) => void)({ info: {}, address: { account: account(rentStatus()) } })
+    await flush()
+
+    expect(root.querySelector('[data-testid="rent-state"]')?.textContent).toContain('等待续办')
+    expect(root.textContent).toContain('账户租金安全')
+    expect(root.textContent).toContain('账面可用 FB（已落账）')
+    expect(root.textContent).toContain('预计可花 FB（按查询高度，未落账）')
+    expect(root.textContent).toContain('待结租 FB（未落账）')
+    expect(root.textContent).toContain('未绑定')
+
+    app?.unmount()
+    app = undefined
+    root?.remove()
+
+    mount(AddressDetail, { account: account(rentStatus()) }, 'zh')
+    await flush()
+    expect(root.querySelector('[data-testid="rent-state"]')?.textContent).toContain('等待续办')
+    expect(root.textContent).toContain('账面可用 FB（已落账）')
+    expect(root.textContent).toContain('补租等待续办')
   })
 })

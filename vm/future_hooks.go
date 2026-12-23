@@ -4,12 +4,15 @@ import (
 	"dex/db"
 	"dex/future"
 	"dex/keys"
+	oracleconsensus "dex/oracle/consensus"
 	"dex/pb"
+	"dex/protocol"
 	"encoding/binary"
 	"fmt"
 	"math/big"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -68,6 +71,7 @@ type futureBlockHookStats struct {
 	LiquidationCheckedPairs      int
 	LiquidationCandidates        int
 	LiquidationAtRisk            int
+	TouchedSessionIDs            map[string]struct{}
 }
 
                                                                                                           
@@ -161,6 +165,9 @@ func processFutureBlockHooksWithStats(sv StateView, height uint64, spotChanged, 
 	sort.Strings(pairs)
 	stats.Pairs = len(pairs)
 
+	chainID := networkChainIDFromView(sv)
+	v11Active := protocol.V11Active(chainID, height)
+
 	pairLoopAt := time.Now()
 	for _, pair := range pairs {
 		st := pairStates[pair]
@@ -177,6 +184,28 @@ func processFutureBlockHooksWithStats(sv StateView, height uint64, spotChanged, 
 		}
 		if !marketExists {
 			continue
+		}
+
+		canSettleFunding := true
+		canLiquidate := true
+		if v11Active {
+			if mkt, ok, mErr := loadOracleMarket(sv, pair); mErr != nil {
+				stats.PairLoopDuration = time.Since(pairLoopAt)
+				return rollbackHooks(fmt.Errorf("read oracle market %s: %w", pair, mErr))
+			} else if ok && mkt != nil && !mkt.LegacyUnpermissioned {
+				if mkt.Status == pb.OracleMarketStatus_ORACLE_MARKET_SETTLED ||
+					mkt.Status == pb.OracleMarketStatus_ORACLE_MARKET_DELISTED {
+					continue
+				}
+				rt, _, rtErr := loadOracleMarketRuntime(sv, pair)
+				if rtErr != nil {
+					stats.PairLoopDuration = time.Since(pairLoopAt)
+					return rollbackHooks(fmt.Errorf("read oracle market runtime %s: %w", pair, rtErr))
+				}
+				perms := oracleconsensus.DeriveMarketPermissions(mkt, rt)
+				canSettleFunding = perms.CanSettleFunding
+				canLiquidate = perms.CanLiquidate
+			}
 		}
 
 		priceChanged := st.spotChanged || st.futureChanged
@@ -196,22 +225,32 @@ func processFutureBlockHooksWithStats(sv StateView, height uint64, spotChanged, 
 		}
 
 		wasDue := isFutureFundingDue(sv, pair, height)
-		fundingAt := time.Now()
-		fundingSettled, zeroMarginIDs, fundingErr := settleFundingRateIfDueWithStats(sv, pair, height, &stats)
-		stats.FundingDuration += time.Since(fundingAt)
-		if fundingErr != nil {
-			stats.PairLoopDuration = time.Since(pairLoopAt)
-			return rollbackHooks(fmt.Errorf("settle funding for %s: %w", pair, fundingErr))
-		}
-		if fundingSettled {
-			stats.FundingSettledPairs++
-		}
-		if !fundingSettled {
-			scheduleFutureFundingDue(sv, pair, nextFutureFundingDueHeight(sv, pair, height, wasDue))
+		var (
+			fundingSettled bool
+			zeroMarginIDs  []string
+		)
+		if canSettleFunding {
+			fundingAt := time.Now()
+			var fundingErr error
+			fundingSettled, zeroMarginIDs, fundingErr = settleFundingRateIfDueWithStats(sv, pair, height, &stats)
+			stats.FundingDuration += time.Since(fundingAt)
+			if fundingErr != nil {
+				stats.PairLoopDuration = time.Since(pairLoopAt)
+				return rollbackHooks(fmt.Errorf("settle funding for %s: %w", pair, fundingErr))
+			}
+			if fundingSettled {
+				stats.FundingSettledPairs++
+			}
+			if !fundingSettled {
+				scheduleFutureFundingDue(sv, pair, nextFutureFundingDueHeight(sv, pair, height, wasDue))
+			}
+		} else if wasDue {
+			                                                                     
+			scheduleFutureFundingDue(sv, pair, height+1)
 		}
 
-		                                                                                                                           
-		if priceChanged || markChanged || fundingSettled || st.liqDue || len(zeroMarginIDs) > 0 {
+		                                                                                                                                                                        
+		if canLiquidate && (priceChanged || markChanged || fundingSettled || st.liqDue || len(zeroMarginIDs) > 0) {
 			stats.LiquidationCheckedPairs++
 			needsContinue, liqErr := checkFutureLiquidationsWithOptions(sv, pair, height, &stats, zeroMarginIDs, FutureLiqScanLimit, FutureLiqScanBuffer)
 			if liqErr != nil {
@@ -224,7 +263,56 @@ func processFutureBlockHooksWithStats(sv StateView, height uint64, spotChanged, 
 		}
 	}
 	stats.PairLoopDuration = time.Since(pairLoopAt)
+
+	                                                                                                                                         
+	if v11Active {
+		stats.TouchedSessionIDs = collectTouchedSessionIDsSince(sv, hookSnap, stats.TouchedSessionIDs)
+	}
 	return stats, nil
+}
+
+func collectTouchedSessionIDsFromKeys(keysIter map[string]struct{}, dst map[string]struct{}) map[string]struct{} {
+	for k := range keysIter {
+		if sid := extractSessionIDFromStateKey(k); sid != "" {
+			if dst == nil {
+				dst = make(map[string]struct{})
+			}
+			dst[sid] = struct{}{}
+		}
+	}
+	return dst
+}
+
+func collectTouchedSessionIDsSince(sv StateView, snap int, dst map[string]struct{}) map[string]struct{} {
+	if changed := stateViewChangedKeysSince(sv, snap); len(changed) > 0 {
+		return collectTouchedSessionIDsFromKeys(changed, dst)
+	}
+	return dst
+}
+
+func mergeTouchedSessionIDs(dst, src map[string]struct{}) map[string]struct{} {
+	if len(src) == 0 {
+		return dst
+	}
+	if dst == nil {
+		dst = make(map[string]struct{}, len(src))
+	}
+	for sid := range src {
+		dst[sid] = struct{}{}
+	}
+	return dst
+}
+
+func extractSessionIDFromStateKey(key string) string {
+	idx := strings.Index(key, protocol.SessionAddressPrefix)
+	if idx < 0 || len(key)-idx < len(protocol.SessionAddressPrefix)+32 {
+		return ""
+	}
+	sid, ok := protocol.SessionIDFromAddress(key[idx : idx+len(protocol.SessionAddressPrefix)+32])
+	if !ok {
+		return ""
+	}
+	return sid
 }
 
 func expireFutureOrders(sv StateView, height uint64) error {

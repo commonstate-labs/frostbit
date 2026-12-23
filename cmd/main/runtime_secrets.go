@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"crypto/mldsa"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
 	"runtime"
+	"strings"
 
 	"dex/nodekey"
 	"dex/utils"
@@ -42,6 +44,22 @@ func validateRuntimeSecretOptions(opts *runtimeOptions) error {
 	if opts.KeystorePasswordFD < -1 || (opts.KeystorePasswordFD >= 0 && opts.KeystorePasswordFD < 3) {
 		return fmt.Errorf("--keystore-password-fd must be -1 or an inherited descriptor >= 3")
 	}
+	if opts.PQPrivateKey != nil {
+		return fmt.Errorf("PQ private key must only be loaded from an approved runtime secret source")
+	}
+	if opts.PQKeyFD < -1 || (opts.PQKeyFD >= 0 && opts.PQKeyFD < 3) {
+		return fmt.Errorf("--pq-key-fd must be -1 or an inherited descriptor >= 3")
+	}
+	if opts.PQKeystorePasswordFD < -1 || (opts.PQKeystorePasswordFD >= 0 && opts.PQKeystorePasswordFD < 3) {
+		return fmt.Errorf("--pq-keystore-password-fd must be -1 or an inherited descriptor >= 3")
+	}
+	pqKeystore := strings.TrimSpace(opts.PQKeystorePath)
+	if pqKeystore != "" && opts.PQKeyFD >= 0 {
+		return fmt.Errorf("--pq-keystore and --pq-key-fd are mutually exclusive")
+	}
+	if pqKeystore == "" && opts.PQKeystorePasswordFD >= 0 {
+		return fmt.Errorf("--pq-keystore-password-fd requires --pq-keystore")
+	}
 	if opts.DeleteKeystoreImportSource {
 		if opts.KeystorePath == "" || opts.KeystoreImportFrom == "" {
 			return fmt.Errorf("--delete-keystore-import-source requires --keystore and --keystore-import-from")
@@ -62,10 +80,15 @@ func validateRuntimeSecretOptions(opts *runtimeOptions) error {
 	if err := validateDistinctSecretFDs(
 		runtimeSecretFD{"node private key", opts.PrivateKeyFD},
 		runtimeSecretFD{"keystore password", opts.KeystorePasswordFD},
+		runtimeSecretFD{"PQ private key", opts.PQKeyFD},
+		runtimeSecretFD{"PQ keystore password", opts.PQKeystorePasswordFD},
 		runtimeSecretFD{"arbitrage private key", opts.ArbitragePrivateKeyFD},
 		runtimeSecretFD{"FROST wrap key", opts.FrostWrapKeyFD},
 	); err != nil {
 		return err
+	}
+	if hasPQMinerSecret(opts) && !strings.EqualFold(strings.TrimSpace(opts.BootstrapMode), "latejoin") {
+		return fmt.Errorf("pq1 miner requires --bootstrap-mode=latejoin")
 	}
 
 	return validatePlatformSecretOptions(opts)
@@ -127,9 +150,87 @@ func loadRuntimeSecrets(opts *runtimeOptions) (err error) {
 		}
 		opts.FrostWrapKey = key
 	}
+	pqPriv, err := loadRuntimePQPrivateKey(opts)
+	if err != nil {
+		return err
+	}
+	if pqPriv != nil {
+		addr, err := effectiveNodeAddress(identity, pqPriv)
+		if err != nil {
+			return err
+		}
+		if err := validateExpectedAddress(opts.ExpectedAddress, addr); err != nil {
+			return err
+		}
+	}
 	opts.KeyManager = identity
+	opts.PQPrivateKey = pqPriv
 	opts.ArbitrageKeyManager = arbitrageIdentity
 	return nil
+}
+
+                                                                                                                     
+func loadRuntimePQPrivateKey(opts *runtimeOptions) (*mldsa.PrivateKey, error) {
+	if opts == nil {
+		return nil, nil
+	}
+	if opts.PQKeyFD >= 0 {
+		raw, err := readSecretFromFD(opts.PQKeyFD, maxPrivateKeyFDBytes, "pq-private-key")
+		if err != nil {
+			return nil, fmt.Errorf("read PQ private key FD: %w", err)
+		}
+		defer wipeBytes(raw)
+		seed, err := decodeExact32ByteHex(raw, "PQ seed")
+		if err != nil {
+			return nil, fmt.Errorf("parse PQ private key FD: %w", err)
+		}
+		defer wipeBytes(seed)
+		priv, _, _, err := utils.MLDSA65KeyFromSeed(seed)
+		if err != nil {
+			return nil, fmt.Errorf("initialize PQ private key: %w", err)
+		}
+		return priv, nil
+	}
+	ksPath := strings.TrimSpace(opts.PQKeystorePath)
+	if ksPath == "" {
+		return nil, nil
+	}
+	var password []byte
+	var err error
+	if opts.PQKeystorePasswordFD >= 3 {
+		password, err = nodekey.ReadPassphraseFD(opts.PQKeystorePasswordFD)
+	} else {
+		password, err = nodekey.ReadPassphraseTTY("PQ miner keystore passphrase: ")
+	}
+	defer wipeBytes(password)
+	if err != nil {
+		return nil, fmt.Errorf("read PQ keystore passphrase: %w", err)
+	}
+	priv, _, _, err := utils.LoadPrivateKeyFromKeystoreBytes(ksPath, password)
+	if err != nil {
+		return nil, fmt.Errorf("unlock PQ miner keystore: %w", err)
+	}
+	return priv, nil
+}
+
+func decodeExact32ByteHex(raw []byte, label string) ([]byte, error) {
+	fields := bytes.Fields(raw)
+	if len(fields) != 1 {
+		return nil, fmt.Errorf("%s expected exactly one hex token", label)
+	}
+	hexBytes := fields[0]
+	if bytes.HasPrefix(hexBytes, []byte("0x")) || bytes.HasPrefix(hexBytes, []byte("0X")) {
+		hexBytes = hexBytes[2:]
+	}
+	if len(hexBytes) != 64 {
+		return nil, fmt.Errorf("%s must contain exactly 64 hex characters", label)
+	}
+	out := make([]byte, 32)
+	if _, err := hex.Decode(out, hexBytes); err != nil {
+		wipeBytes(out)
+		return nil, fmt.Errorf("%s is not valid hex", label)
+	}
+	return out, nil
 }
 
                                                                            

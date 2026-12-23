@@ -9,6 +9,7 @@ import WithdrawClaimPanel from './components/frost/WithdrawClaimPanel.vue'
 import { signedResult, signedV4Result } from './withdrawClaimFixtures.test-helper'
 import { bitcoinTransactionID, RECEIVE_SWEEP_INTERFACE, WITHDRAW_INTERFACE, WITHDRAW_WITH_HANDOVERS_INTERFACE } from './withdrawClaim'
 import { ExternalWalletConnectionError } from './externalWallet'
+import { bridgeTaskState, isBridgeTaskActive, isBridgeTaskNeedsPoll, resetBridgeTasksForTest, setBridgeCapsuleContext, upsertBridgeTask } from './bridgeTaskStore'
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(), detail: vi.fn(), parts: vi.fn(), part: vi.fn(), receipt: vi.fn(), connect: vi.fn(), submit: vi.fn(), execution: vi.fn(), btcBroadcast: vi.fn(), cancel: vi.fn(), confirm: vi.fn(),
@@ -86,7 +87,7 @@ describe('two-stage withdrawal UI', () => {
     mocks.submit.mockResolvedValue(`0x${'aa'.repeat(32)}`)
     mocks.execution.mockResolvedValue({ state: 'unclaimed' })
   })
-  afterEach(() => { app?.unmount(); vi.useRealTimers(); vi.unstubAllGlobals() })
+  afterEach(() => { app?.unmount(); resetBridgeTasksForTest(); vi.useRealTimers(); vi.unstubAllGlobals() })
   it('shows v3 parent buckets and pages child links without treating the aggregate as one BTC artifact', async () => {
     mocks.fetch.mockResolvedValue({ ...signedResult(), chain: 'BTC', asset: 'br_btc', btc_protocol_version: 3, unallocated_amount: '0', claimed_amount: '0', signed_amount: '100000000', refunded_amount: '0', max_total_fee: '10000', committed_fee: '2000', max_parts: 4, next_part_seq: '5', raw_tx_hex: undefined, artifact_id: undefined })
     mocks.parts.mockResolvedValue({ parent_id: 'withdraw-alice-1', items: [{ job_id: 'btc-part-1', parent_id: 'withdraw-alice-1', part_seq: '1', status: 'SIGNED', gross_amount: '25000000', fee_amount: '500', vault_id: 0 }], limit: 50, has_more: false })
@@ -539,5 +540,135 @@ describe('two-stage withdrawal UI', () => {
     expect(box.textContent).toContain('Vault #1')
     expect(box.textContent).toContain(targetV4)
     expect(box.querySelector('textarea')?.value).toBe(sweep.receive_sweep_calldata)
+  })
+
+  it('tracks own withdrawals in bridge capsule and never stores foreign withdrawals (and purges polluted cache)', async () => {
+    const owner = mocks.wallet.address
+    const other = '0x6130fba777fd8cd79fdf78039e27721a258f5ad0'
+    const raw = `02000000000101${'11'.repeat(32)}0000000000ffffffff01010000000000000001510101aa00000000`
+    const txid = bitcoinTransactionID(raw)
+    setBridgeCapsuleContext({ address: owner, node: 'node-1', activeTab: 'overview', origin: 'http://test' })
+
+                                                                                     
+    upsertBridgeTask({ id: 'wd-req-foreign', kind: 'withdraw', chain: 'BTC', withdrawId: 'withdraw-foreign', requestTxId: 'req-foreign', phase: 'signed_btc' })
+    expect(bridgeTaskState.tasks).toHaveLength(1)
+    mocks.fetch.mockResolvedValue({
+      ...signedResult(), status: 'SIGNED', withdraw_id: 'withdraw-foreign', request_tx_id: 'req-foreign', requester: other,
+      chain: 'BTC', asset: 'btc', amount: '10000', requested_amount: '10000', network_fee: '2687', received_amount: '7313',
+      receiver: 'bc1qrfkvflhv24x9gmuznrk34zqs086ryyjd3suadc', btc_network: 'mainnet', raw_tx_hex: raw, txid, dependencies: [],
+    })
+    mount('withdraw-foreign'); await flush()
+    expect(bridgeTaskState.tasks).toHaveLength(0)
+
+                                                                                                                
+    app?.unmount()
+    mocks.fetch.mockResolvedValue({
+      ...signedResult(), status: 'SIGNED', withdraw_id: 'withdraw-own', request_tx_id: 'req-own', requester: owner.toUpperCase(),
+      chain: 'BTC', asset: 'btc', amount: '10000', requested_amount: '10000', network_fee: '2687', received_amount: '7313',
+      receiver: 'bc1qrfkvflhv24x9gmuznrk34zqs086ryyjd3suadc', btc_network: 'mainnet', raw_tx_hex: raw, txid, dependencies: [],
+    })
+    mount('withdraw-own'); await flush()
+    expect(bridgeTaskState.tasks).toHaveLength(1)
+    expect(bridgeTaskState.tasks[0]!.phase).toBe('signed_btc')
+    expect(isBridgeTaskActive(bridgeTaskState.tasks[0]!)).toBe(true)
+    expect(isBridgeTaskNeedsPoll(bridgeTaskState.tasks[0]!)).toBe(false)
+  })
+
+  it('guards external execution, failed receipts, missing requester, and BTC v3 child views against capsule pollution', async () => {
+    const owner = mocks.wallet.address
+    const other = '0x6130fba777fd8cd79fdf78039e27721a258f5ad0'
+    setBridgeCapsuleContext({ address: owner, node: 'node-1', activeTab: 'overview', origin: 'http://test' })
+
+                                                           
+    mocks.fetch.mockResolvedValue(signedResult({ requester: other }))
+    mocks.execution.mockResolvedValue({ state: 'executed' })
+    let root = mount(); await flush()
+    await click(button(root, 'Connect Browser EVM wallet'))
+    expect(bridgeTaskState.tasks).toHaveLength(0)
+
+                                                                           
+    app?.unmount()
+    upsertBridgeTask({ id: 'wd-request-alice', kind: 'withdraw', chain: 'ETH', withdrawId: 'withdraw-alice-1', requestTxId: 'request-alice', phase: 'ready_to_claim' })
+    mocks.fetch.mockResolvedValue(signedResult({ requester: owner }))
+    root = mount(); await flush()
+    await click(button(root, 'Connect Browser EVM wallet'))
+    expect(bridgeTaskState.tasks[0]!.phase).toBe('completed')
+
+                                                                                             
+    app?.unmount(); resetBridgeTasksForTest()
+    setBridgeCapsuleContext({ address: owner, node: 'node-1', activeTab: 'overview', origin: 'http://test' })
+    mocks.receipt.mockResolvedValue({ tx_id: 'request-foreign-fail', status: 'FAILED', error: 'insufficient balance' })
+    mountRequest('request-foreign-fail'); await flush()
+    expect(bridgeTaskState.tasks).toHaveLength(0)
+
+    app?.unmount()
+    upsertBridgeTask({ id: 'wd-request-own-fail', kind: 'withdraw', chain: 'ETH', requestTxId: 'request-own-fail', phase: 'submitted' })
+    mocks.receipt.mockResolvedValue({ tx_id: 'request-own-fail', status: 'FAILED', error: 'reverted' })
+    mountRequest('request-own-fail'); await flush()
+    expect(bridgeTaskState.tasks[0]!.phase).toBe('failed')
+
+                                                                                        
+    app?.unmount(); resetBridgeTasksForTest()
+    setBridgeCapsuleContext({ address: owner, node: 'node-1', activeTab: 'overview', origin: 'http://test' })
+    mocks.fetch.mockResolvedValue({ version: 1, status: 'SIGNING', withdraw_id: 'legacy-no-req', request_tx_id: 'req-legacy', chain: 'BTC', asset: 'btc', amount: '10000', receiver: 'bc1qrfkvflhv24x9gmuznrk34zqs086ryyjd3suadc' })
+    mount('legacy-no-req'); await flush()
+    expect(bridgeTaskState.tasks).toHaveLength(0)
+
+    app?.unmount()
+    upsertBridgeTask({ id: 'wd-req-legacy', kind: 'withdraw', chain: 'BTC', withdrawId: 'legacy-no-req', requestTxId: 'req-legacy', phase: 'queued' })
+    mount('legacy-no-req'); await flush()
+    expect(bridgeTaskState.tasks[0]!.phase).toBe('processing')
+
+                                                                           
+    app?.unmount(); resetBridgeTasksForTest()
+    setBridgeCapsuleContext({ address: owner, node: 'node-1', activeTab: 'overview', origin: 'http://test' })
+    upsertBridgeTask({ id: 'wd-req-parent', kind: 'withdraw', chain: 'BTC', withdrawId: 'withdraw-parent', requestTxId: 'req-parent', phase: 'processing' })
+    mocks.part.mockResolvedValue({
+      version: 1, btc_protocol_version: 3, status: 'CLAIMED', withdraw_id: 'withdraw-parent', request_tx_id: 'req-parent',
+      job_id: 'part-job-1', requester: owner, chain: 'BTC', asset: 'btc', amount: '5000',
+      receiver: 'bc1qrfkvflhv24x9gmuznrk34zqs086ryyjd3suadc', btc_network: 'mainnet',
+    })
+    const partRoot = document.createElement('div')
+    app = createApp({ render: () => h(WithdrawClaimPanel, { node: 'node-1', jobId: 'part-job-1' }) })
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }))
+    app.mount(partRoot)
+    await flush()
+    expect(bridgeTaskState.tasks).toHaveLength(1)
+    expect(bridgeTaskState.tasks[0]!.phase).toBe('processing')
+  })
+
+  it('links BTC receiver address to mempool.space when network is valid and falls back to plain text otherwise', async () => {
+    const mainAddr = 'bc1qrfkvflhv24x9gmuznrk34zqs086ryyjd3suadc'
+    const testAddr = 'tb1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq0l98cr'
+    mocks.fetch.mockResolvedValue({
+      version: 1, status: 'QUEUED', withdraw_id: 'btc-main', request_tx_id: 'req-main', chain: 'BTC', asset: 'btc',
+      amount: '10000', receiver: mainAddr, btc_network: 'mainnet',
+    })
+    let root = mount('btc-main'); await flush()
+    const mainLink = root.querySelector<HTMLAnchorElement>(`a[href="https://mempool.space/address/${mainAddr}"]`)
+    expect(mainLink).not.toBeNull()
+    expect(mainLink?.getAttribute('target')).toBe('_blank')
+    expect(mainLink?.getAttribute('rel')).toBe('noopener noreferrer')
+    expect(mainLink?.textContent).toBe(mainAddr)
+
+    app?.unmount()
+    mocks.fetch.mockResolvedValue({
+      version: 1, status: 'QUEUED', withdraw_id: 'btc-test', request_tx_id: 'req-test', chain: 'BTC', asset: 'btc',
+      amount: '10000', receiver: testAddr, btc_network: 'testnet',
+    })
+    root = mount('btc-test'); await flush()
+    expect(root.querySelector(`a[href="https://mempool.space/testnet/address/${testAddr}"]`)).not.toBeNull()
+
+                                                                                        
+    for (const [id, payload] of [
+      ['btc-nonet', { version: 1, status: 'QUEUED', withdraw_id: 'btc-nonet', chain: 'BTC', asset: 'btc', amount: '10000', receiver: mainAddr }],
+      ['btc-regtest', { version: 1, status: 'QUEUED', withdraw_id: 'btc-regtest', chain: 'BTC', asset: 'btc', amount: '10000', receiver: 'bcrt1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdku202', btc_network: 'regtest' }],
+      ['withdraw-alice-1', signedResult()],
+    ] as const) {
+      app?.unmount()
+      mocks.fetch.mockResolvedValue(payload)
+      root = mount(id); await flush()
+      expect(root.querySelector('a[href*="mempool.space/address/"]')).toBeNull()
+    }
   })
 })

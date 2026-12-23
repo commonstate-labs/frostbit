@@ -122,6 +122,13 @@ func TestLocalFutureLeavesManualOrderAndMarginAlone(t *testing.T) {
 	manual(&taker, f.nodes[1], localFutureOpen, "")
 	posKey := keys.KeyFutureOwnerPairSidePosition(node.Address, maker.pair.pairKey(), int32(maker.side()))
 	position, err := f.db.Get(posKey)
+	if len(position) == 0 {
+		if pairs, scanErr := f.db.ScanKVWithLimitOrdered(keys.KeyFuturePosFIFOPrefix(node.Address, maker.pair.pairKey(), int32(maker.side())), 1, false); scanErr == nil && len(pairs) > 0 {
+			position, err = pairs[0].Value, nil
+		} else if err == nil {
+			err = scanErr
+		}
+	}
 	if err != nil || len(position) == 0 {
 		t.Fatalf("position: %s/%v", position, err)
 	}

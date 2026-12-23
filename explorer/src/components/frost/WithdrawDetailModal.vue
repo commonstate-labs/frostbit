@@ -5,6 +5,7 @@ import mermaid from 'mermaid'
 import type { FrostWithdrawDetailResponse, FrostWithdrawQueueItem, WithdrawResult } from '../../types'
 import { fetchFrostWithdrawDetail, fetchTokens } from '../../api'
 import { formatAssetAmount, assetMetadataForAddress, needsAssetIdentity } from '../../assetMetadata'
+import { btcAddressExplorerURL } from '../../btcAddressExplorer'
 import AssetIcon from '../AssetIcon.vue'
 import WithdrawClaimPanel from './WithdrawClaimPanel.vue'
 
@@ -40,6 +41,12 @@ const displayItem = computed(() => {
     chain: item.chain || result.chain, status: item.status || result.status,
     amount: item.amount || result.amount, to: item.to || result.receiver,
   } : item
+})
+const receiverExplorerURL = computed(() => {
+  const item = displayItem.value
+  const result = claimResult.value
+  return item && item.chain.toUpperCase() === 'BTC' && result?.withdraw_id === item.withdraw_id
+    ? btcAddressExplorerURL(item.to, result.btc_network) : ''
 })
 const batchTargetText = computed(() => {
   const req = Number(displayItem.value?.request_height || 0)
@@ -372,7 +379,8 @@ function runtimeStatusClass(status: string): string {
               </div>
               <div class="info-card">
                 <span class="info-label">{{ t('withdrawDetail.receiver') }}</span>
-                <span class="info-val mono text-gray-400">{{ displayItem.to }}</span>
+                <a v-if="receiverExplorerURL" class="info-val mono receiver-link" :href="receiverExplorerURL" target="_blank" rel="noopener noreferrer" :title="t('dkg.utxoOpenAddress')">{{ displayItem.to }}</a>
+                <span v-else class="info-val mono text-gray-400">{{ displayItem.to }}</span>
               </div>
               <div class="info-card">
                 <span class="info-label">{{ t('withdrawQueue.jobVaultId') }}</span>
@@ -683,6 +691,8 @@ function runtimeStatusClass(status: string): string {
 .info-val {
   font-size: 0.9rem;
 }
+.receiver-link { color: #a5b4fc; text-decoration: underline; text-underline-offset: 2px; word-break: break-all; }
+.receiver-link:hover { color: #c7d2fe; }
 
 .status-val {
   display: inline-flex;

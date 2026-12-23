@@ -2,6 +2,8 @@ package indexdb
 
 import (
 	"dex/pb"
+	"dex/protocol"
+	"fmt"
 )
 
                                                
@@ -104,6 +106,20 @@ func extractTxType(tx *pb.AnyTx) string {
 		return "FutureOrderCancel"
 	case *pb.AnyTx_MinerInfoTx:
 		return "MinerInfo"
+	case *pb.AnyTx_GovProposalTx:
+		return "GovProposal"
+	case *pb.AnyTx_GovVoteTx:
+		return "GovVote"
+	case *pb.AnyTx_SessionCreateTx:
+		return "SessionCreate"
+	case *pb.AnyTx_SessionFundTx:
+		return "SessionFund"
+	case *pb.AnyTx_SessionWithdrawTx:
+		return "SessionWithdraw"
+	case *pb.AnyTx_SessionRevokeTx:
+		return "SessionRevoke"
+	case *pb.AnyTx_OracleReportTx:
+		return "OracleReport"
 	}
 	return "Unknown"
 }
@@ -163,6 +179,20 @@ func extractToAndValue(tx *pb.AnyTx) (toAddress, value string) {
 		return "", c.BurnTokenTx.Amount
 	case *pb.AnyTx_TransferOwnershipTx:
 		return c.TransferOwnershipTx.NewOwner, ""
+	case *pb.AnyTx_SessionCreateTx:
+		return "", fmt.Sprintf("%d pairs", len(c.SessionCreateTx.AllowedPairs))
+	case *pb.AnyTx_SessionFundTx:
+		return protocol.SessionAddressFromID(c.SessionFundTx.SessionId), fmt.Sprintf("%d assets", len(c.SessionFundTx.Funds))
+	case *pb.AnyTx_SessionWithdrawTx:
+		return protocol.SessionAddressFromID(c.SessionWithdrawTx.SessionId), fmt.Sprintf("%d assets", len(c.SessionWithdrawTx.Funds))
+	case *pb.AnyTx_SessionRevokeTx:
+		return protocol.SessionAddressFromID(c.SessionRevokeTx.SessionId), ""
+	case *pb.AnyTx_OracleReportTx:
+		return "", fmt.Sprintf("round %d (%d quotes)", c.OracleReportTx.Round, len(c.OracleReportTx.Quotes))
+	case *pb.AnyTx_GovProposalTx:
+		return "", c.GovProposalTx.Title
+	case *pb.AnyTx_GovVoteTx:
+		return fmt.Sprintf("#%d", c.GovVoteTx.ProposalId), c.GovVoteTx.Option.String()
 	}
 	return "", ""
 }

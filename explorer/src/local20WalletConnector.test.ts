@@ -161,3 +161,65 @@ it('discovers third-party EIP-6963 wallets, blocks unsafe SVG/HTTP icons, and co
     localStorage.clear()
   }
 })
+
+it('stays fail-closed before /api/wallet/network resolves, then restores once without duplicate session mounts', async () => {
+  vi.resetModules()
+  const prodOrigin = window.location.origin
+  localStorage.setItem('dex_local20_wallet_id', 'okx')
+  const okx = mockProvider(carol, '0x1')
+  window.okxwallet = okx
+  let finishNetwork!: (response: Response) => void
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { finishNetwork = resolve })))
+
+  const network = await import('./local20Network')
+  const wallet = await import('./local20Wallet')
+  const { default: Connector } = await import('./components/Local20WalletConnector.vue')
+  const loading = network.loadLocal20Network()
+
+  const app = createApp(Connector)
+  app.use(createI18n({ legacy: false, locale: 'en' }))
+  const root = document.createElement('div')
+  document.body.appendChild(root)
+  app.mount(root)
+  const trigger = root.querySelector<HTMLButtonElement>('.icon-menu-trigger')!
+
+  try {
+                                                                                                             
+    await nextTick()
+    expect(okx.request).not.toHaveBeenCalled()
+    trigger.click()
+    await nextTick()
+    root.querySelector<HTMLButtonElement>('[aria-label="Connect OKX Wallet"]')!.click()
+    await vi.waitFor(() => expect(root.querySelector('.local-wallet-error')?.textContent).toContain('not configured'))
+    expect(okx.request).not.toHaveBeenCalled()
+
+                                                                                                                   
+    finishNetwork(Response.json({
+      enabled: true, chain_id: 51025, network_name: 'FrostBit',
+      public_origin: prodOrigin, rpc_url: `${prodOrigin}/rpc`,
+      wallet_node: '203.0.113.10:6000', expected_node_address: '0x18e543e347cf217dc43efda22667e40c22e56732',
+    }))
+    await loading
+    await vi.waitFor(() => expect(trigger.querySelector('.local-wallet-address')?.textContent).toBe('0x333333…333333'))
+    expect(okx.request.mock.calls.map(c => c[0].method)).toEqual(['eth_accounts', 'eth_chainId'])
+    expect(root.querySelector('.local-wallet-error')).toBeNull()
+
+                                                                                
+    const callsBeforeObs = okx.request.mock.calls.length
+    network.setLocal20ObservationNodes(['203.0.113.11:6000'], true)
+    await nextTick()
+    expect(okx.request).toHaveBeenCalledTimes(callsBeforeObs)
+
+                                                                      
+    trigger.click()
+    await nextTick()
+    expect(root.querySelector('[aria-label="Switch to FrostBit"]')).not.toBeNull()
+  } finally {
+    wallet.disconnectLocal20Wallet()
+    app.unmount()
+    root.remove()
+    localStorage.clear()
+    delete window.okxwallet
+    vi.unstubAllGlobals()
+  }
+})

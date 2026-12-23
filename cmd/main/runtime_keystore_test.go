@@ -6,7 +6,7 @@ import (
 )
 
 func emptySecretOptions() runtimeOptions {
-	return runtimeOptions{PrivateKeyFD: -1, KeystorePasswordFD: -1, ArbitragePrivateKeyFD: -1, FrostWrapKeyFD: -1}
+	return runtimeOptions{PrivateKeyFD: -1, KeystorePasswordFD: -1, PQKeyFD: -1, PQKeystorePasswordFD: -1, ArbitragePrivateKeyFD: -1, FrostWrapKeyFD: -1}
 }
 func TestRuntimeKeystoreRejectsConflictingAndInvalidSources(t *testing.T) {
 	cases := []struct {

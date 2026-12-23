@@ -215,7 +215,7 @@ func authorizeWithdrawCancellation(sv StateView, cancel *pb.FrostWithdrawCancelT
 	if originalBase.ChainId != cancel.Base.ChainId {
 		return "", errors.New("original withdrawal chain_id mismatch")
 	}
-	if err := txverify.Verify(&original, cancel.Base.ChainId); err != nil {
+	if err := txverify.VerifyAtHeight(&original, cancel.Base.ChainId, cancel.Base.ExecutedHeight); err != nil {
 		return "", fmt.Errorf("invalid original withdrawal signature: %w", err)
 	}
 	if originalBase.TxId != withdraw.TxID {

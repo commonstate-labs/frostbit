@@ -3,6 +3,7 @@ package vm
 import (
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/rent"
 	"encoding/json"
 	"fmt"
@@ -35,6 +36,13 @@ func (h *TransferTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *Rece
 			Status: "FAILED",
 			Error:  "invalid transfer transaction",
 		}, fmt.Errorf("invalid transfer transaction")
+	}
+	if protocol.IsSessionAddress(transfer.To) {
+		return nil, &Receipt{
+			TxID:   transfer.Base.TxId,
+			Status: "FAILED",
+			Error:  "cannot transfer directly to session custody address",
+		}, fmt.Errorf("cannot transfer directly to session custody address")
 	}
 
 	                     

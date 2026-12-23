@@ -85,7 +85,7 @@ func init() {
 		body := variant.Message()
 		action := &walletAction{name: name, oneof: variant, base: body.Fields().ByName("base")}
 		if spec.OwnerPath != "" {
-			action.owner = compileActionPath(body, spec.OwnerPath)
+			action.owner = compileActionPath(body, spec.OwnerPath, "string")
 			if action.owner[len(action.owner)-1].Kind() != protoreflect.StringKind {
 				panic("invalid wallet action owner: " + name)
 			}
@@ -112,7 +112,7 @@ func init() {
 					panic("duplicate wallet action target: " + name + "." + targetPath)
 				}
 				mapped[targetPath] = true
-				path := compileActionPath(body, targetPath)
+				path := compileActionPath(body, targetPath, kind)
 				if _, err := f.parse(path[len(path)-1], field[3]); err != nil && kind != "positiveUint" {
 					panic(fmt.Sprintf("invalid wallet action field %s.%s: %v", name, key, err))
 				}
@@ -133,19 +133,24 @@ func init() {
 		typeHash: crypto.Keccak256Hash([]byte("IssueToken(address account,string feeFB,uint64 nonce,uint64 validUntilHeight,string totalSupply,string canMint,string canFreeze,string canBurn)"))}
 }
 
-func compileActionPath(message protoreflect.MessageDescriptor, path string) actionFieldPath {
+func compileActionPath(message protoreflect.MessageDescriptor, path, kind string) actionFieldPath {
 	parts := strings.Split(path, ".")
 	result := make(actionFieldPath, 0, len(parts))
-	for _, part := range parts {
+	for i, part := range parts {
 		if message == nil {
 			panic("invalid wallet action path: " + path)
 		}
 		field := message.Fields().ByName(protoreflect.Name(part))
-		if field == nil || field.IsList() || field.IsMap() {
+		isFinalList := i == len(parts)-1 && (kind == "csv" || kind == "funds")
+		if field == nil || field.IsMap() || (field.IsList() && !isFinalList) {
 			panic("invalid wallet action path: " + path)
 		}
 		result = append(result, field)
-		message = field.Message()
+		if !field.IsList() {
+			message = field.Message()
+		} else {
+			message = nil
+		}
 	}
 	return result
 }
@@ -157,6 +162,50 @@ func (p actionFieldPath) set(message protoreflect.Message, value protoreflect.Va
 	message.Set(p[len(p)-1], value)
 }
 
+func (p actionFieldPath) setList(message protoreflect.Message, kind, raw string) error {
+	for _, field := range p[:len(p)-1] {
+		message = message.Mutable(field).Message()
+	}
+	fd := p[len(p)-1]
+	list := message.Mutable(fd).List()
+	list.Truncate(0)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	switch kind {
+	case "csv":
+		if len(parts) > protocol.MaxSessionAllowedPairs {
+			return fmt.Errorf("too many list items")
+		}
+		for _, item := range parts {
+			if item == "" || strings.TrimSpace(item) != item {
+				return fmt.Errorf("invalid csv item")
+			}
+			list.Append(protoreflect.ValueOfString(item))
+		}
+		return nil
+	case "funds":
+		if len(parts) > protocol.MaxSessionFundsPerTx {
+			return fmt.Errorf("too many fund items")
+		}
+		for _, item := range parts {
+			tok, amt, ok := strings.Cut(item, ":")
+			if !ok || tok == "" || !validWalletAmount(amt) || strings.Contains(amt, ":") {
+				return fmt.Errorf("invalid fund entry %q", item)
+			}
+			elem := list.NewElement()
+			m := elem.Message()
+			m.Set(m.Descriptor().Fields().ByName("token"), protoreflect.ValueOfString(tok))
+			m.Set(m.Descriptor().Fields().ByName("amount"), protoreflect.ValueOfString(amt))
+			list.Append(elem)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported list kind %s", kind)
+	}
+}
+
 func (p actionFieldPath) get(message protoreflect.Message) protoreflect.Value {
 	for _, field := range p[:len(p)-1] {
 		message = message.Get(field).Message()
@@ -164,11 +213,34 @@ func (p actionFieldPath) get(message protoreflect.Message) protoreflect.Value {
 	return message.Get(p[len(p)-1])
 }
 
+func (f walletActionField) maxLen() int {
+	switch f.name {
+	case "evidence":
+		return 4096
+	case "sessionPubKey":
+		return 4098                             
+	case "allowedPairs":
+		return 4608               
+	case "initialFunds", "funds":
+		return 2560               
+	default:
+		return pb.MaxStringLen
+	}
+}
+
 func (f walletActionField) parse(field protoreflect.FieldDescriptor, value string) (protoreflect.Value, error) {
-	if len(value) > pb.MaxStringLen && !(f.name == "evidence" && len(value) <= 4096) || !utf8.ValidString(value) {
+	if len(value) > f.maxLen() || !utf8.ValidString(value) {
 		return protoreflect.Value{}, fmt.Errorf("invalid parameter size or encoding")
 	}
 	switch f.kind {
+	case "csv":
+		if field.IsList() && field.Kind() == protoreflect.StringKind {
+			return protoreflect.ValueOfString(value), nil
+		}
+	case "funds":
+		if field.IsList() && field.Kind() == protoreflect.MessageKind {
+			return protoreflect.ValueOfString(value), nil
+		}
 	case "string", "fb":
 		if field.Kind() == protoreflect.StringKind {
 			if f.kind == "fb" && (len(value) == 0 || len(value) > 78 || !canonicalDigits(value)) {
@@ -265,6 +337,23 @@ func (f walletActionField) read(body protoreflect.Message) string {
 		return ""
 	case "hex":
 		return "0x" + hex.EncodeToString(value.Bytes())
+	case "csv":
+		list := value.List()
+		out := make([]string, list.Len())
+		for i := 0; i < list.Len(); i++ {
+			out[i] = list.Get(i).String()
+		}
+		return strings.Join(out, ",")
+	case "funds":
+		list := value.List()
+		out := make([]string, list.Len())
+		for i := 0; i < list.Len(); i++ {
+			m := list.Get(i).Message()
+			tok := m.Get(m.Descriptor().Fields().ByName("token")).String()
+			amt := m.Get(m.Descriptor().Fields().ByName("amount")).String()
+			out[i] = tok + ":" + amt
+		}
+		return strings.Join(out, ",")
 	default:
 		return value.String()
 	}
@@ -284,10 +373,10 @@ func walletActionUint(text string) (uint64, bool) {
 
 func projectWalletAction(chainID uint64, intent Local20WalletActionIntent) (*pb.AnyTx, common.Hash, error) {
 	action := walletActions[intent.Action]
-	return projectWalletActionWithSpec(chainID, intent, action)
+	return projectWalletActionWithSpec(chainID, intent, action, protocol.V11ActivationHeight(chainID) > 0)
 }
 
-func projectWalletActionWithSpec(chainID uint64, intent Local20WalletActionIntent, action *walletAction) (*pb.AnyTx, common.Hash, error) {
+func projectWalletActionWithSpec(chainID uint64, intent Local20WalletActionIntent, action *walletAction, v11Active bool) (*pb.AnyTx, common.Hash, error) {
 	domainHash, err := walletDomainHash(chainID)
 	if err != nil {
 		return nil, common.Hash{}, err
@@ -295,7 +384,7 @@ func projectWalletActionWithSpec(chainID uint64, intent Local20WalletActionInten
 	if action == nil || len(intent.Fields) != len(action.fields) {
 		return nil, common.Hash{}, fmt.Errorf("invalid or unsupported wallet action")
 	}
-	if !protocol.IsCanonicalAccountAddress(intent.Account) {
+	if !protocol.IsCanonicalEVMAddress(intent.Account) {
 		return nil, common.Hash{}, fmt.Errorf("invalid wallet account")
 	}
 	nonce, validNonce := walletActionUint(intent.Nonce)
@@ -330,6 +419,15 @@ func projectWalletActionWithSpec(chainID uint64, intent Local20WalletActionInten
 			return nil, common.Hash{}, fmt.Errorf("missing wallet parameter %s", field.name)
 		}
 		for _, path := range field.paths {
+			if field.kind == "csv" || field.kind == "funds" {
+				if _, err := field.parse(path[len(path)-1], value); err != nil {
+					return nil, common.Hash{}, err
+				}
+				if err := path.setList(body, field.kind, value); err != nil {
+					return nil, common.Hash{}, err
+				}
+				continue
+			}
 			parsed, err := field.parse(path[len(path)-1], value)
 			if err != nil {
 				return nil, common.Hash{}, err
@@ -342,10 +440,13 @@ func projectWalletActionWithSpec(chainID uint64, intent Local20WalletActionInten
 		hash := crypto.Keccak256Hash([]byte(value))
 		copy(encoded[(5+index)*32:], hash[:])
 	}
-	if err := validateAccountDestination(tx); err != nil {
+	if err := validateAccountDestination(tx, v11Active); err != nil {
 		return nil, common.Hash{}, err
 	}
-	if err := validateAssetReferences(tx); err != nil {
+	if !v11Active && (isV11OnlyTransaction(tx) || protocol.IsCanonicalPQAddress(intent.Account)) {
+		return nil, common.Hash{}, fmt.Errorf("v1.1 features are not active at this chain or block height")
+	}
+	if err := validateAssetReferences(tx, v11Active); err != nil {
 		return nil, common.Hash{}, err
 	}
 	if transfer := tx.GetTransaction(); transfer != nil && !validWalletAmount(transfer.Amount) {
@@ -415,11 +516,16 @@ func BuildLocal20WalletAction(intent Local20WalletActionIntent, signature []byte
                                                                                         
                                                            
 func BuildWalletActionForChain(chainID uint64, intent Local20WalletActionIntent, signature []byte) (*pb.AnyTx, error) {
-	return buildWalletActionWithSpec(chainID, intent, signature, walletActions[intent.Action])
+	return buildWalletActionWithSpec(chainID, intent, signature, walletActions[intent.Action], protocol.V11ActivationHeight(chainID) > 0)
 }
 
-func buildWalletActionWithSpec(chainID uint64, intent Local20WalletActionIntent, signature []byte, action *walletAction) (*pb.AnyTx, error) {
-	tx, digest, err := projectWalletActionWithSpec(chainID, intent, action)
+                                                                                                                 
+func BuildWalletActionForChainAtHeight(chainID, blockHeight uint64, intent Local20WalletActionIntent, signature []byte) (*pb.AnyTx, error) {
+	return buildWalletActionWithSpec(chainID, intent, signature, walletActions[intent.Action], protocol.V11Active(chainID, blockHeight))
+}
+
+func buildWalletActionWithSpec(chainID uint64, intent Local20WalletActionIntent, signature []byte, action *walletAction, v11Active bool) (*pb.AnyTx, error) {
+	tx, digest, err := projectWalletActionWithSpec(chainID, intent, action, v11Active)
 	if err != nil {
 		return nil, err
 	}
@@ -443,7 +549,7 @@ func buildWalletActionWithSpec(chainID uint64, intent Local20WalletActionIntent,
 	return tx, nil
 }
 
-func verifyLocal20WalletAction(tx *pb.AnyTx, expectedChainID uint64, legacyMetadata bool) error {
+func verifyLocal20WalletAction(tx *pb.AnyTx, expectedChainID uint64, legacyMetadata, v11Active bool) error {
 	if !protocol.ExternalWalletActive(expectedChainID) {
 		return fmt.Errorf("typed wallet action is not active for chain %d", expectedChainID)
 	}
@@ -465,7 +571,7 @@ func verifyLocal20WalletAction(tx *pb.AnyTx, expectedChainID uint64, legacyMetad
 	projected, err := buildWalletActionWithSpec(expectedChainID, Local20WalletActionIntent{
 		Account: base.FromAddress, Action: action.name, Fields: fields,
 		Nonce: strconv.FormatUint(base.Nonce, 10), ValidUntilHeight: strconv.FormatUint(base.WalletValidUntilHeight, 10),
-	}, base.Signature, action)
+	}, base.Signature, action, v11Active)
 	if err != nil {
 		return err
 	}

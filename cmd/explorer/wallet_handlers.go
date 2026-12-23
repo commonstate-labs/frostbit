@@ -25,6 +25,7 @@ import (
 	frostchain "dex/frost/chain"
 	"dex/pb"
 	"dex/protocol"
+	"dex/queryevents"
 	"dex/utils"
 
 	"github.com/btcsuite/btcd/chaincfg"
@@ -94,17 +95,25 @@ func (s *server) handleWalletSubmitTx(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) relayWalletTx(ctx context.Context, node string, txBytes []byte) error {
+	_, err := s.relayWalletWithPreview(ctx, node, txBytes, false)
+	return err
+}
+
+func (s *server) relayWalletWithPreview(ctx context.Context, node string, txBytes []byte, preview bool) (string, error) {
 	nodeURL := "https://" + node + "/tx"
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, nodeURL, bytes.NewReader(txBytes))
 	if err != nil {
-		return err
+		return "", err
 	}
 	httpReq.Header.Set("Content-Type", "application/x-protobuf")
 	httpReq.Header.Set("X-DEX-Wait-Admission", "1")
+	if preview {
+		httpReq.Header.Set(queryevents.PreviewHeader, "1")
+	}
 
 	resp, err := s.nodeDo(httpReq)
 	if err != nil {
-		return fmt.Errorf("node request failed: %w", err)
+		return "", fmt.Errorf("node request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -114,10 +123,16 @@ func (s *server) relayWalletTx(ctx context.Context, node string, txBytes []byte)
 		if detail == "" {
 			detail = resp.Status
 		}
-		return fmt.Errorf("node rejected tx: %s", detail)
+		return "", fmt.Errorf("node rejected tx: %s", detail)
 	}
 
-	return nil
+	ticket := resp.Header.Get(queryevents.PreviewHeader)
+	if preview && len(ticket) == 32 {
+		if _, err := hex.DecodeString(ticket); err == nil {
+			return ticket, nil
+		}
+	}
+	return "", nil
 }
 
                                                                                                                                                                                                     

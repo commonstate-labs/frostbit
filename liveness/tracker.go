@@ -5,6 +5,7 @@ import (
 	"dex/keys"
 	"dex/logs"
 	"dex/protocol"
+	statedb "dex/stateDB"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1602,6 +1603,11 @@ func (t *Tracker) loadFromDB() {
 	_ = t.loadFromDBMode(false)
 }
 
+                                                                      
+func isMissingLivenessRecord(err error) bool {
+	return errors.Is(err, statedb.ErrNotFound) || errors.Is(err, pebble.ErrNotFound)
+}
+
 func (t *Tracker) loadFromDBMode(strict bool) error {
 	if t.db == nil {
 		return nil
@@ -1625,14 +1631,14 @@ func (t *Tracker) loadFromDBMode(strict bool) error {
 		} else if strict {
 			return fmt.Errorf("decode liveness global: %w", err)
 		}
-	} else if strict && err != nil && !errors.Is(err, pebble.ErrNotFound) {
+	} else if strict && err != nil && !isMissingLivenessRecord(err) {
 		return fmt.Errorf("read liveness global: %w", err)
 	}
 
 	                           
 	for idx := uint32(0); idx < t.nextIndex; idx++ {
 		data, err := t.db.Get(keys.KeyLivenessMiner(idx))
-		if strict && err != nil && !errors.Is(err, pebble.ErrNotFound) {
+		if strict && err != nil && !isMissingLivenessRecord(err) {
 			return fmt.Errorf("read liveness miner %d: %w", idx, err)
 		}
 		if err != nil || len(data) == 0 {
@@ -1652,7 +1658,7 @@ func (t *Tracker) loadFromDBMode(strict bool) error {
 	                     
 	for idx := uint32(0); idx < t.nextIndex; idx++ {
 		data, err := t.db.Get(keys.KeyLivenessCounter(idx))
-		if strict && err != nil && !errors.Is(err, pebble.ErrNotFound) {
+		if strict && err != nil && !isMissingLivenessRecord(err) {
 			return fmt.Errorf("read liveness counter %d: %w", idx, err)
 		}
 		if err != nil || len(data) == 0 {

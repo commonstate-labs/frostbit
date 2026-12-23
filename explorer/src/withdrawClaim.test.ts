@@ -167,4 +167,18 @@ describe('local withdrawal result validation', () => {
     })).toThrow('does not wrap')
     expect(() => validateWithdrawResult({ ...signedV4Result({ is_vault_sweep: true }), receive_sweep_calldata: sweep.receive_sweep_calldata })).toThrow('V3 vault sweep')
   })
+
+  it('builds BTC tx explorer URLs via normalized mempool base URLs and fails closed', () => {
+    const hash = 'ab'.repeat(32)
+    const btc = (btc_network?: string): WithdrawResult => ({
+      version: 1, status: 'SIGNED', withdraw_id: 'w1', chain: 'BTC', asset: 'btc', amount: '10000', receiver: 'bc1qrfkvflhv24x9gmuznrk34zqs086ryyjd3suadc', btc_network,
+    })
+    expect(withdrawalExplorerURL(btc('mainnet'), hash)).toBe(`https://mempool.space/tx/${hash}`)
+    expect(withdrawalExplorerURL(btc(' TESTNET '), hash)).toBe(`https://mempool.space/testnet/tx/${hash}`)
+    expect(withdrawalExplorerURL(btc('testnet3'), hash)).toBe(`https://mempool.space/testnet/tx/${hash}`)
+    expect(withdrawalExplorerURL(btc('signet'), hash)).toBe(`https://mempool.space/signet/tx/${hash}`)
+    expect(withdrawalExplorerURL(btc('regtest'), hash)).toBe('')
+    expect(withdrawalExplorerURL(btc(''), hash)).toBe('')
+    expect(withdrawalExplorerURL(btc('unknown'), hash)).toBe('')
+  })
 })

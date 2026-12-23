@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-                                                                          
+                                                                                      
                                               
 set -euo pipefail
 
@@ -28,4 +28,7 @@ go build -trimpath -buildvcs=false -ldflags "${LDFLAGS}" -o bin/explorer ./cmd/e
 echo "==> building node-key"
 go build -trimpath -buildvcs=false -o bin/node-key ./cmd/node-key
 
-echo "==> done: bin/node bin/explorer bin/node-key"
+echo "==> building pq-wallet"
+go build -trimpath -buildvcs=false -o bin/pq-wallet ./cmd/pq-wallet
+
+echo "==> done: bin/node bin/explorer bin/node-key bin/pq-wallet"

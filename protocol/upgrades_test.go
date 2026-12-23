@@ -25,8 +25,9 @@ func TestLocal20EVMFeeUpgradeBoundary(t *testing.T) {
 		t.Fatal("fresh Local20 must activate fees and token metadata at its first block")
 	}
 	schedule := UpgradeSchedule(Local20ChainID)
-	if len(schedule) != 1 || schedule[0].Version != 2 || schedule[0].ID != UpgradeLocal20EVMFee ||
-		schedule[0].ActivationHeight != Local20EVMFeeActivationHeight {
+	if len(schedule) != 2 || schedule[0].Version != 2 || schedule[0].ID != UpgradeLocal20EVMFee ||
+		schedule[0].ActivationHeight != Local20EVMFeeActivationHeight ||
+		schedule[1] != (Upgrade{Version: 3, ActivationHeight: Local20V11ActivationHeight, ID: UpgradeV11}) {
 		t.Fatalf("unexpected Local20 fee upgrade: %+v", schedule)
 	}
 	if !UpgradePending(Local20ChainID, Local20EVMFeeActivationHeight-1, LegacyVersion, UpgradeLocal20EVMFee) ||
@@ -40,9 +41,10 @@ func TestProduction51025EVMV4Schedule(t *testing.T) {
 		t.Fatalf("51025 upgrade schedule invalid: %v", err)
 	}
 	schedule := UpgradeSchedule(ProductionChainID)
-	if len(schedule) != 2 ||
+	if len(schedule) != 3 ||
 		schedule[0] != (Upgrade{Version: 2, ActivationHeight: 40000, ID: UpgradeEVMV4Init}) ||
-		schedule[1] != (Upgrade{Version: 3, ActivationHeight: 100000, ID: UpgradeEVMV4Activate}) {
+		schedule[1] != (Upgrade{Version: 3, ActivationHeight: 100000, ID: UpgradeEVMV4Activate}) ||
+		schedule[2] != (Upgrade{Version: 4, ActivationHeight: ProductionV11ActivationHeight, ID: UpgradeV11}) {
 		t.Fatalf("unexpected 51025 upgrade schedule: %+v", schedule)
 	}
 	initCfg, ok := LookupEVMV4InitConfig(ProductionChainID)

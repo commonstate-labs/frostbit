@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/mldsa"
 	"dex/config"
 	"dex/consensus"
 	frostrt "dex/frost/runtime"
 	"dex/logs"
 	"dex/protocol"
+	"dex/txverify"
 	"dex/types"
 	"dex/utils"
 	"errors"
@@ -35,14 +37,16 @@ const (
 type NodeConfig struct {
 	           
 	ID                  int                                                                                      
-	KeyManager          *utils.KeyManager                                             
+	KeyManager          *utils.KeyManager                                                                 
+	PQPrivateKey        *mldsa.PrivateKey                                                                       
 	ArbitrageKeyManager *utils.KeyManager                                   
 	ArbitrageAddress    string                                                               
 	Port                string                                 
 	KeystorePath        string                                                                    
 	DataPath            string                                      
-	ListenAddr          string                                                                        
-	AdvertiseAddr       string                                                                    
+	ListenAddr            string                                                                        
+	AdvertiseAddr         string                                                                    
+	ManifestAdvertiseAddr string                                                                                      
 
 	          
 	                                                                          
@@ -190,7 +194,21 @@ func NewNodeLauncher(cfg NodeConfig) (*NodeLauncher, error) {
 	if cfg.KeyManager == nil || !cfg.KeyManager.HasPrivateKey() {
 		return nil, fmt.Errorf("node runtime identity is missing")
 	}
+	var txSigner txverify.AccountTxSigner
 	address := cfg.KeyManager.GetAddress()
+	if cfg.PQPrivateKey != nil {
+		if cfg.Mode != LateJoin {
+			return nil, fmt.Errorf("pq1 miner requires --bootstrap-mode=latejoin")
+		}
+		var err error
+		txSigner, err = txverify.NewMLDSA65TxSigner(cfg.PQPrivateKey)
+		if err != nil {
+			return nil, fmt.Errorf("initialize PQ tx signer: %w", err)
+		}
+		address = txSigner.Address()
+	} else {
+		txSigner = txverify.NewSecp256k1TxSigner(cfg.KeyManager)
+	}
 	arbitrageEnabled := cfg.Config != nil && cfg.Config.Arbitrage.Enabled
 	arbitrageKey := cfg.ArbitrageKeyManager
 	arbitrageAddress := strings.TrimSpace(cfg.ArbitrageAddress)
@@ -239,6 +257,8 @@ func NewNodeLauncher(cfg NodeConfig) (*NodeLauncher, error) {
 	node := &NodeInstance{
 		ID:                          cfg.ID,
 		KeyManager:                  cfg.KeyManager,
+		PQPrivateKey:                cfg.PQPrivateKey,
+		TxSigner:                    txSigner,
 		ArbitrageKeyManager:         arbitrageKey,
 		ArbitrageAddress:            arbitrageAddress,
 		Address:                     address,
@@ -256,6 +276,7 @@ func NewNodeLauncher(cfg NodeConfig) (*NodeLauncher, error) {
 	}
 	                                                                             
 	cfg.KeyManager = nil
+	cfg.PQPrivateKey = nil
 	cfg.ArbitrageKeyManager = nil
 	if cfg.Config != nil {
 		node.EnableDebugAPI = cfg.Config.Server.EnableDebugAPI
@@ -409,6 +430,12 @@ func (nl *NodeLauncher) Start(ctx context.Context, peers []PeerInfo) error {
 	}
 
 	if shouldBootstrap {
+		if nl.config.Mode == GenesisBootstrap &&
+			nl.config.ManifestAdvertiseAddr != "" &&
+			nodeAdvertiseAddr(node) != nl.config.ManifestAdvertiseAddr {
+			return fmt.Errorf("genesis bootstrap requires --advertise-addr %s to match manifest endpoint %s (overriding manifest endpoint requires resuming finalized state with height > 0)",
+				nodeAdvertiseAddr(node), nl.config.ManifestAdvertiseAddr)
+		}
 		switch nl.config.Mode {
 		case GenesisBootstrap:
 			logs.Info("  [Node %d] Phase 2: Genesis bootstrap (%d peers)...", node.ID, len(peers))
@@ -587,7 +614,15 @@ func (nl *NodeLauncher) stop(ctx context.Context) error {
 		node.Emergency.Stop("node shutdown")
 	}
 
-	                        
+	                                                                            
+	if node.OracleReporterStop != nil {
+		node.OracleReporterStop()
+		node.OracleReporterStop = nil
+	}
+	if node.Cancel != nil {
+		node.Cancel()
+		node.Cancel = nil
+	}
 	if node.FrostRuntime != nil {
 		node.FrostRuntime.Stop()
 	}

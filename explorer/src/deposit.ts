@@ -219,6 +219,38 @@ export async function readDepositProof(connection: ExternalWalletConnection, pen
   return validateDepositReceipt(pending.intent, pending.hash, transactionReceipt)
 }
 
+export async function checkDepositBalances(
+  connection: ExternalWalletConnection,
+  params: { chainID: string; nativeRequiredRaw: bigint; token?: string; tokenRequiredRaw?: bigint },
+): Promise<void> {
+  await selectExternalWalletNetwork(connection, params.chainID)
+  const tron = connection.kind === 'tron'
+  const owner = normalizeClaimAddress(connection.account, tron)
+  if (params.nativeRequiredRaw > 0n) {
+    let nativeBal: bigint | null = null
+    if (!tron) {
+      const value = await externalWalletRPC(connection, params.chainID, 'eth_getBalance', [owner, 'latest'])
+      if (typeof value !== 'string' || !/^0x[0-9a-fA-F]+$/.test(value)) throw new Error('Native balance is unavailable')
+      nativeBal = BigInt(value)
+    } else {
+      const trx = (connection.provider.tronWeb || window.tronWeb)?.trx as { getBalance?: (a: string) => Promise<unknown> } | undefined
+      const getBal = trx?.getBalance
+      if (typeof getBal === 'function') {
+        const value = await getBal(connection.account)
+        if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') nativeBal = BigInt(value)
+      }
+    }
+    if (nativeBal !== null && nativeBal < params.nativeRequiredRaw) throw new Error('INSUFFICIENT_NATIVE_BALANCE')
+  }
+  if (params.token && params.token !== ZeroAddress && params.tokenRequiredRaw && params.tokenRequiredRaw > 0n) {
+    const tokenAddr = normalizeClaimAddress(params.token, tron)
+    const calldata = TOKEN_INTERFACE.encodeFunctionData('balanceOf', [owner])
+    const value = await externalWalletRPC(connection, params.chainID, 'eth_call', [{ from: owner, to: tokenAddr, data: calldata }, 'latest'])
+    if (typeof value !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(value)) throw new Error('Token balance is unavailable')
+    if (BigInt(value) < params.tokenRequiredRaw) throw new Error('INSUFFICIENT_TOKEN_BALANCE')
+  }
+}
+
                                                                                  
                                                                                     
 export async function approveDepositToken(connection: ExternalWalletConnection, intent: DepositIntent, stillCurrent: () => boolean): Promise<void> {

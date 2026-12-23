@@ -858,12 +858,19 @@ func (x *Executor) buildSpecResultWithView(b *pb.Block, useCache bool, retainVie
 	sv := NewStateViewWithLimitScanOrderedBatchKeysAndFuture(x.ReadFn, x.BatchReadFn, x.ScanFn, x.ScanWithLimitFn, x.ScanWithLimitReverseFn, x.ScanWithLimitOrderedFn, x.ScanWithLimitAfterFn, x.ScanKeysOrderedFn, x.ScanKeysAfterFn, x.ScanFutureOrderbookFn, x.ScanFutureOrderbookVisitFn)
 	sv.(*overlayStateView).BindOrderbookCursors(x.OpenFutureBookCursorFn, x.OpenKeysCursorFn)
 	sv.(*overlayStateView).BindNetworkChainID(x.networkChainID)
+	sv.(*overlayStateView).BindExecutionTimestamp(b.Header.Timestamp)
 	sv.(*overlayStateView).BindActivityObservation(x.explorerObserver)
 	if err := x.applyProtocolMigrations(sv, b.Header.Height); err != nil {
 		return nil, fmt.Errorf("protocol migration: %w", err)
 	}
+	v11Active := protocol.V11Active(x.networkChainID, b.Header.Height)
+	var touchedSessionIDs map[string]struct{}
+	govSnap := sv.Snapshot()
 	if err := processGovBlockStartHook(sv, b.Header.Height); err != nil {
 		return nil, fmt.Errorf("governance block-start hook: %w", err)
+	}
+	if v11Active {
+		touchedSessionIDs = collectTouchedSessionIDsSince(sv, govSnap, touchedSessionIDs)
 	}
 
 	                                                                                                                   
@@ -954,8 +961,33 @@ func (x *Executor) buildSpecResultWithView(b *pb.Block, useCache bool, retainVie
 				Reason:   fmt.Sprintf("tx %d execution guard rejected: %v", idx, guardErr),
 			}, nil
 		}
+		var sessionRec *pb.SessionRecord
 		if base != nil {
 			base.ExecutedHeight = b.Header.Height
+			                                                                                                                                                             
+			if protocol.IsSessionAddress(base.FromAddress) {
+				var sessionPreErr error
+				sessionRec, sessionPreErr = preAuthSessionTx(sv, tx, b.Header.Height)
+				if sessionPreErr != nil {
+					rc := &Receipt{
+						TxID:                  base.TxId,
+						Status:                "FAILED",
+						Error:                 fmt.Sprintf("session pre-auth rejected: %v", sessionPreErr),
+						BlockHeight:           b.Header.Height,
+						Timestamp:             b.Header.Timestamp,
+						Fee:                   "0",
+						skipGlobalPersistence: true,
+					}
+					receipts = append(receipts, rc)
+					failedTxCount++
+					failureReasons["session_pre_auth"]++
+					if len(failedSamples) < cap(failedSamples) {
+						failedSamples = append(failedSamples, fmt.Sprintf("%s:%s", base.TxId, rc.Error))
+					}
+					releaseStateViewHistory(sv)
+					continue
+				}
+			}
 			if txRequiresAccountNonce(tx) {
 				if nonceErr := validateTxNonce(sv, base); nonceErr != nil {
 					rc := &Receipt{
@@ -1111,11 +1143,24 @@ func (x *Executor) buildSpecResultWithView(b *pb.Block, useCache bool, retainVie
 		                                                                                    
 		feeSnapshot := sv.Snapshot()
 
-		               
+		                                                                                                          
+		var (
+			ws                 []WriteOp
+			rc                 *Receipt
+			dryRunTouchedState bool
+		)
 		dryRunAt := time.Now()
 		dryRunSnapshot := sv.Snapshot()
-		ws, rc, err := h.DryRun(tx, sv)
-		dryRunTouchedState := sv.Snapshot() != dryRunSnapshot
+		if sessionRec != nil {
+			if policyErr := checkSessionPolicyGate(sv, tx, sessionRec, b.Header.Height); policyErr != nil {
+				rc = failedReceipt(base, policyErr.Error())
+				err = policyErr
+			}
+		}
+		if err == nil {
+			ws, rc, err = h.DryRun(tx, sv)
+			dryRunTouchedState = sv.Snapshot() != dryRunSnapshot
+		}
 		durDryRun += time.Since(dryRunAt)
 		wsReturnedOps += len(ws)
 		if err != nil {
@@ -1320,6 +1365,19 @@ func (x *Executor) buildSpecResultWithView(b *pb.Block, useCache bool, retainVie
 				return nil, fmt.Errorf("capture post-transaction step %d: %w", idx, err)
 			}
 		}
+		if v11Active {
+			if len(changedKeySet) > 0 {
+				touchedSessionIDs = collectTouchedSessionIDsFromKeys(changedKeySet, touchedSessionIDs)
+			}
+			for _, w := range ws {
+				if sid := extractSessionIDFromStateKey(w.Key); sid != "" {
+					if touchedSessionIDs == nil {
+						touchedSessionIDs = make(map[string]struct{})
+					}
+					touchedSessionIDs[sid] = struct{}{}
+				}
+			}
+		}
 		releaseStateViewHistory(sv)
 	}
 	durTxLoop += time.Since(txLoopAt)
@@ -1337,9 +1395,9 @@ func (x *Executor) buildSpecResultWithView(b *pb.Block, useCache bool, retainVie
 			strings.Join(failedSamples, "; "),
 		)
 		if shouldLogVMFailedSummaryAtInfo(b.BlockHash) {
-			logs.Info(summary)
+			logs.Info("%s", summary)
 		} else {
-			logs.Debug(summary)
+			logs.Debug("%s", summary)
 		}
 	}
 
@@ -1429,15 +1487,78 @@ func (x *Executor) buildSpecResultWithView(b *pb.Block, useCache bool, retainVie
 	processSpotBlockHooks(sv, b.Header.Height)
 	durSpotHooks += time.Since(spotHooksAt)
 
+	spotChanged, futureChanged := priceFeed.changedPairs()
+
+	                                                                                 
+	oracleChanged, oracleHookStats, err := processOracleBlockHooks(sv, b.Header.Height, b.Header.Timestamp, priceFeed, futureChanged)
+	if err != nil {
+		return nil, fmt.Errorf("process oracle block hooks: %w", err)
+	}
+	if !proposalExecution && !useCache && protocol.V11Active(x.networkChainID, b.Header.Height) {
+		blocktrace.Record(
+			b.Header.Height, b.BlockHash, "Executor.hook.oracle", oracleHookStats.Duration,
+			blocktrace.F("roundSettled", oracleHookStats.RoundSettled),
+			blocktrace.F("reports", oracleHookStats.ReportsScanned),
+			blocktrace.F("feedsEval", oracleHookStats.FeedsEvaluated),
+			blocktrace.F("feedsUpd", oracleHookStats.FeedsUpdated),
+			blocktrace.F("marketsUpd", oracleHookStats.MarketsUpdated),
+			blocktrace.F("schedDue", oracleHookStats.ScheduleDueMarkets),
+			blocktrace.F("lifeDue", oracleHookStats.LifecycleDueMarkets),
+			blocktrace.F("closedRef", oracleHookStats.ClosedBookRefreshed),
+			blocktrace.F("gcReports", oracleHookStats.GCReportsDeleted),
+		)
+	}
+	for pair, ch := range oracleChanged {
+		if ch {
+			spotChanged[pair] = true
+		}
+	}
+
 	                                                                                                 
 	                                                                                       
 	                                                                                           
 	futureHooksAt := time.Now()
-	spotChanged, futureChanged := priceFeed.changedPairs()
 	futureHookStats, err = processFutureBlockHooksWithStats(sv, b.Header.Height, spotChanged, futureChanged)
 	durFutureHooks += time.Since(futureHooksAt)
 	if err != nil {
 		return nil, fmt.Errorf("process future block hooks: %w", err)
+	}
+
+	                                                                                 
+	if v11Active {
+		touchedSessionIDs = mergeTouchedSessionIDs(touchedSessionIDs, oracleHookStats.TouchedSessionIDs)
+		touchedSessionIDs = mergeTouchedSessionIDs(touchedSessionIDs, futureHookStats.TouchedSessionIDs)
+	}
+	sessionHookStats, err := processSessionBlockHooks(sv, b.Header.Height, touchedSessionIDs)
+	if err != nil {
+		return nil, fmt.Errorf("process session block hooks: %w", err)
+	}
+	if !proposalExecution && !useCache && protocol.V11Active(x.networkChainID, b.Header.Height) {
+		blocktrace.Record(
+			b.Header.Height, b.BlockHash, "Executor.hook.session", sessionHookStats.Duration,
+			blocktrace.F("expired", sessionHookStats.ExpiredCount),
+			blocktrace.F("closingSwept", sessionHookStats.ClosingSwept),
+			blocktrace.F("deleted", sessionHookStats.DeletedCount),
+			blocktrace.F("expiryPages", sessionHookStats.ExpiryScanPage),
+		)
+	}
+
+	                                                                                                                           
+	buybackHookStats, err := processBuybackBlockHooks(sv, b.Header.Height, keys.MinerAddress(b.Header.Miner) != "", priceFeed, &spotFees)
+	if err != nil {
+		return nil, fmt.Errorf("process buyback block hooks: %w", err)
+	}
+	if !proposalExecution && !useCache && protocol.V11Active(x.networkChainID, b.Header.Height) {
+		blocktrace.Record(
+			b.Header.Height, b.BlockHash, "Executor.hook.buyback", buybackHookStats.Duration,
+			blocktrace.F("ema", buybackHookStats.EMADuration),
+			blocktrace.F("ioc", buybackHookStats.IOCDuration),
+			blocktrace.F("burn", buybackHookStats.BurnDuration),
+			blocktrace.F("executed", buybackHookStats.Executed),
+			blocktrace.F("skipped", buybackHookStats.Skipped),
+			blocktrace.F("fbBurned", buybackHookStats.FBBurned),
+			blocktrace.F("daiSpent", buybackHookStats.DAISpent),
+		)
 	}
 
 	                                                       
@@ -2621,6 +2742,19 @@ func (x *Executor) CommitFinalizedBlock(b *pb.Block) (err error) {
 		cur := x.captureCommitStageTraceSnapshot(dbm, b, "post_rent")
 		x.logCommitStageTrace(b, tracePrev, cur)
 		tracePrev = cur
+	}
+
+	                                                                                                                      
+	if protocol.V11Active(x.networkChainID, b.Header.Height) && (rentStats.RecycleFlushes > 0 || rentStats.SweptAccounts > 0) {
+		sweepStats, sweepErr := processRentRecycleSweepToBuyback(finalSV, b.Header.Height, "rent_sweep")
+		if sweepErr != nil {
+			return fmt.Errorf("rent recycle sweep to buyback failed: %w", sweepErr)
+		}
+		blocktrace.Record(
+			b.Header.Height, b.BlockHash, "Executor.hook.rentRecycleSweep", sweepStats.Duration,
+			blocktrace.F("fbBurned", sweepStats.FBBurned),
+			blocktrace.F("daiMoved", sweepStats.DAIMoved),
+		)
 	}
 
 	prefetchAt := time.Now()

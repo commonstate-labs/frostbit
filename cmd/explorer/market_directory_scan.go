@@ -129,7 +129,7 @@ func (s *server) scanMarketResults(ctx context.Context, source marketDirectorySo
 				for _, id := range []string{pair.BaseToken, pair.QuoteToken} {
 					if !seen[id] {
 						seen[id] = true
-						result.Tokens = append(result.Tokens, tokenWithIconURL(source.node, local.assets[id].token))
+						result.Tokens = append(result.Tokens, tokenWithIconURL(source.publicIconNode(), local.assets[id].token))
 					}
 				}
 				pos.after = pair.Pair

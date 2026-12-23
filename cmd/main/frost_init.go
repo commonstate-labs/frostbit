@@ -14,7 +14,9 @@ import (
 	"dex/frost/runtime/committee"
 	"dex/logs"
 	"dex/pb"
+	"dex/txverify"
 	"dex/types"
+	"dex/utils"
 	"errors"
 	"fmt"
 	"strings"
@@ -157,6 +159,12 @@ func prepareFrostRuntime(node *NodeInstance, cfg *config.Config, preflightCurren
 	cryptoFactory := adapters.NewDefaultCryptoExecutorFactory()
 
 	                                              
+	txSigner := node.TxSigner
+	if txSigner == nil {
+		txSigner = txverify.NewSecp256k1TxSigner(node.KeyManager)
+	}
+	localIdentity := newFrostLocalIdentity(node.KeyManager, txSigner)
+
 	frostCfg := frostrt.ManagerConfig{
 		NodeID:                   frostrt.NodeID(node.Address),
 		ScanInterval:             30 * time.Second,
@@ -165,7 +173,7 @@ func prepareFrostRuntime(node *NodeInstance, cfg *config.Config, preflightCurren
 	}
 	var roastMessenger frostrt.RoastMessenger
 	if node.SenderManager != nil {
-		roastMessenger = adapters.NewSenderRoastMessenger(node.SenderManager, node.KeyManager, node.DBManager)
+		roastMessenger = adapters.NewSenderRoastMessenger(node.SenderManager, localIdentity, node.DBManager)
 	}
 	frostDeps := frostrt.ManagerDeps{
 		StateReader:     stateReader,
@@ -180,7 +188,7 @@ func prepareFrostRuntime(node *NodeInstance, cfg *config.Config, preflightCurren
 		CryptoFactory:   cryptoFactory,
 		LocalShareStore: localShareStore,
 		NonceStore:      adapters.NewDBNonceStore(node.DBManager),
-		LocalIdentity:   node.KeyManager,
+		LocalIdentity:   localIdentity,
 		LogReporter:     adapters.NewLocalLogReporter(node.DBManager),
 		Logger:          node.Logger,
 	}
@@ -343,4 +351,24 @@ func waitFrostStartGate(ctx context.Context, duration time.Duration) bool {
 	case <-timer.C:
 		return true
 	}
+}
+
+                                                                                                                                      
+type frostLocalIdentity struct {
+	*utils.KeyManager
+	txSigner txverify.AccountTxSigner
+}
+
+func newFrostLocalIdentity(km *utils.KeyManager, txSigner txverify.AccountTxSigner) *frostLocalIdentity {
+	if txSigner == nil && km != nil {
+		txSigner = txverify.NewSecp256k1TxSigner(km)
+	}
+	return &frostLocalIdentity{KeyManager: km, txSigner: txSigner}
+}
+
+func (f *frostLocalIdentity) SignAnyTx(tx *pb.AnyTx) (string, error) {
+	if f == nil || f.txSigner == nil {
+		return "", fmt.Errorf("missing FROST tx signer")
+	}
+	return f.txSigner.SignAnyTx(tx)
 }

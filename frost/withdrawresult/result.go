@@ -193,6 +193,19 @@ func resolve(ctx context.Context, get Get, withdrawID, requestTxID string, summa
 		return nil, fail(http.StatusConflict, "invalid withdrawal gross/fee fields")
 	}
 	result.NetAmount = new(big.Int).Sub(gross, fee).String()
+	var cfg pb.FrostVaultConfig
+	var cfgErr error
+	var cfgRead bool
+	if chainName == chain.ChainBTC && !summaryOnly {
+		cfgRead = true
+		if cfgErr = readProto(get, &cfg, keys.KeyFrostVaultConfig(withdrawal.Chain, 0)); cfgErr == nil {
+			if strings.EqualFold(cfg.Chain, withdrawal.Chain) {
+				result.BTCNetwork = cfg.BtcNetwork
+			}
+		} else if e := (*Error)(nil); !errors.As(cfgErr, &e) || e.Status != http.StatusNotFound {
+			return nil, cfgErr
+		}
+	}
 	if withdrawal.BtcProtocolVersion == 3 {
 		if chainName != chain.ChainBTC {
 			return nil, fail(http.StatusConflict, "isolated BTC parent chain mismatch")
@@ -221,9 +234,11 @@ func resolve(ctx context.Context, get Get, withdrawID, requestTxID string, summa
 	if summaryOnly {
 		return result, nil
 	}
-	var cfg pb.FrostVaultConfig
-	if err := readProto(get, &cfg, keys.KeyFrostVaultConfig(withdrawal.Chain, 0)); err != nil {
-		return nil, err
+	if !cfgRead {
+		cfgErr = readProto(get, &cfg, keys.KeyFrostVaultConfig(withdrawal.Chain, 0))
+	}
+	if cfgErr != nil {
+		return nil, cfgErr
 	}
 	if !strings.EqualFold(cfg.Chain, withdrawal.Chain) || withdrawal.VaultId >= cfg.VaultCount {
 		return nil, fail(http.StatusConflict, "withdrawal vault config mismatch")

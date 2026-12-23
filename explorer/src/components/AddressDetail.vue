@@ -7,6 +7,7 @@ import { useI18n } from 'vue-i18n'
 import type { AccountInfo, RentStatus, TxRecord } from '../types'
 import { fetchTokens, fetchTxHistory } from '../api'
 import { assetDisplayLabel, formatAssetAmount, needsAssetIdentity, shortAssetID } from '../assetMetadata'
+import { isCanonicalPqAddress, isCanonicalSessionAddress } from '../dexAccountAddress'
 import {
   livenessLabel, livenessClass,
   hasNonZeroAmount, hasAnyLocked, collectStakeRows,
@@ -20,9 +21,18 @@ const props = defineProps<{
   account: AccountInfo
   node?: string
 }>()
-const { locale } = useI18n()
+const { t, locale } = useI18n()
 const zh = computed(() => locale.value !== 'en')
 const isRecycleFund = computed(() => props.account.address === '__rent_recycle_fund__')
+const isBuybackPool = computed(() => props.account.address === '__fb_buyback_pool__')
+const accountType = computed(() => {
+  if (props.account.account_type) return props.account.account_type
+  if (isCanonicalPqAddress(props.account.address)) return 'pq'
+  if (isCanonicalSessionAddress(props.account.address)) return 'session'
+  return ''
+})
+const isPqAccount = computed(() => accountType.value === 'pq')
+const isSessionAccount = computed(() => accountType.value === 'session')
 const fundAvailableFB = computed(() => {
   const { balances, balances_complete, total_fb_asset } = props.account
   if (balances?.[FB_ASSET_ID]) return balances[FB_ASSET_ID].balance
@@ -145,7 +155,7 @@ const rentPersistedStateHeight = computed(() => rentStatus.value?.last_accrued_h
 const rentExemptHolding = computed(() => {
   const st = rentStatus.value
   if (!st?.exempt_asset || !st.exempt_asset_min) return ''
-  const label = assetDisplayLabel(st.exempt_asset) || 'Genesis asset'
+  const label = assetDisplayLabel(st.exempt_asset) || t('stateRent.genesisAssetFallback')
   return `${formatBalance(st.exempt_asset_total, st.exempt_asset)} ${label} ≥ ${formatBalance(st.exempt_asset_min, st.exempt_asset)} ${label}`
 })
 
@@ -161,12 +171,12 @@ function rentDisplayState(status?: RentStatus): string {
 
 function rentStateInfo(status?: RentStatus) {
   const s = rentDisplayState(status)
-  if (s === 'exempt') return { class: 'rent-good', label: 'Rent Exempt' }
-  if (s === 'renting') return { class: 'rent-warn', label: 'Renting' }
-  if (s === 'needs_funding') return { class: 'rent-bad', label: 'Needs Funding' }
-  if (s === 'deferred') return { class: 'rent-bad', label: 'Funding Deferred' }
-  if (s === 'sweeping') return { class: 'rent-bad', label: 'Sweeping' }
-  return { class: 'rent-muted', label: 'Unmanaged' }
+  if (s === 'exempt') return { class: 'rent-good', label: t('stateRent.statusExempt') }
+  if (s === 'renting') return { class: 'rent-warn', label: t('stateRent.statusRenting') }
+  if (s === 'needs_funding') return { class: 'rent-bad', label: t('stateRent.statusNeedsFunding') }
+  if (s === 'deferred') return { class: 'rent-bad', label: t('stateRent.statusDeferred') }
+  if (s === 'sweeping') return { class: 'rent-bad', label: t('stateRent.statusSweeping') }
+  return { class: 'rent-muted', label: t('stateRent.statusUnmanaged') }
 }
 
 const showRentRisk = computed(() => {
@@ -176,27 +186,27 @@ const showRentRisk = computed(() => {
 
 const rentRiskTitle = computed(() => {
   const state = rentDisplayState(rentStatus.value)
-  if (state === 'sweeping') return 'Account sweep in progress'
-  if (state === 'deferred') return 'Rent funding deferred'
-  if (state === 'needs_funding') return 'Rent funding required'
-  return 'Rent risk'
+  if (state === 'sweeping') return t('stateRent.riskTitleSweeping')
+  if (state === 'deferred') return t('stateRent.riskTitleDeferred')
+  if (state === 'needs_funding') return t('stateRent.riskTitleNeedsFunding')
+  return t('stateRent.riskTitleDefault')
 })
 
 const rentRiskText = computed(() => {
   const st = rentStatus.value
   const state = rentDisplayState(st)
   if (!st) return ''
-  if (state === 'sweeping') return `The account cleanup is running in bounded pages. Its assets are not spendable while cleanup is in progress; remaining assets are moved to ${st.recycle_account}.`
-  if (state === 'deferred') return `The bounded funding or cleanup work will continue at height #${st.work?.next_action_height || st.as_of_height + 1}. The account remains unable to spend funds until rent is covered.`
-  if (state === 'needs_funding') return `Persisted ledger FB cannot cover projected rent and the renewal buffer. ${formatBalance(st.required_funding_fb, FB_ASSET_ID)} FB still needs to be funded before normal spending can continue.`
-  return `Height #${st.as_of_height} only updates the projected spendable and pending settlement amounts; it does not write the persisted ledger every block. The ${formatBalance(st.pending_rent_fb, FB_ASSET_ID)} FB pending amount is settled when the account performs a funds operation or reaches its scheduled rent action.`
+  if (state === 'sweeping') return t('stateRent.sweepingDetailNotice', { account: st.recycle_account })
+  if (state === 'deferred') return t('stateRent.deferredNotice', { height: st.work?.next_action_height || st.as_of_height + 1 })
+  if (state === 'needs_funding') return t('stateRent.needsFundingNotice', { amount: formatBalance(st.required_funding_fb, FB_ASSET_ID) })
+  return t('stateRent.projectionDetailNotice', { height: st.as_of_height, amount: formatBalance(st.pending_rent_fb, FB_ASSET_ID) })
 })
 
 function rentExpiryText(): string {
   const st = rentStatus.value
   if (!st || !st.expire_height) return '-'
   if (rentDisplayState(st) !== 'renting') return `#${st.expire_height}`
-  return `#${st.expire_height} (${st.blocks_remaining || 0} blocks left)`
+  return t('stateRent.expiryBlocksLeft', { height: st.expire_height, blocks: st.blocks_remaining || 0 })
 }
 </script>
 
@@ -213,20 +223,24 @@ function rentExpiryText(): string {
           <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
         </div>
         <div class="text-group">
-          <h1>{{ isRecycleFund ? (zh ? '租金回收协议账户' : 'Rent recovery protocol account') : 'Address Details' }}</h1>
+          <div class="title-badge-row">
+            <h1>{{ isRecycleFund ? (zh ? '租金回收协议账户' : 'Rent recovery protocol account') : (isBuybackPool ? (zh ? 'FB 自动回购池账户' : 'FB Buyback Pool Account') : 'Address Details') }}</h1>
+            <span v-if="isPqAccount" class="acct-type-badge is-pq" data-testid="pq-account-badge">PQ · ML-DSA-65</span>
+            <span v-else-if="isSessionAccount" class="acct-type-badge is-session" data-testid="session-account-badge">{{ zh ? 'Session 托管子账本' : 'Session Sub-ledger' }}</span>
+          </div>
           <p class="mono text-indigo-400">{{ account.address }}</p>
         </div>
       </div>
     </div>
 
-    <p v-if="isRecycleFund && account.account_kind !== 'protocol'" class="empty-state-mini" role="status">
-      {{ zh ? '当前数据源未提供租金回收基金的余额。' : 'This data source has no balance data for the rent recovery fund.' }}
+    <p v-if="(isRecycleFund || isBuybackPool) && account.account_kind !== 'protocol'" class="empty-state-mini" role="status">
+      {{ isBuybackPool ? (zh ? '当前数据源未提供 FB 自动回购池的余额。' : 'This data source has no balance data for the FB buyback pool.') : (zh ? '当前数据源未提供租金回收基金的余额。' : 'This data source has no balance data for the rent recovery fund.') }}
     </p>
     <div v-else class="account-grid">
                                                                                      
       <div class="account-col-left">
                            
-      <section v-if="isRecycleFund" class="panel summary-panel">
+      <section v-if="isRecycleFund || isBuybackPool" class="panel summary-panel">
         <div class="section-title">{{ zh ? '基金概览' : 'Fund overview' }}</div>
         <div class="profile-rows">
           <div class="p-row">
@@ -245,13 +259,13 @@ function rentExpiryText(): string {
           Overview
         </div>
         <div v-if="!accountExists" data-testid="account-absent" class="account-absent-banner">
-          <strong>Account Not Present</strong>
-          <span>The current node has no live account state for this address. It may never have been activated, or it may have been cleared for unpaid rent; a RENT_SWEEP activity confirms the latter.</span>
+          <strong>{{ t('stateRent.absentTitle') }}</strong>
+          <span>{{ t('stateRent.absentNotice') }}</span>
         </div>
         <div class="profile-rows">
           <div class="p-row">
              <span class="p-label">Current Account State</span>
-             <span :class="['rent-chip', accountExists ? 'rent-good' : 'rent-bad']">{{ accountExists ? 'Present' : 'Cleared / Not Present' }}</span>
+             <span :class="['rent-chip', accountExists ? 'rent-good' : 'rent-bad']">{{ accountExists ? 'Present' : t('stateRent.statusAbsent') }}</span>
           </div>
           <div class="p-row">
              <span class="p-label">Nonce</span>
@@ -267,52 +281,52 @@ function rentExpiryText(): string {
                <span data-testid="rent-state" :class="['rent-chip', rentStateInfo(rentStatus).class]">{{ rentStateInfo(rentStatus).label }}</span>
             </div>
             <div class="p-row">
-               <span class="p-label">Ledger Available FB (persisted)</span>
+               <span class="p-label">{{ t('stateRent.availableLabel') }}</span>
                <span data-testid="rent-available" class="p-val mono">{{ rentAvailable ? formatBalance(rentAvailable, FB_ASSET_ID) : '—' }}</span>
             </div>
             <template v-if="!rentUnmanaged">
               <div class="p-row">
-                 <span class="p-label">Projected Spendable FB (not settled)</span>
+                 <span class="p-label">{{ t('stateRent.spendableLabel') }}</span>
                  <span data-testid="rent-spendable" class="p-val mono text-emerald-400">{{ formatBalance(rentStatus.spendable_fb, FB_ASSET_ID) }}</span>
               </div>
               <div class="p-row">
-                 <span class="p-label">Rent Pending Settlement</span>
+                 <span class="p-label">{{ t('stateRent.pendingLabel') }}</span>
                  <span data-testid="rent-pending" class="p-val mono text-amber-400">{{ formatBalance(rentStatus.pending_rent_fb, FB_ASSET_ID) }}</span>
               </div>
               <div v-if="hasNonZeroAmount(rentStatus.unpaid_rent_fb)" class="p-row">
-                 <span class="p-label">Unpaid Rent</span>
+                 <span class="p-label">{{ t('stateRent.unpaidShortLabel') }}</span>
                  <span data-testid="rent-unpaid" class="p-val mono text-red-400">{{ formatBalance(rentStatus.unpaid_rent_fb, FB_ASSET_ID) }}</span>
               </div>
               <div v-if="hasNonZeroAmount(rentStatus.required_funding_fb)" class="p-row">
-                 <span class="p-label">Required Funding</span>
+                 <span class="p-label">{{ t('stateRent.requiredLabel') }}</span>
                  <span data-testid="rent-required" class="p-val mono text-red-400">{{ formatBalance(rentStatus.required_funding_fb, FB_ASSET_ID) }}</span>
               </div>
               <div class="p-row">
-                 <span class="p-label">Projected At</span>
+                 <span class="p-label">{{ t('stateRent.projectedAtLabel') }}</span>
                  <span data-testid="rent-as-of" class="p-val mono">#{{ rentStatus.as_of_height }}</span>
               </div>
               <div class="p-row">
-                 <span class="p-label">Persisted State At</span>
-                 <span data-testid="rent-persisted-at" class="p-val mono">{{ rentPersistedStateHeight === undefined ? 'Not established' : `#${rentPersistedStateHeight}` }}</span>
+                 <span class="p-label">{{ t('stateRent.persistedAtLabel') }}</span>
+                 <span data-testid="rent-persisted-at" class="p-val mono">{{ rentPersistedStateHeight === undefined ? t('stateRent.notEstablished') : `#${rentPersistedStateHeight}` }}</span>
               </div>
               <div class="p-row">
-                 <span class="p-label">Rent Exemption</span>
-                 <span class="p-val" title="Any one of the 15 genesis assets can qualify. Each has a fixed quantity threshold of approximately 10 USD, including frozen funds and actual deposits. Assets are not added together.">{{ formatBalance(rentStatus.exempt_min, FB_ASSET_ID) }} FB or one genesis asset limit</span>
+                 <span class="p-label">{{ t('stateRent.exemptionLabel') }}</span>
+                 <span class="p-val" :title="t('stateRent.exemptionTooltip')">{{ t('stateRent.exemptionDetail', { amount: formatBalance(rentStatus.exempt_min, FB_ASSET_ID) }) }}</span>
               </div>
               <div v-if="rentExemptHolding" class="p-row">
-                 <span class="p-label">Qualifying Holding</span>
+                 <span class="p-label">{{ t('stateRent.qualifyingHoldingLabel') }}</span>
                  <span class="p-val mono" :title="rentStatus.exempt_asset">{{ rentExemptHolding }}</span>
               </div>
               <div class="p-row">
-                 <span class="p-label">Rent Per Block</span>
+                 <span class="p-label">{{ t('stateRent.perBlockLabel') }}</span>
                  <span class="p-val mono">{{ formatBalance(rentStatus.rent_per_block, FB_ASSET_ID) }}</span>
               </div>
               <div v-if="rentStatus.managed && rentDisplayState(rentStatus) !== 'exempt'" class="p-row">
-                 <span class="p-label">Recycle Height</span>
+                 <span class="p-label">{{ t('stateRent.recycleHeightLabel') }}</span>
                  <span class="p-val mono text-red-400">{{ rentExpiryText() }}</span>
               </div>
               <div v-if="rentStatus.work?.next_action_height" class="p-row">
-                 <span class="p-label">Next Rent Action</span>
+                 <span class="p-label">{{ t('stateRent.nextActionLabel') }}</span>
                  <span class="p-val mono">#{{ rentStatus.work.next_action_height }}<template v-if="rentStatus.work.phase"> · {{ rentStatus.work.phase }}</template></span>
               </div>
             </template>
@@ -363,7 +377,7 @@ function rentExpiryText(): string {
                                                                             
                                                                                             
                                                                                                   
-      <section v-if="!isRecycleFund" class="panel">
+      <section v-if="!isRecycleFund && !isBuybackPool" class="panel">
         <div class="section-title">
           <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
           Stake Holdings
@@ -445,13 +459,13 @@ function rentExpiryText(): string {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(tx, idx) in paginatedTxs" :key="tx.tx_id" @click="emit('txClick', tx.tx_id)" class="table-row">
-              <td class="pl-6">
+            <tr v-for="(tx, idx) in paginatedTxs" :key="tx.tx_id" @click="emit('txClick', tx.tx_id)" class="table-row ad-tx-row">
+              <td class="pl-6 ad-c-hash" data-label="Tx Hash">
                 <code class="mono text-indigo-400">{{ truncateHash(tx.tx_id, 6) }}</code>
               </td>
-              <td><span class="type-pill">{{ tx.tx_type }}</span></td>
-              <td><span class="mono text-gray-500" style="font-size: 0.7rem">#{{ tx.height }}</span></td>
-              <td>
+              <td class="ad-c-type" data-label="Type"><span class="type-pill">{{ tx.tx_type }}</span></td>
+              <td class="ad-c-block" data-label="Block"><span class="mono text-gray-500" style="font-size: 0.7rem">#{{ tx.height }}</span></td>
+              <td class="ad-c-cp" data-label="From / To">
                 <div class="counterparty">
                   <div class="dir-icon" :class="tx.from_address === account.address ? 'out' : 'in'">
                     <svg v-if="tx.from_address === account.address" xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
@@ -462,10 +476,10 @@ function rentExpiryText(): string {
                   </code>
                 </div>
               </td>
-              <td class="text-right">
+              <td class="text-right ad-c-amt" data-label="Amount">
                 <span class="mono font-bold">{{ tx.value || '0' }}</span>
               </td>
-              <td class="text-right">
+              <td class="text-right ad-c-fb" data-label="FB Balance">
                 <div v-if="tx.fb_balance_after" :class="['fb-bal', balanceChangeClass(idx)]" :title="getFBBalanceTooltip(tx.fb_balance_after)">
                   {{ getFBBalanceDisplay(tx.fb_balance_after) }}
                   <span v-if="balanceChangeClass(idx) === 'bal-up'" class="change-arrow">↑</span>
@@ -473,7 +487,7 @@ function rentExpiryText(): string {
                 </div>
                 <span v-else class="text-gray-600">-</span>
               </td>
-              <td class="text-right pr-6">
+              <td class="text-right pr-6 ad-c-status" data-label="Status">
                 <div :class="['status-chip', statusInfo(tx.status).class]">
                   {{ statusInfo(tx.status).label }}
                 </div>
@@ -491,9 +505,7 @@ function rentExpiryText(): string {
 </template>
 
 <style scoped>
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-
-.account-view { display: flex; flex-direction: column; gap: 32px; font-family: 'Outfit', sans-serif; }
+.account-view { display: flex; flex-direction: column; gap: 32px; font-family: var(--font-main); }
 
 .action-header { display: flex; flex-direction: column; gap: 20px; }
 
@@ -633,15 +645,82 @@ function rentExpiryText(): string {
 @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 
 @media (max-width: 1024px) { .account-grid { grid-template-columns: 1fr; } }
-@media (max-width: 640px) {
-  .action-header { align-items: flex-start; }
-  .header-main { gap: 12px; min-width: 0; }
-  .account-orb { width: 48px; height: 48px; border-radius: 14px; flex-shrink: 0; }
+@media (max-width: 768px) {
+  .account-view { gap: 10px; }
+  .action-header { gap: 8px; align-items: flex-start; }
+  .header-main { gap: 10px; min-width: 0; }
+  .account-orb { width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0; }
+  .account-orb svg { width: 18px; height: 18px; }
   .text-group { min-width: 0; }
-  .text-group h1 { font-size: 1.35rem; }
-  .text-group p { overflow-wrap: anywhere; }
-  .p-row { align-items: flex-start; gap: 12px; }
-  .p-label { flex: 0 0 44%; }
-  .p-val { min-width: 0; text-align: right; overflow-wrap: anywhere; }
+  .text-group h1 { font-size: 1.08rem; }
+  .text-group p { margin-top: 2px; font-size: 0.74rem; overflow-wrap: anywhere; }
+  .account-grid, .account-col-left { gap: 10px; }
+  .section-title { margin-bottom: 10px; padding-bottom: 6px; gap: 6px; }
+  .profile-rows { gap: 7px; }
+  .p-row { align-items: flex-start; gap: 8px; }
+  .p-label { flex: 0 0 44%; font-size: 0.74rem; }
+  .p-val { min-width: 0; font-size: 0.78rem; text-align: right; overflow-wrap: anywhere; }
+  .rent-warning { margin-top: 10px; padding: 8px 10px; }
+  .balance-grid { gap: 6px; }
+  .balance-card { padding: 8px 10px; gap: 5px; border-radius: 9px; }
+  .b-amount { font-size: 0.88rem; }
+  .b-locked-chips { padding-top: 5px; }
+  .panel-header-sub { margin-bottom: 10px; }
+  .title-meta { gap: 6px; flex-wrap: wrap; }
+  .title-meta h3 { font-size: 0.94rem; }
+  .table-wrap { overflow: visible; border-radius: 0; }
+  .premium-table, .premium-table tbody { display: block; width: 100%; }
+  .premium-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .premium-table tbody { display: flex; flex-direction: column; gap: 6px; }
+  .premium-table tr.ad-tx-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px 8px;
+    padding: 8px 10px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 9px;
+    background: rgba(0, 0, 0, 0.22);
+  }
+  .premium-table td {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 0 !important;
+    text-align: left !important;
+    min-width: 0;
+    font-size: 0.74rem;
+    overflow-wrap: anywhere;
+  }
+  .premium-table td[data-label]::before {
+    content: attr(data-label);
+    font-size: 0.6rem;
+    font-weight: 700;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  .ad-c-type { order: 1; }
+  .ad-c-status { order: 2; align-items: flex-end; }
+  .ad-c-hash { order: 3; }
+  .ad-c-block { order: 4; align-items: flex-end; }
+  .ad-c-amt { order: 5; }
+  .ad-c-fb { order: 6; align-items: flex-end; }
+  .ad-c-cp { order: 7; grid-column: 1 / -1; padding-top: 4px !important; border-top: 1px solid rgba(255, 255, 255, 0.05); }
+  .counterparty { gap: 6px; }
+  .empty-state-mini { padding: 18px 0; }
 }
+.title-badge-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.acct-type-badge { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; }
+.acct-type-badge.is-pq { background: rgba(34, 211, 238, 0.14); border: 1px solid rgba(34, 211, 238, 0.45); color: #67e8f9; }
+.acct-type-badge.is-session { background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); color: #fcd34d; }
 </style>

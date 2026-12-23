@@ -110,12 +110,12 @@ const amount = (r: WitnessHistoryRow) => {
           <thead><tr><th>{{ word('请求 / 创建区块','Request / created') }}</th><th>{{ word('金额 / 外链','Amount / chain') }}</th><th>{{ word('我的角色','My roles') }}</th><th>{{ word('当前阶段','Stage') }}</th><th>{{ word('我的进度','My progress') }}</th><th>{{ word('截止区块','Deadline') }}</th><th>{{ word('操作','Action') }}</th></tr></thead>
           <tbody>
             <tr v-for="row in page?.items || []" :key="row.request_id" class="history-row">
-              <td><button class="text-button mono" :title="row.request_id" @click="openDetail(row)">{{ short(row.request_id) }}</button><small>#{{ row.create_height }}</small></td>
-              <td><strong>{{ amount(row) }}</strong><small>{{ row.native_chain.toUpperCase() }}</small></td>
-              <td><span v-for="r in row.roles" :key="r" class="badge role">{{ label(roleNames,r) }}</span></td>
-              <td><span :class="['badge',row.stage]">{{ label(stageNames,row.stage) }}</span></td>
-              <td>{{ label(mineNames,row.mine) }}</td><td class="mono">{{ row.deadline_height ? `#${row.deadline_height}` : '—' }}</td>
-              <td><button class="open-detail" @click="openDetail(row)">{{ word('查看详情','Details') }}</button></td>
+              <td class="wt-c-req" :data-label="word('请求 / 创建区块','Request / created')"><button class="text-button mono" :title="row.request_id" @click="openDetail(row)">{{ short(row.request_id) }}</button><small>#{{ row.create_height }}</small></td>
+              <td class="wt-c-amt" :data-label="word('金额 / 外链','Amount / chain')"><strong>{{ amount(row) }}</strong><small>{{ row.native_chain.toUpperCase() }}</small></td>
+              <td class="wt-c-roles" :data-label="word('我的角色','My roles')"><span v-for="r in row.roles" :key="r" class="badge role">{{ label(roleNames,r) }}</span></td>
+              <td class="wt-c-stage" :data-label="word('当前阶段','Stage')"><span :class="['badge',row.stage]">{{ label(stageNames,row.stage) }}</span></td>
+              <td class="wt-c-mine" :data-label="word('我的进度','My progress')">{{ label(mineNames,row.mine) }}</td><td class="mono wt-c-dl" :data-label="word('截止区块','Deadline')">{{ row.deadline_height ? `#${row.deadline_height}` : '—' }}</td>
+              <td class="wt-c-act"><button class="open-detail" @click="openDetail(row)">{{ word('查看详情','Details') }}</button></td>
             </tr>
             <tr v-if="!page?.items.length"><td colspan="7" class="empty" role="status">{{ loading ? word('正在加载…','Loading…') : error ? word('记录暂时不可用','Records unavailable') : word('没有符合条件的记录','No matching records') }}</td></tr>
           </tbody>
@@ -200,14 +200,77 @@ strong{font-weight:500}
 .drawer a{color:#9fc8ff}
 .drawer :deep(.vote-actions){margin-top:24px}
 .drawer :deep(.tx-result){overflow-wrap:anywhere}
-@media(max-width:700px){.filters{padding:12px}
-.filters label{flex:1;min-width:120px}
-.filters .search{min-width:100%}
-.tabs{gap:16px;padding:0 12px}
-.tabs button{font-size:13px}
-.list-caption{flex-wrap:wrap;padding:0 12px 12px}
-.pagination{flex-wrap:wrap;padding:12px}
-.table-wrap{max-height:55vh}
+@media (max-width: 768px) {
+  .workbench { border-radius: 10px; }
+  .tabs { gap: 14px; padding: 0 10px; overflow-x: auto; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tabs button { padding: 10px 0; font-size: 12px; flex-shrink: 0; }
+  .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; padding: 8px 10px; align-items: end; }
+  .filters label { min-width: 0; gap: 3px; font-size: 11px; }
+  .filters .search { grid-column: 1 / -1; min-width: 0; }
+  .filters select, .filters input { min-width: 0; width: 100%; font-size: 16px; min-height: 34px; padding: 5px 8px; box-sizing: border-box; }
+  .filters .search button { min-height: 34px; padding: 5px 10px; font-size: 12px; }
+  .reset { height: auto; min-height: 32px; grid-column: 1 / -1; padding: 5px 10px; font-size: 12px; }
+  .list-caption { flex-wrap: wrap; padding: 0 10px 8px; font-size: 11px; gap: 6px; }
+  .table-wrap { max-height: none; min-height: 0; overflow: visible; padding: 8px 10px; }
+  table, tbody { display: block; width: 100%; white-space: normal; }
+  thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  tbody { display: flex; flex-direction: column; gap: 6px; }
+  tr.history-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px 8px;
+    padding: 8px 10px;
+    border: 1px solid #263348;
+    border-radius: 9px;
+    background: #121c2e;
+  }
+  tr:not(.history-row) { display: block; }
+  tr.history-row td {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    height: auto;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  tr.history-row td[data-label]::before {
+    content: attr(data-label);
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #64748b;
+  }
+  .wt-c-req { order: 1; }
+  .wt-c-stage { order: 2; align-items: flex-end !important; }
+  .wt-c-amt { order: 3; }
+  .wt-c-dl { order: 4; align-items: flex-end !important; }
+  .wt-c-roles { order: 5; flex-direction: row !important; flex-wrap: wrap; gap: 2px 4px !important; }
+  .wt-c-roles::before { flex-basis: 100%; }
+  .wt-c-mine { order: 6; align-items: flex-end !important; }
+  .wt-c-act { order: 7; grid-column: 1 / -1; padding-top: 5px !important; border-top: 1px solid #202d41 !important; }
+  .wt-c-act .open-detail { width: 100%; padding: 6px 10px; text-align: center; }
+  small { margin-top: 1px; font-size: 10px; }
+  .empty { display: block; height: auto; padding: 20px 10px; border: 0; }
+  .pagination { flex-wrap: wrap; padding: 8px 10px; gap: 6px; }
+  .pagination select { font-size: 16px; min-height: 32px; }
+  .rewards { padding: 0 10px 10px; }
+  .drawer { padding: 12px; }
+  .drawer dl { grid-template-columns: 88px minmax(0, 1fr); gap: 8px 10px; margin: 12px 0; font-size: 12px; }
+  .drawer :deep(.vote-actions) { margin-top: 12px; }
 }
 
 </style>

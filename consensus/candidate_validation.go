@@ -108,7 +108,7 @@ func (s *RealBlockStore) TryValidateCandidatePreStateRoot(block *types.Block) (b
                                                                             
                                                      
 func (s *RealBlockStore) validateCandidatePreStateRootLocked(block *types.Block) error {
-	if s.historyRuntimeRecoveryNeeded {
+	if s.historyRuntimeRecoveryNeeded.Load() {
 		return fmt.Errorf("observer history recovery is pending")
 	}
 	if block == nil {

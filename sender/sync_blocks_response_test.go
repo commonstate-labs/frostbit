@@ -23,8 +23,16 @@ func TestSendSyncBlocksRequestReturnsQueueRejection(t *testing.T) {
 		cfg:          config.DefaultConfig(),
 		minerIPCache: make(map[string]string),
 	}
-	if err := sm.SendSyncBlocksRequest("127.0.0.1:65535", 10, 11, nil); err == nil || !strings.Contains(err.Error(), "not admitted") {
+	var failCount int
+	var failErr error
+	if err := sm.SendSyncBlocksRequest("127.0.0.1:65535", 10, 11, nil, func(err error) {
+		failCount++
+		failErr = err
+	}); err == nil || !strings.Contains(err.Error(), "not admitted") {
 		t.Fatalf("expected queue admission error, got %v", err)
+	}
+	if failCount != 1 || failErr == nil {
+		t.Fatalf("expected one non-nil failure callback on queue rejection, got count=%d err=%v", failCount, failErr)
 	}
 }
 

@@ -726,7 +726,60 @@ func (t *RealTransport) BroadcastServiceGossip(msg types.Message, fanout int) in
 	return t.senderManager.BroadcastServiceGossip(data, fanout)
 }
 
+                                                                                             
+func (t *RealTransport) IsPreferredSyncSupporter(peer types.NodeID) bool {
+	if t == nil || t.senderManager == nil || peer == "" || !t.senderManager.HasObserverSyncPeers() {
+		return false
+	}
+	ip, err := t.getNodeIP(peer)
+	return err == nil && t.senderManager.IsObserverSyncPeer(ip)
+}
+
 func (t *RealTransport) sendSyncRequest(to types.NodeID, targetIP string, msg types.Message) error {
+	onFailure := func(sendErr error) {
+		if t.inbox == nil {
+			return
+		}
+		if t.stopChan != nil {
+			select {
+			case <-t.stopChan:
+				return
+			default:
+			}
+		}
+		if t.ctx != nil {
+			select {
+			case <-t.ctx.Done():
+				return
+			default:
+			}
+		}
+		reason := "sync request failed"
+		if sendErr != nil {
+			reason = sendErr.Error()
+		}
+		const maxSyncFailureReason = 512
+		if len(reason) > maxSyncFailureReason {
+			reason = reason[:maxSyncFailureReason]
+		}
+		failure := types.Message{
+			Type:       types.MsgSyncResponse,
+			From:       to,
+			SyncID:     msg.SyncID,
+			RequestID:  msg.RequestID,
+			FromHeight: msg.FromHeight,
+			ToHeight:   msg.ToHeight,
+			SyncFailed: true,
+			SyncError:  reason,
+		}
+		select {
+		case t.inbox <- failure:
+		default:
+			if t.Logger != nil {
+				t.Logger.Warn("[RealTransport] dropped sync failure notification for %s sync_id=%d: inbox full", to, msg.SyncID)
+			}
+		}
+	}
 	onSuccess := func(syncResp *types.SyncBlocksResponse) {
 		if syncResp == nil || len(syncResp.Blocks) == 0 {
 			return
@@ -776,41 +829,9 @@ func (t *RealTransport) sendSyncRequest(to types.NodeID, targetIP string, msg ty
 	if msg.ServiceSync {
 		                                                                     
 		                                                                         
-		onFailure := func(sendErr error) {
-			if t.inbox == nil {
-				return
-			}
-			reason := "service sync request failed"
-			if sendErr != nil {
-				reason = sendErr.Error()
-			}
-			const maxSyncFailureReason = 512
-			if len(reason) > maxSyncFailureReason {
-				reason = reason[:maxSyncFailureReason]
-			}
-			failure := types.Message{
-				Type:       types.MsgSyncResponse,
-				From:       to,
-				SyncID:     msg.SyncID,
-				RequestID:  msg.RequestID,
-				FromHeight: msg.FromHeight,
-				ToHeight:   msg.ToHeight,
-				SyncFailed: true,
-				SyncError:  reason,
-			}
-			var contextDone <-chan struct{}
-			if t.ctx != nil {
-				contextDone = t.ctx.Done()
-			}
-			select {
-			case t.inbox <- failure:
-			case <-t.stopChan:
-			case <-contextDone:
-			}
-		}
 		return t.senderManager.SendServiceSyncBlocksRequest(string(to), targetIP, msg.FromHeight, msg.ToHeight, onSuccess, onFailure)
 	}
-	return t.senderManager.SendSyncBlocksRequest(targetIP, msg.FromHeight, msg.ToHeight, onSuccess)
+	return t.senderManager.SendSyncBlocksRequest(targetIP, msg.FromHeight, msg.ToHeight, onSuccess, onFailure)
 }
 
 func (t *RealTransport) sendHeightQuery(to types.NodeID, targetIP string, msg types.Message) error {
@@ -1486,7 +1507,7 @@ func (t *RealTransport) receiveWorker(workerID int) {
 
 			select {
 			case t.inbox <- msg:
-				t.Logger.Trace("[RealTransport] Worker %d: Processed message type %d from %s",
+				t.Logger.Trace("[RealTransport] Worker %d: Processed message type %s from %s",
 					workerID, msg.Type, msg.From)
 			case <-time.After(5 * time.Second):
 				t.inboxForwardTimeoutDrops.Add(1)

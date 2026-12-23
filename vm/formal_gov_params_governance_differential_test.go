@@ -988,6 +988,9 @@ func TestFormalGovParamsGovernanceExecutorEndToEndInvariants(t *testing.T) {
 		rentUser := govTestAddr(101)
 		makerZero := govTestAddr(201)
 		makerCap := govTestAddr(202)
+		defer protocol.SetUpgradeScheduleForTest(protocol.Local20ChainID, []protocol.Upgrade{
+			{Version: 2, ActivationHeight: protocol.Local20EVMFeeActivationHeight, ID: protocol.UpgradeLocal20EVMFee},
+		})()
 		env := newFormalGovEnv(t, "fg-downstream", protocol.Local20ChainID, []liveness.MinerInfo{
 			{Index: 1, Address: m1, State: liveness.StateActive, Stake: 1000 * 1e8, MaturedStake: 1000 * 1e8},
 		}, map[string]*big.Int{

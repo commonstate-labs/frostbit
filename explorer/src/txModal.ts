@@ -31,7 +31,7 @@ export function handleTxLinkClick(event: MouseEvent) {
   const targetAttr = anchor.getAttribute('target')
   if (targetAttr && targetAttr !== '_self') return
   const href = anchor.getAttribute('href') || ''
-  if (!href.startsWith('#')) return
+  if (!href.startsWith('#') && !(href.startsWith('/') && !href.startsWith('//'))) return
   const route = parseDetailRoute(href)
   if (!route || route.kind !== 'tx' || !route.valid) return
   event.preventDefault()

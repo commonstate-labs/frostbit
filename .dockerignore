@@ -15,6 +15,8 @@
 
 !blocktrace/
 !blocktrace/**
+!buyback/
+!buyback/**
 !certchain/
 !certchain/**
 !cmd/
@@ -26,6 +28,7 @@
 !cmd/miner-register/**
 !config/
 !config/*.go
+!config/genesis.json
 !consensus/
 !consensus/**
 !crt/
@@ -56,6 +59,8 @@
 !nodekey/**
 !logs/
 !logs/**
+!oracle/
+!oracle/**
 !pb/
 !pb/**
 !protocol/
@@ -100,6 +105,9 @@
 !explorer/vite.config.ts
 !explorer/public/
 !explorer/public/**
+!explorer/scripts/
+!explorer/scripts/generate-docs.js
+!explorer/scripts/generate-docs.d.ts
 !explorer/src/
 !explorer/src/**
 

@@ -18,6 +18,13 @@ export function installTooltip() {
   let frozen = false
   let closeTimer: ReturnType<typeof setTimeout> | undefined
   let observing = false
+  let lastTouchAt = 0
+  const coarseQuery = typeof window.matchMedia === 'function'
+    ? window.matchMedia('(hover: none) and (pointer: coarse)')
+    : null
+  let isCoarsePointer = !!coarseQuery?.matches
+  const onCoarseChange = (event: MediaQueryListEvent) => { isCoarsePointer = event.matches }
+  coarseQuery?.addEventListener?.('change', onCoarseChange)
   const blankedTitles = new WeakMap<Element, string>()
 
   const contains = (root: Element | null, target: EventTarget | null) =>
@@ -153,6 +160,7 @@ export function installTooltip() {
   observing = true
 
   const onMouseOver = (event: MouseEvent) => {
+    if (isCoarsePointer || Date.now() - lastTouchAt < 800) return
     if (contains(tip, event.target) && current) {
       overTip = frozen = true
       overTrigger = false
@@ -177,13 +185,18 @@ export function installTooltip() {
     scheduleClose()
   }
   const onFocusIn = (event: FocusEvent) => {
-    if (dragging) return
+    if (dragging || Date.now() - lastTouchAt < 800) return
     const el = resolve(event.target)
     if (el) show(el)
   }
                                                                         
   const onFocusOut = () => scheduleClose(true)
   const onPointerDown = (event: PointerEvent) => {
+    if (event.pointerType === 'touch') {
+      lastTouchAt = Date.now()
+      if (current && !contains(tip, event.target)) hide()
+      return
+    }
     if (!current) return
     if (contains(tip, event.target)) {
       if (event.button === 0) dragging = true
@@ -225,6 +238,7 @@ export function installTooltip() {
   const cleanup = () => {
     mo.disconnect()
     hide()
+    coarseQuery?.removeEventListener?.('change', onCoarseChange)
     document.removeEventListener('mouseover', onMouseOver, true)
     document.removeEventListener('mouseout', onMouseOut, true)
     document.removeEventListener('focusin', onFocusIn, true)

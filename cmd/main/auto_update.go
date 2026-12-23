@@ -45,7 +45,7 @@ func nodeUpdateConfig(opts runtimeOptions) (*updater.Config, error) {
 	cfg.Executable, cfg.Info = executable, info
 	cfg.GHPath, cfg.PollInterval = opts.AutoUpdateGHPath, opts.AutoUpdateInterval
 	cfg.RetainGenesisProof = opts.RetainGenesisProof
-	for _, fd := range []int{opts.PrivateKeyFD, opts.KeystorePasswordFD, opts.FrostWrapKeyFD, opts.ArbitragePrivateKeyFD} {
+	for _, fd := range []int{opts.PrivateKeyFD, opts.KeystorePasswordFD, opts.PQKeyFD, opts.PQKeystorePasswordFD, opts.FrostWrapKeyFD, opts.ArbitragePrivateKeyFD} {
 		if fd >= 3 {
 			cfg.SecretFDs = append(cfg.SecretFDs, fd)
 		}
@@ -310,5 +310,5 @@ func nodeServiceRestartsForUpdate(properties string, pid int) bool {
                                                                               
                                                                                    
 func nodeUpdateCanRestart(opts runtimeOptions, managed bool) bool {
-	return opts.KeystorePath == "" && managed
+	return opts.KeystorePath == "" && opts.PQKeystorePath == "" && managed
 }

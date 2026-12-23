@@ -90,6 +90,7 @@ _apalache-out/
 !.agent/artifacts/
 !.agent/artifacts/*.md
 .agent/artifacts/*.out
+!.agent/skills/artifacts/
 whitepaper/*.aux
 whitepaper/*.out
 whitepaper/*.toc

@@ -39,6 +39,13 @@ function getWSUrl(): string {
 
                                                                                  
 watch(() => explorerStore.current, () => {
+                                                                            
+  for (const sub of subscriptions.values()) {
+    if ('preview_tickets' in sub.params) {
+      const { preview_tickets, ...params } = sub.params
+      sub.params = params
+    }
+  }
   const previous = ws
   connectionGeneration++
   ws = null
@@ -81,6 +88,16 @@ function connect() {
       const msg = JSON.parse(e.data)
       const sub = subscriptions.get(msg.topic)
       if (!sub) return
+                                                                            
+                                                                         
+      const params = sub.params as { optimistic?: string; node?: string; pair?: string }
+      const preview = params.optimistic === '1'
+      if (['snapshot', 'delta', 'finalized'].includes(msg.data?.kind) && typeof msg.data?.optimistic === 'boolean') {
+        if (!preview || msg.data.node !== params.node || msg.data.pair !== params.pair) return
+        if (msg.data.optimistic && msg.data.base_height < sub.lastHeight) return
+        sub.callbacks.forEach(cb => cb(msg.data))
+        return
+      }
       if (typeof msg.height === 'number' && msg.height > 0) {
         if (msg.height < sub.lastHeight) return
         sub.lastHeight = msg.height
@@ -90,6 +107,7 @@ function connect() {
           ? { ...msg.data, error: msg.error || msg.data.error || msg.code, code: msg.code || msg.data.code }
           : { error: msg.error || msg.code, code: msg.code })
         : msg.data
+      if (preview && msg.height && payload && !Array.isArray(payload)) payload.finalized_height = msg.height
       sub.callbacks.forEach(cb => cb(payload))
     } catch {              }
   }

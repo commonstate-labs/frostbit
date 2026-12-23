@@ -56,6 +56,15 @@ let pollAbort: AbortController | undefined
 let backoffIdx = 0
 let visibilityBound = false
 
+export interface UpsertBridgeTaskOptions {
+  expectedOwner?: string
+  updateOnly?: boolean
+}
+
+function normalizeOwner(address?: string): string {
+  return (address || '').trim().toLowerCase()
+}
+
 function storageKey(origin: string, address: string): string {
   return `dex-bridge-tasks-v1:${origin || 'default'}:${address.toLowerCase()}`
 }
@@ -152,10 +161,15 @@ export function setBridgeCapsuleExpanded(expanded: boolean) {
   state.expanded = expanded
 }
 
-export function upsertBridgeTask(patch: Partial<BridgeTask> & Pick<BridgeTask, 'id' | 'kind' | 'chain' | 'phase'>) {
+export function upsertBridgeTask(
+  patch: Partial<BridgeTask> & Pick<BridgeTask, 'id' | 'kind' | 'chain' | 'phase'>,
+  options?: UpsertBridgeTaskOptions,
+) {
   if (!scopeAddress) return
+  if (options?.expectedOwner !== undefined && normalizeOwner(options.expectedOwner) !== scopeAddress) return
   const now = Date.now()
   const idx = state.tasks.findIndex(t => t.id === patch.id || (patch.withdrawId && t.withdrawId === patch.withdrawId) || (patch.requestTxId && t.requestTxId === patch.requestTxId))
+  if (idx < 0 && options?.updateOnly) return
   let changed = false
   if (idx >= 0) {
     const prev = state.tasks[idx]
@@ -177,6 +191,19 @@ export function upsertBridgeTask(patch: Partial<BridgeTask> & Pick<BridgeTask, '
   if (changed) backoffIdx = 0
   if (canPollNow() && pollTimer === undefined && !pollInFlight) scheduleNextPoll()
   else if (!canPollNow()) stopBridgeTaskPolling()
+}
+
+export function removeBridgeTaskByRef(
+  ref: { id?: string; withdrawId?: string; requestTxId?: string },
+  expectedOwner?: string,
+) {
+  if (!scopeAddress) return
+  if (expectedOwner !== undefined && normalizeOwner(expectedOwner) !== scopeAddress) return
+  const next = state.tasks.filter(t => !(ref.id && t.id === ref.id) && !(ref.withdrawId && t.withdrawId === ref.withdrawId) && !(ref.requestTxId && t.requestTxId === ref.requestTxId))
+  if (next.length === state.tasks.length) return
+  state.tasks = next
+  saveScope()
+  if (!canPollNow()) stopBridgeTaskPolling()
 }
 
 export function dismissBridgeTask(id: string) {
@@ -206,11 +233,12 @@ export async function runBridgeTaskPollOnce(): Promise<boolean> {
   const abort = new AbortController()
   pollAbort = abort
   const node = currentNode
+  const pollScope = scopeAddress
   let anyChanged = false
   try {
     const active = state.tasks.filter(isBridgeTaskNeedsPoll).slice(0, MAX_ACTIVE_POLL)
     for (const task of active) {
-      if (abort.signal.aborted) break
+      if (abort.signal.aborted || scopeAddress !== pollScope) break
       try {
         if (task.kind === 'withdraw') {
           if (task.withdrawId || task.requestTxId) {
@@ -220,6 +248,13 @@ export async function runBridgeTaskPollOnce(): Promise<boolean> {
                 task.withdrawId ? { withdrawID: task.withdrawId, summaryOnly: true } : { requestTxID: task.requestTxId, summaryOnly: true },
                 abort.signal,
               )
+              if (abort.signal.aborted || scopeAddress !== pollScope) break
+              const owner = normalizeOwner(res.requester || res.requester_address)
+              if (owner && owner !== pollScope) {
+                dismissBridgeTask(task.id)
+                anyChanged = true
+                continue
+              }
               const nextPhase = mapWithdrawStatus(res.chain || task.chain, res.status)
               if (nextPhase !== task.phase || (res.withdraw_id && res.withdraw_id !== task.withdrawId)) {
                 anyChanged = true
@@ -227,16 +262,20 @@ export async function runBridgeTaskPollOnce(): Promise<boolean> {
                   id: task.id, kind: 'withdraw', chain: res.chain || task.chain,
                   asset: res.asset || task.asset, withdrawId: res.withdraw_id || task.withdrawId,
                   requestTxId: task.requestTxId, phase: nextPhase,
-                })
+                }, { expectedOwner: pollScope, updateOnly: true })
               }
               continue
             } catch {
               if (task.requestTxId && !task.withdrawId) {
                 const receipt = await fetchWalletTransactionReceipt(node, task.requestTxId, abort.signal)
+                if (abort.signal.aborted || scopeAddress !== pollScope) break
                 const st = (receipt.status || '').toUpperCase()
                 if (st === 'FAILED' || st === 'REJECTED') {
                   anyChanged = true
-                  upsertBridgeTask({ id: task.id, kind: 'withdraw', chain: task.chain, phase: 'failed', stageText: receipt.error || st })
+                  upsertBridgeTask(
+                    { id: task.id, kind: 'withdraw', chain: task.chain, phase: 'failed', stageText: receipt.error || st },
+                    { expectedOwner: pollScope, updateOnly: true },
+                  )
                 }
               }
             }
@@ -246,6 +285,7 @@ export async function runBridgeTaskPollOnce(): Promise<boolean> {
             ? task.witnessRequestId
             : { chain: task.chain, nativeTxHash: task.nativeTxHash, depositEventIndex: task.depositEventIndex, nativeVout: task.nativeVout }
           const reqs = await fetchWitnessRequests(node, lookup, abort.signal)
+          if (abort.signal.aborted || scopeAddress !== pollScope) break
           const req = reqs[0]
           if (req) {
             const st = (req.status || '').toUpperCase()
@@ -260,7 +300,7 @@ export async function runBridgeTaskPollOnce(): Promise<boolean> {
                 id: task.id, kind: 'deposit', chain: task.chain,
                 witnessRequestId: req.request_id || task.witnessRequestId,
                 phase: nextPhase, stageText,
-              })
+              }, { expectedOwner: pollScope, updateOnly: true })
             }
           }
         }

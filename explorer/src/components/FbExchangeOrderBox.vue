@@ -109,6 +109,7 @@ const minFBRaw = computed(() => {
 })
 const minFBDisplay = computed(() => formatScaledDecimal(minFBRaw.value, FB_EXCHANGE_DECIMALS))
 
+const isPQReceiver = computed(() => receiverInput.value.trim().toLowerCase().startsWith('pq1'))
 const canonicalReceiver = computed(() => {
   const normalized = normalizeDexAccountAddress(receiverInput.value)
   return normalized && normalized !== ZeroAddress ? normalized : ''
@@ -255,7 +256,7 @@ async function payWithWallet() {
 </script>
 
 <template>
-  <section v-if="config?.enabled && supportedAssets.length" class="fb-exchange-box" data-testid="fb-exchange-box">
+  <section v-if="config?.enabled && supportedAssets.length" class="fb-exchange-box" :class="{ 'is-open': enabledOrder }" data-testid="fb-exchange-box">
     <label class="fb-exchange-toggle">
       <input :checked="enabledOrder" type="checkbox" data-testid="fb-exchange-toggle" @change="onToggleOrder" />
       <span>{{ t('fbExchange.checkboxLabel') }}</span>
@@ -313,7 +314,8 @@ async function payWithWallet() {
           placeholder="0x..."
           @input="onReceiverInput"
         />
-        <p v-if="!canonicalReceiver" class="fb-err" role="alert">{{ t('fbExchange.receiverInvalid') }}</p>
+        <p v-if="isPQReceiver" class="fb-err" role="alert" data-testid="fb-exchange-pq-unsupported">{{ t('fbExchange.receiverPQUnsupported') }}</p>
+        <p v-else-if="!canonicalReceiver" class="fb-err" role="alert">{{ t('fbExchange.receiverInvalid') }}</p>
       </div>
 
       <p v-if="!hasValidChainConfig" class="fb-err" role="alert">{{ t('fbExchange.chainConfigMissing') }}</p>
@@ -410,8 +412,10 @@ async function payWithWallet() {
 </template>
 
 <style scoped>
-.fb-exchange-box { margin: 14px 0 18px; padding: 14px 16px; border: 1px solid rgba(16, 185, 129, 0.28); border-radius: 12px; background: rgba(16, 185, 129, 0.06); font-size: 0.84rem; color: #e2e8f0; }
-.fb-exchange-toggle { display: flex; align-items: center; gap: 10px; font-weight: 600; cursor: pointer; user-select: none; color: #d1fae5; }
+.fb-exchange-box { margin: 0; padding: 6px 2px; border: 0; border-radius: 0; background: transparent; font-size: 0.82rem; color: #cbd5e1; }
+.fb-exchange-box.is-open { margin: 6px 0 8px; padding: 14px 16px; border: 1px solid rgba(16, 185, 129, 0.24); border-radius: 12px; background: rgba(16, 185, 129, 0.05); color: #e2e8f0; }
+.fb-exchange-toggle { display: flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer; user-select: none; color: #94a3b8; }
+.fb-exchange-box.is-open .fb-exchange-toggle { color: #d1fae5; font-weight: 600; }
 .fb-exchange-toggle input { width: 16px; height: 16px; accent-color: #10b981; cursor: pointer; }
 .fb-exchange-body { display: grid; gap: 12px; margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(148, 163, 184, 0.16); }
 .fb-note { margin: 0; font-size: 0.76rem; line-height: 1.5; color: #cbd5e1; }
@@ -442,5 +446,11 @@ async function payWithWallet() {
 .fb-btc-guide p { margin: 0; }
 .fb-success { padding: 10px 12px; border-radius: 9px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); color: #6ee7b7; font-size: 0.78rem; display: grid; gap: 6px; }
 .fb-success p { margin: 0; }
-@media (max-width: 640px) { .fb-grid { grid-template-columns: 1fr; } }
+@media (max-width: 768px) {
+  .fb-exchange-box { padding: 12px; }
+  .fb-grid { grid-template-columns: 1fr; }
+  .fb-input { font-size: 16px; min-height: 40px; }
+  .fb-k { min-width: 0; flex-basis: 100%; }
+  .fb-copy { min-height: 32px; }
+}
 </style>

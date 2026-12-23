@@ -196,7 +196,7 @@ export function rewriteDocHref(rawUrl, lang, validIds) {
     }
     return `${staticDocPath(lang, targetId)}${fragment ? `#${encodeURIComponent(fragment)}` : ''}`
   }
-  if (rawUrl.startsWith('#')) return `/${rawUrl}`
+  if (rawUrl.startsWith('#')) return `/${rawUrl.slice(1)}`
   return rawUrl
 }
 
@@ -409,8 +409,8 @@ function renderPageShell({
       <a class="brand" href="/"><span class="brand-dot" aria-hidden="true">&#10052;</span><span>${SITE.brand}</span></a>
       <nav class="top-nav" aria-label="Primary">
         <a class="cur" href="${staticDocPath(lang)}">${escHtml(t.docsLabel)}</a>
-        <a href="/#trading">${escHtml(t.tradeLabel)}</a>
-        <a href="/#search">${escHtml(t.explorerLabel)}</a>
+        <a href="/trading">${escHtml(t.tradeLabel)}</a>
+        <a href="/search">${escHtml(t.explorerLabel)}</a>
         <a href="${SITE.blog}" target="_blank" rel="noopener noreferrer">${escHtml(t.blogLabel)}</a>
         <a href="${SITE.repo}" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
@@ -448,7 +448,7 @@ function renderTokenAllocationAddresses(lang) {
   const { orderbookLaunchAddress, incentivePoolAddress, teamPublicAddresses } = DOC_PUBLIC_ADDRESSES
   const allJoined = [orderbookLaunchAddress, incentivePoolAddress, ...teamPublicAddresses].join('\n')
   const row = (addr, idx) =>
-    `<li><span>${idx != null ? `${idx + 1}. ` : ''}<code>${addr}</code></span><a href="/#address/${addr}">${escHtml(t.viewOnExplorer)}</a></li>`
+    `<li><span>${idx != null ? `${idx + 1}. ` : ''}<code>${addr}</code></span><a href="/address/${addr}">${escHtml(t.viewOnExplorer)}</a></li>`
   return `<section class="addr-box" id="public-addresses">
   <div class="addr-head">
     <h2>${escHtml(t.addressesHeading)}</h2>
@@ -490,7 +490,7 @@ function renderIndexPage(lang, tree, docsById, order, sidebarBase) {
   const mainHtml = `<nav class="crumb" aria-label="Breadcrumb"><a href="/">${escHtml(t.homeLabel)}</a><span class="sep">/</span><span>${escHtml(t.docsLabel)}</span></nav>
 <h1>${escHtml(t.indexHeading)}</h1>
 <p class="lead">${escHtml(t.indexLead)}</p>
-<div class="meta"><span>${escHtml(t.updatedPrefix)} ${DOCS_LAST_UPDATED}</span><a class="pill" href="/#docs_center">${escHtml(t.openInApp)}</a></div>
+<div class="meta"><span>${escHtml(t.updatedPrefix)} ${DOCS_LAST_UPDATED}</span><a class="pill" href="/docs_center">${escHtml(t.openInApp)}</a></div>
 ${groupHtml}`
 
   const jsonLd = {
@@ -623,7 +623,7 @@ function renderArticlePage(lang, doc, tree, docsById, order, indexInOrder, sideb
   const mainHtml = `<article>
 ${crumbHtml}
 <h1>${escHtml(doc.title)}</h1>
-<div class="meta"><span>${escHtml(t.updatedPrefix)} ${DOCS_LAST_UPDATED}</span><a class="pill" href="/#docs_center/${encodeURIComponent(doc.id)}">${escHtml(t.openInApp)}</a></div>
+<div class="meta"><span>${escHtml(t.updatedPrefix)} ${DOCS_LAST_UPDATED}</span><a class="pill" href="/docs_center/${encodeURIComponent(doc.id)}">${escHtml(t.openInApp)}</a></div>
 <p class="lead">${renderInline(doc.summary, lang, validIds)}</p>
 ${paramsHtml}
 ${sectionsHtml}

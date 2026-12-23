@@ -239,6 +239,7 @@ export interface RentStatus {
 
 export interface AccountInfo {
   address: string
+  account_type?: 'evm' | 'pq' | 'session' | string
   account_kind?: 'protocol'
   balances_complete?: boolean
                                                                         

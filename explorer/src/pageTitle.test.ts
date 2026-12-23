@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import en from './locales/en'
 import zh from './locales/zh'
 import type { DetailKind } from './detailRoutes'
-import { DEFAULT_TAB, VALID_TABS, formatDetailShortId, formatPageTitle, parseTabHash, resolveHtmlLang, resolveInitialTab, type AppTab } from './pageTitle'
+import { DEFAULT_TAB, VALID_TABS, formatDetailShortId, formatPageTitle, parseProtocolSectionHash, parseTabHash, resolveHtmlLang, resolveInitialTab, type AppTab } from './pageTitle'
 
 const ALL_TABS: AppTab[] = Array.from(VALID_TABS)
 
@@ -26,6 +26,13 @@ describe('pageTitle', () => {
     expect(parseTabHash('#bridge/recharge/ETH.USDT')).toBe('bridge')
     expect(parseTabHash('#campaigns/genesis?ref=1')).toBe('campaigns')
     expect(parseTabHash('#assets')).toBe('assets')
+    expect(parseTabHash('#protocol')).toBe('protocol')
+    expect(parseTabHash('#protocol/oracle')).toBe('protocol')
+    expect(parseTabHash('#protocol/governance?tab=1')).toBe('protocol')
+    expect(parseProtocolSectionHash('#protocol')).toBe('buyback')
+    expect(parseProtocolSectionHash('#protocol/oracle')).toBe('oracle')
+    expect(parseProtocolSectionHash('#protocol/governance')).toBe('governance')
+    expect(parseProtocolSectionHash('#protocol/invalid')).toBe('buyback')
 
     expect(resolveInitialTab('')).toBe('docs_center')
     expect(resolveInitialTab('#')).toBe('docs_center')
@@ -42,7 +49,8 @@ describe('pageTitle', () => {
     expect(resolveHtmlLang('zh-CN')).toBe('zh-CN')
   })
 
-  it('formats all 16 tabs in both en and zh locales without raw keys', () => {
+  it('formats all 17 tabs in both en and zh locales without raw keys', () => {
+    expect(ALL_TABS).toHaveLength(17)
     for (const [locale, messages] of [['en', en], ['zh', zh]] as const) {
       const t = makeT(messages)
       for (const tab of ALL_TABS) {
@@ -52,6 +60,10 @@ describe('pageTitle', () => {
       }
     }
     expect(formatPageTitle({ tab: 'assets', tradingSubTab: 'spot', detailRoute: null, locale: 'en', t: makeT(en) })).toBe('My assets · FrostBit')
+    expect(formatPageTitle({ tab: 'protocol', tradingSubTab: 'spot', detailRoute: null, locale: 'zh', t: makeT(zh) })).toBe('协议看板 · FrostBit')
+    expect(formatPageTitle({ tab: 'protocol', tradingSubTab: 'spot', protocolSection: 'buyback', detailRoute: null, locale: 'zh', t: makeT(zh) })).toBe('FB 回购销毁 · FrostBit')
+    expect(formatPageTitle({ tab: 'protocol', tradingSubTab: 'spot', protocolSection: 'oracle', detailRoute: null, locale: 'en', t: makeT(en) })).toBe('Price Feeds & Markets · FrostBit')
+    expect(formatPageTitle({ tab: 'protocol', tradingSubTab: 'spot', protocolSection: 'governance', detailRoute: null, locale: 'zh', t: makeT(zh) })).toBe('链上治理 · FrostBit')
     expect(formatPageTitle({ tab: 'docs_center', tradingSubTab: 'spot', detailRoute: null, locale: 'zh', t: makeT(zh) })).toBe('文档中心 · FrostBit')
     expect(formatPageTitle({ tab: 'docs_center', tradingSubTab: 'spot', detailRoute: null, docTitle: 'Wallet Setup & Connection', locale: 'en', t: makeT(en) })).toBe('Wallet Setup & Connection · Docs · FrostBit')
     expect(formatPageTitle({ tab: 'docs_center', tradingSubTab: 'spot', detailRoute: null, docTitle: '钱包与连接', locale: 'zh', t: makeT(zh) })).toBe('钱包与连接 · 文档中心 · FrostBit')

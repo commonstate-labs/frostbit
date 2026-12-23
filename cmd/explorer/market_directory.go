@@ -16,7 +16,35 @@ import (
 	"unicode"
 
 	"dex/assetid"
+	"dex/pb"
 )
+
+func isOracleBaseCode(s string) bool {
+	if len(s) == 0 || len(s) > 16 || assetid.Valid(s) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+func oracleBaseToken(code string) tradingPairToken {
+	dec := uint32(8)
+	return tradingPairToken{
+		Address: code,
+		Type:    "oracle",
+		Metadata: &pb.TokenMetadata{
+			Version:  1,
+			Name:     code,
+			Symbol:   code,
+			Decimals: &dec,
+		},
+	}
+}
 
 const (
 	spotDirectoryNodePage     = 512
@@ -168,7 +196,7 @@ func newMarketSearchAsset(token tradingPairToken, listed spotListedAsset) *marke
 }
 
 func (d *spotMarketDirectory) add(pair tradingPairInfo, tokens *tradingTokenDirectory, listed map[string]spotListedAsset) error {
-	if !assetid.Valid(pair.BaseToken) || !assetid.Valid(pair.QuoteToken) || pair.BaseToken == pair.QuoteToken ||
+	if (!assetid.Valid(pair.BaseToken) && !isOracleBaseCode(pair.BaseToken)) || !assetid.Valid(pair.QuoteToken) || pair.BaseToken == pair.QuoteToken ||
 		pair.Pair != pair.BaseToken+"_"+pair.QuoteToken {
 		return fmt.Errorf("invalid registered market identity %q", pair.Pair)
 	}
@@ -180,7 +208,17 @@ func (d *spotMarketDirectory) add(pair tradingPairInfo, tokens *tradingTokenDire
 			return a
 		}
 		t := tokens.tokenForMarket(id)
-		a := newMarketSearchAsset(t, listed[id])
+		l := listed[id]
+		if isOracleBaseCode(id) {
+			if t.Type == "unknown" {
+				t = oracleBaseToken(id)
+			}
+			if l.AssetID == "" {
+				dec := uint32(8)
+				l = spotListedAsset{AssetID: id, Label: id, Source: "Oracle", Decimals: &dec}
+			}
+		}
+		a := newMarketSearchAsset(t, l)
 		d.assets[id] = a
 		d.bytes += int64(400 + len(id) + len(t.NativeChain) + len(t.NativeContract))
 		if m := t.Metadata; m != nil {
@@ -257,8 +295,16 @@ type spotSearchResult struct {
 }
 
 type marketDirectorySource struct {
-	node string
-	kind string                                       
+	node     string
+	iconNode string
+	kind     string                                       
+}
+
+func (source marketDirectorySource) publicIconNode() string {
+	if source.iconNode != "" {
+		return source.iconNode
+	}
+	return source.node
 }
 
 func (source marketDirectorySource) cacheKey() string {
@@ -305,7 +351,7 @@ func (d *spotMarketDirectory) page(source marketDirectorySource, key, cursor str
 			result.Pairs = append(result.Pairs, pair)
 			for _, id := range []string{pair.BaseToken, pair.QuoteToken} {
 				if !seen[id] {
-					result.Tokens = append(result.Tokens, tokenWithIconURL(source.node, d.assets[id].token))
+					result.Tokens = append(result.Tokens, tokenWithIconURL(source.publicIconNode(), d.assets[id].token))
 					seen[id] = true
 				}
 			}
@@ -351,6 +397,35 @@ func (s *server) buildMarketDirectory(ctx context.Context, source marketDirector
 	d := &spotMarketDirectory{terms: make(map[string]*marketPostings), assets: make(map[string]*marketSearchAsset)}
 	listed := s.directoryWhitelist()
 	cursor := ""
+	if source.kind != "future" {
+		for range maxPages {
+			page, err := s.fetchMarketPage(ctx, source, cursor)
+			if err != nil {
+				return nil, err
+			}
+			tokens, err := s.marketPageTokens(ctx, source.node, page)
+			if err != nil {
+				return nil, err
+			}
+			for _, pair := range page.Markets {
+				if err := d.add(pair, tokens, listed); err != nil {
+					return nil, err
+				}
+			}
+			if d.bytes > maxBytes {
+				return nil, errMarketDirectoryBudget
+			}
+			if page.NextCursor == "" {
+				return d, nil
+			}
+			cursor = page.NextCursor
+		}
+		return nil, errMarketDirectoryBudget
+	}
+	var allMarkets []tradingPairInfo
+	mergedTokens := newTradingTokenDirectory()
+	var sharedTokenDir *tradingTokenDirectory
+	var rawBytes int64
 	for range maxPages {
 		page, err := s.fetchMarketPage(ctx, source, cursor)
 		if err != nil {
@@ -360,20 +435,96 @@ func (s *server) buildMarketDirectory(ctx context.Context, source marketDirector
 		if err != nil {
 			return nil, err
 		}
-		for _, pair := range page.Markets {
-			if err := d.add(pair, tokens, listed); err != nil {
-				return nil, err
+		if page.Tokens == nil {
+			sharedTokenDir = tokens
+		} else {
+			for addr, tok := range tokens.byAddress {
+				if _, exists := mergedTokens.byAddress[addr]; !exists {
+					if err := mergedTokens.add(tok); err != nil {
+						return nil, err
+					}
+				}
 			}
 		}
-		if d.bytes > maxBytes {
+		allMarkets = append(allMarkets, page.Markets...)
+		rawBytes += int64(len(page.Markets)) * 192
+		if rawBytes > maxBytes {
 			return nil, errMarketDirectoryBudget
 		}
 		if page.NextCursor == "" {
+			if sharedTokenDir != nil {
+				for addr, tok := range sharedTokenDir.byAddress {
+					if _, exists := mergedTokens.byAddress[addr]; !exists {
+						_ = mergedTokens.add(tok)
+					}
+				}
+			}
+			allMarkets, mergedTokens = s.mergeOracleDirectoryMarkets(ctx, source.node, allMarkets, mergedTokens)
+			sort.Slice(allMarkets, func(i, j int) bool { return allMarkets[i].Pair < allMarkets[j].Pair })
+			for i, pair := range allMarkets {
+				if i > 0 && allMarkets[i-1].Pair == pair.Pair {
+					continue
+				}
+				if err := d.add(pair, mergedTokens, listed); err != nil {
+					return nil, err
+				}
+				if d.bytes > maxBytes {
+					return nil, errMarketDirectoryBudget
+				}
+			}
 			return d, nil
 		}
 		cursor = page.NextCursor
 	}
 	return nil, errMarketDirectoryBudget
+}
+
+func (s *server) mergeOracleDirectoryMarkets(ctx context.Context, node string, markets []tradingPairInfo, tokens *tradingTokenDirectory) ([]tradingPairInfo, *tradingTokenDirectory) {
+	om := s.fetchOracleMarketsForDirectory(ctx, node)
+	if len(om) == 0 {
+		return markets, tokens
+	}
+	seen := make(map[string]bool, len(markets))
+	for _, row := range markets {
+		seen[row.Pair] = true
+	}
+	quoteIDs := make(map[string]bool)
+	for _, m := range om {
+		if m.Pair == "" || seen[m.Pair] || strings.Contains(strings.ToUpper(m.Status), "DELISTED") {
+			continue
+		}
+		if (!isOracleBaseCode(m.BaseCode) && !assetid.Valid(m.BaseCode)) || !assetid.Valid(m.QuoteToken) || m.Pair != m.BaseCode+"_"+m.QuoteToken {
+			continue
+		}
+		markets = append(markets, tradingPairInfo{Pair: m.Pair, BaseToken: m.BaseCode, QuoteToken: m.QuoteToken})
+		seen[m.Pair] = true
+		quoteIDs[m.QuoteToken] = true
+		if tokens != nil && isOracleBaseCode(m.BaseCode) {
+			if _, exists := tokens.byAddress[m.BaseCode]; !exists {
+				_ = tokens.add(oracleBaseToken(m.BaseCode))
+			}
+		}
+	}
+	if tokens != nil && len(quoteIDs) > 0 {
+		var missing []string
+		for qid := range quoteIDs {
+			if _, exists := tokens.byAddress[qid]; !exists {
+				missing = append(missing, qid)
+			}
+		}
+		if len(missing) > 0 {
+			if dir, derr := s.spotDepthTokens(ctx, node, missing); derr == nil && dir != nil {
+				for _, qid := range missing {
+					if tok, ok := dir.byAddress[qid]; ok {
+						if _, exists := tokens.byAddress[qid]; !exists {
+							_ = tokens.add(tok)
+						}
+					}
+				}
+			}
+		}
+	}
+	return markets, tokens
 }
 
 func (s *server) marketPageTokens(ctx context.Context, node string, page spotDirectoryResponse) (*tradingTokenDirectory, error) {
@@ -465,6 +616,40 @@ func (s *server) fetchMarketPage(ctx context.Context, source marketDirectorySour
 	return page, nil
 }
 
+type oracleDirectoryMarket struct {
+	Pair       string `json:"pair"`
+	BaseCode   string `json:"base_code"`
+	QuoteToken string `json:"quote_token"`
+	Status     string `json:"status"`
+}
+
+func (s *server) fetchOracleMarketsForDirectory(ctx context.Context, node string) []oracleDirectoryMarket {
+	endpoint := url.URL{Scheme: "https", Host: node, Path: "/oracle/markets"}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		return nil
+	}
+	resp, err := s.nodeDo(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	body, err := readResponseBody(resp)
+	if err != nil {
+		return nil
+	}
+	var payload struct {
+		Markets []oracleDirectoryMarket `json:"markets"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return nil
+	}
+	return payload.Markets
+}
+
 func (s *server) handleSpotMarketSearch(w http.ResponseWriter, r *http.Request) {
 	s.handleMarketSearch(w, r, "spot")
 }
@@ -481,7 +666,8 @@ func (s *server) handleMarketSearch(w http.ResponseWriter, r *http.Request, kind
 		return
 	}
 	q := r.URL.Query()
-	node := s.pickNode(q.Get("node"))
+	rawNode := q.Get("node")
+	node := s.pickNode(rawNode)
 	if node == "" {
 		writeJSONStatus(w, 400, map[string]string{"error": "node is required"})
 		return
@@ -502,7 +688,7 @@ func (s *server) handleMarketSearch(w http.ResponseWriter, r *http.Request, kind
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 	defer cancel()
-	source := marketDirectorySource{node: node, kind: kind}
+	source := marketDirectorySource{node: node, iconNode: tokenIconNodeParam(rawNode, node), kind: kind}
 	key := searchQueryKey(query)
 	prefix := source.pagePrefix(key)
 	position, stream, err := decodeMarketSearchCursor(prefix, cursor)

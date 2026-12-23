@@ -14,7 +14,7 @@ import (
 
 func TestLoadRuntimeSecretsFromWindowsLocalSecretDir(t *testing.T) {
 	dir, address := createWindowsSecretFixture(t, testPrivateKeyForIndex(7))
-	opts := runtimeOptions{KeystorePasswordFD: -1,
+	opts := runtimeOptions{KeystorePasswordFD: -1, PQKeyFD: -1, PQKeystorePasswordFD: -1,
 		PrivateKeyFD:               -1,
 		ArbitragePrivateKeyFD:      -1,
 		FrostWrapKeyFD:             -1,
@@ -38,7 +38,7 @@ func TestLoadRuntimeSecretsFromIndependentWindowsArbitrageSecretDir(t *testing.T
 	nodeDir, _ := createWindowsSecretFixture(t, testPrivateKeyForIndex(17))
 	arbitrageKey := testPrivateKeyForIndex(18)
 	arbitrageDir, arbitrageAddress := createWindowsSecretFixture(t, arbitrageKey)
-	opts := runtimeOptions{KeystorePasswordFD: -1,
+	opts := runtimeOptions{KeystorePasswordFD: -1, PQKeyFD: -1, PQKeystorePasswordFD: -1,
 		PrivateKeyFD:               -1,
 		ArbitragePrivateKeyFD:      -1,
 		FrostWrapKeyFD:             -1,
@@ -61,7 +61,7 @@ func TestLoadRuntimeSecretsFromIndependentWindowsArbitrageSecretDir(t *testing.T
 
 func TestLoadRuntimeSecretsWindowsRequiresExplicitOptIn(t *testing.T) {
 	dir, _ := createWindowsSecretFixture(t, testPrivateKeyForIndex(8))
-	opts := runtimeOptions{KeystorePasswordFD: -1, PrivateKeyFD: -1, ArbitragePrivateKeyFD: -1, FrostWrapKeyFD: -1, WindowsLocalSecretDir: dir}
+	opts := runtimeOptions{KeystorePasswordFD: -1, PQKeyFD: -1, PQKeystorePasswordFD: -1, PrivateKeyFD: -1, ArbitragePrivateKeyFD: -1, FrostWrapKeyFD: -1, WindowsLocalSecretDir: dir}
 	err := loadRuntimeSecrets(&opts)
 	if err == nil || !strings.Contains(err.Error(), "explicit --allow-windows-local-secret-dir") {
 		t.Fatalf("opt-in error = %v", err)
@@ -70,7 +70,7 @@ func TestLoadRuntimeSecretsWindowsRequiresExplicitOptIn(t *testing.T) {
 
 func TestLoadRuntimeSecretsWindowsRejectsOutsideLocal(t *testing.T) {
 	dir := t.TempDir()
-	opts := runtimeOptions{KeystorePasswordFD: -1,
+	opts := runtimeOptions{KeystorePasswordFD: -1, PQKeyFD: -1, PQKeystorePasswordFD: -1,
 		PrivateKeyFD:               -1,
 		ArbitragePrivateKeyFD:      -1,
 		FrostWrapKeyFD:             -1,
@@ -90,7 +90,7 @@ func TestLoadRuntimeSecretsWindowsRejectsExtraEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Remove(extra)
-	opts := runtimeOptions{KeystorePasswordFD: -1,
+	opts := runtimeOptions{KeystorePasswordFD: -1, PQKeyFD: -1, PQKeystorePasswordFD: -1,
 		PrivateKeyFD:               -1,
 		ArbitragePrivateKeyFD:      -1,
 		FrostWrapKeyFD:             -1,
@@ -112,7 +112,7 @@ func TestLoadRuntimeSecretsWindowsBindsFilenameAndExpectedAddress(t *testing.T) 
 		t.Fatal(err)
 	}
 	secureWindowsTestACL(t, wrongPath, false, false)
-	opts := runtimeOptions{KeystorePasswordFD: -1,
+	opts := runtimeOptions{KeystorePasswordFD: -1, PQKeyFD: -1, PQKeystorePasswordFD: -1,
 		PrivateKeyFD:               -1,
 		ArbitragePrivateKeyFD:      -1,
 		FrostWrapKeyFD:             -1,
@@ -139,7 +139,7 @@ func TestLoadRuntimeSecretsWindowsRejectsWideDACL(t *testing.T) {
 	dir, address := createWindowsSecretFixture(t, testPrivateKeyForIndex(12))
 	keyPath := filepath.Join(dir, address+".key")
 	secureWindowsTestACL(t, keyPath, false, true)
-	opts := runtimeOptions{KeystorePasswordFD: -1,
+	opts := runtimeOptions{KeystorePasswordFD: -1, PQKeyFD: -1, PQKeystorePasswordFD: -1,
 		PrivateKeyFD:               -1,
 		ArbitragePrivateKeyFD:      -1,
 		FrostWrapKeyFD:             -1,
@@ -173,7 +173,7 @@ func TestLoadRuntimeSecretsWindowsRejectsReparsePath(t *testing.T) {
 			t.Skipf("Windows symlink and junction creation unavailable: symlink=%v junction=%v output=%s", err, junctionErr, strings.TrimSpace(string(output)))
 		}
 	}
-	opts := runtimeOptions{KeystorePasswordFD: -1,
+	opts := runtimeOptions{KeystorePasswordFD: -1, PQKeyFD: -1, PQKeystorePasswordFD: -1,
 		PrivateKeyFD:               -1,
 		ArbitragePrivateKeyFD:      -1,
 		FrostWrapKeyFD:             -1,

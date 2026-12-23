@@ -37,9 +37,9 @@ describe('campaigns helpers & deep-link routing', () => {
     expect(parseCampaignRoute('#campaigns/maker-s1')).toEqual({ isCampaigns: true, campaignId: 'maker-s1' })
     expect(parseCampaignRoute('#campaigns/../bad')).toEqual({ isCampaigns: true, campaignId: '' })
     expect(parseCampaignRoute('#trading')).toEqual({ isCampaigns: false, campaignId: '' })
-    expect(buildCampaignHash()).toBe('#campaigns')
-    expect(buildCampaignHash('maker-s1')).toBe('#campaigns/maker-s1')
-    expect(buildCampaignHash('BAD/ID')).toBe('#campaigns')
+    expect(buildCampaignHash()).toBe('/campaigns')
+    expect(buildCampaignHash('maker-s1')).toBe('/campaigns/maker-s1')
+    expect(buildCampaignHash('BAD/ID')).toBe('/campaigns')
   })
 
   it('formats raw BigInt token amounts, bps share, and dex addresses accurately', () => {
@@ -72,7 +72,7 @@ describe('CampaignsPanel component', () => {
   let root: HTMLElement | undefined
 
   beforeEach(() => {
-    history.replaceState(null, '', '/#campaigns')
+    history.replaceState(null, '', '/campaigns')
     mockWallet.connected = false
     mockWallet.address = ''
   })
@@ -186,7 +186,7 @@ describe('CampaignsPanel component', () => {
           updated_at: '2026-11-24T12:00:00Z',
           address: ALICE,
           entries: [],
-          settled_totals: [{ reward_token: 'FB', reward_decimals: 8, total_payout_raw: '50000000000', gas_rebate_raw: '0', epochs_count: 1 }],
+          settled_totals: [{ reward_token: '0x0000000000000000000000000000000000000000000000000000000000000001', reward_decimals: 8, total_payout_raw: '50000000000', gas_rebate_raw: '0', epochs_count: 1 }],
         }), { status: 200 })
       }
       return new Response('{}', { status: 404 })
@@ -239,6 +239,89 @@ describe('CampaignsPanel component', () => {
     expect(root.textContent).toContain('2026-W48')
     expect(root.textContent).toContain('#1')
     expect(root.textContent).toContain('75.00%')
-    expect(window.location.hash).toBe('#campaigns/maker-s1')
+    expect(window.location.pathname).toBe('/campaigns/maker-s1')
+  })
+
+  it('loads settled address totals immediately when mounting with an already connected wallet', async () => {
+    mockWallet.address = ALICE
+    mockWallet.connected = true
+
+    const fetchedUrls: string[] = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      fetchedUrls.push(url)
+      if (url.endsWith('/api/campaigns')) {
+        return new Response(JSON.stringify({
+          data_source: 'file',
+          updated_at: '2026-11-24T12:00:00Z',
+          campaigns: [{
+            id: 'maker-s1',
+            type: 'maker_incentive',
+            status: 'active',
+            title_zh: '挂单深度周榜',
+            title_en: 'Weekly Depth Pool',
+            summary_zh: '每周瓜分固定 FB 奖池',
+            summary_en: 'Weekly FB pool',
+            cta_route: '#trading',
+            reward_token: 'FB',
+            reward_decimals: 8,
+            epoch_count: 1,
+          }],
+        }), { status: 200 })
+      }
+      if (url.includes('/api/campaigns/leaderboard')) {
+        return new Response(JSON.stringify({
+          data_source: 'file',
+          updated_at: '2026-11-24T12:00:00Z',
+          campaign_id: 'maker-s1',
+          epoch: {
+            epoch_id: '2026-W48',
+            status: 'live',
+            total_pool_raw: '100000000000',
+            distributed_raw: '100000000000',
+            unallocated_raw: '0',
+            dust_remainder_raw: '0',
+            total_gas_rebate_raw: '0',
+            snapshot_count: 500,
+            participant_count: 1,
+          },
+          epochs: [{ epoch_id: '2026-W48', status: 'live', total_pool_raw: '100000000000', participant_count: 1 }],
+          items: [],
+          total: 0,
+          has_more: false,
+          lookup: { address: ALICE, found: false },
+        }), { status: 200 })
+      }
+      if (url.includes('/api/campaigns/address')) {
+        return new Response(JSON.stringify({
+          data_source: 'file',
+          updated_at: '2026-11-24T12:00:00Z',
+          address: ALICE,
+          entries: [],
+          settled_totals: [{ reward_token: '0x0000000000000000000000000000000000000000000000000000000000000001', reward_decimals: 8, total_payout_raw: '50000000000', gas_rebate_raw: '0', epochs_count: 1 }],
+        }), { status: 200 })
+      }
+      return new Response('{}', { status: 404 })
+    }) as any
+
+    root = document.createElement('div')
+    document.body.append(root)
+    const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh, en } })
+    app = createApp({
+      render: () => h(CampaignsPanel, {
+        node: '192.168.1.34:6001',
+        initialCampaignId: 'maker-s1',
+      }),
+    })
+    app.use(i18n)
+    app.mount(root)
+    await flush()
+    await flush()
+
+    expect(fetchedUrls.filter(u => u.includes('/api/campaigns/address'))).toHaveLength(1)
+    const settledRow = root.querySelector('.settled-totals-row')
+    expect(settledRow).not.toBeNull()
+    expect(settledRow?.textContent).toContain('500')
+    expect(settledRow?.textContent).toContain('FB')
   })
 })

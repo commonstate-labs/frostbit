@@ -639,7 +639,19 @@ func TestFormalLocal20WalletActionCommittedTransfer(t *testing.T) {
 			                                                                            
 			checkBalance(owner, assetid.FB, "1998996766")
 			checkBalance(recipient, assetid.FB, "1001034")
-			checkBalance(rent.RecycleFundAccount, assetid.FB, "200")
+			if protocol.V11Active(chainID, 3) {
+				                                                                                                                                    
+				if raw, getErr := manager.Get(keys.KeyBalance(rent.RecycleFundAccount, assetid.FB)); getErr == nil && len(raw) > 0 {
+					bal := &pb.TokenBalanceRecord{}
+					require.NoError(t, proto.Unmarshal(raw, bal))
+					require.Equal(t, "0", bal.GetBalance().GetBalance())
+				}
+				fbToken := &pb.Token{}
+				formalWalletActionGet(t, manager, keys.KeyToken(assetid.FB), fbToken)
+				require.Equal(t, "1999999800", fbToken.TotalSupply)
+			} else {
+				checkBalance(rent.RecycleFundAccount, assetid.FB, "200")
+			}
 			checkBalance(RuntimeFeePoolAccount, assetid.FB, "2000")
 			account := &pb.Account{}
 			formalWalletActionGet(t, manager, keys.KeyAccount(owner), account)

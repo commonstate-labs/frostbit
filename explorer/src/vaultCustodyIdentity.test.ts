@@ -15,7 +15,7 @@ let app: App<Element> | undefined
 let root: HTMLDivElement | undefined
 beforeEach(() => {
   vi.clearAllMocks()
-  history.replaceState(null, '', '#dkg')
+  history.replaceState(null, '', '/dkg')
   mocks.subscribe.mockImplementation((_topic, _params, callback) => callback([]))
   mocks.activity.mockResolvedValue({ items: [], page: 1, page_size: 6, has_more: false })
 })
@@ -33,7 +33,7 @@ async function mountVault(changes: Partial<FrostVaultOverview>, sessions: DKGSes
   app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }))
   app.mount(root)
   for (let i = 0; i < 4; i++) { await Promise.resolve(); await nextTick() }
-  root.querySelector<HTMLElement>('.card-top')!.click()
+  root.querySelector<HTMLElement>('.card-top')?.click()
   for (let i = 0; i < 4; i++) { await Promise.resolve(); await nextTick() }
   return root
 }
@@ -93,19 +93,34 @@ describe('vault custody identity', () => {
     expect(root.querySelector('[data-testid="vault-fund-swept-in"]')?.textContent).toContain('Swept in:')
   })
 
-  it.each(['DRAINING_OUT', 'RETIRED'] as const)('displays legacy V3 %s status with deposit cutoff and sweep heights', async status => {
+  it('displays legacy V3 DRAINING_OUT status with deposit cutoff and sweep heights', async () => {
     const root = await mountVault({
-      status,
+      status: 'DRAINING_OUT',
       authority_protocol: 3,
       guardian_pubkey: 'v3-guardian',
       deposit_policy: 'VAULT_DEPOSIT_CLOSED',
       deposit_cutoff_height: 450,
       sweep_activate_height: 500,
     })
-    expect(root.textContent).toContain(status)
+    expect(root.textContent).toContain('DRAINING_OUT')
     const policy = root.querySelector('[data-testid="vault-deposit-policy"]')!
     expect(policy.textContent).toContain('VAULT_DEPOSIT_CLOSED')
     expect(policy.textContent).toContain('#450')
     expect(policy.textContent).toContain('#500')
+  })
+
+  it('completely hides RETIRED legacy vaults without issuing detail requests', async () => {
+    const root = await mountVault({
+      status: 'RETIRED',
+      authority_protocol: 3,
+      guardian_pubkey: 'v3-guardian',
+      deposit_policy: 'VAULT_DEPOSIT_CLOSED',
+      deposit_cutoff_height: 450,
+      sweep_activate_height: 500,
+    })
+    expect(root.querySelectorAll('.vault-nav-card')).toHaveLength(0)
+    expect(root.querySelector('[data-testid="selected-vault-detail"]')).toBeNull()
+    expect(mocks.activity).not.toHaveBeenCalled()
+    expect(mocks.progress).not.toHaveBeenCalled()
   })
 })

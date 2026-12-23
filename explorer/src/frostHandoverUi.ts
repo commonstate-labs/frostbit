@@ -26,6 +26,11 @@ export interface FrostHandoverPresentation {
   deadline: number
 }
 
+export function isRetiredVaultEntry(entry: { vault_status?: string; lifecycle?: string }): boolean {
+  const vaultStatus = (entry.vault_status || '').trim().toUpperCase()
+  return (vaultStatus || (entry.lifecycle || '').trim().toUpperCase()) === 'RETIRED'
+}
+
 export function frostHandoverPresentation(session: DKGSession): FrostHandoverPresentation {
   if (session.session_source === 'CONFIGURED_GENESIS') {
     return { phase: 'GENESIS_ACTIVE', tone: 'done', deadline: 0 }

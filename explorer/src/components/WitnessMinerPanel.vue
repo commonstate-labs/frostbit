@@ -3,8 +3,8 @@ import { ref, watch, onUnmounted, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { sendWalletTransaction, wallet, walletAvailable } from '../walletStore'
 import { baseHttp } from '../explorerStore'
-import { local20ChainId, local20Wallet, local20WalletErrorMessage, registerLocal20Witness } from '../local20Wallet'
-import { isLocal20Node, local20Network } from '../local20Network'
+import { local20Wallet, local20WalletErrorMessage, registerLocal20Witness } from '../local20Wallet'
+import { activeWalletChainHex, getLocal20Network, isLocal20Node } from '../local20Network'
 import { pollLocal20WitnessReceipt } from '../local20WitnessRegistration'
 import { detailRouteHref } from '../detailRoutes'
 import type { WitnessRequest, WitnessInfo, WitnessConfig, RechargeRewardAttribution } from '../types'
@@ -29,7 +29,7 @@ let disposed = false
 const walletAddress = computed(() => wallet.connected ? wallet.address : '')
 const walletNotice = computed(() => {
   if (!walletAddress.value) return 'witnessMiner.connectFirst'
-  if (local20Wallet.chainId !== local20ChainId) return 'witnessMiner.switchLocalNetwork'
+  if (local20Wallet.chainId !== activeWalletChainHex()) return 'witnessMiner.switchLocalNetwork'
   const backend = baseHttp()
   if ((backend && backend !== window.location.origin) || !isLocal20Node(props.node)) {
     return 'witnessMiner.selectLocalNode'
@@ -412,7 +412,7 @@ function evidenceHashFormat(prefixed: boolean) {
   return t(prefixed ? 'witnessMiner.evidenceFormatPrefixed' : 'witnessMiner.evidenceFormatRaw')
 }
 
-const evidenceContext = computed(() => local20Network ? { chainId: local20Network.chainId, height: currentHeight.value } : undefined)
+const evidenceContext = computed(() => { const net = getLocal20Network(); return net ? { chainId: net.chainId, height: currentHeight.value } : undefined })
 
 function chainEvidenceSpec(chain?: string) {
   return evidenceChainSpec(chain, evidenceContext.value)
@@ -801,4 +801,39 @@ async function vote(req: WitnessRequest, voteType: 'PASS' | 'FAIL') {
 .evidence-depth.warn{color:#fbbf24}
 .evidence-risk{margin:0;padding:8px 10px;border-radius:8px;font-size:0.74rem;line-height:1.5;background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.22);color:#fbbf24}
 .evidence-unsupported{margin:0;padding:8px 10px;border-radius:8px;font-size:0.76rem;line-height:1.5;background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.22);color:#f87171}
+@media (max-width: 768px) {
+  .mp-header { margin-bottom: 10px; gap: 8px; }
+  .mp-title-group { gap: 9px; min-width: 0; }
+  .icon-orb { width: 32px; height: 32px; border-radius: 9px; flex-shrink: 0; }
+  .icon-orb svg { width: 17px; height: 17px; }
+  .mp-title { font-size: 1rem; }
+  .mp-sub { font-size: 11px; }
+  .glass-btn { padding: 6px 10px; font-size: 0.76rem; gap: 5px; border-radius: 8px; }
+  .notice { padding: 10px 12px; font-size: 0.8rem; border-radius: 10px; }
+  .stake-card { padding: 10px; margin-bottom: 10px; border-radius: 12px; }
+  .stake-header { gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+  .stake-label { font-size: 0.86rem; }
+  .stake-desc { font-size: 0.76rem; margin-bottom: 10px; }
+  .stake-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px;
+    padding: 0;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 9px;
+    overflow: hidden;
+  }
+  .stake-stats .info-item { padding: 6px 8px; gap: 2px; background: rgba(15, 23, 42, 0.78); }
+  .stake-stats .info-item:first-child { grid-column: 1 / -1; flex-direction: row; align-items: baseline; justify-content: space-between; }
+  .stake-stats .lbl { font-size: 10px; }
+  .stake-stats .mono, .stake-stats .amber-val { font-size: 13px; }
+  .stake-form { flex-wrap: wrap; gap: 8px; }
+  .stake-input { font-size: 16px; min-height: 36px; padding: 6px 10px; }
+  .vote-actions { gap: 8px; }
+  .vote-btn { padding: 8px 10px; font-size: 0.78rem; }
+  .unstake-progress { margin: 10px 0; padding: 9px 10px; }
+  .evidence-box { margin-top: 10px; padding: 10px; gap: 7px; }
+  .credit-rewards .req-card { padding: 9px 10px; border-radius: 10px; }
+  .reward-pagination { gap: 8px; margin-top: 10px; }
+}
 </style>

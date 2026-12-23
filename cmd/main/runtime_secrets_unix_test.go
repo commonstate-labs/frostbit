@@ -12,7 +12,7 @@ import (
 )
 
 func TestLoadRuntimeSecretsRequiresPrivateKeyFD(t *testing.T) {
-	opts := runtimeOptions{KeystorePasswordFD: -1, PrivateKeyFD: -1, ArbitragePrivateKeyFD: -1, FrostWrapKeyFD: -1}
+	opts := runtimeOptions{KeystorePasswordFD: -1, PQKeyFD: -1, PQKeystorePasswordFD: -1, PrivateKeyFD: -1, ArbitragePrivateKeyFD: -1, FrostWrapKeyFD: -1}
 	if err := loadRuntimeSecrets(&opts); err == nil || !strings.Contains(err.Error(), "--private-key-fd or --keystore is required") {
 		t.Fatalf("missing private-key FD error = %v", err)
 	}
@@ -20,7 +20,7 @@ func TestLoadRuntimeSecretsRequiresPrivateKeyFD(t *testing.T) {
 
 func TestLoadRuntimeSecretsRejectsWindowsLocalSecretDir(t *testing.T) {
 
-	opts := runtimeOptions{KeystorePasswordFD: -1,
+	opts := runtimeOptions{KeystorePasswordFD: -1, PQKeyFD: -1, PQKeystorePasswordFD: -1,
 		PrivateKeyFD:               -1,
 		ArbitragePrivateKeyFD:      -1,
 		FrostWrapKeyFD:             -1,
@@ -72,7 +72,7 @@ func TestLoadRuntimeSecretsFromInheritedFDs(t *testing.T) {
 	}
 	privateFD, arbitrageFD, wrapFD := duplicate(privateReader), duplicate(arbitrageReader), duplicate(wrapReader)
 
-	opts := runtimeOptions{KeystorePasswordFD: -1,
+	opts := runtimeOptions{KeystorePasswordFD: -1, PQKeyFD: -1, PQKeystorePasswordFD: -1,
 		PrivateKeyFD:          privateFD,
 		ArbitragePrivateKeyFD: arbitrageFD,
 		FrostWrapKeyFD:        wrapFD,

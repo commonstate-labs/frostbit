@@ -329,6 +329,10 @@ func startMinerLifecycleRuntime(t *testing.T, spec *minerLifecycleNodeSpec, node
 		if err := restoreLifecycleWithdrawQueries(t, spec, node); err != nil {
 			return err
 		}
+	} else if !spec.Observer {
+		if err := startMinerLifecycleStressOracleFeeder(spec, node); err != nil {
+			return err
+		}
 	}
 	if spec.Slot == 0 {
 		endpoint, err := lifecycleGuardianEndpoint(spec, []PeerInfo{{AdvertiseAddr: spec.SlotZeroEndpoint}})

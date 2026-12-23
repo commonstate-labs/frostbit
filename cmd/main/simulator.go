@@ -460,8 +460,9 @@ type simTradingPair struct {
 	QuoteDecimals uint32
 	MinPrice      int64
 	MaxPrice      int64
-	MinAmount     int64
-	MaxAmount     int64
+	MinAmount      int64
+	MaxAmount      int64
+	oracleAnchored bool
 }
 
 type simPendingSpotCross struct {
@@ -1151,7 +1152,13 @@ func (s *TxSimulator) Start() {
 		logs.Error("SIMULATOR: TxSimulator is nil, skip start")
 		return
 	}
-	s.startOrderStreams(s.tradingPairs, s.tradingPairs)
+	if protocol.V11ActivationHeight(pb.GetDefaultChainID()) > 0 && s.targetPartitions.Load() > 1 {
+		go s.monitorTxPool()
+		go s.runDynamicSpotOrderScenario(simHotSpotMarkets(s.tradingPairs))
+		go s.runFutureOrderScenario(buildSimOracleFuturePairs())
+	} else {
+		s.startOrderStreams(s.tradingPairs, s.tradingPairs)
+	}
 	go s.runRandomTransfers()
 	go s.runWitnessRegistration(context.Background())                         
 	go s.runRechargeScenario(false)                                           
@@ -2577,11 +2584,53 @@ type simFutureMarketSelector struct {
 	rng       *mrand.Rand
 }
 
+const simOraclePosFlipThreshold = uint64(95)
+
+var (
+	simOracleWAD    = new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil)
+	simOracleScale  = new(big.Int).Mul(simOracleWAD, vm.PriceScale)                                               
+)
+
+func buildSimOracleFuturePairs() []simTradingPair {
+	pairs := make([]simTradingPair, 0, len(protocol.SeedCryptoPerpBaseCodes))
+	for _, code := range protocol.SeedCryptoPerpBaseCodes {
+		pairs = append(pairs, simTradingPair{
+			BaseToken: code, QuoteToken: assetid.ETHDAI,
+			BaseDecimals: 8, QuoteDecimals: 18, oracleAnchored: true,
+		})
+	}
+	return pairs
+}
+
+func simOracleFutureOrderParams(spotPrice *big.Int, side future.Side) (qty, price *big.Int) {
+	if spotPrice == nil || spotPrice.Sign() <= 0 {
+		return nil, nil
+	}
+	offsetBPS := int64(-20) + mrand.Int63n(51)                       
+	if side == future.Short {
+		offsetBPS = int64(-30) + mrand.Int63n(51)                        
+	}
+	price = new(big.Int).Mul(spotPrice, big.NewInt(10_000+offsetBPS))
+	price.Quo(price, big.NewInt(10_000))
+	if price.Sign() <= 0 {
+		return nil, nil
+	}
+	targetDAI := simRandRange(50, 200)
+	qty = new(big.Int).Mul(big.NewInt(targetDAI), simOracleScale)
+	qty.Quo(qty, price)
+	if qty.Sign() <= 0 {
+		return nil, nil
+	}
+	return qty, price
+}
+
 type simFutureOrderAttempt struct {
 	node      *NodeInstance
 	pair      simTradingPair
 	side      future.Side
 	spotReady bool
+	spotPrice *big.Int
+	isClose   bool
 }
 
 func newSimFutureMarketSelector(nodes []*NodeInstance, pairs []simTradingPair, rng *mrand.Rand) *simFutureMarketSelector {
@@ -2646,7 +2695,15 @@ func prepareSimFutureAttempts(attempts []simFutureOrderAttempt) {
 			continue
 		}
 		reader := attempt.node.DBManager
-		work[reader] = append(work[reader], keys.KeySpotLastPrice(attempt.pair.pairKey()))
+		pk := attempt.pair.pairKey()
+		work[reader] = append(work[reader], keys.KeySpotLastPrice(pk))
+		if attempt.pair.oracleAnchored {
+			work[reader] = append(work[reader],
+				keys.KeyOracleMarketRuntime(pk),
+				keys.KeyFuturePosMeta(attempt.node.Address, pk, int32(attempt.side)),
+				keys.KeyFuturePosMeta(attempt.node.Address, pk, int32(attempt.side.Opposite())),
+			)
+		}
 	}
 	values := loadSimSpotPriceBatches(work)
 	for i := range attempts {
@@ -2654,9 +2711,48 @@ func prepareSimFutureAttempts(attempts []simFutureOrderAttempt) {
 		if attempt.node == nil || attempt.node.DBManager == nil {
 			continue
 		}
-		raw := values[attempt.node.DBManager][keys.KeySpotLastPrice(attempt.pair.pairKey())]
-		attempt.spotReady = new(big.Int).SetBytes(raw).Sign() > 0
+		pk := attempt.pair.pairKey()
+		kv := values[attempt.node.DBManager]
+		raw := kv[keys.KeySpotLastPrice(pk)]
+		price := new(big.Int).SetBytes(raw)
+		if price.Sign() <= 0 {
+			continue
+		}
+		if attempt.pair.oracleAnchored {
+			rtRaw := kv[keys.KeyOracleMarketRuntime(pk)]
+			if len(rtRaw) == 0 {
+				continue
+			}
+			var rt pb.OracleMarketRuntimeState
+			if proto.Unmarshal(rtRaw, &rt) != nil ||
+				rt.Protection != pb.OracleProtectionReason_ORACLE_PROTECT_NONE ||
+				rt.SessionMode != pb.OracleSessionMode_ORACLE_SESSION_NORMAL {
+				continue
+			}
+			curCnt := simFuturePosOpenCount(kv[keys.KeyFuturePosMeta(attempt.node.Address, pk, int32(attempt.side))])
+			oppCnt := simFuturePosOpenCount(kv[keys.KeyFuturePosMeta(attempt.node.Address, pk, int32(attempt.side.Opposite()))])
+			if curCnt >= simOraclePosFlipThreshold {
+				if oppCnt >= simOraclePosFlipThreshold {
+					attempt.isClose = true                                                                          
+				} else {
+					attempt.side = attempt.side.Opposite()
+				}
+			}
+			attempt.spotPrice = price
+		}
+		attempt.spotReady = true
 	}
+}
+
+func simFuturePosOpenCount(raw []byte) uint64 {
+	if len(raw) != 16 {
+		return 0
+	}
+	var count uint64
+	for i := 8; i < 16; i++ {
+		count = (count << 8) | uint64(raw[i])
+	}
+	return count
 }
 
                                                                             
@@ -2712,13 +2808,37 @@ func (s *TxSimulator) runFutureOrderScenario(pairs []simTradingPair) {
 				continue
 			}
 			pairKey := attempt.pair.pairKey()
-			priceOffsets[pairKey] = simNextCrossPriceOffsetBPS(priceOffsets[pairKey])
-			sellPrice, buyPrice := attempt.pair.crossedPricesAtOffsetBPS(priceOffsets[pairKey])
-			price := sellPrice
-			if attempt.side == future.Long {
-				price = buyPrice
+			var price, qty *big.Int
+			if attempt.pair.oracleAnchored {
+				qty, price = simOracleFutureOrderParams(attempt.spotPrice, attempt.side)
+				if qty == nil || price == nil {
+					continue
+				}
+				if attempt.isClose {
+					                                                                                
+					qty.Mul(qty, big.NewInt(3))
+					if attempt.side == future.Short {
+						price = new(big.Int).Mul(attempt.spotPrice, big.NewInt(9950))
+					} else {
+						price = new(big.Int).Mul(attempt.spotPrice, big.NewInt(10050))
+					}
+					price.Quo(price, big.NewInt(10_000))
+					if _, _, ok := s.submitGeneratedTx(attempt.node, func(nonce uint64) *pb.AnyTx {
+						return generateFutureOrderTx(attempt.node.Address, pairKey, qty.String(), price.String(), simFutureCrossLeverage, int32(attempt.side), true, nonce)
+					}); ok {
+						logs.Trace("Simulator: Added Future close pair=%s side=%d qty=%s price=%s", pairKey, attempt.side, qty.String(), price.String())
+					}
+					continue
+				}
+			} else {
+				priceOffsets[pairKey] = simNextCrossPriceOffsetBPS(priceOffsets[pairKey])
+				sellPrice, buyPrice := attempt.pair.crossedPricesAtOffsetBPS(priceOffsets[pairKey])
+				price = sellPrice
+				if attempt.side == future.Long {
+					price = buyPrice
+				}
+				qty = attempt.pair.randomAmount()
 			}
-			qty := attempt.pair.randomAmount()
 			submitted := s.submitGeneratedFutureOrder(attempt.node, attempt.pair, qty, price, simFutureCrossLeverage, attempt.side)
 			if submitted.ok {
 				logs.Trace("Simulator: Added Future order %s pair=%s side=%d nonce=%d qty=%s price=%s",
@@ -3192,6 +3312,193 @@ func (s *TxSimulator) runSimSpotOrderAttempts(state *simSpotOrderScenario, now t
 	}
 
 	return remaining
+}
+
+const (
+	simDynamicSpotWavePeriodSec     = int64(120)
+	simDynamicSpotWaveBoundBPS      = int64(300)
+	simDynamicSpotMaxResting        = 4
+	simDynamicSpotMaxTrackedPerSide = 64
+	simDynamicSpotCancelAge         = 3 * time.Second
+)
+
+func simHotSpotMarkets(pairs []simTradingPair) []simTradingPair {
+	byKey := make(map[string]simTradingPair, len(pairs))
+	for _, p := range pairs {
+		byKey[p.pairKey()] = p
+	}
+	wanted := [][2]string{
+		{assetid.FB, assetid.ETHDAI},
+		{assetid.BTC, assetid.ETHUSDT},
+		{assetid.ETH, assetid.ETHDAI},
+		{assetid.BNB, assetid.BNBUSDT},
+		{assetid.TRX, assetid.TRXUSDT},
+		{assetid.FB, assetid.ETHUSDT},
+		{assetid.FB, assetid.ETHUSDC},
+	}
+	out := make([]simTradingPair, 0, len(wanted))
+	seen := make(map[string]struct{}, len(wanted))
+	for _, w := range wanted {
+		if market, err := protocol.CanonicalMarketIdentity(w[0], w[1], protocol.MarketAssetDecimals(w[0], nil), protocol.MarketAssetDecimals(w[1], nil)); err == nil {
+			key := utils.GeneratePairKey(market.BaseToken, market.QuoteToken)
+			if p, ok := byKey[key]; ok {
+				if _, dup := seen[key]; !dup {
+					seen[key] = struct{}{}
+					out = append(out, p)
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		return pairs
+	}
+	return out
+}
+
+func simPickHotSpotMarket(pairs []simTradingPair) simTradingPair {
+	if len(pairs) == 1 || mrand.Intn(2) == 0 {
+		return pairs[0]
+	}
+	return pairs[1+mrand.Intn(len(pairs)-1)]
+}
+
+                                                                                            
+func simDynamicWaveOffsetBPS(nowUnix, periodSec, boundBPS int64) int64 {
+	if periodSec <= 0 || boundBPS <= 0 {
+		return 0
+	}
+	cycle := 2 * periodSec
+	phase := nowUnix % cycle
+	if phase < 0 {
+		phase += cycle
+	}
+	if phase <= periodSec {
+		return -boundBPS + (2*boundBPS*phase)/periodSec
+	}
+	return boundBPS - (2*boundBPS*(phase-periodSec))/periodSec
+}
+
+type simDynamicSpotOrder struct {
+	order     simTrackedSpotOrder
+	createdAt time.Time
+}
+
+func (s *TxSimulator) runDynamicSpotOrderScenario(pairs []simTradingPair) {
+	time.Sleep(5 * time.Second)
+	if len(pairs) == 0 {
+		logs.Warn("SIMULATOR: No hot spot trading pairs available, skip dynamic spot scenario")
+		return
+	}
+	fbDAI := utils.GeneratePairKey(assetid.FB, assetid.ETHDAI)
+	if pairs[0].pairKey() != fbDAI {
+		logs.Info("SIMULATOR: Dynamic spot primary pair=%s count=%d", pairs[0].pairKey(), len(pairs))
+	}
+	tracked := make(map[string][2][]simDynamicSpotOrder, len(pairs))
+	lastCleanup := time.Now()
+	var budget simOrderAttemptBudget
+	ticker := time.NewTicker(simSpotAttemptTick)
+	defer ticker.Stop()
+	for now := range ticker.C {
+		if now.Sub(lastCleanup) >= simSpotOrderCleanupInterval {
+			s.cleanupDynamicSpotOrders(tracked, now)
+			lastCleanup = now
+		}
+		enabled := !s.paused.Load() && !s.disableOrders.Load() && len(s.nodes) > 0
+		remaining := budget.next(s.effectiveTargetTxsPerBlock(), simSpotTargetSharePermille, simSpotAttemptTick, s.rateBlockSecondsValue(), enabled)
+		waveBPS := simDynamicWaveOffsetBPS(now.Unix(), simDynamicSpotWavePeriodSec, simDynamicSpotWaveBoundBPS)
+		for i := 0; i < remaining; i++ {
+			if s.paused.Load() {
+				break
+			}
+			node := s.randomSimNode()
+			if node == nil || !isActiveSimNode(node) {
+				continue
+			}
+			pair := simPickHotSpotMarket(pairs)
+			side := pb.OrderSide_BUY
+			sideIdx := 0
+			offsetBPS := waveBPS + int64(-60) + mrand.Int63n(96)              
+			if mrand.Intn(2) == 0 {
+				side = pb.OrderSide_SELL
+				sideIdx = 1
+				offsetBPS = waveBPS + int64(-35) + mrand.Int63n(96)              
+			}
+			mid := pair.seedPrice()
+			price := new(big.Int).Mul(mid, big.NewInt(10_000+offsetBPS))
+			price.Quo(price, big.NewInt(10_000))
+			if price.Sign() <= 0 {
+				continue
+			}
+			amount := pair.randomAmount()
+			spendToken, spendAmt := pair.BaseToken, amount
+			if side == pb.OrderSide_BUY {
+				avail, ok := s.availableSimCapital(node, pair.QuoteToken)
+				if !ok {
+					continue
+				}
+				amount = capSimSpotBuyAmount(amount, price, avail)
+				var err error
+				spendAmt, err = vm.QuoteFromBasePrice(amount, price)
+				if err != nil {
+					continue
+				}
+				spendToken = pair.QuoteToken
+			} else {
+				avail, ok := s.availableSimCapital(node, pair.BaseToken)
+				if !ok {
+					continue
+				}
+				amount = capSimSpotSellAmount(amount, avail)
+				spendAmt = amount
+			}
+			if amount.Sign() <= 0 || spendAmt.Sign() <= 0 {
+				continue
+			}
+			nonce, tx, ok := s.submitGeneratedTxWithCapital(node, spendToken, spendAmt, func(nonce uint64) *pb.AnyTx {
+				return generateOrderTx(node.Address, pair.BaseToken, pair.QuoteToken, amount.String(), price.String(), nonce, side)
+			})
+			if !ok {
+				continue
+			}
+			pk := pair.pairKey()
+			sides := tracked[pk]
+			sides[sideIdx] = append(sides[sideIdx], simDynamicSpotOrder{order: newSimTrackedSpotOrder(nonce, tx), createdAt: now})
+			tracked[pk] = sides
+		}
+	}
+}
+
+func (s *TxSimulator) cleanupDynamicSpotOrders(tracked map[string][2][]simDynamicSpotOrder, now time.Time) {
+	node := s.randomSimNode()
+	if node == nil {
+		return
+	}
+	finalizedNonce, ok := finalizedSimAccountNonce(node)
+	if !ok {
+		return
+	}
+	submittedCancels := 0
+	for pk, sides := range tracked {
+		for sideIdx := 0; sideIdx < 2; sideIdx++ {
+			list := sides[sideIdx]
+			keep := list[:0]
+			overflow := len(list) - simDynamicSpotMaxResting
+			for i := range list {
+				item := &list[i]
+				if i < overflow || now.Sub(item.createdAt) >= simDynamicSpotCancelAge {
+					s.advanceTrackedSpotOrder(node, finalizedNonce, &item.order, &submittedCancels)
+				}
+				if !item.order.terminal {
+					keep = append(keep, *item)
+				}
+			}
+			if len(keep) > simDynamicSpotMaxTrackedPerSide {
+				keep = keep[len(keep)-simDynamicSpotMaxTrackedPerSide:]
+			}
+			sides[sideIdx] = keep
+		}
+		tracked[pk] = sides
+	}
 }
 
                                                                           

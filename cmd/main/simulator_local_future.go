@@ -208,6 +208,11 @@ func (w *localFutureWorker) advance(s *TxSimulator, node *NodeInstance) *pb.AnyT
 		return nil
 	}
 	position, priced, open, status := state.position, state.priced, state.open, state.status
+	if position == "" {
+		if pairs, err := node.DBManager.ScanKVWithLimitOrdered(keys.KeyFuturePosFIFOPrefix(node.Address, w.pair.pairKey(), int32(w.side())), 1, false); err == nil && len(pairs) > 0 {
+			position = string(pairs[0].Value)
+		}
+	}
 	if i.TxID != "" && status == "" {
 		var account pb.Account
 		if proto.Unmarshal(state.account, &account) != nil || account.Address != node.Address {

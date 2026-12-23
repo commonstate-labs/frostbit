@@ -95,7 +95,11 @@ func loadRuntimeKeystoreIdentity(opts *runtimeOptions, ops runtimeKeystoreOperat
 			return nil, err
 		}
 		defer wipeBytes(raw)
-		identity, err := runtimeKeystoreIdentity(raw, opts.ExpectedAddress)
+		expectedSecp := opts.ExpectedAddress
+		if hasPQMinerSecret(opts) {
+			expectedSecp = ""
+		}
+		identity, err := runtimeKeystoreIdentity(raw, expectedSecp)
 		if err != nil {
 			return nil, err
 		}
@@ -134,7 +138,11 @@ func loadRuntimeKeystoreIdentity(opts *runtimeOptions, ops runtimeKeystoreOperat
 		return nil, fmt.Errorf("read miner keystore import source: %w", err)
 	}
 	defer wipeBytes(raw)
-	identity, err := runtimeKeystoreIdentity(raw, opts.ExpectedAddress)
+	expectedSecp := opts.ExpectedAddress
+	if hasPQMinerSecret(opts) {
+		expectedSecp = ""
+	}
+	identity, err := runtimeKeystoreIdentity(raw, expectedSecp)
 	if err != nil {
 		return nil, err
 	}

@@ -199,6 +199,41 @@ export function aggregateFutureOrders(
   })
 }
 
+   
+                                                                               
+                                                                                 
+                                                                                     
+   
+export function groupAggregatedFutureOrdersByLabel(
+  levels: readonly AggregatedFutureOrder[],
+  formatLabel: (rawPrice: string) => string,
+): AggregatedFutureOrder[] {
+  const buckets = new Map<string, { price: string; amount: bigint; count: number }>()
+  for (const level of levels) {
+    let amt: bigint
+    try { amt = BigInt(level.amount || '0') } catch { continue }
+    if (amt <= 0n) continue
+    const label = formatLabel(level.price) || level.price
+    const existing = buckets.get(label)
+    if (existing) {
+      existing.amount += amt
+      existing.count += level.count
+    } else {
+      buckets.set(label, { price: level.price, amount: amt, count: level.count })
+    }
+  }
+  let running = 0n
+  return Array.from(buckets.values()).map(bucket => {
+    running += bucket.amount
+    return {
+      price: bucket.price,
+      amount: bucket.amount.toString(),
+      total: running.toString(),
+      count: bucket.count,
+    }
+  })
+}
+
 function normalizedTradeHeight(trade: FutureTradeSnapshot): number {
   const height = Number(trade.height)
   return Number.isFinite(height) && height > 0 ? Math.floor(height) : 0

@@ -5,6 +5,7 @@ import (
 	"dex/keys"
 	"dex/logs"
 	"dex/pb"
+	"dex/queryevents"
 	"dex/types"
 	"encoding/json"
 	"net/http"
@@ -52,13 +53,14 @@ func (c *eventsClient) close() {
 
                                                                                                   
 type eventsHub struct {
-	mu         sync.RWMutex
-	clients    map[*eventsClient]struct{}
-	reserved   int
-	maxClients int
-	closed     bool
-	upgrader   websocket.Upgrader
-	once       sync.Once
+	marketRevision func() uint64
+	mu             sync.RWMutex
+	clients        map[*eventsClient]struct{}
+	reserved       int
+	maxClients     int
+	closed         bool
+	upgrader       websocket.Upgrader
+	once           sync.Once
 }
 
 func newEventsHub() *eventsHub {
@@ -222,6 +224,15 @@ func (h *eventsHub) readPump(c *eventsClient) {
 
 func (h *eventsHub) writePump(c *eventsClient) {
 	ticker := time.NewTicker(30 * time.Second)
+	                                                                      
+	                                                        
+	var marketTick <-chan time.Time
+	var last uint64
+	if h.marketRevision != nil {
+		changes := time.NewTicker(80 * time.Millisecond)
+		defer changes.Stop()
+		marketTick = changes.C
+	}
 	defer func() {
 		ticker.Stop()
 		h.unregister(c)
@@ -235,6 +246,15 @@ func (h *eventsHub) writePump(c *eventsClient) {
 			c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
 				return
+			}
+		case <-marketTick:
+			seq := h.marketRevision()
+			if seq != last {
+				last = seq
+				c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				if err := c.conn.WriteJSON(eventsStreamMsg{Type: queryevents.MarketPreviewEvent}); err != nil {
+					return
+				}
 			}
 		case <-ticker.C:
 			c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))

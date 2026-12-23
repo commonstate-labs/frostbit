@@ -2,7 +2,8 @@
 import { FB_ASSET_ID } from '../../../shared/assetMetadata.mjs'
 import { ref, watch, computed, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { TxInfo } from '../types'
+import type { TxInfo, WithdrawResult } from '../types'
+import { btcAddressExplorerURL } from '../btcAddressExplorer'
 import { fetchTx, fetchTokens } from '../api'
 import { assetDisplayLabel, assetMetadataForAddress, needsAssetIdentity, formatAssetAmount, transactionValueAsset } from '../assetMetadata'
 import TxTypeRenderer from './TxTypeRenderer.vue'
@@ -331,9 +332,17 @@ const signedWithdrawIds = computed(() => {
   return Array.isArray(ids) ? ids.map(String) : []
 })
 const selectedSignedWithdrawID = ref('')
+const signedBtcNetwork = ref('')
 watch(signedWithdrawIds, ids => {
   if (!ids.includes(selectedSignedWithdrawID.value)) selectedSignedWithdrawID.value = ids[0] || ''
 }, { immediate: true })
+watch([selectedSignedWithdrawID, () => currentTx.value?.tx_id], () => { signedBtcNetwork.value = '' })
+function onSignedClaimResult(res: WithdrawResult) {
+  if (res.withdraw_id === selectedSignedWithdrawID.value) signedBtcNetwork.value = res.btc_network || ''
+}
+function btcAddressURL(address?: string): string {
+  return isBtcSigned.value && signedBtcNetwork.value ? btcAddressExplorerURL(address, signedBtcNetwork.value) : ''
+}
 const signedMetaRows = computed(() => [
   { label: t('txDetail.jobId'), value: detailString('job_id') },
   { label: t('txDetail.chain'), value: detailString('chain') },
@@ -597,7 +606,7 @@ function evmAmount(amount: string | number | undefined | null): string {
               <label v-if="signedWithdrawIds.length > 1" class="signed-withdraw-selector">{{ t('txDetail.withdrawIds') }}
                 <select v-model="selectedSignedWithdrawID"><option v-for="withdrawID in signedWithdrawIds" :key="withdrawID" :value="withdrawID">{{ withdrawID }}</option></select>
               </label>
-              <WithdrawClaimPanel v-if="selectedSignedWithdrawID" :node="node" :withdraw-id="selectedSignedWithdrawID" />
+              <WithdrawClaimPanel v-if="selectedSignedWithdrawID" :node="node" :withdraw-id="selectedSignedWithdrawID" @result="onSignedClaimResult" />
               <div class="info-card signed-result-card">
                 <div class="signed-result-head">
                   <div>
@@ -712,7 +721,8 @@ function evmAmount(amount: string | number | undefined | null): string {
                           </div>
                           <div class="tpl-field">
                             <span class="tf-k">address</span>
-                            <code :class="['tf-v mono', { 'vault-address': isVaultChangeOutput(i) }]">{{ out.address }}</code>
+                            <a v-if="btcAddressURL(out.address)" class="tf-v-link" :href="btcAddressURL(out.address)" target="_blank" rel="noopener noreferrer" :title="t('dkg.utxoOpenAddress')"><code :class="['tf-v mono', { 'vault-address': isVaultChangeOutput(i) }]">{{ out.address }}</code></a>
+                            <code v-else :class="['tf-v mono', { 'vault-address': isVaultChangeOutput(i) }]">{{ out.address }}</code>
                           </div>
                           <div class="tpl-field"><span class="tf-k">amount</span><span class="tf-v hi">{{ satToBtc(out.amount) }}</span></div>
                         </div>
@@ -730,7 +740,8 @@ function evmAmount(amount: string | number | undefined | null): string {
                       </div>
                       <div v-if="parsedTemplate.change_address" class="tpl-meta-item">
                         <span class="tf-k">{{ t('txDetail.changeAddress') }}</span>
-                        <code class="tf-v mono">{{ parsedTemplate.change_address }}</code>
+                        <a v-if="btcAddressURL(parsedTemplate.change_address)" class="tf-v-link" :href="btcAddressURL(parsedTemplate.change_address)" target="_blank" rel="noopener noreferrer" :title="t('dkg.utxoOpenAddress')"><code class="tf-v mono">{{ parsedTemplate.change_address }}</code></a>
+                        <code v-else class="tf-v mono">{{ parsedTemplate.change_address }}</code>
                       </div>
                     </div>
                   </template>
@@ -834,8 +845,6 @@ function evmAmount(amount: string | number | undefined | null): string {
 </template>
 
 <style scoped>
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
-
 a.v, a.val { text-decoration: none; }
 a.v:hover, a.val:hover { text-decoration: underline; }
 .holder-entry-link { display: inline-flex; align-items: center; gap: 8px; color: #a5b4fc; text-decoration: none; }
@@ -886,7 +895,7 @@ a.v:hover, a.val:hover { text-decoration: underline; }
   display: flex; 
   flex-direction: column; 
   gap: 24px; 
-  font-family: 'Outfit', sans-serif; 
+  font-family: var(--font-main); 
 }
 
 .tx-view.inline-panel {
@@ -989,9 +998,9 @@ a.v:hover, a.val:hover { text-decoration: underline; }
 .node-icon.to { background: #10b98122; color: #10b981; }
 .node-icon.sys { background: #64748b22; color: #64748b; }
 
-.node-data { display: flex; flex-direction: column; }
+.node-data { display: flex; flex-direction: column; min-width: 0; }
 .node-data .label { font-size: 0.6rem; color: #475569; text-transform: uppercase; font-weight: 700; }
-.node-data .val { font-size: 0.85rem; color: #e2e8f0; break-all: break-all; }
+.node-data .val { font-size: 0.85rem; color: #e2e8f0; word-break: break-all; overflow-wrap: anywhere; }
 
 .flow-connector { display: flex; align-items: center; gap: 16px; padding: 4px 14px; }
 .connector-line { position: relative; width: 3px; height: 27px; background: linear-gradient(180deg, #6366f1, #10b981); border-radius: 2px; }
@@ -1198,6 +1207,9 @@ a.v:hover, a.val:hover { text-decoration: underline; }
 }
 .tf-k { font-size: 0.65rem; font-weight: 700; color: #64748b; min-width: 80px; text-align: right; flex-shrink: 0; }
 .tf-v { font-size: 0.8rem; color: #e2e8f0; word-break: break-all; }
+.tf-v-link { color: #a5b4fc; text-decoration: underline; text-underline-offset: 2px; }
+.tf-v-link .tf-v:not(.vault-address) { color: inherit; }
+.tf-v-link:hover { color: #c7d2fe; }
 .tf-v.vault-address { color: #a7f3d0; }
 .tf-v.hi { color: #fbbf24; font-weight: 700; }
 .tf-v.small { font-size: 0.7rem; color: #64748b; }
@@ -1299,4 +1311,53 @@ a.v:hover, a.val:hover { text-decoration: underline; }
 .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
 .custom-scrollbar::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.1); border-radius: 10px; }
 .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.2); }
+
+@media (max-width: 768px) {
+  .modal-root { padding: 8px; }
+  .modal-container { max-height: 92dvh; border-radius: 14px; }
+  .tx-view { gap: 10px; }
+  .tx-view.inline-panel { padding: 10px; border-radius: 12px; margin-top: 0; }
+  .tx-header-glass { padding: 11px 12px; border-radius: 12px; gap: 8px; }
+  .header-left { gap: 10px; flex: 1 1 100%; align-items: flex-start; }
+  .tx-type-orb { width: 34px; height: 34px; border-radius: 10px; }
+  .tx-type-orb svg { width: 18px; height: 18px; }
+  .meta-top { gap: 6px; margin-bottom: 4px; }
+  .tx-id-row h1 { font-size: 0.74rem; }
+  .header-actions { width: 100%; justify-content: flex-end; gap: 8px; }
+  .refresh-action { padding: 6px 10px; font-size: 0.76rem; }
+  .close-action { width: 34px; height: 34px; }
+  .info-matrix, .signed-info-grid { gap: 10px; }
+  .info-card { padding: 11px 12px; border-radius: 12px; }
+  .card-title { margin-bottom: 10px; padding-bottom: 6px; }
+  .kv-list { gap: 7px; }
+  .kv-list.horizontal { gap: 10px; }
+  .kv-item { gap: 8px; align-items: flex-start; }
+  .kv-item.full { gap: 4px; }
+  .k { font-size: 0.74rem; }
+  .v { font-size: 0.8rem; text-align: right; overflow-wrap: anywhere; }
+  .kv-item.full .v { text-align: left; font-size: 0.74rem; }
+  .flow-layout { gap: 5px; }
+  .flow-node { padding: 8px 10px; gap: 10px; border-radius: 9px; }
+  .node-icon { width: 26px; height: 26px; flex-shrink: 0; }
+  .node-data .val { font-size: 0.76rem; }
+  .flow-connector { padding: 2px 10px; gap: 10px; }
+  .connector-line { height: 18px; }
+  .v-num { font-size: 0.96rem; }
+  .signed-result-head { gap: 8px; margin-bottom: 10px; }
+  .signed-title { font-size: 1rem; }
+  .signed-desc { font-size: 0.78rem; margin-top: 4px; }
+  .signed-raw-box { padding: 10px; font-size: 0.72rem; max-height: 160px; }
+  .signed-meta-row .k { flex: 0 0 auto; }
+  .template-card { gap: 10px; }
+  .tpl-row { padding: 8px 9px; gap: 8px; }
+  .tpl-field { flex-direction: column; gap: 2px; }
+  .tf-k { min-width: 0; text-align: left; }
+  .tf-v { font-size: 0.74rem; }
+  .tpl-meta-row { gap: 10px; padding: 9px 10px; }
+  .witness-item { padding: 7px 9px; gap: 8px; }
+  .witness-addr { font-size: 0.74rem; }
+  .raw-data-wrapper { padding: 10px; border-radius: 9px; }
+  .error-notification { padding: 12px; border-radius: 12px; }
+  .state-msg { padding: 36px 12px; gap: 10px; }
+}
 </style>

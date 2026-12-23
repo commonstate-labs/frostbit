@@ -78,6 +78,24 @@ describe('WebSocket subscription refresh', () => {
     expect(callback).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps finalized height independent and ignores previews from the previous subscription', async () => {
+    const { subscribe } = await import('./useWebSocket')
+    const callback = vi.fn()
+    const params = { node: 'auto', pair: 'FB_DAI', optimistic: '1' }
+    subscribe('orderbook', params, callback)
+    const socket = MockWebSocket.instances[0]
+    const push = (height: number, data: object) =>
+      socket.onmessage?.({ data: JSON.stringify({ topic: 'orderbook', height, data }) })
+    const snapshot = { ...params, kind: 'snapshot', optimistic: true, base_height: 10 }
+    push(9, { pair: params.pair })
+    push(50, snapshot)
+    push(10, { pair: params.pair })
+    push(0, { ...snapshot, base_height: 9 })
+    subscribe('orderbook', { ...params, pair: 'BTC_DAI' }, callback)
+    push(0, snapshot)
+    expect(callback.mock.calls.map(([d]) => d.finalized_height ?? d.kind)).toEqual([9, 'snapshot', 10])
+  })
+
   it('switches a closed-position cursor and restores the live first page', async () => {
     const { refreshSubscription, subscribe } = await import('./useWebSocket')
     const callback = vi.fn()

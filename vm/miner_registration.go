@@ -52,6 +52,10 @@ func canonicalMinerSecpKey(base *pb.BaseMessage) ([]byte, error) {
 		return nil, fmt.Errorf("missing miner secp256k1 public key")
 	}
 	raw := base.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)]
+	return canonicalCompressedSecpKeyForAddress(raw, base.FromAddress, true)
+}
+
+func canonicalCompressedSecpKeyForAddress(raw []byte, expectedAddr string, checkAddrMatch bool) ([]byte, error) {
 	parsed, err := btcec.ParsePubKey(raw)
 	if err != nil {
 		return nil, fmt.Errorf("invalid miner secp256k1 public key: %w", err)
@@ -60,11 +64,106 @@ func canonicalMinerSecpKey(base *pb.BaseMessage) ([]byte, error) {
 	if !bytes.Equal(raw, canonical) {
 		return nil, fmt.Errorf("miner secp256k1 public key must use compressed canonical encoding")
 	}
-	derived, err := utils.AddressFromSecp256k1PubKey(canonical)
-	if err != nil || derived != base.FromAddress {
-		return nil, fmt.Errorf("miner secp256k1 public key does not match from_address")
+	if checkAddrMatch {
+		derived, err := utils.AddressFromSecp256k1PubKey(canonical)
+		if err != nil || derived != expectedAddr {
+			return nil, fmt.Errorf("miner secp256k1 public key does not match from_address")
+		}
 	}
 	return canonical, nil
+}
+
+                                                                                                   
+                                                                                      
+func resolveMinerSecpAndPQKeys(tx *pb.MinerTx, account *pb.Account, sv StateView, chainID uint64, v11Active bool) (secpKey, pqPubKey []byte, err error) {
+	hot := ResolveMinerHot(tx)
+	if !protocol.IsCanonicalPQAddress(hot) {
+		if len(tx.Secp256K1PublicKey) > 0 || len(tx.Secp256K1Proof) > 0 {
+			return nil, nil, fmt.Errorf("0x miner must not provide secp256k1_public_key or secp256k1_proof")
+		}
+		secpKey, err = canonicalMinerSecpKey(tx.Base)
+		return secpKey, nil, err
+	}
+	if !v11Active {
+		return nil, nil, fmt.Errorf("pq1 miner registration requires v1.1 activation")
+	}
+	if tx.Base == nil || tx.Base.PublicKeys == nil {
+		return nil, nil, fmt.Errorf("missing pq1 miner ML-DSA-65 public key")
+	}
+	pqPub := tx.Base.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ML_DSA_65)]
+	if len(pqPub) != protocol.MLDSA65PublicKeySize {
+		return nil, nil, fmt.Errorf("invalid pq1 miner ML-DSA-65 public key length")
+	}
+	derivedPQ, ok := protocol.DerivePQAddress(protocol.PQAddressVersionMLDSA65, pqPub)
+	if !ok || derivedPQ != hot {
+		return nil, nil, fmt.Errorf("ML-DSA-65 public key does not match pq1 hot address")
+	}
+	var existingSecp []byte
+	if account != nil && account.PublicKeys != nil && account.PublicKeys.Keys != nil {
+		existingSecp = account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ECDSA_SECP256K1_DEX)]
+	}
+	if len(existingSecp) > 0 {
+		                                                                   
+		if len(tx.Secp256K1PublicKey) > 0 {
+			if !bytes.Equal(tx.Secp256K1PublicKey, existingSecp) {
+				return nil, nil, fmt.Errorf("registered miner secp256k1 key is immutable")
+			}
+			if len(tx.Secp256K1Proof) > 0 {
+				if err := utils.VerifyMinerSecp256k1PoP(chainID, hot, existingSecp, tx.Secp256K1Proof); err != nil {
+					return nil, nil, err
+				}
+			}
+		} else if len(tx.Secp256K1Proof) > 0 {
+			return nil, nil, fmt.Errorf("secp256k1_public_key is required when secp256k1_proof is provided")
+		}
+		return append([]byte(nil), existingSecp...), append([]byte(nil), pqPub...), nil
+	}
+	                                                                              
+	secpKey, err = canonicalCompressedSecpKeyForAddress(tx.Secp256K1PublicKey, "", false)
+	if err != nil {
+		return nil, nil, fmt.Errorf("pq1 miner registration requires valid secp256k1_public_key: %w", err)
+	}
+	if err := utils.VerifyMinerSecp256k1PoP(chainID, hot, secpKey, tx.Secp256K1Proof); err != nil {
+		return nil, nil, err
+	}
+	                                                                                               
+	if derived0x, err := utils.AddressFromSecp256k1PubKey(secpKey); err == nil && derived0x != "" {
+		if rawAcc, exists, readErr := sv.Get(keys.KeyAccount(derived0x)); readErr != nil {
+			return nil, nil, fmt.Errorf("read legacy miner account: %w", readErr)
+		} else if exists && len(rawAcc) > 0 {
+			var legacyAcc pb.Account
+			if unmarshalProtoCompat(rawAcc, &legacyAcc) == nil {
+				if legacyAcc.IsMiner || legacyAcc.Index > 0 || (legacyAcc.PublicKeys != nil && len(legacyAcc.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS_BN256_G2)]) > 0) ||
+					(legacyAcc.PublicKeys != nil && len(legacyAcc.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_BLS12381_G2)]) > 0) {
+					return nil, nil, fmt.Errorf("secp256k1 key belongs to an existing 0x miner")
+				}
+			}
+		}
+		if _, exitExists, readErr := sv.Get(keys.KeyMinerExitRecord(derived0x)); readErr != nil {
+			return nil, nil, fmt.Errorf("read legacy miner exit record: %w", readErr)
+		} else if exitExists {
+			return nil, nil, fmt.Errorf("secp256k1 key belongs to an exiting 0x miner")
+		}
+	}
+	return secpKey, append([]byte(nil), pqPub...), nil
+}
+
+                                                                                                                         
+func bindMinerSecpKeyWithOp(sv StateView, hot string, secpKey []byte) (*WriteOp, error) {
+	ownerKey := keys.KeyMinerSecp256k1PublicKeyOwner(secpKey)
+	existingOwner, exists, err := sv.Get(ownerKey)
+	if err != nil {
+		return nil, fmt.Errorf("read miner secp256k1 key binding: %w", err)
+	}
+	if exists && string(existingOwner) != hot {
+		return nil, fmt.Errorf("miner secp256k1 public key is already bound to another hot address")
+	}
+	if exists {
+		return nil, nil
+	}
+	val := []byte(hot)
+	sv.Set(ownerKey, val)
+	return &WriteOp{Key: ownerKey, Value: val, Category: "miner_identity"}, nil
 }
 
 func canonicalMinerBLSKey(raw []byte) ([]byte, error) {
@@ -86,11 +185,15 @@ func canonicalMinerBLSKey(raw []byte) ([]byte, error) {
 }
 
 func canonicalMinerRewardAddress(hot, configured string) (string, error) {
+	return canonicalMinerRewardAddressAt(hot, configured, true)
+}
+
+func canonicalMinerRewardAddressAt(hot, configured string, v11Active bool) (string, error) {
 	reward := strings.TrimSpace(configured)
 	if reward == "" {
 		reward = hot
 	}
-	if !utils.IsDexAddress(reward) {
+	if !protocol.IsCanonicalUserAddress(reward, v11Active) {
 		return "", fmt.Errorf("reward_address must be a canonical DEX address")
 	}
 	return reward, nil
@@ -108,7 +211,13 @@ func MinerRegistrationPoPDigest(tx *pb.MinerTx) ([]byte, error) {
 	if hot == "" || hot != tx.Base.FromAddress {
 		return nil, fmt.Errorf("miner_address must equal the signing hot address")
 	}
-	secpKey, err := canonicalMinerSecpKey(tx.Base)
+	var secpKey []byte
+	var err error
+	if protocol.IsCanonicalPQAddress(hot) {
+		secpKey, err = canonicalCompressedSecpKeyForAddress(tx.Secp256K1PublicKey, "", false)
+	} else {
+		secpKey, err = canonicalMinerSecpKey(tx.Base)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -288,13 +397,9 @@ func completeRegisteredMinerIdentityPhaseB(account *pb.Account, hot string, sign
 	return registeredBLS12381, nil
 }
 
-                                                                                                                                        
+                                                                                                                                                                
 func prepareMinerIdentity(tx *pb.MinerTx, account *pb.Account, sv StateView) (string, []WriteOp, error) {
 	hot := ResolveMinerHot(tx)
-	secpKey, err := canonicalMinerSecpKey(tx.Base)
-	if err != nil {
-		return "", nil, err
-	}
 	if account == nil || account.Address != hot {
 		return "", nil, fmt.Errorf("miner account identity mismatch")
 	}
@@ -306,6 +411,27 @@ func prepareMinerIdentity(tx *pb.MinerTx, account *pb.Account, sv StateView) (st
 	if err != nil {
 		return "", nil, err
 	}
+	v11Active := protocol.V11Active(chainID, height)
+	secpKey, pqPubKey, err := resolveMinerSecpAndPQKeys(tx, account, sv, chainID, v11Active)
+	if err != nil {
+		return "", nil, err
+	}
+	var secpBindOp *WriteOp
+	if v11Active {
+		secpBindOp, err = bindMinerSecpKeyWithOp(sv, hot, secpKey)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	if len(pqPubKey) > 0 {
+		if account.PublicKeys == nil {
+			account.PublicKeys = &pb.PublicKeys{Keys: make(map[int32][]byte)}
+		} else if account.PublicKeys.Keys == nil {
+			account.PublicKeys.Keys = make(map[int32][]byte)
+		}
+		account.PublicKeys.Keys[int32(pb.SignAlgo_SIGN_ALGO_ML_DSA_65)] = append([]byte(nil), pqPubKey...)
+	}
+
 	phaseAActive := protocol.BLS12381PhaseAActive(chainID, height)
 	phaseBActive := protocol.BLS12381BlockCryptoActive(chainID, height)
 	hasBLS12381PK := len(tx.Bls12381PublicKey) > 0
@@ -325,16 +451,23 @@ func prepareMinerIdentity(tx *pb.MinerTx, account *pb.Account, sv StateView) (st
 		}
 		rewardInput = account.RewardAddress
 	}
-	reward, err := canonicalMinerRewardAddress(hot, rewardInput)
+	reward, err := canonicalMinerRewardAddressAt(hot, rewardInput, v11Active)
 	if err != nil {
 		return "", nil, err
 	}
 
 	if phaseBActive {
-		return prepareMinerIdentityPhaseB(tx, account, sv, chainID, hot, secpKey, reward, hasBLS12381PK)
+		r, ops, err := prepareMinerIdentityPhaseB(tx, account, sv, chainID, hot, secpKey, reward, hasBLS12381PK)
+		if err == nil && secpBindOp != nil {
+			ops = append(ops, *secpBindOp)
+		}
+		return r, ops, err
 	}
 
 	var ops []WriteOp
+	if secpBindOp != nil {
+		ops = append(ops, *secpBindOp)
+	}
 	registeredBLS, completeErr := completeRegisteredMinerIdentity(account, hot, secpKey)
 	if completeErr == nil {
 		if len(tx.BlsPublicKey) > 0 && !bytes.Equal(tx.BlsPublicKey, registeredBLS) {

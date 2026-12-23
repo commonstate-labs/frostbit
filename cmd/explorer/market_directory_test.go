@@ -441,3 +441,43 @@ func TestMarketDiscoveryMissingMetadataDoesNotClaimNativeOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestFutureMarketDirectoryMergesOracleMarketsAcrossMultiplePages(t *testing.T) {
+	p1Base := fmt.Sprintf("0x10%062x", 1)
+	p2Base := fmt.Sprintf("0x20%062x", 2)
+	page1Pair := tradingPairInfo{Pair: p1Base + "_" + assetid.ETHDAI, BaseToken: p1Base, QuoteToken: assetid.ETHDAI}
+	page2Pair := tradingPairInfo{Pair: p2Base + "_" + assetid.ETHDAI, BaseToken: p2Base, QuoteToken: assetid.ETHDAI}
+	daiTok := tradingPairToken{Address: assetid.ETHDAI, Type: "bridged", Metadata: &pb.TokenMetadata{Version: 1, Decimals: proto.Uint32(18), Symbol: "DAI", Name: "ETH.DAI"}}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/future/markets", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("cursor") == "" {
+			_ = json.NewEncoder(w).Encode(spotDirectoryResponse{Markets: []tradingPairInfo{page1Pair}, Tokens: []tradingPairToken{daiTok}, NextCursor: "p2"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(spotDirectoryResponse{Markets: []tradingPairInfo{page2Pair}, Tokens: []tradingPairToken{daiTok}})
+	})
+	mux.HandleFunc("/oracle/markets", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"markets": []oracleDirectoryMarket{
+			{Pair: "AAPL_" + assetid.ETHDAI, BaseCode: "AAPL", QuoteToken: assetid.ETHDAI, Status: "ORACLE_MARKET_ACTIVE"},
+			{Pair: "BTC_" + assetid.ETHDAI, BaseCode: "BTC", QuoteToken: assetid.ETHDAI, Status: "ORACLE_MARKET_ACTIVE"},
+			{Pair: "OLD_" + assetid.ETHDAI, BaseCode: "OLD", QuoteToken: assetid.ETHDAI, Status: "ORACLE_MARKET_DELISTED"},
+		}})
+	})
+	node := httptest.NewTLSServer(mux)
+	defer node.Close()
+	addr := strings.TrimPrefix(node.URL, "https://")
+	s := &server{client: node.Client(), timeout: time.Second, defaultNodes: []string{addr}}
+	d, err := s.buildMarketDirectory(t.Context(), marketDirectorySource{node: addr, kind: "future"}, spotDirectoryMaxBytes, 10)
+	if err != nil {
+		t.Fatalf("buildMarketDirectory failed: %v", err)
+	}
+	want := []string{page1Pair.Pair, page2Pair.Pair, "AAPL_" + assetid.ETHDAI, "BTC_" + assetid.ETHDAI}
+	got := make([]string, len(d.pairs))
+	for i, p := range d.pairs {
+		got[i] = p.Pair
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got pairs=%v, want=%v", got, want)
+	}
+}

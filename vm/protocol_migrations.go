@@ -2,11 +2,18 @@ package vm
 
 import (
 	"fmt"
+	"math/big"
 	"strconv"
+	"strings"
 
+	"dex/assetid"
+	"dex/buyback"
+	"dex/future"
 	"dex/keys"
+	oracleconsensus "dex/oracle/consensus"
 	"dex/pb"
 	"dex/protocol"
+	"dex/rent"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -106,9 +113,178 @@ func applyProtocolUpgradeAt(sv StateView, chainID, height uint64, upgrade protoc
 		return migrateEVMV4Init(sv, chainID, height)
 	case protocol.UpgradeEVMV4Activate:
 		return migrateEVMV4Activate(sv, chainID, height)
+	case protocol.UpgradeV11:
+		return migrateV11(sv, chainID, height)
 	default:
 		return fmt.Errorf("binary does not implement migration %q", upgrade.ID)
 	}
+}
+
+                                                                       
+                                                                                                                       
+                                                                                                                                      
+                                                                                                                               
+func migrateV11(sv StateView, chainID, height uint64) error {
+	ensureBuybackPoolAccount(sv)
+
+	                                         
+	pfx := keys.KeyFutureMarketConfigPrefix()
+	existingMarkets, err := sv.Scan(pfx)
+	if err != nil {
+		return fmt.Errorf("scan legacy future markets: %w", err)
+	}
+	legacyRetained := make(map[string]bool)
+	posStore := &svPositionStore{sv: sv}
+	ins := &svInsuranceFund{sv: sv}
+	for _, k := range sortedBytesMapKeys(existingMarkets) {
+		pair := strings.TrimPrefix(k, pfx)
+		if pair == "" {
+			continue
+		}
+		identity, decErr := protocol.DecodeMarketIdentity(pair, existingMarkets[k])
+		if decErr != nil {
+			continue
+		}
+		openPos, err := posStore.GetAllOpenPositions(pair)
+		if err != nil {
+			return fmt.Errorf("check legacy positions %s: %w", pair, err)
+		}
+		hasOpenOrder := false
+		for _, side := range []pb.OrderSide{pb.OrderSide_BUY, pb.OrderSide_SELL} {
+			orders, oErr := scanStateViewOrdered(sv, keys.KeyFutureOrderPriceIndexPrefix(pair, side, false), 1, false)
+			if oErr != nil {
+				return fmt.Errorf("check legacy orders %s: %w", pair, oErr)
+			}
+			if len(orders) > 0 {
+				hasOpenOrder = true
+				break
+			}
+		}
+		if len(openPos) > 0 || hasOpenOrder {
+			                                                                                                 
+			                                                                                                                     
+			for _, p := range openPos {
+				if p == nil || p.Status != future.StatusOpen {
+					continue
+				}
+				sv.Set(keys.KeyFuturePosFIFO(p.Owner, p.Pair, int32(p.Side), 0), []byte(p.ID))
+				lastSeq, openCount, _, _ := loadFuturePosMeta(sv, p.Owner, p.Pair, p.Side)
+				saveFuturePosMeta(sv, p.Owner, p.Pair, p.Side, lastSeq, openCount+1)
+			}
+			legacyRetained[pair] = true
+			if err := saveOracleMarket(sv, &pb.OracleMarket{
+				Pair:                 pair,
+				Version:              1,
+				BaseCode:             identity.BaseToken,
+				QuoteToken:           identity.QuoteToken,
+				Status:               pb.OracleMarketStatus_ORACLE_MARKET_REDUCE_ONLY,
+				LegacyUnpermissioned: true,
+				UpdatedHeight:        height,
+			}); err != nil {
+				return err
+			}
+			continue
+		}
+
+		                                                                              
+		insBal, err := ins.GetBalance(pair)
+		if err != nil {
+			return err
+		}
+		if insBal != nil && insBal.Sign() > 0 {
+			switch identity.QuoteToken {
+			case assetid.ETHDAI:
+				if err := NewLedger(sv).Move(MoveRequest{
+					Account: protocol.BuybackPoolAccount, Token: assetid.ETHDAI, Amount: insBal,
+					From: BucketMargin, To: BucketAvailable,
+					Reason: "v11_legacy_future_ins_to_buyback", Height: height, Ref: pair,
+				}); err != nil {
+					return err
+				}
+			case assetid.FB:
+				if _, err := adjustTokenTotalSupplyForAudit(sv, assetid.FB, new(big.Int).Neg(insBal)); err != nil {
+					return err
+				}
+			default:
+				if err := NewLedger(sv).Move(MoveRequest{
+					Account: rent.RecycleFundAccount, Token: identity.QuoteToken, Amount: insBal,
+					From: BucketMargin, To: BucketAvailable,
+					Reason: "v11_legacy_future_ins_to_recycle", Height: height, Ref: pair,
+				}); err != nil {
+					return err
+				}
+			}
+			sv.Del(keys.KeyFutureInsuranceFund(pair))
+		}
+		sv.Del(keys.KeyFutureInsuranceShortfall(pair))
+		sv.Del(keys.KeyFutureMarketConfig(pair))
+		sv.Del(keys.KeyFutureMarkPrice(pair))
+		sv.Del(keys.KeyFutureSettleMarkPrice(pair))
+		sv.Del(keys.KeyFutureSpotEMA(pair))
+		sv.Del(keys.KeyFutureEMA(pair))
+		sv.Del(keys.KeyFutureEMAHeights(pair))
+		sv.Del(keys.KeyFutureCumulativeFunding(pair))
+		sv.Del(keys.KeyFutureFundingHeight(pair))
+		sv.Del(keys.KeyFutureFundingRate(pair))
+		sv.Del(keys.KeyFutureLiqIndexBackfillDone(pair))
+	}
+
+	                                                                                                                                                                                             
+	reg, err := oracleconsensus.DefaultSeedRegistry(chainID, height, oracleconsensus.BuiltinJSONQuoteV1Wasm())
+	if err != nil {
+		return fmt.Errorf("build v1.1 oracle seed registry: %w", err)
+	}
+	if err := saveOracleGlobalConfig(sv, reg.GlobalConfig); err != nil {
+		return err
+	}
+	for _, m := range reg.Modules {
+		raw, err := proto.Marshal(m)
+		if err != nil {
+			return err
+		}
+		sv.Set(keys.KeyOracleModule(m.ModuleId), raw)
+	}
+	for _, s := range reg.Sources {
+		raw, err := proto.Marshal(s)
+		if err != nil {
+			return err
+		}
+		sv.Set(keys.KeyOracleSource(s.SourceId), raw)
+	}
+	for _, f := range reg.Feeds {
+		raw, err := proto.Marshal(f)
+		if err != nil {
+			return err
+		}
+		sv.Set(keys.KeyOracleFeed(f.FeedId), raw)
+	}
+	blockTsSec := executionTimestampSecFromView(sv)
+	for _, mkt := range reg.Markets {
+		if legacyRetained[mkt.Pair] {
+			continue
+		}
+		if err := registerNewOracleMarket(sv, mkt, height, blockTsSec); err != nil {
+			return err
+		}
+	}
+	if err := saveBuybackConfig(sv, buyback.DefaultBuybackConfig(chainID)); err != nil {
+		return err
+	}
+	if err := saveBuybackState(sv, &pb.BuybackState{
+		TotalDaiSpent:        "0",
+		TotalFbBurnedBuyback: "0",
+		TotalFbBurnedRent:    "0",
+		TotalDaiFromFuture:   "0",
+		TotalDaiFromRent:     "0",
+	}); err != nil {
+		return err
+	}
+
+	                                                                            
+	if _, err := processRentRecycleSweepToBuyback(sv, height, "v11_migration"); err != nil {
+		return fmt.Errorf("sweep historical rent recycle fund: %w", err)
+	}
+	return nil
 }
 
 func migrateBTCFeeConfigV2(sv StateView) error {

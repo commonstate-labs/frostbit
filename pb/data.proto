@@ -90,6 +90,10 @@ enum SignAlgo {
       7;                                                                                  
   SIGN_ALGO_BLS12381_G2 =
       8;                                                                                                     
+  SIGN_ALGO_ML_DSA_65 =
+      9;                                                                                                           
+  SIGN_ALGO_SLH_DSA =
+      10;                                                                      
 }
 
                                                             
@@ -367,6 +371,9 @@ message MinerTx {
                                                                                         
   bytes bls12381_public_key = 9;
   bytes bls12381_proof = 10;
+                                                                                                                         
+  bytes secp256k1_public_key = 11;
+  bytes secp256k1_proof = 12;
 }
 
                                                                                                   
@@ -499,6 +506,13 @@ message AnyTx {
                                                                                  
     GovProposalTx gov_proposal_tx = 46;
     GovVoteTx gov_vote_tx = 47;
+                                                                              
+    SessionCreateTx session_create_tx = 48;
+    SessionFundTx session_fund_tx = 49;
+    SessionWithdrawTx session_withdraw_tx = 50;
+    SessionRevokeTx session_revoke_tx = 51;
+                                                                                                   
+    OracleReportTx oracle_report_tx = 52;
   }
 }
                                                                     
@@ -1904,6 +1918,7 @@ message FuturePositionState {
   string margin_basis_amount = 22;                                                                                      
   string margin_basis_closed = 23;                                                                   
   string adl_withheld_pnl = 24;                                                                                               
+  uint64 fifo_seq = 25;                                                                                                              
 }
 
                                                                
@@ -1996,6 +2011,7 @@ message GovProposalTx {
   string title = 2;
   string description = 3;
   repeated GovParamChange changes = 4;
+  repeated GovOracleAction oracle_actions = 5;
 }
 
 message GovVoteTx {
@@ -2045,6 +2061,8 @@ message GovProposal {
   uint32 yes_voter_count = 16;
   uint32 no_voter_count = 17;
   string status_reason = 18;
+  repeated GovOracleAction oracle_actions = 19;
+  uint64 exec_delay_blocks = 20;
 }
 
 message GovVoteRecord {
@@ -2105,4 +2123,330 @@ message MinerEndpointChallengeResponse {
   uint64 sequence = 6;                
   bytes nonce = 7;                                    
   bytes signature = 8;                                                                         
+}
+
+                                                                                     
+
+enum SessionStatus {
+  SESSION_STATUS_UNSPECIFIED = 0;
+  SESSION_STATUS_ACTIVE = 1;                                                  
+  SESSION_STATUS_CLOSING = 2;                                                                                         
+}
+
+message SessionTokenAmount {
+  string token = 1;                   
+  string amount = 2;                                  
+}
+
+message SessionRecord {
+  string session_id = 1;                        
+  string session_address = 2;                                    
+  string owner = 3;                                                      
+  SignAlgo session_algo = 4;                                         
+  bytes session_public_key = 5;                         
+  repeated string allowed_pairs = 6;                                                
+  uint64 max_leverage = 7;                                                  
+  uint64 create_height = 8;
+  uint64 expires_at_height = 9;                                                                               
+  SessionStatus status = 10;
+  uint64 closed_height = 11;
+}
+
+message SessionCreateTx {
+  BaseMessage base = 1;
+  SignAlgo session_algo = 2;
+  bytes session_public_key = 3;
+  repeated string allowed_pairs = 4;
+  uint64 max_leverage = 5;
+  uint64 expires_at_height = 6;
+  repeated SessionTokenAmount initial_funds = 7;
+}
+
+message SessionFundTx {
+  BaseMessage base = 1;
+  string session_id = 2;
+  repeated SessionTokenAmount funds = 3;
+}
+
+message SessionWithdrawTx {
+  BaseMessage base = 1;
+  string session_id = 2;
+  repeated SessionTokenAmount funds = 3;                                           
+}
+
+message SessionRevokeTx {
+  BaseMessage base = 1;
+  string session_id = 2;
+}
+
+                                                                                          
+
+enum OracleMarketStatus {
+  ORACLE_MARKET_UNSPECIFIED = 0;
+  reserved 1;
+  reserved "ORACLE_MARKET_SHADOW";
+  ORACLE_MARKET_ACTIVE = 2;                           
+  ORACLE_MARKET_REDUCE_ONLY = 3;                                                          
+  ORACLE_MARKET_SETTLED = 4;                                                       
+  ORACLE_MARKET_DELISTED = 5;                      
+}
+
+enum OracleSessionMode {
+  ORACLE_SESSION_NORMAL = 0;                                         
+  ORACLE_SESSION_SCHEDULED_CLOSED = 1;                                                 
+  ORACLE_SESSION_REOPEN_CONFIRM = 2;                                                      
+}
+
+enum OracleProtectionReason {
+  ORACLE_PROTECT_NONE = 0;
+  ORACLE_PROTECT_COLD_START = 1;                                         
+  reserved 2;
+  reserved "ORACLE_PROTECT_DAI_PEG_DEGRADED";
+  ORACLE_PROTECT_FEED_STALE = 3;                                                  
+  ORACLE_PROTECT_FEED_DISAGREEMENT = 4;                               
+  ORACLE_PROTECT_THIN_BOOK_CLOSED = 5;                                            
+  ORACLE_PROTECT_MARKET_HALTED = 6;                                                      
+}
+
+enum OracleAssetClass {
+  ORACLE_ASSET_CRYPTO = 0;                                                                  
+  ORACLE_ASSET_US_EQUITY = 1;                                                              
+  ORACLE_ASSET_METAL = 2;                                                          
+  reserved 3, 4;
+  reserved "ORACLE_ASSET_FX", "ORACLE_ASSET_STABLE";
+}
+
+message OracleModule {
+  string module_id = 1;
+  uint64 version = 2;
+  uint32 abi_version = 3;                       
+  bytes wasm_bytecode = 4;                      
+  bytes sha256 = 5;                     
+  bool enabled = 6;
+  uint64 updated_height = 7;
+}
+
+message OracleSourceEndpoint {
+  string region_tag = 1;                                   
+  string url_template = 2;                                                  
+}
+
+message OracleSource {
+  string source_id = 1;
+  uint64 version = 2;
+  string canonical_upstream_id = 3;                                                                           
+  bool is_aggregator = 4;                                                               
+  repeated string underlying_upstreams = 5;
+  string module_id = 6;
+  repeated string allowed_hosts = 7;
+  repeated OracleSourceEndpoint endpoints = 8;
+  bytes parse_spec = 9;                                                        
+  bool allow_relay = 10;
+  bool enabled = 11;
+  uint64 updated_height = 12;
+}
+
+message OracleFeed {
+  string feed_id = 1;
+  uint64 version = 2;
+  OracleAssetClass asset_class = 3;
+  string base_symbol = 4;
+  string quote_symbol = 5;
+  repeated string source_ids = 6;
+  uint32 min_sources = 7;                               
+  uint32 max_source_spread_bps = 8;
+  uint32 max_validator_dev_bps = 9;
+  uint32 max_jump_bps = 10;
+  uint32 jump_confirm_rounds = 11;
+  uint64 max_source_age_sec = 12;
+  uint64 max_stale_blocks = 13;
+  bool enabled = 14;
+  uint64 updated_height = 15;
+}
+
+message OracleTradingWindowUTC {
+  uint32 start_week_minute = 1;                                    
+  uint32 end_week_minute = 2;                    
+}
+
+message OracleHolidayRange {
+  int64 start_ts = 1;                    
+  int64 end_ts = 2;                         
+  string label = 3;
+}
+
+message OracleMarketSchedule {
+  bool is_24x7 = 1;
+  repeated OracleTradingWindowUTC open_windows = 2;
+  repeated OracleHolidayRange holidays = 3;
+  uint32 reopen_confirm_rounds = 4;
+  uint32 closed_max_dev_bps = 5;
+  uint32 closed_max_step_bps = 6;
+  uint32 closed_ema_window = 7;
+  uint32 closed_trade_weight_bps = 8;
+  string closed_impact_notional = 9;
+  string closed_min_depth = 10;
+  uint32 closed_max_spread_bps = 11;
+  string closed_min_trade_notional = 12;
+  uint32 closed_trade_outlier_bps = 13;
+  uint64 closed_max_leverage = 14;
+  string closed_oi_cap = 15;
+}
+
+message OracleMarket {
+  string pair = 1;                          
+  uint64 version = 2;
+  string base_code = 3;
+  string quote_token = 4;                         
+  string feed_id = 5;
+  reserved 6;
+  reserved "fx_feed_id";
+  OracleMarketStatus status = 7;
+  uint64 activate_height = 8;
+  uint64 settle_height = 9;
+  OracleMarketSchedule schedule = 10;
+  uint64 max_leverage = 11;
+  uint32 mm_rate_bps = 12;
+  string oi_cap = 13;
+  string insurance_floor = 14;
+  uint32 insurance_oi_bps = 15;
+  string contract_multiplier_num = 16;
+  string contract_multiplier_den = 17;
+  bool legacy_unpermissioned = 18;
+  bool halted_by_gov = 19;
+  uint64 updated_height = 20;
+}
+
+message OracleFeedQuote {
+  string feed_id = 1;
+  uint64 feed_version = 2;
+  string price_wad = 3;                                 
+  uint32 source_count = 4;
+  uint64 source_mask = 5;
+  uint32 source_spread_bps = 6;
+  int64 min_source_ts = 7;
+  int64 max_source_ts = 8;
+}
+
+message OracleReportTx {
+  BaseMessage base = 1;
+  uint64 round = 2;
+  repeated OracleFeedQuote quotes = 3;
+  reserved 4;
+  reserved "psm_probe";
+}
+
+message OracleFeedState {
+  string feed_id = 1;
+  string price_wad = 2;
+  uint64 updated_height = 3;
+  uint64 updated_round = 4;
+  uint64 participating_weight = 5;
+  uint64 total_active_weight = 6;
+  bool valid = 7;
+  string pending_jump_price_wad = 8;
+  uint32 pending_jump_streak = 9;
+  int32 pending_jump_dir = 10;                                                    
+  OracleProtectionReason last_issue = 11;
+}
+
+message OracleMarketRuntimeState {
+  string pair = 1;
+  OracleSessionMode session_mode = 2;
+  OracleProtectionReason protection = 3;
+  string anchor_index_wad = 4;
+  string internal_ref_wad = 5;
+  uint32 reopen_confirm_streak = 6;
+  uint64 last_price_height = 7;
+  int64 next_schedule_check_ts = 8;
+  bool thin_book_halted = 9;                                                                    
+}
+
+message OracleGlobalConfig {
+  uint64 round_interval_blocks = 1;
+  uint32 quorum_bps = 2;
+  reserved 3 to 9;
+  reserved "dai_peg_max_dev_bps", "psm_max_fee_bps", "psm_min_dai_liq_wad", "psm_min_usdc_liq_wad", "psm_max_eth_age_sec", "peg_recover_rounds", "fx_max_dev_bps";
+  uint64 config_version = 10;
+}
+
+enum GovOracleActionKind {
+  GOV_ORACLE_UNSPECIFIED = 0;
+  GOV_ORACLE_UPSERT_MODULE = 1;
+  GOV_ORACLE_UPSERT_SOURCE = 2;
+  GOV_ORACLE_UPSERT_FEED = 3;
+  GOV_ORACLE_CREATE_MARKET = 4;
+  reserved 5;
+  reserved "GOV_ORACLE_PROMOTE_SHADOW";
+  GOV_ORACLE_UPDATE_MARKET_SAFE = 6;
+  GOV_ORACLE_UPDATE_MARKET_RISK = 7;
+  GOV_ORACLE_TRANSITION_DELIST = 8;
+  GOV_ORACLE_CORPORATE_SPLIT = 9;
+  GOV_ORACLE_UPDATE_GLOBAL_CFG = 10;
+  GOV_ORACLE_UPDATE_BUYBACK_CFG = 11;
+  GOV_ORACLE_EMERGENCY_HALT = 12;
+}
+
+message OracleCorporateSplitAction {
+  string pair = 1;
+  string numerator = 2;
+  string denominator = 3;
+  uint64 effective_height = 4;
+}
+
+message GovOracleAction {
+  GovOracleActionKind kind = 1;
+  OracleModule module = 2;
+  OracleSource source = 3;
+  OracleFeed feed = 4;
+  OracleMarket market = 5;
+  OracleCorporateSplitAction corporate_split = 6;
+  OracleGlobalConfig global_cfg = 7;
+  BuybackConfig buyback_cfg = 8;
+  string target_pair = 9;
+  uint64 target_height = 10;
+  bool halt_flag = 11;
+}
+
+message FutureMarketOI {
+  string long_qty = 1;
+  string short_qty = 2;
+}
+
+message BuybackConfig {
+  bool enabled = 1;
+  uint64 interval_blocks = 2;
+  string max_quote_per_exec = 3;
+  string min_quote_per_exec = 4;
+  uint32 max_slippage_bps = 5;
+  uint32 ema_window_blocks = 6;
+  uint32 ema_sample_clamp_bps = 7;
+  string min_anchor_vol_dai = 8;
+  uint32 min_anchor_samples = 9;
+  reserved 10;
+  reserved "max_anchor_stale_blocks";
+  uint32 max_makers_per_exec = 11;
+}
+
+message BuybackState {
+  string spot_ref_ema_wad = 1;
+  uint64 last_anchor_height = 2;
+  uint32 anchor_sample_count = 3;
+  uint64 last_exec_height = 4;
+  string total_dai_spent = 5;
+  string total_fb_burned_buyback = 6;
+  string total_fb_burned_rent = 7;
+  string total_dai_from_future = 8;
+  string total_dai_from_rent = 9;
+}
+
+message BuybackRecord {
+  uint64 height = 1;
+  string kind = 2;
+  string dai_spent = 3;
+  string fb_burned = 4;
+  string ref_ema_wad = 5;
+  string limit_price_wad = 6;
+  string avg_exec_price_wad = 7;
+  string skip_reason = 8;
 }

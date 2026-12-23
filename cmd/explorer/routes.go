@@ -95,6 +95,19 @@ func registerExplorerPublicRoutes(mux *http.ServeMux, srv *server, hub *wsHub) {
 	mux.HandleFunc("/api/campaigns", srv.handleCampaignsList)
 	mux.HandleFunc("/api/campaigns/leaderboard", srv.handleCampaignLeaderboard)
 	mux.HandleFunc("/api/campaigns/address", srv.handleCampaignAddress)
+	                                                                            
+	mux.HandleFunc("/api/session/list", srv.handleFutureProxy("/session/list"))
+	mux.HandleFunc("/api/session/get", srv.handleFutureProxy("/session/get"))
+	mux.HandleFunc("/api/session/submittx", srv.handleSessionSubmitTx)
+	mux.HandleFunc("/api/oracle/markets", srv.handleFutureProxy("/oracle/markets"))
+	mux.HandleFunc("/api/oracle/feeds", srv.handleFutureProxy("/oracle/feeds"))
+	mux.HandleFunc("/api/oracle/feed-history", srv.handleFutureProxy("/oracle/feed-history"))
+	mux.HandleFunc("/api/oracle/module", srv.handleFutureProxy("/oracle/module"))
+	mux.HandleFunc("/api/buyback/summary", srv.handleFutureProxy("/buyback/summary"))
+	mux.HandleFunc("/api/buyback/history", srv.handleFutureProxy("/buyback/history"))
+	mux.HandleFunc("/api/gov/params", srv.handleFutureProxy("/gov/params"))
+	mux.HandleFunc("/api/gov/proposals", srv.handleFutureProxy("/gov/proposals"))
+	mux.HandleFunc("/api/gov/proposal", srv.handleFutureProxy("/gov/proposal"))
 	                                                                  
 	mux.Handle("/api/", http.NotFoundHandler())
 }

@@ -9,6 +9,7 @@ import (
 	"dex/lifecycle"
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
 	"dex/stats"
 	"dex/utils"
 	"encoding/hex"
@@ -52,6 +53,8 @@ type TxPool struct {
 	localProtocolPending   int
 	maintenanceCursor      int
 	queuedBytes            atomic.Int64
+	marketRevision         atomic.Uint64
+	marketOrders           int
 
 	                     
 	Queue     *txPoolQueue
@@ -499,6 +502,16 @@ func (tp *TxPool) insertPending(anyTx *pb.AnyTx) (bool, error) {
 			return false, err
 		}
 	}
+	if base := anyTx.GetBase(); base != nil && protocol.IsSessionAddress(base.FromAddress) {
+		if err := tp.verifySessionAdmission(anyTx); err != nil {
+			return false, err
+		}
+	}
+	if anyTx.GetOracleReportTx() != nil {
+		if err := tp.verifyOracleReportAdmission(anyTx); err != nil {
+			return false, err
+		}
+	}
 	state, err := tp.readAdmissionState(anyTx.GetBase().FromAddress)
 	if err != nil {
 		return false, err
@@ -519,6 +532,7 @@ func (tp *TxPool) insertPending(anyTx *pb.AnyTx) (bool, error) {
 		return false, err
 	}
 	tp.cacheAnyTxUnlocked(txID, anyTx, true)
+	entry.market = anyTx.GetOrderTx() != nil || anyTx.GetFutureOrderTx() != nil || anyTx.GetFutureOrderCancelTx() != nil
 	tp.trackAdmissionLocked(txID, entry)
 	return true, nil
 }

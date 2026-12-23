@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto/mldsa"
 	"dex/config"
 	"dex/pb"
 	"dex/protocol"
+	"dex/txverify"
 	"dex/updater"
 	"dex/utils"
 	"encoding/hex"
@@ -42,6 +44,10 @@ type runtimeOptions struct {
 	DeleteKeystoreImportSource  bool
 	keystoreImportCleanup       *keystoreImportCleanup
 	KeystorePasswordFD          int
+	PQPrivateKey                *mldsa.PrivateKey
+	PQKeystorePath              string
+	PQKeystorePasswordFD        int
+	PQKeyFD                     int
 	EnableArbitrage             bool
 	ArbitrageKeyManager         *utils.KeyManager
 	ArbitragePrivateKeyFD       int
@@ -95,6 +101,9 @@ func parseRuntimeOptions() runtimeOptions {
 	flag.StringVar(&opts.KeystoreImportFrom, "keystore-import-from", "", "import this private hex file when --keystore is absent on disk, then verify and start")
 	flag.BoolVar(&opts.DeleteKeystoreImportSource, "delete-keystore-import-source", false, "on Linux, delete the matching import source after the unlocked keystore and node startup are verified")
 	flag.IntVar(&opts.KeystorePasswordFD, "keystore-password-fd", -1, "inherited Unix FD containing the keystore passphrase; never a passphrase value")
+	flag.StringVar(&opts.PQKeystorePath, "pq-keystore", "", "encrypted ML-DSA-65 JSON keystore for pq1 miner identity; unlock from a real terminal or --pq-keystore-password-fd")
+	flag.IntVar(&opts.PQKeystorePasswordFD, "pq-keystore-password-fd", -1, "inherited Unix FD containing the --pq-keystore passphrase; never a passphrase value")
+	flag.IntVar(&opts.PQKeyFD, "pq-key-fd", -1, "alternative to --pq-keystore: inherited Unix FD containing the 32-byte ML-DSA-65 seed as 64 hex chars")
 	flag.BoolVar(&opts.EnableArbitrage, "enable-arbitrage", false, "enable node-local proposer arbitrage for this process; requires an independent runtime private key")
 	flag.IntVar(&opts.ArbitragePrivateKeyFD, "arbitrage-private-key-fd", -1, "optional inherited Unix FD containing the independent arbitrage account private key as hex")
 	flag.StringVar(&opts.WindowsLocalSecretDir, "windows-local-secret-dir", "", "Windows-only local debug directory under the repository .local tree containing exactly one <address>.key file")
@@ -450,4 +459,22 @@ func nodeDataPath(base, address string) string {
 		return filepath.Join("data", address)
 	}
 	return base
+}
+
+func hasPQMinerSecret(opts *runtimeOptions) bool {
+	return opts != nil && (strings.TrimSpace(opts.PQKeystorePath) != "" || opts.PQKeyFD >= 0 || opts.PQPrivateKey != nil)
+}
+
+func effectiveNodeAddress(keyMgr *utils.KeyManager, pqPriv *mldsa.PrivateKey) (string, error) {
+	if pqPriv != nil {
+		signer, err := txverify.NewMLDSA65TxSigner(pqPriv)
+		if err != nil {
+			return "", fmt.Errorf("derive pq1 node address: %w", err)
+		}
+		return signer.Address(), nil
+	}
+	if keyMgr == nil || !keyMgr.HasPrivateKey() {
+		return "", fmt.Errorf("node runtime identity is missing")
+	}
+	return keyMgr.GetAddress(), nil
 }

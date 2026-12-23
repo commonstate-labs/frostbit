@@ -1,12 +1,51 @@
 package vm
 
 import (
-	"dex/db"
-	"dex/keys"
-	"dex/witness"
+	"bytes"
+	"encoding/json"
 	"errors"
 	"testing"
+
+	"dex/db"
+	"dex/keys"
+	"dex/liveness"
+	"dex/protocol"
+	"dex/witness"
+
+	"github.com/stretchr/testify/require"
 )
+
+func TestHistoryRuntimeReloadSparseLivenessFromStateDB(t *testing.T) {
+	x, wrapped, _, _ := newHistoryPendingVMFixture(t, true, 0)
+	t.Cleanup(x.WitnessService.Stop)
+	m := wrapped.Manager
+	tracker := liveness.NewTracker(liveness.DefaultConfig())
+	tracker.SetStore(m)
+	x.LivenessTracker = tracker
+
+	                                                                      
+	                                                                 
+	seed := NewStateView(m.Get, m.Scan)
+	global, err := json.Marshal(liveness.GlobalInfo{NextIndex: 3, ActiveCount: 2, WindowSize: 20, LastProcessedHeight: 2})
+	require.NoError(t, err)
+	seed.Set(keys.KeyLivenessGlobal(), global)
+	seedActiveMinerInView(t, seed, 0, "miner-0", protocol.MinMinerStakeRaw)
+	seedActiveMinerInView(t, seed, 2, "miner-2", protocol.MinMinerStakeRaw)
+	_, err = m.SyncFinalizedStateUpdatesForBlock(2, "sparse-liveness", writeOpsAsInterfaces(seed.Diff()), false)
+	require.NoError(t, err)
+	root := bytes.Clone(m.GetStateFingerprint())
+	for range 2 {
+		require.NoError(t, x.RefreshHistoryRuntime())
+		require.False(t, x.historyRecoveryNeeded)
+		require.Equal(t, []string{"miner-0", "miner-2"}, tracker.GetActiveMiners())
+		require.Equal(t, []uint64{0, 2}, m.IndexMgr.SnapshotIndices())
+		require.Equal(t, root, m.GetStateFingerprint())
+		height, ok, err := m.GetFinalizedStateHeight()
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, uint64(2), height)
+	}
+}
 
 type historyWitnessReloadDB struct {
 	*db.Manager

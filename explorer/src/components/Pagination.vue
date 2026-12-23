@@ -49,4 +49,8 @@ function goto(p: number) {
 .pager-btn:hover:not(:disabled) { border-color: rgba(99,102,241,0.4); color: #fff; }
 .pager-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 .pager-cur { font-size: 0.72rem; font-weight: 700; color: #cbd5e1; padding: 0 6px; }
+@media (max-width: 768px) {
+  .pager { padding: 6px 2px; gap: 6px; }
+  .pager-btn { min-width: 32px; min-height: 32px; padding: 3px 8px; }
+}
 </style>

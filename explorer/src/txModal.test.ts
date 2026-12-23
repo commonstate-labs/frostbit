@@ -46,9 +46,9 @@ const txA = `0x${'aa'.repeat(32)}`
 const txB = `0x${'bb'.repeat(32)}`
 const addrA = '0x24573062478bc223e69a305387a7af4b486261c0'
 
-function route(hash: string) {
-  history.replaceState(null, '', '/' + hash)
-  window.dispatchEvent(new Event('hashchange'))
+function route(path: string) {
+  history.replaceState(null, '', path.startsWith('/') ? path : '/' + path.replace(/^#/, ''))
+  window.dispatchEvent(new PopStateEvent('popstate'))
 }
 
 async function flush() {
@@ -119,20 +119,20 @@ describe('global tx detail modal & detail back trail', () => {
     await vi.waitFor(() => expect(root!.querySelector('[data-testid="global-tx-modal"] h1')?.textContent).toBe(txA))
     const dialog = root!.querySelector<HTMLDialogElement>('[data-testid="global-tx-modal"]')!
     expect(dialog.open).toBe(true)
-    expect(window.location.hash).toBe('#recent_txs')
+    expect(window.location.pathname).toBe('/recent_txs')
     expect(root!.querySelector('.rtp-row')).toBe(row)
     expect(mocks.unsubscribe).not.toHaveBeenCalled()
     expect(mocks.tx).toHaveBeenCalledTimes(1)
     expect(mocks.tx.mock.calls[0]![0]).toEqual({ node: 'auto', tx_id: txA })
     expect(dialog.querySelector('select')).toBeNull()
-    expect(dialog.querySelector<HTMLAnchorElement>('[data-testid="global-tx-standalone"]')?.getAttribute('href')).toBe(`#tx/${txA}`)
+    expect(dialog.querySelector<HTMLAnchorElement>('[data-testid="global-tx-standalone"]')?.getAttribute('href')).toBe(`/tx/${txA}`)
 
                                              
     dialog.querySelector<HTMLButtonElement>('[data-testid="global-tx-close"]')!.click()
     await flush()
     expect(root!.querySelector('[data-testid="global-tx-modal"]')).toBeNull()
     expect(document.activeElement).toBe(row)
-    expect(window.location.hash).toBe('#recent_txs')
+    expect(window.location.pathname).toBe('/recent_txs')
     expect(mocks.unsubscribe).not.toHaveBeenCalled()
   })
 
@@ -143,7 +143,7 @@ describe('global tx detail modal & detail back trail', () => {
                                                                           
     const hostDialog = document.createElement('dialog')
     const link = document.createElement('a')
-    link.href = `#tx/${txA}?node=node-1`
+    link.href = `/tx/${txA}?node=node-1`
     link.textContent = txA
     hostDialog.appendChild(link)
     root!.appendChild(hostDialog)
@@ -194,7 +194,7 @@ describe('global tx detail modal & detail back trail', () => {
 
                                                                                             
     const invalidLink = document.createElement('a')
-    invalidLink.href = '#tx/bad'
+    invalidLink.href = '/tx/bad'
     root!.appendChild(invalidLink)
     let invalidReached = false
     let invalidIntercepted = false
@@ -212,11 +212,11 @@ describe('global tx detail modal & detail back trail', () => {
                                                                                                       
     root!.querySelector<HTMLTableRowElement>('.table-row')!.click()
     await vi.waitFor(() => expect(root!.querySelector('[data-testid="global-tx-modal"] h1')?.textContent).toBe(txA))
-    expect(window.location.hash).toBe('#block/12?node=node-1')
+    expect(window.location.pathname + window.location.search).toBe('/block/12?node=node-1')
     expect(root!.querySelector('[data-detail-kind="block"]')).not.toBeNull()
 
                                                                                                   
-    const sameBlockLink = root!.querySelector<HTMLAnchorElement>('[data-testid="global-tx-modal"] a[href="#block/12?node=node-1"]')!
+    const sameBlockLink = root!.querySelector<HTMLAnchorElement>('[data-testid="global-tx-modal"] a[href="/block/12?node=node-1"]')!
     expect(sameBlockLink).not.toBeNull()
     sameBlockLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
     await flush()
@@ -228,20 +228,19 @@ describe('global tx detail modal & detail back trail', () => {
     const permalink = root!.querySelector<HTMLAnchorElement>('[data-testid="global-tx-standalone"]')!
     const permEv = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
     permalink.dispatchEvent(permEv)
-    expect(permEv.defaultPrevented).toBe(false)
-    route(permalink.getAttribute('href')!)
+    expect(permEv.defaultPrevented).toBe(true)
     await flush()
     expect(root!.querySelector('[data-testid="global-tx-modal"]')).toBeNull()
     expect(root!.querySelector('[data-detail-kind="tx"]')).not.toBeNull()
     expect(root!.querySelector('.detail-toolbar select')).toBeNull()
-    expect(root!.querySelector('.detail-toolbar a[data-tx-standalone]')?.getAttribute('href')).toBe(`#tx/${txA}?node=node-1`)
-    expect(root!.querySelector('.detail-toolbar a')?.getAttribute('href')).toBe('#block/12?node=node-1')
+    expect(root!.querySelector('.detail-toolbar a[data-tx-standalone]')?.getAttribute('href')).toBe(`/tx/${txA}?node=node-1`)
+    expect(root!.querySelector('.detail-toolbar a')?.getAttribute('href')).toBe('/block/12?node=node-1')
 
                                                                                                     
     route(`#tx/${txB}?node=auto`)
     await vi.waitFor(() => expect(mocks.tx).toHaveBeenLastCalledWith({ node: 'auto', tx_id: txB }, expect.any(AbortSignal)))
     expect(root!.querySelector('.detail-toolbar select')).toBeNull()
-    expect(root!.querySelector('.detail-toolbar a[data-tx-standalone]')?.getAttribute('href')).toBe(`#tx/${txB}`)
+    expect(root!.querySelector('.detail-toolbar a[data-tx-standalone]')?.getAttribute('href')).toBe(`/tx/${txB}`)
 
                                                                                 
     openTxModal(txB, 'node-1')
@@ -249,7 +248,7 @@ describe('global tx detail modal & detail back trail', () => {
     explorerStore.current = 'https://explorer-2.example'
     await flush()
     expect(root!.querySelector('[data-testid="global-tx-modal"]')).toBeNull()
-    expect(root!.querySelector('.detail-toolbar a')?.getAttribute('href')).toBe('#search')
+    expect(root!.querySelector('.detail-toolbar a')?.getAttribute('href')).toBe('/search')
   })
 
   it('rejects invalid tx ids and unknown nodes in the modal without issuing fetchTx', async () => {
@@ -277,23 +276,23 @@ describe('global tx detail modal & detail back trail', () => {
 
     route('#block/12?node=node-1')
     await vi.waitFor(() => expect(root!.querySelector('[data-detail-kind="block"]')).not.toBeNull())
-    expect(root!.querySelector('.detail-toolbar a')?.getAttribute('href')).toBe('#recent_txs')
+    expect(root!.querySelector('.detail-toolbar a')?.getAttribute('href')).toBe('/recent_txs')
     expect(root!.querySelector('.detail-toolbar a')?.textContent).toContain('Back')
     expect(root!.querySelector('.detail-toolbar a')?.textContent).not.toContain('Back to list')
 
                                                             
     route('#block/12?node=node-2')
     await flush()
-    expect(root!.querySelector('.detail-toolbar a')?.getAttribute('href')).toBe('#recent_txs')
+    expect(root!.querySelector('.detail-toolbar a')?.getAttribute('href')).toBe('/recent_txs')
 
                                                                              
     route(`#address/${addrA}?node=node-2`)
     await vi.waitFor(() => expect(root!.querySelector('[data-detail-kind="address"]')).not.toBeNull())
-    expect(root!.querySelector('.detail-toolbar a')?.getAttribute('href')).toBe('#block/12?node=node-2')
+    expect(root!.querySelector('.detail-toolbar a')?.getAttribute('href')).toBe('/block/12?node=node-2')
 
     route('#block/12?node=node-2')
     await flush()
-    expect(root!.querySelector('.detail-toolbar a')?.getAttribute('href')).toBe('#recent_txs')
+    expect(root!.querySelector('.detail-toolbar a')?.getAttribute('href')).toBe('/recent_txs')
 
                                                                                     
     const assetsTab = Array.from(root!.querySelectorAll<HTMLButtonElement>('.nav-btn'))
@@ -303,6 +302,6 @@ describe('global tx detail modal & detail back trail', () => {
     await flush()
     route('#block/12?node=node-2')
     await vi.waitFor(() => expect(root!.querySelector('[data-detail-kind="block"]')).not.toBeNull())
-    expect(root!.querySelector('.detail-toolbar a')?.getAttribute('href')).toBe('#assets')
+    expect(root!.querySelector('.detail-toolbar a')?.getAttribute('href')).toBe('/assets')
   })
 })

@@ -153,6 +153,34 @@ var overrides = map[string]fieldLimit{
 	"pb.MinerEndpointChallengeResponse.target_endpoint": {maxBytes: 64},
 	"pb.MinerEndpointChallengeResponse.nonce":           {maxBytes: 32},
 	"pb.MinerEndpointChallengeResponse.signature":       {maxBytes: 128},
+	                                                              
+	"pb.BaseMessage.signature":          {maxBytes: 4096},
+	"pb.PublicKeys.keys":                {maxBytes: 2048, maxRepeated: 8},
+	"pb.MinerTx.secp256k1_public_key":   {maxBytes: 33},
+	"pb.MinerTx.secp256k1_proof":        {maxBytes: 65},
+	                                         
+	"pb.SessionCreateTx.session_public_key": {maxBytes: 2048},
+	"pb.SessionRecord.session_public_key":   {maxBytes: 2048},
+	"pb.SessionCreateTx.allowed_pairs":      {maxBytes: 140, maxRepeated: 32},
+	"pb.SessionRecord.allowed_pairs":        {maxBytes: 140, maxRepeated: 32},
+	"pb.SessionCreateTx.initial_funds":      {maxRepeated: 16},
+	"pb.SessionFundTx.funds":                {maxRepeated: 16},
+	"pb.SessionWithdrawTx.funds":            {maxRepeated: 16},
+	"pb.SessionTokenAmount.token":           {maxBytes: 80},
+	"pb.SessionTokenAmount.amount":          {maxBytes: 64},
+	                                               
+	"pb.GovProposalTx.oracle_actions":  {maxRepeated: 8},
+	"pb.GovProposal.oracle_actions":    {maxRepeated: 8},
+	"pb.OracleModule.wasm_bytecode":    {maxBytes: 65536},
+	"pb.OracleModule.sha256":           {maxBytes: 32},
+	"pb.OracleSource.parse_spec":       {maxBytes: 2048},
+	"pb.OracleSource.allowed_hosts":    {maxBytes: 256, maxRepeated: 16},
+	"pb.OracleSource.endpoints":        {maxRepeated: 16},
+	"pb.OracleSource.underlying_upstreams": {maxBytes: 64, maxRepeated: 32},
+	"pb.OracleFeed.source_ids":         {maxBytes: 64, maxRepeated: 32},
+	"pb.OracleMarketSchedule.open_windows": {maxRepeated: 16},
+	"pb.OracleMarketSchedule.holidays":     {maxRepeated: 64},
+	"pb.OracleReportTx.quotes":         {maxRepeated: 128},
 }
 
 var ErrDataBloat = errors.New("data bloat rejected")

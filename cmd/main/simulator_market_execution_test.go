@@ -128,9 +128,40 @@ func newSimMarketExecution(t *testing.T, owners int, admission, configuredMarket
 	f.exec = vm.NewExecutorWithWitnessService(manager, registry, nil, nil)
 	f.exec.SetNetworkChainID(protocol.Local20ChainID)
 	vm.SetStrictAudit(true)
-	                                                                      
-	                                                        
+	                                                                                            
+	                                                                                                               
 	f.commit(t)
+	f.commit(t)
+	mktOps := make([]interface{}, 0, len(f.pairs)*4)
+	heightBytes := binary.BigEndian.AppendUint64(nil, f.height)
+	for _, pair := range f.pairs {
+		pairKey := pair.pairKey()
+		identity, err := protocol.EncodeMarketIdentity(pair.BaseToken, pair.QuoteToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mktRaw := marshal(&pb.OracleMarket{
+			Pair: pairKey, Version: 1, BaseCode: pair.BaseToken, QuoteToken: pair.QuoteToken,
+			Status: pb.OracleMarketStatus_ORACLE_MARKET_ACTIVE, MaxLeverage: 20, MmRateBps: 250,
+			OiCap: "100000000000000000000000000000", InsuranceFloor: "0", InsuranceOiBps: 500, UpdatedHeight: f.height,
+		})
+		rtRaw := marshal(&pb.OracleMarketRuntimeState{
+			Pair: pairKey, SessionMode: pb.OracleSessionMode_ORACLE_SESSION_NORMAL,
+			Protection: pb.OracleProtectionReason_ORACLE_PROTECT_NONE, AnchorIndexWad: fmt.Sprint(simUnit), InternalRefWad: fmt.Sprint(simUnit), LastPriceHeight: f.height,
+		})
+		mktOps = append(mktOps,
+			&vm.WriteOp{Key: keys.KeyFutureMarketConfig(pairKey), Value: identity},
+			&vm.WriteOp{Key: keys.KeyFutureFundingHeight(pairKey), Value: heightBytes},
+			&vm.WriteOp{Key: keys.KeyOracleMarket(pairKey), Value: mktRaw},
+			&vm.WriteOp{Key: keys.KeyOracleMarketRuntime(pairKey), Value: rtRaw},
+		)
+	}
+	if _, err := manager.SyncFinalizedStateUpdates(f.height, mktOps, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.ForceFlush(); err != nil {
+		t.Fatal(err)
+	}
 	f.sim = &TxSimulator{nodes: f.nodes, submitLimiter: newSimTxLimiter(5000)}
 	f.sim.submitThrottle.Store(simThrottleFullPermille)
 	if admission {
@@ -320,7 +351,12 @@ func TestSimulatorMarketRealStateViewScale(t *testing.T) {
 			if tc.resting > 0 {
 				makers := make([]*pb.AnyTx, tc.resting)
 				for i := range makers {
-					makers[i] = f.futureOrder(0, 0, future.Short, simUnit)
+					                                                                                                                      
+					owner := 0
+					if i > 0 {
+						owner = 2 + i%3
+					}
+					makers[i] = f.futureOrder(owner, 0, future.Short, simUnit)
 				}
 				f.commit(t, makers...)
 			}
@@ -410,8 +446,9 @@ func TestSimulatorMarketRealStateViewScale(t *testing.T) {
 			if !tc.self && len(positions) == 0 {
 				t.Fatal("cross-owner workload left no positions")
 			}
-			if tc.txs == 5000 && !tc.self && len(positions) != 19*len(f.pairs) {
-				t.Fatalf("local19 multi-market open positions=%d want=%d", len(positions), 19*len(f.pairs))
+			                                                                                                                   
+			if tc.txs == 5000 && !tc.self && len(positions) != 4000 {
+				t.Fatalf("local19 multi-market open positions=%d want=4000", len(positions))
 			}
 			                                                                      
 			                                                                      

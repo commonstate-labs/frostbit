@@ -1,3 +1,3 @@
-import type { DocPage } from './catalog'
+import type { DocPage } from './meta'
 
 export declare const zhDocs: DocPage[]

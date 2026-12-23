@@ -161,7 +161,7 @@ describe('fixed miner reward address', () => {
     expect(element.querySelector('.stake-card .card-head')).not.toBeNull()
     expect(warning?.textContent).toContain(en.referral.stakeNeedsRegistration)
     expect(link?.textContent).toBe(en.referral.stakeOpenQuickDeployment)
-    expect(link?.getAttribute('href')).toBe('#docs_center/node-mining-deploy-join')
+    expect(link?.getAttribute('href')).toBe('/docs_center/node-mining-deploy-join')
     expect(element.querySelector('.stake-big')).toBeNull()
     expect(element.querySelector('.stake-split')).toBeNull()
     expect(element.querySelector('[data-testid="stake-reward-address-advanced"]')).toBeNull()
@@ -175,7 +175,7 @@ describe('fixed miner reward address', () => {
 
     link!.click()
     await flush()
-    expect(location.hash).toBe('#docs_center/node-mining-deploy-join')
+    expect(location.pathname).toBe('/docs_center/node-mining-deploy-join')
   })
 
   it('keeps stake status for active or identity-complete miners', async () => {

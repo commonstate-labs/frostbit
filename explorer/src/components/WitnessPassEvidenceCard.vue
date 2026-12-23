@@ -2,7 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { WitnessRequest } from '../types'
-import { local20Network } from '../local20Network'
+import { getLocal20Network } from '../local20Network'
 import {
   summarizeOriginalPassEvidence,
   type EvidenceReferenceHintKey,
@@ -13,7 +13,7 @@ const props = defineProps<{ request: WitnessRequest; compact?: boolean; currentH
 const { t, te, locale } = useI18n()
 const isZh = computed(() => locale.value === 'zh')
 const evidenceContext = computed(() => {
-  const chainId = props.chainId ?? local20Network?.chainId
+  const chainId = props.chainId ?? getLocal20Network()?.chainId
   if (!chainId) return undefined
   const req = props.request
   const height = Number(req.finalize_height || 0) || Number(props.currentHeight || 0)

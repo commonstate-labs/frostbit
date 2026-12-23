@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { wallet } from '../walletStore'
 import { assetDisplayLabel, assetPairDisplayLabelForKey, assetPairIdentityForKey, formatAssetAmount } from '../assetMetadata'
 import { detailRouteHref } from '../detailRoutes'
+import { currentRoutePath, navigateTo } from '../route'
 import { fetchReferralHistory, type ReferralHistoryRecord } from '../api'
 import {
   buildCampaignHash,
@@ -115,7 +116,7 @@ function formatTimestamp(ts?: string): string {
 function syncHash(id: string) {
   if (typeof window === 'undefined') return
   const next = buildCampaignHash(id)
-  if (window.location.hash !== next) history.replaceState(null, '', next)
+  if (currentRoutePath() !== next) navigateTo(next, { replace: true, notify: false })
 }
 
 function selectCampaign(id: string) {
@@ -129,7 +130,7 @@ function selectCampaign(id: string) {
 
 function handleCta(route?: string) {
   if (!route) return
-  const tab = route.replace(/^#/, '').split('/')[0]
+  const tab = route.replace(/^[#/]+/, '').split('/')[0]
   if (tab) {
     glossaryOpen.value = false
     emit('navigate-tab', tab)
@@ -308,6 +309,7 @@ onMounted(() => {
   document.addEventListener('click', onDocClick)
   document.addEventListener('keydown', onKeyDown)
   void loadCampaignsList()
+  if (activeAddress.value) void loadAddressOverview()
 })
 onUnmounted(() => {
   document.removeEventListener('click', onDocClick)
@@ -359,7 +361,7 @@ onUnmounted(() => {
                   <dd>{{ t(`campaigns.glossary.${k}.desc`) }}</dd>
                 </div>
               </dl>
-              <button type="button" class="btn-primary btn-sm glossary-docs-btn" @click="handleCta('#docs_center')">
+              <button type="button" class="btn-primary btn-sm glossary-docs-btn" @click="handleCta('/docs_center')">
                 {{ t('campaigns.openDocsCenter') }}
               </button>
             </div>
@@ -427,7 +429,7 @@ onUnmounted(() => {
             v-if="selectedCampaign.type === 'protocol_rebate'"
             type="button"
             class="btn-ghost"
-            @click="handleCta('#referral')"
+            @click="handleCta('/referral')"
           >{{ t('campaigns.goReferral') }}</button>
         </div>
       </div>
@@ -510,10 +512,10 @@ onUnmounted(() => {
                 </thead>
                 <tbody>
                   <tr v-for="item in nativeActivities" :key="item.key">
-                    <td class="mono">#{{ item.record.height }}</td>
-                    <td>{{ assetDisplayLabel(item.record.token || '') }}</td>
-                    <td class="positive mono">+{{ formatAssetAmount(item.record.amount || '0', item.record.token || '') }}</td>
-                    <td class="mono">
+                    <td class="mono" :data-label="t('campaigns.colHeight')">#{{ item.record.height }}</td>
+                    <td :data-label="t('campaigns.colAsset')">{{ assetDisplayLabel(item.record.token || '') }}</td>
+                    <td class="positive mono" :data-label="t('campaigns.colRebateAmount')">+{{ formatAssetAmount(item.record.amount || '0', item.record.token || '') }}</td>
+                    <td class="mono" :data-label="t('campaigns.colTx')">
                       <a
                         v-if="item.record.tx_id"
                         class="tx-link"
@@ -543,12 +545,12 @@ onUnmounted(() => {
                 </thead>
                 <tbody>
                   <tr v-for="r in nativeFeeRecords" :key="`${r.height}-${r.tx_id}-${r.maker}`">
-                    <td class="mono">#{{ r.height }}</td>
-                    <td>{{ assetPairDisplayLabelForKey(r.pair) }}</td>
-                    <td class="mono">{{ formatPairQuote(r, r.actual_fee) }}</td>
-                    <td class="mono">{{ r.maker ? shortDexAddress(r.maker) : '—' }}</td>
-                    <td class="positive mono">{{ r.maker_rebate ? `+${formatPairQuote(r, r.maker_rebate)}` : '0' }}</td>
-                    <td class="mono">
+                    <td class="mono" :data-label="t('campaigns.colHeight')">#{{ r.height }}</td>
+                    <td :data-label="t('campaigns.colPair')">{{ assetPairDisplayLabelForKey(r.pair) }}</td>
+                    <td class="mono" :data-label="t('campaigns.colTakerFee')">{{ formatPairQuote(r, r.actual_fee) }}</td>
+                    <td class="mono" :data-label="t('campaigns.colMaker')">{{ r.maker ? shortDexAddress(r.maker) : '—' }}</td>
+                    <td class="positive mono" :data-label="t('campaigns.colMakerRebate')">{{ r.maker_rebate ? `+${formatPairQuote(r, r.maker_rebate)}` : '0' }}</td>
+                    <td class="mono" :data-label="t('campaigns.colTx')">
                       <a
                         class="tx-link"
                         :href="detailRouteHref('tx', r.tx_id, props.node)"
@@ -632,7 +634,7 @@ onUnmounted(() => {
               <span>{{ showMarketsTable ? '▲' : '▼' }}</span>
             </button>
             <div v-if="showMarketsTable" class="table-wrap">
-              <table class="data-table">
+              <table class="data-table markets-table">
                 <thead>
                   <tr>
                     <th>{{ t('campaigns.colPair') }}</th>
@@ -644,11 +646,11 @@ onUnmounted(() => {
                 </thead>
                 <tbody>
                   <tr v-for="m in board.epoch.markets" :key="`${m.pair}-${m.market_type}`">
-                    <td class="mono">{{ assetPairDisplayLabelForKey(m.pair) }}</td>
-                    <td>{{ m.market_type }}</td>
-                    <td class="mono">{{ m.max_spread || '—' }}</td>
-                    <td class="mono">{{ m.decay_exponent ?? '—' }}</td>
-                    <td class="mono">{{ m.min_order_notional || '—' }}</td>
+                    <td class="mono" :data-label="t('campaigns.colPair')">{{ assetPairDisplayLabelForKey(m.pair) }}</td>
+                    <td :data-label="t('campaigns.colMarketType')">{{ m.market_type }}</td>
+                    <td class="mono" :data-label="t('campaigns.colMaxSpread')">{{ m.max_spread || '—' }}</td>
+                    <td class="mono" :data-label="t('campaigns.colDecay')">{{ m.decay_exponent ?? '—' }}</td>
+                    <td class="mono" :data-label="t('campaigns.colMinNotional')">{{ m.min_order_notional || '—' }}</td>
                   </tr>
                 </tbody>
               </table>
@@ -691,7 +693,7 @@ onUnmounted(() => {
           <div v-else-if="!activeAddress" class="wallet-tip">{{ t('campaigns.connectWalletForRank') }}</div>
 
           <div class="table-wrap">
-            <table class="data-table">
+            <table class="data-table leaderboard-table">
               <thead>
                 <tr>
                   <th>{{ t('campaigns.colRank') }}</th>
@@ -709,15 +711,15 @@ onUnmounted(() => {
                   :key="row.owner"
                   :class="{ 'row-highlight': activeAddress === row.owner }"
                 >
-                  <td class="mono">#{{ row.rank }}</td>
-                  <td class="mono">
+                  <td class="mono" :data-label="t('campaigns.colRank')">#{{ row.rank }}</td>
+                  <td class="mono" :data-label="t('campaigns.colAddress')">
                     <a class="tx-link" :href="detailRouteHref('address', row.owner, props.node)">{{ shortDexAddress(row.owner) }}</a>
                   </td>
-                  <td class="mono">{{ row.book_score }}</td>
-                  <td class="mono">{{ formatBpsShare(row.score_share_bps) }}</td>
-                  <td class="mono">{{ row.maker_volume }}</td>
-                  <td class="positive mono">{{ formatEpochAmount(row.total_payout_raw, selectedCampaign) }}</td>
-                  <td class="mono">{{ formatEpochAmount(row.gas_rebate_raw, selectedCampaign) }}</td>
+                  <td class="mono" :data-label="t('campaigns.colBookScore')">{{ row.book_score }}</td>
+                  <td class="mono" :data-label="t('campaigns.colShare')">{{ formatBpsShare(row.score_share_bps) }}</td>
+                  <td class="mono" :data-label="t('campaigns.colMakerVol')">{{ row.maker_volume }}</td>
+                  <td class="positive mono" :data-label="t('campaigns.colPayout')">{{ formatEpochAmount(row.total_payout_raw, selectedCampaign) }}</td>
+                  <td class="mono" :data-label="t('campaigns.colGasRebate')">{{ formatEpochAmount(row.gas_rebate_raw, selectedCampaign) }}</td>
                 </tr>
               </tbody>
             </table>
@@ -856,4 +858,122 @@ onUnmounted(() => {
 .positive { color: #4ade80; }
 .muted { color: #94a3b8; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+
+@media (max-width: 768px) {
+  .campaigns-root { gap: 8px; }
+  .campaigns-hero { padding: 9px 11px; border-radius: 10px; }
+  .hero-top { gap: 8px; }
+  .hero-title-row h2 { font-size: 1.02rem; }
+  .hero-sub { display: none; }
+  .hero-copy, .detail-head-copy { flex: 1 1 100%; }
+  .hero-tools { gap: 6px; }
+  .glossary-pop {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    top: calc(64px + env(safe-area-inset-top));
+    width: auto;
+    max-height: calc(100dvh - 140px);
+    overflow-y: auto;
+    z-index: 150;
+  }
+  .directory-bar { gap: 6px; }
+  .filter-pills { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; width: 100%; padding-bottom: 2px; }
+  .filter-pills::-webkit-scrollbar { display: none; }
+  .filter-pill, .subtab { flex-shrink: 0; min-height: 30px; padding: 4px 10px; font-size: 0.74rem; }
+  .campaign-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .camp-card { padding: 8px 10px; gap: 5px; border-radius: 10px; }
+  .camp-card-title { font-size: 0.84rem; line-height: 1.25; }
+  .camp-card-foot { font-size: 0.68rem; gap: 4px; flex-wrap: wrap; }
+  .type-tag, .status-badge { font-size: 0.64rem; padding: 1px 6px; }
+  .detail-shell { padding: 10px; gap: 10px; border-radius: 10px; }
+  .detail-head { gap: 8px; }
+  .detail-head h3 { margin: 4px 0 2px; font-size: 0.98rem; }
+  .detail-summary { font-size: 0.78rem; line-height: 1.4; }
+  .highlights-grid, .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px;
+    background: rgba(148, 163, 184, 0.16);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .highlight-box, .stat-box {
+    border: 0;
+    border-radius: 0;
+    background: rgba(2, 6, 23, 0.72);
+    padding: 6px 9px;
+    gap: 2px;
+  }
+  .highlights-grid > :last-child:nth-child(odd),
+  .stats-grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .hl-label, .stat-box span { font-size: 0.66rem; }
+  .hl-val, .stat-box strong { font-size: 0.84rem; }
+  .rules-box, .matrix-card, .lookup-highlight { padding: 9px 10px; border-radius: 9px; }
+  .rules-box ul { font-size: 0.76rem; gap: 4px; }
+  .feed-panel { gap: 8px; padding-top: 10px; }
+  .epoch-select-wrap, .matrix-rows > div { flex-wrap: wrap; }
+  .epoch-select { font-size: 16px; min-height: 34px; max-width: 100%; padding: 4px 8px; }
+  .btn-primary, .btn-ghost { min-height: 32px; padding: 5px 10px; font-size: 0.76rem; }
+  .table-wrap { overflow-x: visible; }
+  .data-table, .data-table tbody { display: block; width: 100%; }
+  .data-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .data-table tbody { display: flex; flex-direction: column; gap: 6px; }
+  .data-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px 8px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: rgba(2, 6, 23, 0.56);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    font-size: 0.78rem;
+  }
+  .data-table tr.row-highlight {
+    background: rgba(56, 189, 248, 0.14);
+    border-color: rgba(56, 189, 248, 0.45);
+  }
+  .data-table td {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 0;
+    border: 0;
+    white-space: normal;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .data-table td[data-label]::before {
+    content: attr(data-label);
+    color: #64748b;
+    font-family: 'Outfit', sans-serif;
+    font-size: 0.62rem;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+  .markets-table td:first-child {
+    grid-column: 1 / -1;
+    padding-bottom: 4px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+    font-weight: 700;
+  }
+  .leaderboard-table td:nth-child(6) {
+    grid-column: 1 / -1;
+    padding-top: 4px;
+    border-top: 1px solid rgba(148, 163, 184, 0.1);
+    font-size: 0.86rem;
+    font-weight: 700;
+  }
+  .empty-box { padding: 14px 10px; font-size: 0.78rem; }
+}
 </style>

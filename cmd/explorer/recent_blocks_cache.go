@@ -131,7 +131,7 @@ func (s *server) fetchRecentBlockHeaders(ctx context.Context, node string, count
 	return s.cachedRecentBlocks(ctx, node, recentBlockCount(count))
 }
 
-func (s *server) cachedRecentBlocks(ctx context.Context, node string, count int) ([]blockHeaderInfo, error) {
+func (s *server) ensureRecentBlockCache() *recentBlockCache {
 	cache := &s.recentBlocks
 	cache.once.Do(func() {
 		                                                           
@@ -140,6 +140,29 @@ func (s *server) cachedRecentBlocks(ctx context.Context, node string, count int)
 			cache.now = time.Now
 		}
 	})
+	return cache
+}
+
+func (s *server) cachedRecentTipHeader(node string) (blockHeaderInfo, bool) {
+	if s == nil {
+		return blockHeaderInfo{}, false
+	}
+	cache := s.ensureRecentBlockCache()
+	now, rev := cache.now(), cache.generation()
+	isFresh := func(w recentBlockWindow) bool {
+		return len(w.rows) > 0 && w.rows[0].Height > 0 && w.revision >= rev && now.Sub(w.checkedAt) < recentBlocksFreshTTL
+	}
+	if w, ok := cache.windows.Get(node); ok && isFresh(w) {
+		return w.rows[0], true
+	}
+	if w, ok := cache.windows.Get(recentBlocksAutoCacheKey); ok && isFresh(w) && w.sourceNode == node {
+		return w.rows[0], true
+	}
+	return blockHeaderInfo{}, false
+}
+
+func (s *server) cachedRecentBlocks(ctx context.Context, node string, count int) ([]blockHeaderInfo, error) {
+	cache := s.ensureRecentBlockCache()
 	key := node
 	if node == "" {
 		                                            

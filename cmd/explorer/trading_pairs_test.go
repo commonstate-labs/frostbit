@@ -1,6 +1,7 @@
 package main
 
 import (
+	"dex/cmd/explorer/indexdb"
 	"dex/pb"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -296,5 +299,142 @@ func tradingPairTestTokens() []tradingPairToken {
 			Type:        "bridged",
 			NativeChain: "btc",
 		},
+	}
+}
+
+func TestHandleTradingPairsParallelLocalReuseAndTokenRegistryCache(t *testing.T) {
+	                                                                                      
+	var wg sync.WaitGroup
+	wg.Add(3)
+	var once sync.Once
+	allArrived := make(chan struct{})
+	wait3 := func() {
+		wg.Done()
+		go func() {
+			wg.Wait()
+			once.Do(func() { close(allArrived) })
+		}()
+		select {
+		case <-allArrived:
+		case <-time.After(time.Second):
+			t.Errorf("handleTradingPairs 3 upstream RPCs did not overlap concurrently")
+		}
+	}
+	var heightCalls, blockCalls, spotCalls, futureCalls, regCalls atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/listtokens", func(w http.ResponseWriter, _ *http.Request) {
+		wait3()
+		_ = json.NewEncoder(w).Encode([]tradingPairToken{{Address: "FB", Type: "system"}, {Address: "USDT", Type: "bridged"}})
+	})
+	mux.HandleFunc("/spot/markets", func(w http.ResponseWriter, _ *http.Request) {
+		if spotCalls.Add(1) == 1 {
+			wait3()
+		}
+		_, _ = w.Write([]byte(`{"pairs":["FB_USDT"]}`))
+	})
+	mux.HandleFunc("/future/markets", func(w http.ResponseWriter, _ *http.Request) {
+		futureCalls.Add(1)
+		_, _ = w.Write([]byte(`{"pairs":["FB_USDT"]}`))
+	})
+	mux.HandleFunc("/heightquery", func(w http.ResponseWriter, _ *http.Request) {
+		if heightCalls.Add(1) == 1 {
+			wait3()
+		}
+		data, _ := proto.Marshal(&pb.HeightResponse{LastAcceptedHeight: 12})
+		_, _ = w.Write(data)
+	})
+	mux.HandleFunc("/getblock", func(w http.ResponseWriter, _ *http.Request) {
+		blockCalls.Add(1)
+		data, _ := proto.Marshal(&pb.GetBlockResponse{Block: &pb.Block{Header: &pb.BlockHeader{Height: 12}}})
+		_, _ = w.Write(data)
+	})
+	mux.HandleFunc("/gettokenregistry", func(w http.ResponseWriter, _ *http.Request) {
+		n := regCalls.Add(1)
+		if n == 1 {
+			http.Error(w, "temporary error", http.StatusBadGateway)
+			return
+		}
+		data, _ := proto.Marshal(&pb.GetTokenRegistryResponse{Registry: &pb.TokenRegistry{TokenCount: 42}})
+		_, _ = w.Write(data)
+	})
+	node := httptest.NewTLSServer(mux)
+	defer node.Close()
+	addr := strings.TrimPrefix(node.URL, "https://")
+	s := &server{
+		client:       node.Client(),
+		timeout:      2 * time.Second,
+		defaultNodes: []string{addr},
+		readAPICache: newBoundedTTLCache[[]byte](128, 16<<20, 8),
+	}
+
+	r1 := requestTradingPairsForMarket(t, s, addr, "spot")
+	if r1.Error != "" || r1.ActivityHeight != 12 || len(r1.Pairs) != 1 {
+		t.Fatalf("spot response=%+v", r1)
+	}
+	                                                     
+	r2 := requestTradingPairsForMarket(t, s, addr, "spot")
+	if r2.Error != "" || spotCalls.Load() != 1 {
+		t.Fatalf("expected spot cache hit: resp=%+v spotCalls=%d", r2, spotCalls.Load())
+	}
+	r3 := requestTradingPairsForMarket(t, s, addr, "future")
+	if r3.Error != "" || futureCalls.Load() != 1 {
+		t.Fatalf("expected separate future cache key: resp=%+v futureCalls=%d", r3, futureCalls.Load())
+	}
+
+	                                                                         
+	beforeH, beforeB := heightCalls.Load(), blockCalls.Load()
+	s.ensureRecentBlockCache().windows.Set(addr, recentBlockWindow{
+		rows:      []blockHeaderInfo{{Height: 99, TxCount: 0}},
+		count:     1,
+		complete:  true,
+		checkedAt: time.Now(),
+		fullAt:    time.Now(),
+	}, 256, time.Minute)
+	act, actH, err := s.fetchLatestFinalizedMarketActivity(t.Context(), addr, "spot")
+	if err != nil || actH != 99 || len(act) != 0 || heightCalls.Load() != beforeH || blockCalls.Load() != beforeB {
+		t.Fatalf("empty recentBlocks reuse failed: act=%v h=%d err=%v hCalls=%d/%d bCalls=%d/%d",
+			act, actH, err, beforeH, heightCalls.Load(), beforeB, blockCalls.Load())
+	}
+
+	                                                                                 
+	idb, err := indexdb.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idb.Close()
+	if err := idb.IndexBlock(&pb.Block{
+		Header: &pb.BlockHeader{Height: 100},
+		Body: []*pb.AnyTx{{Content: &pb.AnyTx_Transaction{Transaction: &pb.Transaction{
+			Base: &pb.BaseMessage{TxId: "tx-transfer-1", FromAddress: "0x1"}, To: "0x2", Amount: "1",
+		}}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.indexDB = idb
+	s.ensureRecentBlockCache().windows.Set(addr, recentBlockWindow{
+		rows:      []blockHeaderInfo{{Height: 100, TxCount: 1}},
+		count:     1,
+		complete:  true,
+		checkedAt: time.Now(),
+		fullAt:    time.Now(),
+	}, 256, time.Minute)
+	act, actH, err = s.fetchLatestFinalizedMarketActivity(t.Context(), addr, "spot")
+	if err != nil || actH != 100 || len(act) != 0 || heightCalls.Load() != beforeH || blockCalls.Load() != beforeB {
+		t.Fatalf("indexDB zero-order reuse failed: act=%v h=%d err=%v hCalls=%d/%d bCalls=%d/%d",
+			act, actH, err, beforeH, heightCalls.Load(), beforeB, blockCalls.Load())
+	}
+
+	                                                                        
+	recErr := httptest.NewRecorder()
+	s.handleTokenRegistryQuery(recErr, httptest.NewRequest(http.MethodGet, "/api/tokenregistry?node=auto", nil))
+	if !strings.Contains(recErr.Body.String(), `"error"`) {
+		t.Fatalf("expected error response on 1st call, got %s", recErr.Body.String())
+	}
+	recOK1 := httptest.NewRecorder()
+	s.handleTokenRegistryQuery(recOK1, httptest.NewRequest(http.MethodGet, "/api/tokenregistry?node=auto", nil))
+	recOK2 := httptest.NewRecorder()
+	s.handleTokenRegistryQuery(recOK2, httptest.NewRequest(http.MethodGet, "/api/tokenregistry", nil))
+	if !strings.Contains(recOK1.Body.String(), `42`) || recOK1.Body.String() != recOK2.Body.String() || regCalls.Load() != 2 {
+		t.Fatalf("tokenregistry cache: r1=%s r2=%s calls=%d", recOK1.Body.String(), recOK2.Body.String(), regCalls.Load())
 	}
 }

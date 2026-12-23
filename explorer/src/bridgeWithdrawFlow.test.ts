@@ -205,7 +205,7 @@ describe('bridge withdrawal steps', () => {
     const route = reactive({ node: 'node-1', initialWithdrawAsset: missing })
     const root = await mount(route)
     expect(root.querySelector('[role="alert"]')?.textContent).toContain(en.bridge.withdrawAssetUnavailable)
-    expect(root.querySelector('a[href="#bridge"]')?.textContent).toBe(en.bridge.withdrawChooseAsset)
+    expect(root.querySelector('a[href="/bridge"]')?.textContent).toBe(en.bridge.withdrawChooseAsset)
     expect(root.querySelector('#bridge-withdraw-asset')).toBeNull()
     expect(mocks.token).toHaveBeenCalledExactlyOnceWith('node-1', missing, { includeNetwork: false, signal: expect.any(AbortSignal) })
     route.initialWithdrawAsset = ''

@@ -122,12 +122,12 @@ function close() {
     <template v-else-if="phase === 'unconfirmed'">
       <p role="alert">{{ text('尚未确认提交结果。再次转账前，请先核对账户活动。', 'Submission could not be confirmed. Check your account activity before sending again.') }}</p>
       <p class="transfer-error">{{ error }}</p>
-      <a class="transaction-id" href="#activity">{{ text('查看账户活动', 'View account activity') }}</a>
+      <a class="transaction-id" href="/activity">{{ text('查看账户活动', 'View account activity') }}</a>
       <footer><button type="button" @click="close">{{ text('关闭', 'Close') }}</button></footer>
     </template>
     <form v-else novalidate @submit.prevent="submit" @input="error = ''">
       <label for="transfer-recipient">{{ text('FrostBit 收款地址', 'FrostBit recipient address') }}</label>
-      <input id="transfer-recipient" v-model="recipient" type="text" placeholder="0x…" autocomplete="off" spellcheck="false"
+      <input id="transfer-recipient" v-model="recipient" type="text" placeholder="0x… / pq1…" autocomplete="off" spellcheck="false"
         autofocus :disabled="phase !== 'editing'" />
       <label for="transfer-amount">{{ decimals === undefined ? text('数量（最小单位）', 'Amount (smallest units)') : text('数量', 'Amount') }}</label>
       <input id="transfer-amount" v-model="amount" type="text" :inputmode="decimals ? 'decimal' : 'numeric'"

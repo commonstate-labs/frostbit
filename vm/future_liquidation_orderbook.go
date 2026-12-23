@@ -268,16 +268,25 @@ func tryOrderbookLiquidatePositionChecked(sv StateView, pair string, height uint
 		}
 	}()
 
+	multiPos := eng.MultiPositionMode()
 	for i, tr := range trades {
 		if tr.MakerOwner == "" || tr.MakerLeverage == 0 {
 			return rollback(fmt.Errorf("invalid liquidation maker metadata: order=%s owner=%q leverage=%d", tr.MakerOrderID, tr.MakerOwner, tr.MakerLeverage))
 		}
 		makerSide := future.Side(tr.MakerSide)
+		makerBoundPosID := ""
+		if multiPos {
+			var bErr error
+			makerBoundPosID, bErr = loadFutureOrderOpenedPositionID(sv, tr.MakerOrderID)
+			if bErr != nil {
+				return rollback(fmt.Errorf("load liquidation maker bound position for %s: %w", tr.MakerOrderID, bErr))
+			}
+		}
 		makerCloseQty, makerOpenQty, err := futureTradeExposureSplit(sv, tr.MakerOwner, pair, makerSide, tr.Quantity)
 		if err != nil {
 			return rollback(fmt.Errorf("split liquidation maker exposure for %s: %w", tr.MakerOrderID, err))
 		}
-		makerPortion, err := consumeFutureOrderReservedMargin(
+		makerPortion, dustCancelled, err := consumeFutureOrderReservedMarginDetailed(
 			sv, tr.MakerOrderID, tr.MakerOwner, pair, cfg.QuoteToken, makerSide,
 			tr.Quantity, tr.MakerRemainBefore, makerOpenQty, tr.Price, tr.MakerLeverage,
 			tr.MakerFilled, height,
@@ -286,13 +295,39 @@ func tryOrderbookLiquidatePositionChecked(sv StateView, pair string, height uint
 			return rollback(fmt.Errorf("consume liquidation maker reserve for %s: %w", tr.MakerOrderID, err))
 		}
 		if makerCloseQty.Sign() > 0 {
-			if err := eng.ProcessTradeForPosition(tr.MakerOwner, pair, makerSide, makerCloseQty, tr.Price, new(big.Int), height); err != nil {
+			if multiPos {
+				if _, err := eng.ProcessTradeWithOptions(tr.MakerOwner, pair, makerSide, makerCloseQty, tr.Price, new(big.Int), height, future.TradeOptions{ReduceOnly: true}); err != nil {
+					return rollback(fmt.Errorf("close liquidation maker position for %s: %w", tr.MakerOrderID, err))
+				}
+			} else if err := eng.ProcessTradeForPosition(tr.MakerOwner, pair, makerSide, makerCloseQty, tr.Price, new(big.Int), height); err != nil {
 				return rollback(fmt.Errorf("close liquidation maker position for %s: %w", tr.MakerOrderID, err))
 			}
 		}
 		if makerOpenQty.Sign() > 0 {
-			if err := eng.ProcessTradeForPosition(tr.MakerOwner, pair, makerSide, makerOpenQty, tr.Price, makerPortion, height); err != nil {
+			if multiPos {
+				openedID, err := eng.ProcessTradeWithOptions(tr.MakerOwner, pair, makerSide, makerOpenQty, tr.Price, makerPortion, height, future.TradeOptions{BindPositionID: makerBoundPosID})
+				if err != nil {
+					return rollback(fmt.Errorf("open liquidation maker position for %s: %w", tr.MakerOrderID, err))
+				}
+				if !tr.MakerFilled && !dustCancelled && openedID != "" && openedID != makerBoundPosID {
+					if err := setFutureOrderOpenedPositionID(sv, tr.MakerOrderID, openedID); err != nil {
+						return rollback(fmt.Errorf("bind liquidation maker opened position id for %s: %w", tr.MakerOrderID, err))
+					}
+				}
+			} else if err := eng.ProcessTradeForPosition(tr.MakerOwner, pair, makerSide, makerOpenQty, tr.Price, makerPortion, height); err != nil {
 				return rollback(fmt.Errorf("open liquidation maker position for %s: %w", tr.MakerOrderID, err))
+			}
+		}
+		if dustCancelled && !tr.MakerFilled {
+			if rawSt, ok, gErr := sv.Get(keys.KeyFutureOrderState(tr.MakerOrderID)); gErr == nil && ok && len(rawSt) > 0 {
+				var st pb.FutureOrderState
+				if proto.Unmarshal(rawSt, &st) == nil && st.Status == pb.FutureOrderStatus_FUTURE_ORDER_OPEN {
+					cancelled := proto.Clone(&st).(*pb.FutureOrderState)
+					cancelled.Status = pb.FutureOrderStatus_FUTURE_ORDER_CANCELLED
+					if wErr := writeFutureOrderSnapshot(sv, cancelled, &st); wErr != nil {
+						return rollback(fmt.Errorf("cancel dust liquidation maker remainder %s: %w", tr.MakerOrderID, wErr))
+					}
+				}
 			}
 		}
 		tradeTsKey, tradeTsText := deterministicTradeTime(height, i)
@@ -453,6 +488,14 @@ func applyLiquidationSelfMarginTopupsLocked(sv StateView, pair string, height ui
 			}
 
 			if maker.owner == pos.Owner {
+				                                                                                                                                     
+				                                                                    
+				if isMultiPositionV11(sv, height) {
+					boundPosID, bErr := loadFutureOrderOpenedPositionID(sv, entry.orderID)
+					if bErr != nil || boundPosID != pos.ID {
+						continue
+					}
+				}
 				state, err := loadFutureOrderStateForTopup(sv, entry.orderID, maker)
 				if err != nil {
 					return false, err

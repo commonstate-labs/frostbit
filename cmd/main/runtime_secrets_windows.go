@@ -18,7 +18,7 @@ import (
 const windowsRepoModuleLine = "module dex"
 
 func validatePlatformSecretOptions(opts *runtimeOptions) error {
-	if opts.PrivateKeyFD != -1 || opts.ArbitragePrivateKeyFD != -1 || opts.FrostWrapKeyFD != -1 || opts.KeystorePasswordFD != -1 {
+	if opts.PrivateKeyFD != -1 || opts.ArbitragePrivateKeyFD != -1 || opts.FrostWrapKeyFD != -1 || opts.KeystorePasswordFD != -1 || opts.PQKeyFD != -1 || opts.PQKeystorePasswordFD != -1 {
 		return fmt.Errorf("inherited secret FDs are unavailable on Windows; use a keystore with terminal unlock or the explicitly opted-in local debug directory")
 	}
 	return nil
@@ -44,7 +44,11 @@ func loadPlatformPrivateKey(opts *runtimeOptions) ([]byte, error) {
 	if secretDir == "" {
 		return nil, fmt.Errorf("--allow-windows-local-secret-dir requires --windows-local-secret-dir")
 	}
-	return loadWindowsPrivateKeyFromDir(secretDir, opts.ExpectedAddress)
+	expectedSecp := opts.ExpectedAddress
+	if hasPQMinerSecret(opts) {
+		expectedSecp = ""
+	}
+	return loadWindowsPrivateKeyFromDir(secretDir, expectedSecp)
 }
 
 func loadPlatformArbitragePrivateKey(opts *runtimeOptions) ([]byte, error) {

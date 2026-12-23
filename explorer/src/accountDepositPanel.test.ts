@@ -7,8 +7,8 @@ import AccountDepositPanel from './components/frost/AccountDepositPanel.vue'
 import { DepositReceiptPendingError, DepositReceiptUnavailableError, type DepositProof } from './deposit'
 import { ExternalWalletConnectionError } from './externalWallet'
 
-const mocks = vi.hoisted(() => ({ connect: vi.fn(), submit: vi.fn(), approve: vi.fn(), read: vi.fn(), decimals: vi.fn(), metadata: vi.fn(), receipt: vi.fn(), requests: vi.fn(), verify: vi.fn() }))
-vi.mock('./api', () => ({ fetchWalletTransactionReceipt: mocks.receipt, fetchWitnessRequests: mocks.requests }))
+const mocks = vi.hoisted(() => ({ connect: vi.fn(), submit: vi.fn(), approve: vi.fn(), checkBalances: vi.fn(), sendEVM: vi.fn(), sendTRON: vi.fn(), read: vi.fn(), decimals: vi.fn(), metadata: vi.fn(), receipt: vi.fn(), requests: vi.fn(), verify: vi.fn(), fbConfig: vi.fn(), fetchAddress: vi.fn() }))
+vi.mock('./api', () => ({ fetchWalletTransactionReceipt: mocks.receipt, fetchWitnessRequests: mocks.requests, fetchFBExchangeConfig: mocks.fbConfig, fetchAddress: mocks.fetchAddress }))
 vi.mock('./externalWalletGateway', async importOriginal => {
   const original = await importOriginal<any>()
   return {
@@ -17,10 +17,11 @@ vi.mock('./externalWalletGateway', async importOriginal => {
       ...original.externalWalletGateway,
       wallets: { ...original.externalWalletGateway.wallets, connect: mocks.connect },
       contract: { ...original.externalWalletGateway.contract, submit: mocks.submit },
+      exchange: { sendEVM: mocks.sendEVM, sendTRON: mocks.sendTRON },
     },
   }
 })
-vi.mock('./deposit', async importOriginal => ({ ...await importOriginal<object>(), approveDepositToken: mocks.approve, readDepositProof: mocks.read, readDepositTokenDecimals: mocks.decimals, readDepositTokenMetadata: mocks.metadata, verifyDepositVault: mocks.verify }))
+vi.mock('./deposit', async importOriginal => ({ ...await importOriginal<object>(), approveDepositToken: mocks.approve, checkDepositBalances: mocks.checkBalances, readDepositProof: mocks.read, readDepositTokenDecimals: mocks.decimals, readDepositTokenMetadata: mocks.metadata, verifyDepositVault: mocks.verify }))
 vi.mock('./explorerStore', () => ({ baseHttp: () => 'http://test' }))
 vi.mock('./walletStore', () => ({ wallet: { address: '0x215fbd5987f71575ea8324ed91994a0a58a18de8', connected: true } }))
 const hash = `0x${'aa'.repeat(32)}`
@@ -45,7 +46,10 @@ function button(root: HTMLElement, label: string): HTMLButtonElement {
 describe('deposit payment recovery', () => {
   beforeEach(() => {
     localStorage.clear(); vi.resetAllMocks(); vi.unstubAllGlobals()
-    mocks.connect.mockResolvedValue({ kind: 'evm' }); mocks.approve.mockResolvedValue(undefined); mocks.submit.mockResolvedValue(hash)
+    mocks.connect.mockResolvedValue({ kind: 'evm' }); mocks.approve.mockResolvedValue(undefined); mocks.checkBalances.mockResolvedValue(undefined); mocks.submit.mockResolvedValue(hash)
+    mocks.sendEVM.mockResolvedValue(`0x${'bb'.repeat(32)}`); mocks.sendTRON.mockResolvedValue('cc'.repeat(32))
+    mocks.fbConfig.mockResolvedValue({ enabled: false })
+    mocks.fetchAddress.mockResolvedValue({ account: { address: receiver, exists: true, nonce: 1, is_miner: false, balances: { '0x0000000000000000000000000000000000000000000000000000000000000001': { balance: '100' } } } })
     mocks.decimals.mockResolvedValue(6)
     mocks.metadata.mockResolvedValue({ decimals: 6, symbol: 'USDC', name: 'USD Coin' })
     mocks.verify.mockResolvedValue(undefined)
@@ -524,5 +528,163 @@ describe('deposit payment recovery', () => {
     const { props, root } = mount()
     props.receiver = ''; await flush()
     expect(button(root, 'Connect external').disabled).toBe(true)
+  })
+})
+
+describe('inline FB buy + deposit chaining', () => {
+  const fbHash = `0x${'bb'.repeat(32)}`
+  const fbStorageKey = `dex-pending-fb-exchange-v1:${JSON.stringify(['http://test', 'node-1', '0x215fbd5987f71575ea8324ed91994a0a58a18de8', 'ETH'])}`
+  const fbEnabledConfig = {
+    version: 1,
+    chain_id: '50120',
+    enabled: true,
+    fb_asset_id: '0x0000000000000000000000000000000000000000000000000000000000000001',
+    fb_decimals: 8,
+    min_fb: '100000000',
+    memo_prefix: 'FB:',
+    chains: { eth: { receive_address: `0x${'33'.repeat(20)}`, evm_chain_id: '1' } },
+    assets: [{ chain: 'eth', symbol: 'ETH', asset_id: '0x2', decimals: 18, price_usd: '2000' }],
+  }
+
+  beforeEach(() => {
+    localStorage.clear(); vi.resetAllMocks()
+    mocks.connect.mockResolvedValue({ kind: 'evm', account: `0x${'55'.repeat(20)}` })
+    mocks.verify.mockResolvedValue(undefined)
+    mocks.checkBalances.mockResolvedValue(undefined)
+    mocks.approve.mockResolvedValue(undefined)
+    mocks.sendEVM.mockResolvedValue(fbHash)
+    mocks.submit.mockResolvedValue(hash)
+    mocks.read.mockImplementation(() => new Promise(() => {}))
+    mocks.decimals.mockResolvedValue(6)
+    mocks.metadata.mockResolvedValue({ decimals: 6, symbol: 'USDC', name: 'USD Coin' })
+    mocks.fbConfig.mockResolvedValue(fbEnabledConfig)
+    mocks.fetchAddress.mockResolvedValue({ account: { address: receiver, exists: false, nonce: 0, is_miner: false } })
+  })
+  afterEach(() => { app?.unmount(); vi.useRealTimers() })
+
+  it('auto-checks for 0 FB, renders minimal inline UI, runs verify→checkBalances→buyFB→deposit strictly once and swaps pending keys', async () => {
+    vi.useFakeTimers()
+    const order: string[] = []
+    mocks.verify.mockImplementationOnce(async () => { order.push('verify') })
+    mocks.checkBalances.mockImplementationOnce(async () => { order.push('check') })
+    mocks.approve.mockImplementationOnce(async () => { order.push('approve') })
+    mocks.sendEVM.mockImplementationOnce(async () => { order.push('buyFB'); return fbHash })
+    mocks.submit.mockImplementationOnce(async () => { order.push('deposit'); return hash })
+
+    const { root } = mount()
+    await flush(); await vi.advanceTimersByTimeAsync(250); await flush()
+    const toggle = root.querySelector<HTMLInputElement>('[data-testid="fb-inline-toggle"]')!
+    expect(toggle.checked).toBe(true)
+    expect(root.querySelectorAll('input[type="text"]').length).toBe(0)
+    expect(root.querySelectorAll('button.primary-deposit-btn').length).toBe(1)
+    expect(root.querySelector('[data-testid="fb-inline-summary"]')?.textContent).toContain('0.0005')
+    expect(root.querySelector('[data-testid="fb-inline-summary"]')?.textContent).toContain('0.9995')
+
+    button(root, 'Buy FB & Deposit').click(); await flush()
+    expect(mocks.connect).toHaveBeenCalledTimes(1)
+    expect(order).toEqual(['verify', 'check', 'approve', 'buyFB', 'deposit'])
+    expect(mocks.sendEVM).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ valueRaw: '500000000000000' }))
+    expect(localStorage.getItem(storageKey)).toContain(hash)
+    expect(localStorage.getItem(fbStorageKey)).toBeNull()
+    vi.useRealTimers()
+  })
+
+  it('blocks native amount <= fbCost, insufficient balance, and approval/step1 failures without sending step2', async () => {
+    const { props, root } = mount(); await flush()
+    const toggle = root.querySelector<HTMLInputElement>('[data-testid="fb-inline-toggle"]')!
+    toggle.checked = true; toggle.dispatchEvent(new Event('change')); await flush()
+    props.amount = '0.0005'; await flush()
+    expect(button(root, 'Buy FB & Deposit').disabled).toBe(true)
+    button(root, 'Buy FB & Deposit').click(); await flush()
+    expect(mocks.connect).not.toHaveBeenCalled()
+
+    props.amount = '0.01'; await flush()
+    mocks.checkBalances.mockRejectedValueOnce(new Error('INSUFFICIENT_NATIVE_BALANCE'))
+    button(root, 'Buy FB & Deposit').click(); await flush()
+    expect(mocks.sendEVM).not.toHaveBeenCalled()
+    expect(mocks.submit).not.toHaveBeenCalled()
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('Insufficient ETH balance')
+
+    mocks.approve.mockRejectedValueOnce(new Error('User rejected'))
+    button(root, 'Buy FB & Deposit').click(); await flush()
+    expect(mocks.sendEVM).not.toHaveBeenCalled()
+    expect(mocks.submit).not.toHaveBeenCalled()
+
+    mocks.sendEVM.mockRejectedValueOnce(new Error('Step 1 rejected'))
+    button(root, 'Buy FB & Deposit').click(); await flush()
+    expect(mocks.submit).not.toHaveBeenCalled()
+    expect(localStorage.getItem(fbStorageKey)).toBeNull()
+  })
+
+  it('reuses inspectedConnection for ERC20, approves before buyFB, and deposits full token amount', async () => {
+    const order: string[] = []
+    mocks.approve.mockImplementationOnce(async () => { order.push('approve') })
+    mocks.sendEVM.mockImplementationOnce(async () => { order.push('buyFB'); return fbHash })
+    mocks.submit.mockImplementationOnce(async () => { order.push('deposit'); return hash })
+    const { props, root } = mount()
+    props.token = `0x${'44'.repeat(20)}`; props.amount = '100'; await flush()
+    const toggle = root.querySelector<HTMLInputElement>('[data-testid="fb-inline-toggle"]')!
+    toggle.checked = true; toggle.dispatchEvent(new Event('change')); await flush()
+    button(root, 'identify token').click(); await flush()
+    expect(mocks.connect).toHaveBeenCalledTimes(1)
+    button(root, 'Buy FB & Deposit').click(); await flush()
+    expect(mocks.connect).toHaveBeenCalledTimes(1)
+    expect(order).toEqual(['approve', 'buyFB', 'deposit'])
+    expect(mocks.checkBalances).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ nativeRequiredRaw: 500_000_000_000_000n, tokenRequiredRaw: 100_000_000n }))
+  })
+
+  it('persists step1 hash on step2 cancel and skips step1 on retry, and blocks mismatch without blocking pure deposit', async () => {
+    const { props, root } = mount(); await flush()
+    const toggle = root.querySelector<HTMLInputElement>('[data-testid="fb-inline-toggle"]')!
+    toggle.checked = true; toggle.dispatchEvent(new Event('change')); await flush()
+    mocks.submit.mockRejectedValueOnce(new Error('Deposit cancelled'))
+    button(root, 'Buy FB & Deposit').click(); await flush()
+    expect(mocks.sendEVM).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem(fbStorageKey)).toContain(fbHash)
+    expect(root.querySelector('[data-testid="fb-inline-summary"]')?.textContent).toContain(fbHash.slice(0, 10))
+
+                                                                       
+    app?.unmount()
+    const remount = mount(); await flush()
+    expect(button(remount.root, 'Continue Deposit to Vault').disabled).toBe(false)
+    button(remount.root, 'Continue Deposit to Vault').click(); await flush()
+    expect(mocks.sendEVM).toHaveBeenCalledTimes(1)
+    expect(mocks.submit).toHaveBeenCalledTimes(2)
+    expect(localStorage.getItem(fbStorageKey)).toBeNull()
+
+                                                                                       
+    app?.unmount()
+    localStorage.clear()
+    localStorage.setItem(fbStorageKey, JSON.stringify({
+      version: 1, chain: 'ETH', chainID: '1', receiver: `0x${'99'.repeat(20)}`, token: `0x${'00'.repeat(20)}`,
+      fbTo: `0x${'33'.repeat(20)}`, fbCostRaw: '500000000000000', minFBRaw: '100000000',
+      depositAmountRaw: '500000000000000', vault: `0x${'22'.repeat(20)}`, vaultID: 7, hash: fbHash,
+    }))
+    const mismatch = mount(); await flush()
+    expect(button(mismatch.root, 'Buy FB & Deposit').disabled).toBe(true)
+    const t2 = mismatch.root.querySelector<HTMLInputElement>('[data-testid="fb-inline-toggle"]')!
+    t2.checked = false; t2.dispatchEvent(new Event('change')); await flush()
+    expect(button(mismatch.root, 'Connect external').disabled).toBe(false)
+    expect(props).toBeTruthy()
+
+                                                          
+    localStorage.setItem(fbStorageKey, '{bad')
+    app?.unmount()
+    const corrupt = mount(); await flush()
+    expect(corrupt.root.querySelector('[data-testid="fb-inline-summary"]')?.textContent).toContain('corrupted')
+    expect(button(corrupt.root, 'Connect external').disabled).toBe(false)
+  })
+
+  it('retains step1 hash and never calls step2 when unmounted or amount changed during step1', async () => {
+    let finishStep1!: (v: string) => void
+    mocks.sendEVM.mockImplementationOnce(() => new Promise<string>(r => { finishStep1 = r }))
+    const { props, root } = mount(); await flush()
+    const toggle = root.querySelector<HTMLInputElement>('[data-testid="fb-inline-toggle"]')!
+    toggle.checked = true; toggle.dispatchEvent(new Event('change')); await flush()
+    button(root, 'Buy FB & Deposit').click(); await flush()
+    props.amount = '2'; await flush()
+    finishStep1(fbHash); await flush()
+    expect(localStorage.getItem(fbStorageKey)).toContain(fbHash)
+    expect(mocks.submit).not.toHaveBeenCalled()
   })
 })

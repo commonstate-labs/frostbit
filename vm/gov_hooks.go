@@ -154,54 +154,65 @@ func executeDueGovProposals(sv StateView, chainID, height uint64) error {
 }
 
 func applyGovProposalParams(sv StateView, chainID, height uint64, prop *pb.GovProposal) error {
-	gp, err := loadGovParamsProto(sv)
-	if err != nil {
-		return err
-	}
-	currentOverrides, err := pbChangesToKV(gp.Entries)
-	if err != nil {
-		return err
-	}
-	oldEff, err := protocol.ApplyGovOverrides(chainID, height, currentOverrides)
-	if err != nil {
-		return err
-	}
-	changes, err := pbChangesToKV(prop.Changes)
-	if err != nil {
-		return err
-	}
-	newEff, mergedOverrides, err := protocol.MergeAndValidateGovParams(chainID, height, currentOverrides, changes)
-	if err != nil {
-		return err
-	}
-
-	                                                                                   
-	if newEff.RentPerBlockRaw != oldEff.RentPerBlockRaw {
-		if err := appendGovRentRatePoint(gp, height, oldEff.RentPerBlockRaw, newEff.RentPerBlockRaw); err != nil {
+	snap := sv.Snapshot()
+	if len(prop.Changes) > 0 {
+		gp, err := loadGovParamsProto(sv)
+		if err != nil {
 			return err
 		}
-	}
-
-	gp.Entries = kvToPBChanges(mergedOverrides)
-	gp.Version++
-	gp.LastUpdatedHeight = height
-	gp.LastProposalId = prop.ProposalId
-	rawGP, err := proto.Marshal(gp)
-	if err != nil {
-		return err
-	}
-	sv.Set(keys.KeyGovParams(), rawGP)
-
-	                                                                            
-	if newEff.FutureDefaultMaintenanceMarginRateBPS != oldEff.FutureDefaultMaintenanceMarginRateBPS ||
-		newEff.FutureFundingIntervalBlocks != oldEff.FutureFundingIntervalBlocks {
-		if err := applyGovFutureRiskLinkage(sv, height, oldEff, newEff); err != nil {
+		currentOverrides, err := pbChangesToKV(gp.Entries)
+		if err != nil {
 			return err
 		}
+		oldEff, err := protocol.ApplyGovOverrides(chainID, height, currentOverrides)
+		if err != nil {
+			return err
+		}
+		changes, err := pbChangesToKV(prop.Changes)
+		if err != nil {
+			return err
+		}
+		newEff, mergedOverrides, err := protocol.MergeAndValidateGovParams(chainID, height, currentOverrides, changes)
+		if err != nil {
+			return err
+		}
+
+		                                                                                   
+		if newEff.RentPerBlockRaw != oldEff.RentPerBlockRaw {
+			if err := appendGovRentRatePoint(gp, height, oldEff.RentPerBlockRaw, newEff.RentPerBlockRaw); err != nil {
+				return err
+			}
+		}
+
+		gp.Entries = kvToPBChanges(mergedOverrides)
+		gp.Version++
+		gp.LastUpdatedHeight = height
+		gp.LastProposalId = prop.ProposalId
+		rawGP, err := proto.Marshal(gp)
+		if err != nil {
+			return err
+		}
+		sv.Set(keys.KeyGovParams(), rawGP)
+
+		                                                                            
+		if newEff.FutureDefaultMaintenanceMarginRateBPS != oldEff.FutureDefaultMaintenanceMarginRateBPS ||
+			newEff.FutureFundingIntervalBlocks != oldEff.FutureFundingIntervalBlocks {
+			if err := applyGovFutureRiskLinkage(sv, height, oldEff, newEff); err != nil {
+				_ = sv.Revert(snap)
+				return err
+			}
+		}
+		                                                                                                                     
+		if newEff.BTCWithdrawFeeRateSatPerVB != oldEff.BTCWithdrawFeeRateSatPerVB {
+			if err := syncGovBTCVaultFeeRate(sv, newEff.BTCWithdrawFeeRateSatPerVB); err != nil {
+				_ = sv.Revert(snap)
+				return err
+			}
+		}
 	}
-	                                                                                                                     
-	if newEff.BTCWithdrawFeeRateSatPerVB != oldEff.BTCWithdrawFeeRateSatPerVB {
-		if err := syncGovBTCVaultFeeRate(sv, newEff.BTCWithdrawFeeRateSatPerVB); err != nil {
+	if len(prop.OracleActions) > 0 {
+		if err := applyGovOracleActionsHook(sv, chainID, height, prop.OracleActions); err != nil {
+			_ = sv.Revert(snap)
 			return err
 		}
 	}

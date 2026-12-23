@@ -240,7 +240,7 @@ func (g *nodeGateway) pickBalancedNode() (string, bool) {
 	var candidates []string
 	if hasProbedHealthy {
 		for _, n := range g.defaultNodes {
-			if st := g.health[n]; st != nil && st.probed && st.healthy && st.finalizedHeight+explorerHealthHeightLag >= maxH {
+			if st := g.health[n]; st != nil && st.probed && st.healthy && withinHeightLag(st.finalizedHeight, maxH, explorerHealthHeightLag) {
 				candidates = append(candidates, n)
 			}
 		}
@@ -255,8 +255,54 @@ func (g *nodeGateway) pickBalancedNode() (string, bool) {
 	if len(candidates) == 0 {
 		return g.defaultNodes[0], true
 	}
+	candidates = preferLoopbackCandidates(candidates)
 	idx := g.rr.Add(1) - 1
 	return candidates[idx%uint64(len(candidates))], true
+}
+
+func withinHeightLag(height, maxH, maxLag uint64) bool {
+	return height >= maxH || maxH-height <= maxLag
+}
+
+func preferLoopbackCandidates(candidates []string) []string {
+	var loopback []string
+	for _, n := range candidates {
+		if isLoopbackExplorerNode(n) {
+			loopback = append(loopback, n)
+		}
+	}
+	if len(loopback) > 0 && len(loopback) < len(candidates) {
+		return loopback
+	}
+	return candidates
+}
+
+type scoredGatewayNode struct {
+	node     string
+	height   uint64
+	order    int
+	loopback bool
+}
+
+func sortScoredGatewayNodes(nodes []scoredGatewayNode, maxH, maxLag uint64) {
+	tier := func(n scoredGatewayNode) int {
+		if !withinHeightLag(n.height, maxH, maxLag) {
+			return 2
+		}
+		if n.loopback {
+			return 0
+		}
+		return 1
+	}
+	sort.Slice(nodes, func(i, j int) bool {
+		if ti, tj := tier(nodes[i]), tier(nodes[j]); ti != tj {
+			return ti < tj
+		}
+		if nodes[i].height != nodes[j].height {
+			return nodes[i].height > nodes[j].height
+		}
+		return nodes[i].order < nodes[j].order
+	})
 }
 
                                                                                  
@@ -306,30 +352,20 @@ func (g *nodeGateway) OrderedStickyNodes(preferred string, maxLag uint64, maxCan
 
 	if hasProbedHealthy {
 		if pref != "" {
-			if st := g.health[pref]; st != nil && st.probed && st.healthy && st.finalizedHeight+maxLag >= maxH {
+			if st := g.health[pref]; st != nil && st.probed && st.healthy && withinHeightLag(st.finalizedHeight, maxH, maxLag) {
 				appendNode(pref)
 			}
 		}
-		type scoredNode struct {
-			node   string
-			height uint64
-			order  int
-		}
-		healthy := make([]scoredNode, 0, len(g.defaultNodes))
+		healthy := make([]scoredGatewayNode, 0, len(g.defaultNodes))
 		for i, n := range g.defaultNodes {
 			if _, dup := added[n]; dup {
 				continue
 			}
 			if st := g.health[n]; st != nil && st.probed && st.healthy {
-				healthy = append(healthy, scoredNode{node: n, height: st.finalizedHeight, order: i})
+				healthy = append(healthy, scoredGatewayNode{node: n, height: st.finalizedHeight, order: i, loopback: isLoopbackExplorerNode(n)})
 			}
 		}
-		sort.Slice(healthy, func(i, j int) bool {
-			if healthy[i].height != healthy[j].height {
-				return healthy[i].height > healthy[j].height
-			}
-			return healthy[i].order < healthy[j].order
-		})
+		sortScoredGatewayNodes(healthy, maxH, maxLag)
 		for _, item := range healthy {
 			if appendNode(item.node) {
 				break
@@ -350,10 +386,15 @@ func (g *nodeGateway) OrderedStickyNodes(preferred string, maxLag uint64, maxCan
 				appendNode(pref)
 			}
 		}
-		for _, n := range g.defaultNodes {
-			if st := g.health[n]; st == nil || st.consecutiveFails < explorerHealthFailThreshold {
-				if appendNode(n) {
-					break
+		for _, wantLoopback := range []bool{true, false} {
+			for _, n := range g.defaultNodes {
+				if isLoopbackExplorerNode(n) != wantLoopback {
+					continue
+				}
+				if st := g.health[n]; st == nil || st.consecutiveFails < explorerHealthFailThreshold {
+					if appendNode(n) {
+						break
+					}
 				}
 			}
 		}
@@ -410,23 +451,22 @@ func (g *nodeGateway) HealthyOrderedNodes(primary string, maxNodes int) ([]strin
 		appendNode(pref)
 	}
 
-	type scoredNode struct {
-		node   string
-		height uint64
-		order  int
-	}
 	g.healthMu.RLock()
-	healthy := make([]scoredNode, 0, len(g.defaultNodes))
+	var maxH uint64
+	healthy := make([]scoredGatewayNode, 0, len(g.defaultNodes))
 	unprobed := make([]string, 0, len(g.defaultNodes))
 	skipped := 0
 	for i, n := range g.defaultNodes {
+		st := g.health[n]
+		if st != nil && st.probed && st.healthy && st.finalizedHeight > maxH {
+			maxH = st.finalizedHeight
+		}
 		if _, dup := added[n]; dup {
 			continue
 		}
-		st := g.health[n]
 		switch {
 		case st != nil && st.probed && st.healthy:
-			healthy = append(healthy, scoredNode{node: n, height: st.finalizedHeight, order: i})
+			healthy = append(healthy, scoredGatewayNode{node: n, height: st.finalizedHeight, order: i, loopback: isLoopbackExplorerNode(n)})
 		case st == nil || (!st.probed && st.consecutiveFails < explorerHealthFailThreshold):
 			unprobed = append(unprobed, n)
 		default:
@@ -435,11 +475,9 @@ func (g *nodeGateway) HealthyOrderedNodes(primary string, maxNodes int) ([]strin
 	}
 	g.healthMu.RUnlock()
 
-	sort.Slice(healthy, func(i, j int) bool {
-		if healthy[i].height != healthy[j].height {
-			return healthy[i].height > healthy[j].height
-		}
-		return healthy[i].order < healthy[j].order
+	sortScoredGatewayNodes(healthy, maxH, explorerHealthHeightLag)
+	sort.SliceStable(unprobed, func(i, j int) bool {
+		return isLoopbackExplorerNode(unprobed[i]) && !isLoopbackExplorerNode(unprobed[j])
 	})
 	for _, item := range healthy {
 		if !appendNode(item.node) {

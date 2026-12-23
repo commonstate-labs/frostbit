@@ -108,7 +108,8 @@ func TestWrapTrafficProtectsServeMuxCanonicalRedirects(t *testing.T) {
 		handler.ServeHTTP(recorder, request)
 		want := http.StatusTooManyRequests
 		if i == 0 {
-			want = http.StatusMovedPermanently
+			                                                                 
+			want = http.StatusTemporaryRedirect
 		}
 		if recorder.Code != want {
 			t.Fatalf("%s status=%d, want shared redirect budget status=%d", path, recorder.Code, want)
@@ -149,7 +150,7 @@ func TestWrapTrafficProtectsTrailingSlashRedirectWithoutDoubleChargingSubtree(t 
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	handler := hm.WrapTraffic(mux, mux)
-	for i, want := range []int{http.StatusMovedPermanently, http.StatusTooManyRequests} {
+	for i, want := range []int{http.StatusTemporaryRedirect, http.StatusTooManyRequests} {
 		if got := serveTrafficRequest(handler, "/prefix", "192.0.2.1:1000").Code; got != want {
 			t.Fatalf("redirect %d status=%d, want=%d", i, got, want)
 		}

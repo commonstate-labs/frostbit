@@ -73,6 +73,16 @@ func (m *AnyTx) GetBase() *BaseMessage {
 		return tx.GovProposalTx.GetBase()
 	case *AnyTx_GovVoteTx:
 		return tx.GovVoteTx.GetBase()
+	case *AnyTx_SessionCreateTx:
+		return tx.SessionCreateTx.GetBase()
+	case *AnyTx_SessionFundTx:
+		return tx.SessionFundTx.GetBase()
+	case *AnyTx_SessionWithdrawTx:
+		return tx.SessionWithdrawTx.GetBase()
+	case *AnyTx_SessionRevokeTx:
+		return tx.SessionRevokeTx.GetBase()
+	case *AnyTx_OracleReportTx:
+		return tx.OracleReportTx.GetBase()
 	default:
 		return nil
 	}
@@ -159,6 +169,16 @@ func (m *AnyTx) GetKind() string {
 		return "gov_proposal"
 	case *AnyTx_GovVoteTx:
 		return "gov_vote"
+	case *AnyTx_SessionCreateTx:
+		return "session_create"
+	case *AnyTx_SessionFundTx:
+		return "session_fund"
+	case *AnyTx_SessionWithdrawTx:
+		return "session_withdraw"
+	case *AnyTx_SessionRevokeTx:
+		return "session_revoke"
+	case *AnyTx_OracleReportTx:
+		return "oracle_report"
 	default:
 		return ""
 	}

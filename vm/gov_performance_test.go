@@ -144,6 +144,10 @@ func TestGovProposalSnapshotPaginationBounds(t *testing.T) {
 				t.Fatalf("missing snapshot blob")
 			}
 			wantBytes := protocol.GovSnapshotHeaderBytes + (n-2)*protocol.GovSnapshotEntryBytes
+			if protocol.V11Active(protocol.Local20ChainID, 11) {
+				                                                                                                  
+				wantBytes = protocol.GovSnapshotHeaderBytes + (n-2)*(4+1+20+8)
+			}
 			if len(snapRaw) != wantBytes {
 				t.Fatalf("N=%d snapshot bytes=%d want %d", n, len(snapRaw), wantBytes)
 			}

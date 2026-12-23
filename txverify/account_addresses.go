@@ -8,7 +8,9 @@ import (
 
                                                                       
                                                                      
-func validateAccountDestination(tx *pb.AnyTx) error {
+                                                                            
+                                                                  
+func validateAccountDestination(tx *pb.AnyTx, v11Active bool) error {
 	var address, field string
 	switch content := tx.GetContent().(type) {
 	case *pb.AnyTx_Transaction:
@@ -37,7 +39,10 @@ func validateAccountDestination(tx *pb.AnyTx) error {
 	default:
 		return nil
 	}
-	if !protocol.IsCanonicalAccountAddress(address) {
+	if !protocol.IsCanonicalUserAddress(address, v11Active) {
+		if v11Active {
+			return fmt.Errorf("%s requires a canonical 0x or pq1 user address", field)
+		}
 		return fmt.Errorf("%s requires a canonical 0x account address", field)
 	}
 	return nil

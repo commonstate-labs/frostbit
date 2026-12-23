@@ -6,16 +6,17 @@ export function isBridgeAssetRouteID(assetId: string): boolean {
 }
 
 export function bridgeRechargeHash(assetId: string): string {
-  return '#bridge/recharge/' + assetId
+  return '/bridge/recharge/' + assetId
 }
 
 export function bridgeWithdrawHash(assetId: string): string {
-  return '#bridge/withdraw/' + assetId
+  return '/bridge/withdraw/' + assetId
 }
 
-export function readBridgeAssetRoute(hash: string): { mode: 'recharge' | 'withdraw'; assetId: string } | undefined {
-  const [page, mode, assetId, ...extra] = hash.split('/')
-  if (page === '#bridge' && (mode === 'recharge' || mode === 'withdraw') && assetId && !extra.length && isBridgeAssetRouteID(assetId)) {
+export function readBridgeAssetRoute(route: string): { mode: 'recharge' | 'withdraw'; assetId: string } | undefined {
+  const clean = String(route || '').replace(/^(?:\/#|#|\/)/, '').split(/[?#]/)[0]
+  const [page, mode, assetId, ...extra] = clean.split('/')
+  if (page === 'bridge' && (mode === 'recharge' || mode === 'withdraw') && assetId && !extra.length && isBridgeAssetRouteID(assetId)) {
     return { mode, assetId }
   }
 }

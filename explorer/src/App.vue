@@ -7,6 +7,7 @@ const SearchPanel = defineAsyncComponent(() => import('./components/SearchPanel.
 import type { NodesResponse } from './types'
 import { preconnect } from './useWebSocket'
 import { fetchNodes } from './api'
+import { ensureLocaleLoaded } from './i18n'
 import { setLocal20ObservationNodes } from './local20Network'
 const WithdrawQueue = defineAsyncComponent(() => import('./components/frost/WithdrawQueue.vue'))
 const WitnessFlow = defineAsyncComponent(() => import('./components/frost/WitnessFlow.vue'))
@@ -22,17 +23,20 @@ const WitnessMinerPanel = defineAsyncComponent(() => import('./components/Witnes
 const BridgePanel = defineAsyncComponent(() => import('./components/BridgePanel.vue'))
 const TokenPanel = defineAsyncComponent(() => import('./components/TokenPanel.vue'))
 const DocsCenterPanel = defineAsyncComponent(() => import('./components/DocsCenterPanel.vue'))
+const BuybackOraclePanel = defineAsyncComponent(() => import('./components/BuybackOraclePanel.vue'))
 
 const RecentTxsPanel = defineAsyncComponent(() => import('./components/RecentTxsPanel.vue'))
 const ReferralPanel = defineAsyncComponent(() => import('./components/ReferralPanel.vue'))
 const UserActivityPanel = defineAsyncComponent(() => import('./components/UserActivityPanel.vue'))
 const CampaignsPanel = defineAsyncComponent(() => import('./components/CampaignsPanel.vue'))
 const BridgeProgressCapsule = defineAsyncComponent(() => import('./components/BridgeProgressCapsule.vue'))
+import MobileNavShell from './components/MobileNavShell.vue'
 import { explorerStore, addExplorer, removeExplorer } from './explorerStore'
 import { wallet } from './walletStore'
 import { setBridgeCapsuleContext, stopBridgeTaskPolling } from './bridgeTaskStore'
 import { parseDetailRoute, setDetailNodeContext, recordRouteTrail, resolveDetailBackHash } from './detailRoutes'
-import { DEFAULT_TAB, VALID_TABS, formatPageTitle, parseTabHash, resolveHtmlLang, resolveInitialTab, type AppTab } from './pageTitle'
+import { currentRoutePath, handleSpaLinkClick, migrateLegacyHashRoute, navigateTo, onRouteChange } from './route'
+import { DEFAULT_TAB, VALID_TABS, formatPageTitle, parseProtocolSectionHash, parseTabHash, resolveHtmlLang, resolveInitialTab, type AppTab, type ProtocolSection } from './pageTitle'
 import { txModal, openTxModal, closeTxModal, handleTxLinkClick } from './txModal'
 import { readBridgeAssetRoute } from './bridgeRechargeRoute'
 import { parseCampaignRoute } from './campaigns'
@@ -59,24 +63,28 @@ function handleAddExplorer() {
 type TabType = AppTab
 
              
-const activeTab = ref<TabType>(resolveInitialTab(typeof window !== 'undefined' ? window.location.hash : ''))
-const bridgeRoute = ref(readBridgeAssetRoute(window.location.hash))
-const campaignRouteId = ref(parseCampaignRoute(window.location.hash).campaignId)
-const detailRoute = ref(parseDetailRoute(window.location.hash))
+if (typeof window !== 'undefined') migrateLegacyHashRoute(window)
+const initialRoutePath = typeof window !== 'undefined' ? currentRoutePath() : '/'
+const activeTab = ref<TabType>(resolveInitialTab(initialRoutePath))
+const bridgeRoute = ref(readBridgeAssetRoute(initialRoutePath))
+const campaignRouteId = ref(parseCampaignRoute(initialRoutePath).campaignId)
+const detailRoute = ref(parseDetailRoute(initialRoutePath))
 const routeTrail = ref<string[]>([])
 const detailBackHash = computed(() => resolveDetailBackHash(routeTrail.value, ''))
 const detailResourceFailed = ref(false)
 function onDetailResourceFailure() {
-  if (parseDetailRoute(window.location.hash) || txModal.open) detailResourceFailed.value = true
+  if (parseDetailRoute(currentRoutePath()) || txModal.open) detailResourceFailed.value = true
 }
 function reloadDetail() { window.location.reload() }
 const tradingSubTab = ref<'spot' | 'futures'>('spot')
+const protocolSection = ref<ProtocolSection>(parseProtocolSectionHash(initialRoutePath))
 const activeDocTitle = ref('')
 
 const { t, locale } = useI18n()
 
-function toggleLanguage() {
+async function toggleLanguage() {
   const newLocale = locale.value === 'en' ? 'zh' : 'en'
+  try { await ensureLocaleLoaded(newLocale) } catch { return }
   locale.value = newLocale
   localStorage.setItem('dex_explorer_lang', newLocale)
 }
@@ -99,18 +107,20 @@ const ICONS: Record<TabType, string> = {
   witness_miner: '<path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>',
   dkg:           '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   docs_center:    '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5z"/><path d="M8 7h8"/><path d="M8 11h8"/>',
+  protocol:       '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
 }
 
 const navigationGroups: { id: string; tabs: TabType[] }[] = [
   { id: 'explorer', tabs: ['overview', 'search', 'recent_txs', 'miner_status'] },
   { id: 'trade',    tabs: ['trading', 'campaigns', 'bridge', 'tokens', 'assets', 'referral', 'activity'] },
-  { id: 'protocol', tabs: ['docs_center', 'withdrawals', 'recharges', 'witness_miner', 'dkg'] },
+  { id: 'protocol', tabs: ['protocol', 'withdrawals', 'recharges', 'witness_miner', 'dkg'] },
 ]
 
-const moreLinkSections = computed(() => [
+const moreLinkSections = computed<{ labelKey: string; items: { key: string; labelKey: string; icon: string; href?: string; tab?: AppTab }[] }[]>(() => [
   {
     labelKey: 'navMore.resources',
     items: [
+      { key: 'docs_center', labelKey: 'nav.docs_center', tab: 'docs_center', icon: ICONS.docs_center },
       { key: 'blog', labelKey: 'navMore.blog', href: 'https://blog.frostbit.io/', icon: '<path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6Z"/>' },
       { key: 'whitepaper', labelKey: 'navMore.whitepaper', href: locale.value === 'en' ? 'https://github.com/commonstate-labs/frostbit/blob/main/whitepaper.pdf' : 'https://github.com/commonstate-labs/frostbit/blob/main/%E7%99%BD%E7%9A%AE%E4%B9%A6.pdf', icon: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/>' },
       { key: 'whitepaper-video', labelKey: 'navMore.whitepaperVideo', href: locale.value === 'en' ? 'https://www.youtube.com/watch?v=mDWFXoIRVmU' : 'https://www.youtube.com/watch?v=N6YDcq_SE0Y', icon: '<circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/>' },
@@ -133,7 +143,7 @@ const explorerContextLoading = ref(true)
 const statusText = ref('Loading data sources…')
 let explorerContextEpoch = 0
 let appDisposed = false
-const selectedProtocolNode = ref('')
+const selectedProtocolNode = ref(AUTO_NODE)
 useMessageHistory(selectedProtocolNode)
 const pendingSearchTx = ref('')
 const pendingSearchAddress = ref('')
@@ -141,7 +151,7 @@ const pendingSearchAddress = ref('')
 const detailNode = computed(() => {
   const requested = detailRoute.value?.node
   if (requested) {
-    if (requested === AUTO_NODE && nodes.value.length > 0) return AUTO_NODE
+    if (requested === AUTO_NODE) return (selectedProtocolNode.value || nodes.value.length > 0) ? AUTO_NODE : ''
     return nodes.value.includes(requested) ? requested : ''
   }
   return selectedProtocolNode.value || (nodes.value.length > 0 ? AUTO_NODE : '')
@@ -151,28 +161,42 @@ watch(detailNode, setDetailNodeContext, { immediate: true })
 function handleSelectTx(txId: string) {
   openTxModal(txId, detailNode.value)
 }
+const moreActive = computed(() => !detailRoute.value && moreLinkSections.value.some(s => s.items.some(i => i.tab === activeTab.value)))
+
 function selectTab(tab: TabType) {
   morePopoverOpen.value = false
+  mobileDrawerOpen.value = false
   closeTxModal()
   detailRoute.value = null
   bridgeRoute.value = undefined
   if (tab !== 'campaigns') campaignRouteId.value = ''
+  if (tab === 'protocol') protocolSection.value = 'buyback'
   activeTab.value = tab
-  routeTrail.value = ['#' + tab]
-  window.location.hash = tab
+  routeTrail.value = ['/' + tab]
+  navigateTo('/' + tab, { notify: false })
+  lastHandledRoute = currentRoutePath()
+}
+function setProtocolSection(next: ProtocolSection) {
+  const nextPath = `/protocol/${next}`
+  if (next === protocolSection.value && currentRoutePath() === nextPath) return
+  protocolSection.value = next
+  if (detailRoute.value || activeTab.value !== 'protocol') return
+  navigateTo(nextPath, { replace: true, notify: false })
+  lastHandledRoute = nextPath
+  routeTrail.value = recordRouteTrail(routeTrail.value, nextPath)
 }
 function handleNavigateTab(tab: string) {
   if (VALID_TABS.has(tab as TabType)) selectTab(tab as TabType)
 }
-function handleCapsuleNavigate(hash: string) {
-  if (hash) window.location.hash = hash
+function handleCapsuleNavigate(target: string) {
+  if (target) navigateTo(target)
 }
-async function loadDefaults() {
+async function loadDefaults(reset = false) {
   const epoch = ++explorerContextEpoch
   explorerContextLoading.value = true
   nodes.value = []
   setLocal20ObservationNodes([], false)
-  selectedProtocolNode.value = ''
+  if (reset) selectedProtocolNode.value = ''
   statusText.value = locale.value === 'en' ? 'Loading data sources…' : '正在加载数据源…'
   try {
     const data: NodesResponse = await fetchNodes()
@@ -185,55 +209,64 @@ async function loadDefaults() {
     statusText.value = locale.value === 'en' ? 'Data sources loaded' : '数据源已加载'
   } catch (error) {
     if (appDisposed || epoch !== explorerContextEpoch) return
+    selectedProtocolNode.value = ''
     statusText.value = `${locale.value === 'en' ? 'Data sources unavailable' : '数据源暂不可用'}: ${error instanceof Error ? error.message : String(error)}`
   } finally {
     if (!appDisposed && epoch === explorerContextEpoch) explorerContextLoading.value = false
   }
 }
 watch(() => explorerStore.current, () => {
+  mobileDrawerOpen.value = false
   closeTxModal()
-  routeTrail.value = window.location.hash ? [window.location.hash] : []
-  void loadDefaults()
+  routeTrail.value = currentRoutePath() ? [currentRoutePath()] : []
+  void loadDefaults(true)
 })
 watch(activeTab, tab => {
-  if (!detailRoute.value && parseTabHash(window.location.hash) !== tab) history.replaceState(null, '', '#' + tab)
+  if (!detailRoute.value && parseTabHash(currentRoutePath()) !== tab) {
+    navigateTo('/' + tab, { replace: true, notify: false })
+    lastHandledRoute = currentRoutePath()
+  }
 })
 watch(() => [detailRoute.value, txModal.open] as const, ([route, open]) => {
   if (!route && !open) detailResourceFailed.value = false
 })
-watch(() => [activeTab.value, tradingSubTab.value, detailRoute.value, activeDocTitle.value, locale.value] as const, ([tab, subTab, route, docTitle, lang]) => {
+watch(() => [activeTab.value, tradingSubTab.value, protocolSection.value, detailRoute.value, activeDocTitle.value, locale.value] as const, ([tab, subTab, pSec, route, docTitle, lang]) => {
   if (typeof document === 'undefined') return
-  document.title = formatPageTitle({ tab, tradingSubTab: subTab, detailRoute: route, docTitle, locale: lang, t })
+  document.title = formatPageTitle({ tab, tradingSubTab: subTab, protocolSection: pSec, detailRoute: route, docTitle, locale: lang, t })
   document.documentElement.lang = resolveHtmlLang(lang)
 }, { immediate: true })
-let lastHandledHash = ''
-function onHashChange() {
-  const hash = window.location.hash
-  if (hash !== lastHandledHash) {
-    lastHandledHash = hash
+let lastHandledRoute = ''
+function onRouteUpdate() {
+  const migrated = migrateLegacyHashRoute(window)
+  const route = migrated || currentRoutePath()
+  if (route !== lastHandledRoute) {
+    lastHandledRoute = route
+    mobileDrawerOpen.value = false
     closeTxModal()
   }
-  if (hash) routeTrail.value = recordRouteTrail(routeTrail.value, hash)
-  const route = readBridgeAssetRoute(hash)
-  if (route && (route.mode !== bridgeRoute.value?.mode || route.assetId !== bridgeRoute.value.assetId)) window.scrollTo(0, 0)
-  bridgeRoute.value = route
-  campaignRouteId.value = parseCampaignRoute(hash).campaignId
-  detailRoute.value = parseDetailRoute(hash)
+  if (route && route !== '/') routeTrail.value = recordRouteTrail(routeTrail.value, route)
+  const bRoute = readBridgeAssetRoute(route)
+  if (bRoute && (bRoute.mode !== bridgeRoute.value?.mode || bRoute.assetId !== bridgeRoute.value.assetId)) window.scrollTo(0, 0)
+  bridgeRoute.value = bRoute
+  campaignRouteId.value = parseCampaignRoute(route).campaignId
+  detailRoute.value = parseDetailRoute(route)
   if (detailRoute.value) return
-  const h = parseTabHash(hash)
+  const h = parseTabHash(route)
   if (h) {
+    if (h === 'protocol') protocolSection.value = parseProtocolSectionHash(route)
     if (h !== activeTab.value) activeTab.value = h
-  } else if (!hash || hash === '#') {
+  } else if (route === '/' || route === '/index.html') {
     activeTab.value = DEFAULT_TAB
-    const nextHash = '#' + DEFAULT_TAB
-    history.replaceState(null, '', nextHash)
-    lastHandledHash = nextHash
-    routeTrail.value = recordRouteTrail(routeTrail.value, nextHash)
+    const nextPath = '/' + DEFAULT_TAB
+    navigateTo(nextPath, { replace: true, notify: false })
+    lastHandledRoute = nextPath
+    routeTrail.value = recordRouteTrail(routeTrail.value, nextPath)
   }
 }
 
 const explorerPopoverOpen = ref(false)
 const morePopoverOpen = ref(false)
+const mobileDrawerOpen = ref(false)
 const explorerHostLabel = computed(() => {
   const v = explorerStore.current
   if (!v) return ''
@@ -263,27 +296,30 @@ watch(
   ([addr, node, tab]) => setBridgeCapsuleContext({ address: addr, node, activeTab: tab }),
   { immediate: true },
 )
+let stopRouteWatch: (() => void) | undefined
 onMounted(() => {
-  window.addEventListener('hashchange', onHashChange)
+  stopRouteWatch = onRouteChange(onRouteUpdate)
   window.addEventListener('vite:preloadError', onDetailResourceFailure)
   document.addEventListener('click', closeHeaderPopovers)
   document.addEventListener('keydown', onHeaderKeydown)
   document.addEventListener('click', handleTxLinkClick, true)
-  if (!detailRoute.value && !parseTabHash(window.location.hash)) history.replaceState(null, '', '#' + activeTab.value)
-  onHashChange()
+  document.addEventListener('click', handleSpaLinkClick)
+  if (!detailRoute.value && !parseTabHash(currentRoutePath())) navigateTo('/' + activeTab.value, { replace: true, notify: false })
+  onRouteUpdate()
   if (!detailRoute.value && activeTab.value === 'overview') preconnect()
-  void loadDefaults()
+  void loadDefaults(Boolean(explorerStore.current && explorerStore.current !== window.location.origin))
 })
 onUnmounted(() => {
   appDisposed = true
   explorerContextEpoch++
   stopBridgeTaskPolling()
   closeTxModal()
-  window.removeEventListener('hashchange', onHashChange)
+  stopRouteWatch?.()
   window.removeEventListener('vite:preloadError', onDetailResourceFailure)
   document.removeEventListener('click', closeHeaderPopovers)
   document.removeEventListener('keydown', onHeaderKeydown)
   document.removeEventListener('click', handleTxLinkClick, true)
+  document.removeEventListener('click', handleSpaLinkClick)
 })
 </script>
 
@@ -325,7 +361,7 @@ onUnmounted(() => {
           <div class="more-pop-wrap">
             <button
               type="button"
-              :class="['nav-btn', 'nav-more-btn', { open: morePopoverOpen }]"
+              :class="['nav-btn', 'nav-more-btn', { open: morePopoverOpen, active: moreActive }]"
               :aria-expanded="morePopoverOpen"
               aria-haspopup="menu"
               @click="toggleMorePopover"
@@ -336,20 +372,32 @@ onUnmounted(() => {
             <div v-if="morePopoverOpen" class="more-pop" role="menu">
               <div v-for="(section, si) in moreLinkSections" :key="section.labelKey" :class="['more-section', { 'more-section-sep': si > 0 }]">
                 <div class="pop-label more-section-label">{{ t(section.labelKey) }}</div>
-                <a
-                  v-for="item in section.items"
-                  :key="item.key"
-                  class="more-item"
-                  :href="item.href"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  role="menuitem"
-                  @click="morePopoverOpen = false"
-                >
-                  <svg class="more-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" v-html="item.icon"></svg>
-                  <span class="more-item-text">{{ t(item.labelKey) }}</span>
-                  <svg class="more-item-ext" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
-                </a>
+                <template v-for="item in section.items" :key="item.key">
+                  <a
+                    v-if="item.tab"
+                    :class="['more-item', { active: !detailRoute && activeTab === item.tab }]"
+                    :aria-current="!detailRoute && activeTab === item.tab ? 'page' : undefined"
+                    :href="'/' + item.tab"
+                    role="menuitem"
+                    @click="morePopoverOpen = false"
+                  >
+                    <svg class="more-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" v-html="item.icon"></svg>
+                    <span class="more-item-text">{{ t(item.labelKey) }}</span>
+                  </a>
+                  <a
+                    v-else
+                    class="more-item"
+                    :href="item.href"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    role="menuitem"
+                    @click="morePopoverOpen = false"
+                  >
+                    <svg class="more-item-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" v-html="item.icon"></svg>
+                    <span class="more-item-text">{{ t(item.labelKey) }}</span>
+                    <svg class="more-item-ext" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
+                  </a>
+                </template>
               </div>
             </div>
           </div>
@@ -391,6 +439,20 @@ onUnmounted(() => {
              </div>
            </div>
            <Local20WalletConnector @assets="selectTab('assets')" />
+           <button
+             type="button"
+             class="m-menu-btn"
+             :aria-label="t('mobileNav.menu')"
+             :aria-expanded="mobileDrawerOpen"
+             aria-controls="m-nav-drawer"
+             @click="mobileDrawerOpen = !mobileDrawerOpen"
+           >
+             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+               <line x1="4" y1="6" x2="20" y2="6" />
+               <line x1="4" y1="12" x2="20" y2="12" />
+               <line x1="4" y1="18" x2="20" y2="18" />
+             </svg>
+           </button>
         </div>
       </div>
     </header>
@@ -427,12 +489,12 @@ onUnmounted(() => {
 
       <main v-else-if="activeTab === 'withdrawals'" class="p-layout protocol-mode monitor-mode withdrawals-mode animate-fade-in">
         <div class="protocol-wrap">
-          <WithdrawQueue v-if="selectedProtocolNode" :node="selectedProtocolNode" @select-tx="handleSelectTx" />
+          <WithdrawQueue :node="selectedProtocolNode" @select-tx="handleSelectTx" />
         </div>
       </main>
 
       <main v-else-if="activeTab === 'recharges'" class="p-layout protocol-mode monitor-mode animate-fade-in">
-        <div v-if="selectedProtocolNode" class="protocol-wrap">
+        <div class="protocol-wrap">
           <WitnessList :node="selectedProtocolNode" />
           <WitnessFlow :node="selectedProtocolNode" />
         </div>
@@ -440,13 +502,19 @@ onUnmounted(() => {
 
       <main v-else-if="activeTab === 'dkg'" class="p-layout protocol-mode vaults-mode animate-fade-in">
         <div class="protocol-wrap">
-          <DkgTimeline v-if="selectedProtocolNode" :node="selectedProtocolNode" />
+          <DkgTimeline :node="selectedProtocolNode" />
         </div>
       </main>
 
       <main v-else-if="activeTab === 'witness_miner'" class="p-layout protocol-mode animate-fade-in">
         <div class="protocol-wrap">
-          <WitnessMinerPanel v-if="selectedProtocolNode" :node="selectedProtocolNode" />
+          <WitnessMinerPanel :node="selectedProtocolNode" />
+        </div>
+      </main>
+
+      <main v-else-if="activeTab === 'protocol'" class="p-layout protocol-mode animate-fade-in">
+        <div class="protocol-wrap">
+          <BuybackOraclePanel :node="selectedProtocolNode" :section="protocolSection" @update:section="setProtocolSection" />
         </div>
       </main>
 
@@ -458,7 +526,7 @@ onUnmounted(() => {
 
       <main v-else-if="activeTab === 'bridge'" class="p-layout protocol-mode animate-fade-in">
         <div class="protocol-wrap">
-          <BridgePanel v-if="selectedProtocolNode" :node="selectedProtocolNode"
+          <BridgePanel :node="selectedProtocolNode"
             :initial-recharge-asset="bridgeRoute?.mode === 'recharge' ? bridgeRoute.assetId : undefined"
             :initial-withdraw-asset="bridgeRoute?.mode === 'withdraw' ? bridgeRoute.assetId : undefined" @select-tx="handleSelectTx" />
         </div>
@@ -472,25 +540,25 @@ onUnmounted(() => {
 
       <main v-else-if="activeTab === 'tokens'" class="p-layout protocol-mode animate-fade-in">
         <div class="protocol-wrap">
-          <TokenPanel v-if="selectedProtocolNode" :node="selectedProtocolNode" />
+          <TokenPanel :node="selectedProtocolNode" />
         </div>
       </main>
 
       <main v-else-if="activeTab === 'assets'" class="p-layout protocol-mode animate-fade-in">
         <div class="protocol-wrap">
-          <MyAssetsPanel :node="selectedProtocolNode" />
+          <MyAssetsPanel :node="selectedProtocolNode" @open-futures="tradingSubTab = 'futures'; selectTab('trading')" />
         </div>
       </main>
 
       <main v-else-if="activeTab === 'referral'" class="p-layout protocol-mode animate-fade-in">
         <div class="protocol-wrap">
-          <ReferralPanel v-if="selectedProtocolNode" :node="selectedProtocolNode" />
+          <ReferralPanel :node="selectedProtocolNode" />
         </div>
       </main>
 
       <main v-else-if="activeTab === 'activity'" class="p-layout protocol-mode animate-fade-in">
         <div class="protocol-wrap">
-          <UserActivityPanel v-if="selectedProtocolNode" :node="selectedProtocolNode" />
+          <UserActivityPanel :node="selectedProtocolNode" />
         </div>
       </main>
     </div>
@@ -501,11 +569,22 @@ onUnmounted(() => {
       </div>
       <div class="s-right">
         <a class="status-docs-link" :href="locale === 'en' ? '/docs/' : '/zh/docs/'">{{ t('nav.docs_center') }}</a>
-        <span class="mono text-gray-500">#{{ detailRoute?.kind || activeTab }}</span>
+        <span class="mono text-gray-500">/{{ detailRoute?.kind || activeTab }}</span>
       </div>
     </footer>
 
     <BridgeProgressCapsule @navigate="handleCapsuleNavigate" />
+
+    <MobileNavShell
+      v-model:open="mobileDrawerOpen"
+      :active-tab="activeTab"
+      :has-detail-route="!!detailRoute"
+      :navigation-groups="navigationGroups"
+      :icons="ICONS"
+      :more-link-sections="moreLinkSections"
+      @select-tab="selectTab"
+      @toggle-language="toggleLanguage"
+    />
 
     <GlobalTxModal
       v-if="txModal.open"
@@ -520,13 +599,12 @@ onUnmounted(() => {
   </div>
 </template>
 
-<style scoped>@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
-
-.network-page,.miner-status-page{width:100%;min-width:0}.miner-status-page{max-width:1440px;margin:0 auto;padding:30px 32px}@media(max-width:640px){.miner-status-page{padding:22px 14px}}
+<style scoped>
+.network-page,.miner-status-page{width:100%;min-width:0;box-sizing:border-box}.miner-status-page{max-width:1440px;margin:0 auto;padding:30px 32px}@media(max-width:768px){.miner-status-page{padding:10px 10px 14px}}
 
 
 .pro-container {
-  min-height: 100vh; background: #020617; font-family: 'Outfit', sans-serif; color: #fff;
+  min-height: 100vh; background: #020617; font-family: var(--font-main); color: #fff;
   display: flex; flex-direction: column;
 }
 .detail-resource-error { margin: 16px 24px 0; padding: 16px; border: 1px solid #92400e; border-radius: 10px; background: #291d14; color: #fde68a; display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
@@ -574,7 +652,7 @@ onUnmounted(() => {
 .explorer-pop-wrap { position: relative; }
 .explorer-pop {
   position: absolute; top: calc(100% + 8px); right: 0; z-index: 200;
-  min-width: 300px; background: #0b1220;
+  min-width: 300px; max-width: calc(100vw - 24px); background: #0b1220;
   border: 1px solid rgba(255,255,255,0.08); border-radius: 12px;
   box-shadow: 0 12px 32px rgba(0,0,0,0.5);
   padding: 12px; display: flex; flex-direction: column; gap: 8px;
@@ -583,13 +661,13 @@ onUnmounted(() => {
 .pop-select {
   background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.06);
   color: #fff; border-radius: 8px; padding: 6px 8px;
-  font-family: 'JetBrains Mono', monospace; font-size: 0.78rem; outline: none; width: 100%;
+  font-family: var(--font-mono); font-size: 0.78rem; outline: none; width: 100%;
 }
 .pop-row { display: flex; gap: 6px; }
 .pop-input {
   flex: 1; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.06);
   color: #cbd5e1; border-radius: 6px; padding: 6px 8px;
-  font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; outline: none;
+  font-family: var(--font-mono); font-size: 0.72rem; outline: none;
 }
 .pop-input:focus { border-color: rgba(99,102,241,0.45); }
 .pop-input::placeholder { color: #475569; }
@@ -635,7 +713,7 @@ onUnmounted(() => {
 .nav-more-btn.open .more-chevron { transform: rotate(180deg); }
 .more-pop {
   position: absolute; top: calc(100% + 6px); right: 0; z-index: 200;
-  min-width: 210px; background: #0b1220;
+  min-width: 210px; max-width: calc(100vw - 24px); background: #0b1220;
   border: 1px solid rgba(255,255,255,0.08); border-radius: 12px;
   box-shadow: 0 12px 32px rgba(0,0,0,0.5);
   padding: 8px; display: flex; flex-direction: column; gap: 6px;
@@ -649,25 +727,26 @@ onUnmounted(() => {
   transition: background 0.15s, color 0.15s;
 }
 .more-item:hover, .more-item:focus-visible { background: rgba(99, 102, 241, 0.14); color: #fff; outline: none; }
+.more-item.active { background: rgba(99, 102, 241, 0.22); color: #fff; }
 .more-item-icon { color: #818cf8; flex-shrink: 0; }
 .more-item-text { flex: 1; white-space: nowrap; }
 .more-item-ext { color: #475569; flex-shrink: 0; transition: color 0.15s; }
 .more-item:hover .more-item-ext { color: #a5b4fc; }
 
-.p-layout { display: grid; grid-template-columns: 320px 1fr; gap: 24px; padding: 4px 32px 20px; flex: 1; }
+.p-layout { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 24px; padding: 4px 32px 20px; flex: 1; box-sizing: border-box; }
 
 
-.view-transition { flex: 1; }
+.view-transition { flex: 1; min-width: 0; }
 .search-mode { grid-template-columns: 1fr; }
 .p-layout.trade-mode { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 2px 4px 6px; }
 .trading-shell .main-hero { padding: 4px 10px; }
 .trading-shell .hero-content { gap: 6px 14px; }
 .trading-shell .snowflake-glyph { font-size: 36px; }
-.protocol-mode { grid-template-columns: 1fr; max-width: 1200px; margin: 0 auto; width: 100%; }
+.protocol-mode { grid-template-columns: minmax(0, 1fr); max-width: 1200px; margin: 0 auto; width: 100%; }
 .p-layout.vaults-mode { max-width: 1600px; }
 .p-layout.docs-mode { max-width: none; margin: 0; padding-inline: 0; }
 
-.protocol-wrap { display: flex; flex-direction: column; gap: 24px; }
+.protocol-wrap { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
 .p-layout.monitor-mode { grid-template-columns: minmax(0, 1fr); }
 .p-layout.withdrawals-mode { max-width: 1440px; }
 .monitor-mode .protocol-wrap { min-width: 0; gap: 10px; }
@@ -681,31 +760,109 @@ onUnmounted(() => {
 @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 .animate-fade-in { animation: fadeIn 0.6s cubic-bezier(0.4, 0, 0.2, 1); }
 
+.m-menu-btn {
+  display: none;
+}
+
 @media (max-width: 1200px) {
-  .p-layout { grid-template-columns: 1fr; }
+  .p-layout { grid-template-columns: minmax(0, 1fr); }
   .main-hero { padding: 8px 16px 4px; }
   .hero-content { flex-wrap: wrap; }
   .p-layout { padding: 4px 16px 16px; }
   .p-nav-bar { flex: 1 1 100%; order: 3; }
-}
-@media (max-width: 720px) {
-  .nav-btn span { display: none; }
-  .nav-more-btn span { display: inline; }
-  .nav-group-label { font-size: 0.5rem; }
 }
 @media (max-width: 980px) {
   :global(body:has(.trading-shell)) { padding: 0; }
   :global(body:has(.monitor-mode)) { padding: 0; }
   .p-layout.monitor-mode { padding-inline: 10px; }
 }
-@media (max-width: 480px) {
-  .hero-actions { max-width: 100%; justify-content: flex-start; gap: 8px; margin-left: 0; }
-  .lang-toggle { padding-inline: 10px; }
-  .trading-shell .brand-block, .trading-shell .hero-actions { gap: 4px; }
-  .trading-shell .snowflake-glyph { font-size: 26px; }
-  .trading-shell .p-title { gap: 4px; font-size: .9rem; }
-  .trading-shell .p-tagline { display: none; }
-  .trading-shell .lang-toggle { padding-inline: 6px; }
-  .trading-shell .explorer-pop { position: fixed; top: auto; right: 4px; margin-top: 8px; min-width: 0; width: min(300px, calc(100% - 32px)); }
+@media (max-width: 768px) {
+  .pro-container {
+    padding-bottom: calc(64px + env(safe-area-inset-bottom));
+  }
+  .main-hero,
+  .trading-shell .main-hero {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    box-sizing: border-box;
+    padding: env(safe-area-inset-top) 12px 0;
+    height: calc(56px + env(safe-area-inset-top));
+    display: flex;
+    align-items: center;
+    background: rgba(2, 6, 23, 0.86);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  }
+  .hero-content,
+  .trading-shell .hero-content {
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .brand-block,
+  .trading-shell .brand-block {
+    gap: 8px;
+  }
+  .snowflake-glyph,
+  .trading-shell .snowflake-glyph {
+    font-size: 26px;
+  }
+  .p-title,
+  .trading-shell .p-title {
+    font-size: 1rem;
+    gap: 6px;
+  }
+  .p-tagline,
+  .p-nav-bar,
+  .hero-actions > .lang-toggle,
+  .explorer-pop-wrap {
+    display: none;
+  }
+  .hero-actions,
+  .trading-shell .hero-actions {
+    flex-wrap: nowrap;
+    gap: 8px;
+    margin-left: auto;
+  }
+  .m-menu-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: rgba(15, 23, 42, 0.72);
+    color: #e2e8f0;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .m-menu-btn[aria-expanded='true'] {
+    border-color: rgba(129, 140, 248, 0.55);
+    background: rgba(99, 102, 241, 0.2);
+    color: #fff;
+  }
+  .p-layout {
+    padding: 6px 8px 12px;
+  }
+  .p-layout.monitor-mode {
+    padding-inline: 8px;
+  }
+  .protocol-wrap,
+  .monitor-mode .protocol-wrap {
+    gap: 8px;
+  }
+  .p-layout.docs-mode {
+    padding: 0;
+  }
+  .p-status-bar {
+    padding: 6px 10px;
+    font-size: 0.64rem;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
 }
 </style>

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"dex/config"
+	"dex/queryevents"
 	"encoding/json"
 	"log"
 	"math/rand"
@@ -27,17 +28,18 @@ type nodeEventMsg struct {
                                                                               
                                                                                     
 type nodeEventsClient struct {
-	nodes     []string
-	signal    chan struct{}                                                                                  
-	events    chan nodeEventMsg
-	dialer    *websocket.Dialer
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	seenMu    sync.Mutex
-	seen      map[string]time.Time                                                          
-	seenTTL   time.Duration
-	lastClean time.Time
+	marketChanged func()
+	nodes         []string
+	signal        chan struct{}                                                                                  
+	events        chan nodeEventMsg
+	dialer        *websocket.Dialer
+	ctx           context.Context
+	cancel        context.CancelFunc
+	wg            sync.WaitGroup
+	seenMu        sync.Mutex
+	seen          map[string]time.Time                                                          
+	seenTTL       time.Duration
+	lastClean     time.Time
 
 	connsMu  sync.Mutex
 	conns    map[*websocket.Conn]struct{}
@@ -182,6 +184,12 @@ func (c *nodeEventsClient) runOnce(url string) (time.Duration, bool, error) {
 			continue
 		}
 		gotMsg = true
+		if msg.Type == queryevents.MarketPreviewEvent {
+			if c.marketChanged != nil {
+				c.marketChanged()
+			}
+			continue
+		}
 		if c.shouldIgnore(msg) {
 			continue
 		}

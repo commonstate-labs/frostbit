@@ -34,11 +34,13 @@ func (s *server) handleMarketOrientation(w http.ResponseWriter, r *http.Request)
 		writeJSONStatus(w, http.StatusBadRequest, APIError{Error: err.Error()})
 		return
 	}
-	node := s.pickNode(query.Get("node"))
+	rawNode := query.Get("node")
+	node := s.pickNode(rawNode)
 	if node == "" {
 		writeJSONStatus(w, http.StatusBadRequest, APIError{Error: "missing or disallowed node parameter"})
 		return
 	}
+	iconNode := tokenIconNodeParam(rawNode, node)
 	query.Del("node")
 	endpoint := url.URL{Scheme: "https", Host: node, Path: "/market/orientation", RawQuery: query.Encode()}
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, endpoint.String(), nil)
@@ -67,7 +69,7 @@ func (s *server) handleMarketOrientation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	for i, token := range result.Tokens {
-		result.Tokens[i] = tokenWithIconURL(node, token)
+		result.Tokens[i] = tokenWithIconURL(iconNode, token)
 	}
 	writeJSON(w, result)
 }

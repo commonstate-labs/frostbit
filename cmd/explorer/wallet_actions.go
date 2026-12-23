@@ -81,6 +81,19 @@ func (s *server) handleWalletActionPrepare(w http.ResponseWriter, r *http.Reques
 		walletWitnessError(w, http.StatusBadGateway, "could not read finalized height")
 		return
 	}
+	if !protocol.V11Active(s.chainID, height.GetLastAcceptedHeight()+1) {
+		isV11 := strings.HasPrefix(req.Action, "session_") || protocol.IsCanonicalPQAddress(strings.TrimSpace(req.Account))
+		for _, v := range req.Fields {
+			if isV11 || protocol.IsCanonicalPQAddress(strings.TrimSpace(v)) {
+				isV11 = true
+				break
+			}
+		}
+		if isV11 {
+			walletWitnessError(w, http.StatusBadRequest, "v1.1 features are not active at this chain or block height")
+			return
+		}
+	}
 	intent.ValidUntilHeight = strconv.FormatUint(height.GetLastAcceptedHeight()+pb.Local20WitnessStakeWindow, 10)
 	if _, err := txverify.WalletActionDigestForChain(s.chainID, intent); err != nil {
 		walletWitnessError(w, http.StatusBadGateway, err.Error())
@@ -135,7 +148,12 @@ func (s *server) handleWalletActionSubmit(w http.ResponseWriter, r *http.Request
 		}
 	}
 	txID := tx.GetTxId()
+	result := map[string]string{"tx_id": txID}
 	until, latest := pb.TxLastValidHeight(tx), height.GetLastAcceptedHeight()
+	if latest == ^uint64(0) || (txverify.IsV11GatedTransaction(tx) && !protocol.V11Active(s.chainID, latest+1)) {
+		walletWitnessError(w, http.StatusBadRequest, "v1.1 features are not active at this chain or block height")
+		return
+	}
 	if until <= latest || until-latest > pb.Local20WitnessStakeWindow {
 		if !s.knownLocal20WalletTx(ctx, req.Node, txID) {
 			walletWitnessError(w, http.StatusConflict, "wallet action expired or outside the Local20 validity window")
@@ -147,12 +165,17 @@ func (s *server) handleWalletActionSubmit(w http.ResponseWriter, r *http.Request
 			walletWitnessError(w, http.StatusInternalServerError, "could not encode wallet action")
 			return
 		}
-		if err := s.relayWalletTx(ctx, req.Node, raw); err != nil && !s.knownLocal20WalletTx(ctx, req.Node, txID) {
+		ticket, err := s.relayWalletWithPreview(ctx, req.Node, raw, tx.GetOrderTx() != nil || tx.GetFutureOrderTx() != nil || tx.GetFutureOrderCancelTx() != nil)
+		if err != nil && !s.knownLocal20WalletTx(ctx, req.Node, txID) {
 			walletWitnessError(w, http.StatusConflict, err.Error())
 			return
 		}
+		if ticket != "" {
+			w.Header().Set("Cache-Control", "no-store")
+			result["preview_ticket"] = ticket
+		}
 	}
-	writeJSON(w, map[string]string{"tx_id": txID})
+	writeJSON(w, result)
 }
 
 func (s *server) validateWalletWitnessPassEvidence(ctx context.Context, node string, intent txverify.Local20WalletActionIntent) (*pb.HeightResponse, int, string) {

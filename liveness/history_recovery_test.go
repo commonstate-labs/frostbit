@@ -2,6 +2,7 @@ package liveness
 
 import (
 	"dex/keys"
+	statedb "dex/stateDB"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,6 +77,9 @@ func TestReloadFromDBCheckedLivenessPreservesStateOnReadOrDecodeFailure(t *testi
 	}{
 		{"global_read", func(s *recoveryLivenessStore) { s.getError[keys.KeyLivenessGlobal()] = failure }},
 		{"miner_read", func(s *recoveryLivenessStore) { s.getError[keys.KeyLivenessMiner(1)] = failure }},
+		{"unrelated_not_found", func(s *recoveryLivenessStore) {
+			s.getError[keys.KeyLivenessMiner(1)] = errors.New(statedb.ErrNotFound.Error())
+		}},
 		{"counter_read", func(s *recoveryLivenessStore) { s.getError[keys.KeyLivenessCounter(1)] = failure }},
 		{"report_scan", func(s *recoveryLivenessStore) { s.scanError = failure }},
 		{"global_decode", func(s *recoveryLivenessStore) { s.Set(keys.KeyLivenessGlobal(), []byte("{")) }},
@@ -115,25 +119,40 @@ func TestReloadFromDBCheckedLivenessMissingRowsAndLegacyCompatibility(t *testing
 	                                                                            
 	store.Del(keys.KeyLivenessMiner(1))
 	store.Del(keys.KeyLivenessCounter(1))
-	checked := NewTracker(defaultTestCfg())
-	checked.db = store
-	if err := checked.ReloadFromDBChecked(); err != nil {
-		t.Fatal(err)
-	}
 	legacy := NewTracker(defaultTestCfg())
 	legacy.db = store
 	legacy.ReloadFromDB()
-	if livenessRecoverySnapshot(checked) != livenessRecoverySnapshot(legacy) {
-		t.Fatal("successful reconstruction diverged from legacy")
+	for _, tc := range []struct {
+		name    string
+		missing error
+	}{
+		{"pebble", pebble.ErrNotFound},
+		{"state", statedb.ErrNotFound},
+		{"wrapped_state", fmt.Errorf("read: %w", statedb.ErrNotFound)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store.getError[keys.KeyLivenessMiner(1)] = tc.missing
+			store.getError[keys.KeyLivenessCounter(1)] = tc.missing
+			checked := NewTracker(defaultTestCfg())
+			checked.db = store
+			if err := checked.ReloadFromDBChecked(); err != nil {
+				t.Fatal(err)
+			}
+			if livenessRecoverySnapshot(checked) != livenessRecoverySnapshot(legacy) {
+				t.Fatal("successful reconstruction diverged from legacy")
+			}
+			checked.db = &recoveryLivenessStore{mockStore: newMockStore(), getError: map[string]error{
+				keys.KeyLivenessGlobal(): tc.missing,
+			}}
+			if err := checked.ReloadFromDBChecked(); err != nil {
+				t.Fatalf("empty initial store is legal: %v", err)
+			}
+		})
 	}
 	store.getError[keys.KeyLivenessGlobal()] = errors.New("legacy tolerated error")
 	legacy.ReloadFromDB()                                                
 	if legacy.nextIndex != 0 {
 		t.Fatal("legacy reset semantics changed")
-	}
-	checked.db = &recoveryLivenessStore{mockStore: newMockStore(), getError: map[string]error{}}
-	if err := checked.ReloadFromDBChecked(); err != nil {
-		t.Fatalf("empty initial store is legal: %v", err)
 	}
 }
 

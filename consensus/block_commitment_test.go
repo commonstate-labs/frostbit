@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"dex/pb"
 	"dex/txpool"
+	"dex/types"
 	"strings"
 	"testing"
 
@@ -134,6 +135,21 @@ func TestRemoveCachedBlockDeletesUnsealedPayload(t *testing.T) {
 	RemoveCachedBlock(blockID)
 	if _, ok := GetCachedBlock(blockID); ok {
 		t.Fatal("unsealed payload should be removed")
+	}
+}
+
+func TestProposalDBBlockPreservesTimestampAndCommitment(t *testing.T) {
+	txs := []*pb.AnyTx{commitmentTestTx("tx-ts")}
+	header := types.BlockHeader{
+		Height: 42, ParentID: "parent-41", Timestamp: 1797500123, Proposer: "7", Miner: "v1_node_7",
+		Window: 1, StateRoot: string(bytes.Repeat([]byte{0x33}, 32)), TxHash: txpool.ComputeTxsHash(txs),
+	}
+	block := proposalDBBlock(header, header.ComputeIDForChain(pb.GetDefaultChainID()), []byte{0xaa}, txs, nil)
+	if block.Header.Timestamp != header.Timestamp {
+		t.Fatalf("proposalDBBlock timestamp = %d, want %d", block.Header.Timestamp, header.Timestamp)
+	}
+	if err := ValidateBlockCommitment(block); err != nil {
+		t.Fatalf("proposalDBBlock failed commitment check: %v", err)
 	}
 }
 

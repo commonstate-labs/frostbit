@@ -12,7 +12,6 @@ import (
 
 	"dex/frost/runtime/planning"
 	"dex/pb"
-	"dex/txverify"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -264,7 +263,10 @@ func (w *WithdrawWorker) getOrBuildWithdrawSignedTx(job *planning.Job, signedPkg
 	}
 
 	anyTx := &pb.AnyTx{Content: &pb.AnyTx_FrostWithdrawSignedTx{FrostWithdrawSignedTx: withdrawSignedTx}}
-	if _, err := txverify.SignWithSigner(anyTx, w.localIdentity); err != nil {
+	if w.localIdentity == nil {
+		return nil, fmt.Errorf("sign withdraw tx envelope: missing local identity")
+	}
+	if _, err := w.localIdentity.SignAnyTx(anyTx); err != nil {
 		return nil, fmt.Errorf("sign withdraw tx envelope: %w", err)
 	}
 

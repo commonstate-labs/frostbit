@@ -123,7 +123,7 @@ describe('deposit configuration selection isolation', () => {
     const route = reactive({ node: 'node-1', initialRechargeAsset: bnbUSDT.address })
     const root = mount(route); await flush()
     expect(root.querySelector('[role="alert"]')?.textContent).toContain(en.bridge.rechargeAssetUnavailable)
-    expect(root.querySelector('a[href="#bridge"]')?.textContent).toBe(en.bridge.rechargeChooseAsset)
+    expect(root.querySelector('a[href="/bridge"]')?.textContent).toBe(en.bridge.rechargeChooseAsset)
     expect(root.querySelector('.fetch-btn')).toBeNull()
     expect(root.querySelector('[data-testid="btc-min-recharge"]')).toBeNull()
     expect(mocks.fetch).not.toHaveBeenCalled()

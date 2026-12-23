@@ -122,6 +122,10 @@ func defaultPeerGateConfigBase() PeerGateConfig {
 			"/frost/dkg/list": 1000, "/witness/requests": 1000, "/witness/list": 1000,
 			"/trades": 1000, "/gettoken": 1000, "/frost/config": 500,
 			"/frost/signed_package": 500, "/gettokenregistry": 500, "/orderbook": 300,
+			"/gov/params": 500, "/gov/proposals": 500, "/gov/proposal": 500,
+			"/session/list": 500, "/session/get": 500,
+			"/oracle/markets": 500, "/oracle/feeds": 500,
+			"/buyback/summary": 500, "/buyback/history": 500,
 			                  
 			"/status": 200, "/block/timing": 200, "/nodes": 200, "/discovery/miner_ips": 200, "/put": 100,
 			"/frost/health": 100, "/frost/metrics": 100, "/logs": 50,
@@ -155,6 +159,25 @@ type Config struct {
 	PeerGate         PeerGateConfig                                           
 	Diagnostics      DiagnosticsConfig                     
 	Arbitrage        arbitrage.EngineConfig                                                                
+	Oracle           OracleConfig                                                                                                  
+}
+
+                                                                                        
+type OracleConfig struct {
+	Enabled        bool          `json:"enabled"`
+	Region         string        `json:"region"`                                          
+	PollInterval   time.Duration `json:"poll_interval"`               
+	MaxConcurrency int           `json:"max_concurrency"`                                                
+}
+
+                                                                                                                   
+func DefaultOracleConfig() OracleConfig {
+	return OracleConfig{
+		Enabled:        true,
+		Region:         "global",
+		PollInterval:   1 * time.Second,                                                                                     
+		MaxConcurrency: 24,
+	}
 }
 
                                                                       
@@ -611,6 +634,7 @@ func defaultConfigBase() *Config {
 		PeerGate:    defaultPeerGateConfigBase(),
 		Diagnostics: DiagnosticsConfig{DumpCertEvidence: false},
 		Arbitrage:   arbitrage.DefaultConfig(),
+		Oracle:      DefaultOracleConfig(),
 	}
 }
 

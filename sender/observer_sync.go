@@ -113,6 +113,14 @@ func (t *observerSyncTransport) RoundTrip(req *http.Request) (*http.Response, er
 	return t.Transport.RoundTrip(out)
 }
 
+                                                                                             
+func (sm *SenderManager) HasObserverSyncPeers() bool { return sm != nil && len(sm.observerSyncPeers) > 0 }
+
+                                                                                 
+func (sm *SenderManager) IsObserverSyncPeer(endpoint string) bool {
+	return sm != nil && endpoint != "" && sm.observerSyncPeers[endpoint] != nil
+}
+
                                                                         
                                                                    
 func (sm *SenderManager) syncReadClient(endpoint, path string) *http.Client {

@@ -9,20 +9,22 @@ import { bridgeSourceForAddress, assetDisplayLabel, assetIdentityLabel, assetMet
 import { bridgeRechargeHash, bridgeWithdrawHash, isBridgeAssetRouteID } from '../bridgeRechargeRoute'
 import { detailRouteHref } from '../detailRoutes'
 import { baseHttp } from '../explorerStore'
-import { activeWalletChainId, activeWalletNetworkName, isLocal20Node, local20Network } from '../local20Network'
-import { getLocal20WalletName, importLocal20Assets, local20ChainId, local20Wallet, local20WalletErrorMessage, type Local20ImportAsset, type Local20WalletID } from '../local20Wallet'
+import { activeWalletChainHex, activeWalletChainId, activeWalletNetworkName, getLocal20Network, isLocal20Node } from '../local20Network'
+import { getLocal20WalletName, importLocal20Assets, local20Wallet, local20WalletErrorMessage, type Local20ImportAsset, type Local20WalletID } from '../local20Wallet'
 import { evaluateAccountRentBanner } from '../rentWarning'
 import type { AccountInfo, TokenBalance } from '../types'
 import { fmtAmt } from '../utils'
 import AssetIcon from './AssetIcon.vue'
 import AssetTransferDialog from './AssetTransferDialog.vue'
+import SessionKeyPanel from './SessionKeyPanel.vue'
 
 const props = defineProps<{ node: string }>()
+const emit = defineEmits<{ 'open-futures': [] }>()
 const { locale } = useI18n()
 const zh = computed(() => locale.value.startsWith('zh'))
-const gatewayOrigin = local20Network?.rpcOrigin
-const walletNetworkName = activeWalletNetworkName()
-const isLocal20Chain = activeWalletChainId() === 50120
+const gatewayOrigin = computed(() => getLocal20Network()?.rpcOrigin)
+const walletNetworkName = computed(() => activeWalletNetworkName())
+const isLocal20Chain = computed(() => activeWalletChainId() === 50120)
 
 interface ImportAsset {
   assetId: string
@@ -58,7 +60,7 @@ const transfer = shallowRef<{
 const text = (chinese: string, english: string) => zh.value ? chinese : english
 const isLocalBackend = computed(() => !baseHttp() || baseHttp() === window.location.origin)
 const isLocalNode = computed(() => isLocalBackend.value && isLocal20Node(props.node))
-const onLocalChain = computed(() => local20Wallet.chainId === local20ChainId)
+const onLocalChain = computed(() => local20Wallet.chainId === activeWalletChainHex())
 const canRead = computed(() => isLocalNode.value && onLocalChain.value)
 const connectedWallet = computed(() => {
   const id = local20Wallet.walletId
@@ -73,15 +75,18 @@ function validImage(image: unknown): image is string {
   if (typeof image !== 'string') return false
   try {
     const url = new URL(image)
-    return !url.username && !url.password && (url.origin === gatewayOrigin || url.origin === window.location.origin)
+    return !url.username && !url.password && (url.origin === gatewayOrigin.value || url.origin === window.location.origin)
   } catch { return false }
 }
 
-const registryController = new AbortController()
-async function loadRegistry() {
-  if (!gatewayOrigin) return
+let registryController: AbortController | undefined
+async function loadRegistry(origin: string) {
+  registryController?.abort()
+  const controller = new AbortController()
+  registryController = controller
+  registryError.value = false
   try {
-    const response = await fetch(`${gatewayOrigin}/api/local-assets`, { signal: registryController.signal, credentials: 'omit' })
+    const response = await fetch(`${origin}/api/local-assets`, { signal: controller.signal, credentials: 'omit' })
     if (!response.ok) throw new Error(String(response.status))
     const body: { chainId?: number; assets?: ImportAsset[] } = await response.json()
     if (body.chainId !== activeWalletChainId() || !Array.isArray(body.assets) || body.assets.length > 100) throw new Error('Invalid wallet asset registry')
@@ -94,14 +99,17 @@ async function loadRegistry() {
         || typeof asset.sourceChain !== 'string' || entries.has(asset.assetId)) throw new Error('Invalid Local20 asset')
       entries.set(asset.assetId, { ...asset, image: validImage(asset.image) ? asset.image : undefined })
     }
-    if (!registryController.signal.aborted) registry.value = entries
+    if (!controller.signal.aborted) registry.value = entries
   } catch {
-    if (!registryController.signal.aborted) registryError.value = true
+    if (!controller.signal.aborted) registryError.value = true
   }
 }
-void loadRegistry()
+watch(gatewayOrigin, origin => {
+  if (origin) void loadRegistry(origin)
+  else { registryController?.abort(); registry.value = new Map(); registryError.value = false }
+}, { immediate: true })
 onUnmounted(() => {
-  registryController.abort()
+  registryController?.abort()
   activeBatch.value?.controller.abort()
   transfer.value?.controller.abort()
 })
@@ -112,7 +120,7 @@ watch(accountContext, () => {
   activeBatch.value?.controller.abort()
   closeTransfer()
 }, { flush: 'sync' })
-watch(() => [...accountContext.value, reload.value] as const,
+watch(() => [...accountContext.value, canRead.value, reload.value] as const,
   async ([address, , , node], _previous, onCleanup) => {
     const generation = ++balanceGeneration
     const controller = new AbortController()
@@ -383,6 +391,8 @@ async function watchAllAssets() {
     <AssetTransferDialog v-if="transfer" :asset-id="transfer.assetId" :title="transfer.title" :decimals="transfer.decimals"
       :balance="transfer.balance" :fb-balance="transfer.fbBalance" :node="node" :signal="transfer.controller.signal"
       :account="account" @close="closeTransfer" @submitted="reload++" />
+    <SessionKeyPanel v-if="local20Wallet.address && canRead" :node="node" :owner="local20Wallet.address"
+      :disabled="!connectedWallet || importing" @changed="reload++" @open-futures="emit('open-futures')" />
   </section>
 </template>
 
@@ -424,15 +434,29 @@ async function watchAllAssets() {
 .deposit-catalog ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .deposit-catalog li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 12px; border: 1px solid #263345; border-radius: 8px; background: #0f172a; }
 @media (max-width: 780px) {
-  .my-assets { padding: 14px 10px; }
+  .my-assets { padding: 4px 0; }
+  .assets-header { gap: 8px; margin-bottom: 10px; }
+  .assets-header h2 { font-size: 1.08rem; }
+  .account-address { margin-top: 2px; font-size: 0.72rem; }
+  .panel-message { margin-bottom: 8px; font-size: 0.78rem; }
+  .rent-status-banner { margin-bottom: 8px; padding: 6px 9px; font-size: 0.75rem; line-height: 1.4; }
+  .asset-table { border-radius: 10px; }
   .asset-columns { display: none; }
-  .asset-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 14px; }
-  .asset-row .asset-locks { grid-column: 1 / -1; }
-  .asset-row .asset-identity { grid-column: 1 / -1; }
-  .held-actions { grid-column: 1 / -1; }
-  .held-actions .asset-button { display: inline-flex; align-items: center; gap: 5px; min-height: 40px; }
+  .asset-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; padding: 8px 10px; font-size: 0.82rem; }
+  .asset-row .asset-locks { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; font-size: 0.76rem; }
+  .asset-row .asset-locks .mobile-label { margin-bottom: 0; }
+  .asset-row .asset-identity { grid-column: 1 / -1; gap: 7px; }
+  .asset-identity small { font-size: 0.7rem; margin-top: 0; }
+  .held-actions { grid-column: 1 / -1; gap: 5px; }
+  .held-actions .asset-button { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 4px 8px; font-size: 0.74rem; }
   .mobile-action-label { display: inline; }
-  .mobile-label { display: block; color: #94a3b8; margin-bottom: 3px; font-size: .78rem; }
-  .deposit-catalog ul { grid-template-columns: minmax(0, 1fr); }
+  .mobile-label { display: block; color: #94a3b8; margin-bottom: 1px; font-size: 0.66rem; }
+  .deposit-catalog { margin-top: 12px; }
+  .deposit-catalog h3 { margin-bottom: 6px; font-size: 0.92rem; }
+  .deposit-catalog ul { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .deposit-catalog li { padding: 7px 8px; gap: 6px; flex-wrap: nowrap; }
+  .deposit-catalog .asset-identity { gap: 6px; }
+  .deposit-catalog .asset-identity strong { font-size: 0.78rem; }
+  .deposit-catalog .asset-button { min-height: 30px; padding: 4px 6px; }
 }
 </style>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { frostDkgIncompleteParticipants, frostHandoverPresentation, frostHandoverRemainingBlocks } from './frostHandoverUi'
+import { frostDkgIncompleteParticipants, frostHandoverPresentation, frostHandoverRemainingBlocks, isRetiredVaultEntry } from './frostHandoverUi'
 import type { DKGProgress, DKGSession } from './types'
 
 function session(overrides: Partial<DKGSession> = {}): DKGSession {
@@ -45,5 +45,18 @@ describe('frost handover diagnostics', () => {
       ],
     }
     expect(frostDkgIncompleteParticipants(session({ dkg_status: 'SHARING' }), progress).map(item => item.address)).toEqual(['b'])
+  })
+
+  it('identifies retired vaults with vault_status taking precedence over lifecycle', () => {
+    expect(isRetiredVaultEntry({ vault_status: 'RETIRED', lifecycle: 'ACTIVE' })).toBe(true)
+    expect(isRetiredVaultEntry({ vault_status: ' retired ', lifecycle: 'DRAINING' })).toBe(true)
+    expect(isRetiredVaultEntry({ vault_status: 'ACTIVE', lifecycle: 'RETIRED' })).toBe(false)
+    expect(isRetiredVaultEntry({ vault_status: 'DRAINING_OUT', lifecycle: 'RETIRED' })).toBe(false)
+    expect(isRetiredVaultEntry({ vault_status: 'KEY_READY', lifecycle: 'RETIRED' })).toBe(false)
+    expect(isRetiredVaultEntry({ vault_status: 'PENDING', lifecycle: 'RETIRED' })).toBe(false)
+    expect(isRetiredVaultEntry({ vault_status: '   ', lifecycle: 'retired' })).toBe(true)
+    expect(isRetiredVaultEntry({ lifecycle: 'RETIRED' })).toBe(true)
+    expect(isRetiredVaultEntry({ lifecycle: 'DRAINING' })).toBe(false)
+    expect(isRetiredVaultEntry({})).toBe(false)
   })
 })

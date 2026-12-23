@@ -25,7 +25,7 @@ func TestHandleFutureMyOrdersUsesPairStatusHeightIndex(t *testing.T) {
 	dbMgr.InitWriteQueue(128, time.Hour)
 	hm := &HandlerManager{dbManager: dbMgr}
 
-	owner := "alice"
+	owner := "0x0000000000000000000000000000000000000a11"
 	for i := 0; i < 220; i++ {
 		putFutureOrderHistory(t, dbMgr, &pb.FutureOrderState{
 			OrderId: fmt.Sprintf("0x%064x", i), Owner: owner, OwnerAddress: owner,
@@ -47,7 +47,7 @@ func TestHandleFutureMyOrdersUsesPairStatusHeightIndex(t *testing.T) {
 		t.Fatalf("force flush: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/future/myorders?address=alice&pair="+assetid.FB+"_"+assetid.ETHUSDT+"&status=filled&limit=1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/future/myorders?address="+owner+"&pair="+assetid.FB+"_"+assetid.ETHUSDT+"&status=filled&limit=1", nil)
 	rec := httptest.NewRecorder()
 	hm.HandleFutureMyOrders(rec, req)
 	if rec.Code != http.StatusOK {
@@ -61,7 +61,7 @@ func TestHandleFutureMyOrdersUsesPairStatusHeightIndex(t *testing.T) {
 		t.Fatalf("orders=%+v", resp.Orders)
 	}
 
-	allPairsReq := httptest.NewRequest(http.MethodGet, "/future/myorders?address=alice&status=all&limit=1", nil)
+	allPairsReq := httptest.NewRequest(http.MethodGet, "/future/myorders?address="+owner+"&status=all&limit=1", nil)
 	allPairsRec := httptest.NewRecorder()
 	hm.HandleFutureMyOrders(allPairsRec, allPairsReq)
 	var allPairs FutureMyOrdersResponse
@@ -70,6 +70,28 @@ func TestHandleFutureMyOrdersUsesPairStatusHeightIndex(t *testing.T) {
 	}
 	if len(allPairs.Orders) != 1 || allPairs.Orders[0].CreateHeight != 301 {
 		t.Fatalf("owner-wide orders=%+v", allPairs.Orders)
+	}
+
+	                                               
+	for _, tc := range []struct {
+		method string
+		target string
+		want   int
+	}{
+		{http.MethodPost, "/future/myorders?address=" + owner, http.StatusMethodNotAllowed},
+		{http.MethodGet, "/future/myorders?address=alice", http.StatusBadRequest},
+		{http.MethodGet, "/future/myorders?address=" + owner + "&status=bogus", http.StatusBadRequest},
+	} {
+		w := httptest.NewRecorder()
+		hm.HandleFutureMyOrders(w, httptest.NewRequest(tc.method, tc.target, nil))
+		if w.Code != tc.want {
+			t.Fatalf("%s %s status=%d want=%d", tc.method, tc.target, w.Code, tc.want)
+		}
+	}
+	badSpot := httptest.NewRecorder()
+	hm.HandleMyOrders(badSpot, httptest.NewRequest(http.MethodGet, "/myorders?address="+owner+"&status=bogus", nil))
+	if badSpot.Code != http.StatusBadRequest {
+		t.Fatalf("spot invalid status=%d want=400", badSpot.Code)
 	}
 }
 

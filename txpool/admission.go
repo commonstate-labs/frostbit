@@ -1,6 +1,7 @@
 package txpool
 
 import (
+	"bytes"
 	"dex/assetid"
 	"dex/db"
 	frostruntime "dex/frost/runtime"
@@ -25,6 +26,8 @@ const guardianAdmissionBucket = "__frost_guardian__"
 
                                                                                                          
 type pendingAdmission struct {
+	market            bool
+	previewTicket     string
 	owner             string
 	nonce             uint64
 	fee               *big.Int
@@ -305,6 +308,12 @@ func (p *TxPool) admitPendingLocked(tx *pb.AnyTx, state admissionState, now time
 }
 
 func (p *TxPool) trackAdmissionLocked(txID string, entry *pendingAdmission) {
+	if entry.market {
+		p.marketOrders++
+	}
+	if p.marketOrders > 0 {
+		p.marketRevision.Add(1)
+	}
 	account := p.pendingAccounts[entry.owner]
 	if account == nil {
 		account = &pendingAccount{txs: make(map[string]*pendingAdmission), nonces: make(map[uint64]string)}
@@ -339,6 +348,12 @@ func (p *TxPool) removePendingLocked(txID string) {
 		return
 	}
 	delete(p.pendingAdmissions, txID)
+	if p.marketOrders > 0 {
+		p.marketRevision.Add(1)
+	}
+	if entry.market {
+		p.marketOrders--
+	}
 	p.pendingBytes -= entry.bytes
 	if entry.localProtocol {
 		p.localProtocolPending--
@@ -427,6 +442,79 @@ func (p *TxPool) prunePendingAccount(owner string, state admissionState, now tim
 		}
 		pLock.Unlock()
 	}
+}
+
+                                                                                                              
+func (p *TxPool) OracleRoundInterval(chainID uint64) uint64 {
+	if p != nil && p.dbManager != nil {
+		if raw, err := p.dbManager.Get(keys.KeyOracleMeta()); err == nil && len(raw) > 0 {
+			var cfg pb.OracleGlobalConfig
+			if proto.Unmarshal(raw, &cfg) == nil && cfg.RoundIntervalBlocks > 0 {
+				return cfg.RoundIntervalBlocks
+			}
+		}
+	}
+	if chainID == protocol.Local20ChainID {
+		return protocol.Local20OracleRoundIntervalBlocks
+	}
+	return protocol.ProductionOracleRoundIntervalBlocks
+}
+
+                                                                                                                                               
+func (p *TxPool) verifyOracleReportAdmission(anyTx *pb.AnyTx) error {
+	rtx := anyTx.GetOracleReportTx()
+	if rtx == nil || p == nil || p.dbManager == nil {
+		return nil
+	}
+	chainID := rtx.GetBase().GetChainId()
+	if chainID == 0 {
+		return nil
+	}
+	nextHeight := p.nextAdmissionHeight()
+	if !protocol.V11Active(chainID, nextHeight) {
+		return fmt.Errorf("%w: v1.1 oracle report is not active", ErrPendingAdmission)
+	}
+	expected := protocol.OracleRoundForHeight(nextHeight, p.OracleRoundInterval(chainID))
+	if rtx.Round < expected {
+		return fmt.Errorf("%w: stale oracle report round %d < expected %d", ErrPendingAdmission, rtx.Round, expected)
+	}
+	if rtx.Round > expected+1 {
+		return fmt.Errorf("%w: future oracle report round %d > expected %d+1", ErrPendingAdmission, rtx.Round, expected)
+	}
+	return nil
+}
+
+func (p *TxPool) verifySessionAdmission(anyTx *pb.AnyTx) error {
+	if p == nil || p.dbManager == nil || anyTx == nil || anyTx.GetBase() == nil {
+		return fmt.Errorf("%w: state reader unavailable for session tx", ErrPendingAdmission)
+	}
+	base := anyTx.GetBase()
+	sid, ok := protocol.SessionIDFromAddress(base.FromAddress)
+	if !ok {
+		return nil
+	}
+	nextHeight := p.nextAdmissionHeight()
+	if base.ChainId != 0 && !protocol.V11Active(base.ChainId, nextHeight) {
+		return fmt.Errorf("%w: v1.1 session key is not active", ErrPendingAdmission)
+	}
+	if !protocol.IsSessionAllowedTxKind(anyTx.GetKind()) {
+		return fmt.Errorf("%w: forbidden tx kind for session key", ErrPendingAdmission)
+	}
+	raw, err := p.dbManager.Get(keys.KeySession(sid))
+	if err != nil || len(raw) == 0 {
+		return fmt.Errorf("%w: session not found", ErrPendingAdmission)
+	}
+	var rec pb.SessionRecord
+	if err := proto.Unmarshal(raw, &rec); err != nil {
+		return fmt.Errorf("%w: corrupt session record", ErrPendingAdmission)
+	}
+	if rec.Status != pb.SessionStatus_SESSION_STATUS_ACTIVE || nextHeight > rec.ExpiresAtHeight {
+		return fmt.Errorf("%w: session is inactive or expired", ErrPendingAdmission)
+	}
+	if base.PublicKeys == nil || len(base.PublicKeys.Keys) != 1 || !bytes.Equal(base.PublicKeys.Keys[int32(rec.SessionAlgo)], rec.SessionPublicKey) {
+		return fmt.Errorf("%w: session public key mismatch", ErrPendingAdmission)
+	}
+	return nil
 }
 
 func (p *TxPool) verifyGuardianSignatureAdmission(anyTx *pb.AnyTx, guardianTx *pb.FrostGuardianSignatureTx) error {

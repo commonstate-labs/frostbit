@@ -183,3 +183,167 @@ func TestExplorerStaticDocsSEORoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestExplorerStaticTieredCacheControl(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"index.html":                      "<!doctype html><title>FrostBit</title>",
+		"assets/app.abc123.js":            "console.log('ok')",
+		"docs/index.html":                 "<!doctype html><h1>Docs</h1>",
+		"docs/wallet-setup/index.html":    "<!doctype html><h1>Wallet Setup</h1>",
+		"zh/index.html":                   "<!doctype html><h1>ZH</h1>",
+		"zh/docs/index.html":              "<!doctype html><h1>文档</h1>",
+		"zh/docs/wallet-setup/index.html": "<!doctype html><h1>钱包</h1>",
+		"robots.txt":                      "User-agent: *\nAllow: /\n",
+		"sitemap.xml":                     `<?xml version="1.0" encoding="UTF-8"?><urlset/>`,
+		".well-known/security.txt":        "Contact: mailto:security@frostbit.io\n",
+		"favicon.svg":                     `<svg xmlns="http://www.w3.org/2000/svg"/>`,
+		"og-image.png":                    "\x89PNG\r\n\x1a\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const (
+		docsCC  = "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400"
+		mediaCC = "public, max-age=86400, s-maxage=86400, stale-while-revalidate=86400"
+		assetCC = "public, max-age=31536000, immutable"
+	)
+
+	h := explorerStaticHandler(dir)
+	cases := []struct {
+		path       string
+		wantStatus int
+		wantCC     string
+	}{
+		{"/", http.StatusOK, "no-cache"},
+		{"/index.html", http.StatusOK, "no-cache"},
+		{"/assets/app.abc123.js", http.StatusOK, assetCC},
+		{"/assets/missing.js", http.StatusNotFound, ""},
+		{"/docs/", http.StatusOK, docsCC},
+		{"/docs/wallet-setup/", http.StatusOK, docsCC},
+		{"/zh/", http.StatusOK, docsCC},
+		{"/zh/docs/", http.StatusOK, docsCC},
+		{"/zh/docs/wallet-setup/", http.StatusOK, docsCC},
+		{"/robots.txt", http.StatusOK, docsCC},
+		{"/sitemap.xml", http.StatusOK, docsCC},
+		{"/.well-known/security.txt", http.StatusOK, docsCC},
+		{"/favicon.svg", http.StatusOK, mediaCC},
+		{"/og-image.png", http.StatusOK, mediaCC},
+		{"/docs", http.StatusMovedPermanently, ""},
+		{"/docs/wallet-setup", http.StatusMovedPermanently, ""},
+		{"/docs/not-found/", http.StatusNotFound, ""},
+	}
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		for _, tc := range cases {
+			t.Run(method+" "+tc.path, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(method, tc.path, nil))
+				gotCC := rec.Header().Get("Cache-Control")
+				if rec.Code != tc.wantStatus || gotCC != tc.wantCC {
+					t.Fatalf("%s %s: status=%d Cache-Control=%q, want status=%d Cache-Control=%q",
+						method, tc.path, rec.Code, gotCC, tc.wantStatus, tc.wantCC)
+				}
+				if tc.wantCC != assetCC && strings.Contains(gotCC, "immutable") {
+					t.Fatalf("%s %s must not contain immutable: %q", method, tc.path, gotCC)
+				}
+			})
+		}
+	}
+}
+
+func TestExplorerStaticSPARouteAllowlist(t *testing.T) {
+	dir := t.TempDir()
+	const indexBody = `<!doctype html><title>FrostBit</title>`
+	files := map[string]string{
+		"index.html":                   indexBody,
+		"assets/app.abc123.js":         "console.log('ok')",
+		"docs/index.html":              "<!doctype html><h1>Docs</h1>",
+		"zh/docs/index.html":           "<!doctype html><h1>文档</h1>",
+		"robots.txt":                   "User-agent: *\nAllow: /\n",
+		"docs/wallet-setup/index.html": "<!doctype html><h1>Wallet</h1>",
+	}
+	for rel, content := range files {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantTag := fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(indexBody)))
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/fixture", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusAccepted) })
+	mux.Handle("/", explorerStaticHandler(dir))
+
+	spaPaths := []string{
+		"/overview", "/miner_status", "/miner_status/0xabc?tx_id=0xdef",
+		"/search", "/search/tx/0xabc",
+		"/trading", "/campaigns", "/campaigns/genesis",
+		"/withdrawals", "/recharges", "/dkg", "/dkg/btc/1",
+		"/witness_miner", "/bridge", "/bridge/recharge/ETH.USDT", "/bridge/withdraw/BTC",
+		"/recent_txs", "/tokens", "/referral", "/activity",
+		"/docs_center", "/docs_center/wallet-setup",
+		"/assets", "/protocol", "/protocol/oracle", "/protocol/governance",
+		"/tx/0x" + strings.Repeat("a", 64), "/tx/bad",
+		"/block/42", "/address/0xabc", "/recharge/req-1", "/withdraw/w-1",
+		"/migration/m-1", "/withdraw-part/job-1", "/holders/ETH.DAI", "/asset/ETH.DAI",
+	}
+	for _, p := range spaPaths {
+		t.Run("GET "+p, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+			if rec.Code != http.StatusOK || rec.Body.String() != indexBody ||
+				rec.Header().Get("Cache-Control") != "no-cache" || rec.Header().Get("ETag") != wantTag {
+				t.Fatalf("%s: got %d headers=%v body=%q", p, rec.Code, rec.Header(), rec.Body.String())
+			}
+		})
+	}
+
+	                                        
+	postRec := httptest.NewRecorder()
+	mux.ServeHTTP(postRec, httptest.NewRequest(http.MethodPost, "/assets", nil))
+	if postRec.Code != http.StatusMethodNotAllowed || postRec.Header().Get("Allow") != "GET, HEAD" {
+		t.Fatalf("POST /assets: got %d headers=%v", postRec.Code, postRec.Header())
+	}
+
+	                                                                
+	for _, tc := range []struct {
+		path string
+		code int
+	}{
+		{"/assets/", http.StatusOK},
+		{"/assets/missing.js", http.StatusNotFound},
+		{"/api/unknown", http.StatusNotFound},
+		{"/docs", http.StatusMovedPermanently},
+		{"/docs/not-found/", http.StatusNotFound},
+		{"/zh/docs/", http.StatusOK},
+		{"/tx", http.StatusNotFound},
+		{"/tx/a/b", http.StatusNotFound},
+		{"/trading/extra", http.StatusNotFound},
+		{"/trading/", http.StatusNotFound},
+		{"/bridge/invalid/ETH.USDT", http.StatusNotFound},
+		{"/bridge/recharge", http.StatusNotFound},
+		{"/dkg/btc", http.StatusNotFound},
+		{"/dkg/btc/1/extra", http.StatusNotFound},
+		{"/search/other/1", http.StatusNotFound},
+		{"/docs_center/a/b", http.StatusNotFound},
+		{"/tx/..", http.StatusTemporaryRedirect},
+		{"//trading", http.StatusTemporaryRedirect},
+	} {
+		t.Run("NEG "+tc.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			if rec.Code != tc.code || rec.Body.String() == indexBody {
+				t.Fatalf("%s: got %d body=%q; want code=%d and non-index body", tc.path, rec.Code, rec.Body.String(), tc.code)
+			}
+		})
+	}
+}

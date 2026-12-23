@@ -20,6 +20,17 @@ type PositionStore interface {
 	GetAllOpenPositions(pair string) ([]*Position, error)
 }
 
+                                                                                                                     
+type MultiPositionStore interface {
+	                                                                                                                    
+	AllocateMultiPositionID(owner, pair string, side Side, height uint64) (string, uint64, error)
+	                                                                                   
+	GetOpenPositionCount(owner, pair string, side Side) (uint64, error)
+	                                                                                                                     
+	                                                        
+	GetOpenPositionsFIFO(owner, pair string, side Side, targetQty *big.Int) ([]*Position, error)
+}
+
                                           
 type MarkPriceProvider interface {
 	                                                                            

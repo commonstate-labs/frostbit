@@ -125,5 +125,5 @@ export async function submitLocal20WalletAction(node: string, intent: WalletActi
   if (typeof result?.tx_id !== 'string' || !/^0x[0-9a-f]{64}$/.test(result.tx_id)) {
     throw new Error('The wallet response did not include a transaction ID')
   }
-  return { txId: result.tx_id, tx_id: result.tx_id }
+  return { txId: result.tx_id, tx_id: result.tx_id, previewTicket: typeof result.preview_ticket === 'string' ? result.preview_ticket : undefined }
 }

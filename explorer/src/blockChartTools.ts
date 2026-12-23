@@ -1,4 +1,5 @@
 import { registerOverlay, registerXAxis, utils, type AxisTick, type Point } from 'klinecharts'
+import { registerOracleLineIndicator } from './blockChartOracleLine'
 import { registerPriceLineOverlay } from './blockChartPriceLines'
 
 export const blockMeasureName = 'blockPriceMeasure'
@@ -116,6 +117,7 @@ let registered = false
 export function registerBlockChartTools() {
   if (registered) return
   registered = true
+  registerOracleLineIndicator()
   registerPriceLineOverlay()
   registerXAxis({
     name: blockTimeXAxisName,

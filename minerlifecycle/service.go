@@ -79,11 +79,7 @@ type sharedProjection struct {
 }
 
 func ValidAddress(address string) bool {
-	if len(address) != 42 || !strings.HasPrefix(address, "0x") || strings.ToLower(address) != address {
-		return false
-	}
-	_, err := hex.DecodeString(address[2:])
-	return err == nil
+	return protocol.IsCanonicalAccountAddress(address)
 }
 
 func ValidTxID(id string) bool {

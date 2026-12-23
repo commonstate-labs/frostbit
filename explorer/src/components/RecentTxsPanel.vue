@@ -51,6 +51,13 @@ const TX_TYPES = [
   'BurnToken',                                     
   'TransferOwnership',                                      
   'SetReferrer',                                      
+  'GovProposal',                                         
+  'GovVote',                                             
+  'SessionCreate',                                       
+  'SessionFund',                                           
+  'SessionWithdraw',                                       
+  'SessionRevoke',                                       
+  'OracleReport',                                           
 ]
 
 const selectedNode = ref('')
@@ -118,6 +125,13 @@ const TYPE_COLOR: Record<string, string> = {
   FrostWithdrawRequest: '#e879f9',
   FrostWithdrawCancel: '#94a3b8',
   FrostWithdrawClaim: '#c084fc',
+  GovProposal: '#f472b6',
+  GovVote: '#fb7185',
+  SessionCreate: '#38bdf8',
+  SessionFund: '#38bdf8',
+  SessionWithdraw: '#38bdf8',
+  SessionRevoke: '#f97316',
+  OracleReport: '#a78bfa',
   FrostWithdrawSigned: '#e879f9',
   CertSign: '#a855f7',
   FutureOrder: '#fb923c',
@@ -194,21 +208,21 @@ function isFeeRefunded(tx: RecentTxRecord): boolean {
         </thead>
         <tbody>
           <tr v-for="tx in txs" :key="tx.tx_id" class="rtp-row" @click="emit('selectTx', tx.tx_id)">
-            <td class="mono">{{ tx.height }}</td>
-            <td>
+            <td class="mono rtp-c-height" :data-label="t('recentTxs.colHeight')">{{ tx.height }}</td>
+            <td class="rtp-c-type">
               <span class="type-badge" :style="{ color: typeColor(tx.tx_type), borderColor: typeColor(tx.tx_type) + '40' }">
                 {{ txTypeLabel(tx.tx_type) }}
               </span>
             </td>
-            <td>
+            <td class="rtp-c-status">
               <span class="status-dot" :style="{ background: statusColor(tx.status) }"></span>
               <span :style="{ color: statusColor(tx.status), fontSize: '0.7rem', fontWeight: 700 }">{{ tx.status }}</span>
               <span v-if="isFeeRefunded(tx)" class="fee-refund-badge" :title="t('recentTxs.feeRefundTip')">{{ t('recentTxs.feeRefunded') }}</span>
             </td>
-            <td class="mono addr">{{ truncate(tx.from_address, 12) }}</td>
-            <td class="mono addr">{{ truncate(tx.to_address, 12) }}</td>
-            <td class="mono val">{{ tx.value || '-' }}</td>
-            <td class="mono txid" :title="tx.tx_id">{{ truncate(tx.tx_id, 16) }}</td>
+            <td class="mono addr rtp-c-from" data-label="From">{{ truncate(tx.from_address, 12) }}</td>
+            <td class="mono addr rtp-c-to" data-label="To">{{ truncate(tx.to_address, 12) }}</td>
+            <td class="mono val rtp-c-val" data-label="Value">{{ tx.value || '-' }}</td>
+            <td class="mono txid rtp-c-txid" data-label="TxID" :title="tx.tx_id">{{ truncate(tx.tx_id, 16) }}</td>
           </tr>
         </tbody>
       </table>
@@ -399,5 +413,40 @@ function isFeeRefunded(tx: RecentTxRecord): boolean {
   background: rgba(16, 185, 129, 0.08);
   vertical-align: middle;
   white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  .rtp-panel { padding: 10px; gap: 8px; border-radius: 12px; }
+  .rtp-toolbar { gap: 8px; }
+  .rtp-subtitle, .ctrl-group label { display: none; }
+  .rtp-controls { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; }
+  .ctrl-group { min-width: 0; }
+  .type-select { min-width: 0; width: 100%; }
+  .rtp-select { height: 34px; padding: 0 8px; }
+  .rtp-btn { height: 34px; padding: 0 10px; font-size: 0.78rem; justify-content: center; }
+  .rtp-table-wrap { overflow: visible; border: 0; border-radius: 0; }
+  .rtp-table, .rtp-table tbody { display: block; width: 100%; }
+  .rtp-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+  .rtp-table tbody { display: flex; flex-direction: column; gap: 7px; }
+  .rtp-row {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 5px; column-gap: 0;
+    padding: 8px 10px; border-radius: 10px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(148, 163, 184, 0.14);
+  }
+  .rtp-table td { display: block; padding: 0; white-space: normal; min-width: 0; overflow-wrap: anywhere; font-size: 0.75rem; }
+  .rtp-table td[data-label]::before {
+    content: attr(data-label); display: block; font-family: var(--font-main, sans-serif);
+    font-size: 10px; line-height: 1.2; color: #64748b; margin-bottom: 1px;
+  }
+  .rtp-c-type { order: 1; padding-right: 6px; padding-bottom: 5px; border-bottom: 1px solid rgba(148, 163, 184, 0.12); align-self: center; }
+  .rtp-c-status { order: 2; padding-left: 6px; padding-bottom: 5px; border-bottom: 1px solid rgba(148, 163, 184, 0.12); text-align: right; align-self: center; }
+  .rtp-c-height { order: 3; padding-right: 6px; }
+  .rtp-c-val { order: 4; padding-left: 6px; text-align: right; }
+  .rtp-c-from { order: 5; padding-right: 6px; }
+  .rtp-c-to { order: 6; padding-left: 6px; text-align: right; }
+  .rtp-c-txid {
+    order: 7; grid-column: 1 / -1; padding-top: 4px; border-top: 1px solid rgba(148, 163, 184, 0.08);
+    display: flex!important; justify-content: space-between; align-items: baseline; gap: 8px;
+  }
+  .rtp-c-txid::before { display: inline!important; margin-bottom: 0!important; flex-shrink: 0; }
 }
 </style>

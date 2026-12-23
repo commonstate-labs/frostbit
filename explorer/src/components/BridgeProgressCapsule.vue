@@ -48,8 +48,8 @@ function phasePercent(task: BridgeTask): number {
 }
 
 function targetHash(task: BridgeTask): string {
-  if (task.kind === 'withdraw') return task.withdrawId ? `#withdraw/${encodeURIComponent(task.withdrawId)}` : '#bridge'
-  return '#bridge'
+  if (task.kind === 'withdraw') return task.withdrawId ? `/withdraw/${encodeURIComponent(task.withdrawId)}` : '/bridge'
+  return '/bridge'
 }
 
 function openTask(task: BridgeTask) {
@@ -198,7 +198,8 @@ function shortId(task: BridgeTask): string {
 .bc-foot { display: flex; justify-content: flex-end; }
 .bc-go { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 6px; border: 1px solid rgba(148, 163, 184, 0.25); background: transparent; color: #cbd5e1; font-size: 0.72rem; cursor: pointer; }
 .bc-go.highlight { border-color: rgba(245, 158, 11, 0.65); background: rgba(245, 158, 11, 0.18); color: #fde68a; font-weight: 600; }
-@media (max-width: 720px) {
-  .bridge-capsule-wrap { right: 10px; bottom: 10px; }
+@media (max-width: 768px) {
+  .bridge-capsule-wrap { right: 12px; bottom: calc(72px + env(safe-area-inset-bottom)); }
+  .bridge-capsule-drawer { max-height: calc(100dvh - 170px); }
 }
 </style>

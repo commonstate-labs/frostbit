@@ -23,7 +23,7 @@ beforeEach(() => {
   mocks.nodes.mockResolvedValue({ nodes: ['node-0:6000'], count: 1, base_port: 6000 })
   mocks.unexpectedFetch.mockRejectedValue(new Error('Unexpected extra request'))
   vi.stubGlobal('fetch', mocks.unexpectedFetch)
-  history.replaceState(null, '', '/#overview')
+  history.replaceState(null, '', '/overview')
   root = document.createElement('div')
   document.body.append(root)
   app = createApp(ExplorerApp)
@@ -48,8 +48,10 @@ it('shows locale-matched whitepaper video links in More menu and closes popover 
 
   await openMore()
   const zhLinks = resourceLinks()
-  expect(zhLinks.map(a => a.textContent?.trim())).toEqual(['官方博客', '技术白皮书', '白皮书解读视频', 'GitHub 仓库'])
-  const zhVideo = zhLinks[2]
+  expect(zhLinks.map(a => a.textContent?.trim())).toEqual(['文档中心', '官方博客', '技术白皮书', '白皮书解读视频', 'GitHub 仓库'])
+  expect(zhLinks[0].getAttribute('href')).toBe('/docs_center')
+  expect(zhLinks[0].getAttribute('target')).toBeNull()
+  const zhVideo = zhLinks[3]
   expect(zhVideo.getAttribute('href')).toBe('https://www.youtube.com/watch?v=N6YDcq_SE0Y')
   expect(zhVideo.getAttribute('target')).toBe('_blank')
   expect(zhVideo.getAttribute('rel')).toBe('noopener noreferrer')
@@ -59,8 +61,8 @@ it('shows locale-matched whitepaper video links in More menu and closes popover 
   await flush()
   if (!root.querySelector('.more-pop')) await openMore()
   const enLinks = resourceLinks()
-  expect(enLinks.map(a => a.textContent?.trim())).toEqual(['Blog', 'Whitepaper', 'Whitepaper Video', 'GitHub'])
-  const enVideo = enLinks[2]
+  expect(enLinks.map(a => a.textContent?.trim())).toEqual(['Docs', 'Blog', 'Whitepaper', 'Whitepaper Video', 'GitHub'])
+  const enVideo = enLinks[3]
   expect(enVideo.getAttribute('href')).toBe('https://www.youtube.com/watch?v=mDWFXoIRVmU')
 
   enVideo.addEventListener('click', e => e.preventDefault())

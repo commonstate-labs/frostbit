@@ -111,6 +111,7 @@ const btcPolicy = ref<BTCIsolationPolicy | null>(null)
 const btcPolicyError = ref('')
 async function loadBTCPolicy() {
   const node = props.node
+  if (!node) { btcPolicy.value = null; btcPolicyError.value = ''; return null }
   try {
     const policy = await fetchBTCIsolationPolicy(node)
     if (node === props.node) { btcPolicy.value = policy; btcPolicyError.value = '' }
@@ -510,7 +511,7 @@ async function loadHistory() {
   historySync.value = undefined
   historyRewardError.value = ''
   clearHistoryExternalMonitoring()
-  if (!wallet.connected || !address) {
+  if (!wallet.connected || !address || !props.node) {
     historyTxs.value = []
     return
   }
@@ -1074,10 +1075,11 @@ async function submitRecharge() {
   rLoading.value = true
   rResult.value = ''
   const node = props.node
+  const owner = wallet.address
   const context = depositAddressContext.value
   const info = depositInfo.value
   const proof = !isBTCRecharge.value ? routedProof.value : null
-  const current = () => !disposed && context === depositAddressContext.value && info === depositInfo.value &&
+  const current = () => !disposed && owner === wallet.address && context === depositAddressContext.value && info === depositInfo.value &&
     (isBTCRecharge.value || proof === routedProof.value)
   try {
     const amountRaw = proof?.amount || toRawAmt(rAmount.value, selectedTokenDecimals(rTokenAddress.value) ?? 8)
@@ -1115,7 +1117,7 @@ async function submitRecharge() {
         witnessRequestId: String(res.txId),
         nativeTxHash: proof?.hash || rNativeTxHash.value,
         phase: 'witnessing',
-      })
+      }, { expectedOwner: owner })
     }
     rResult.value = t('bridge.depositBroadcast') + (res?.txId ? t('bridge.txIdSuffix', { id: res.txId }) : '')
     rNativeTxHash.value = ''
@@ -1190,6 +1192,7 @@ async function submitWithdraw() {
   if (selectedWithdrawToken.value.native_contract && !withdrawMetadataReady.value) return alert(t('bridge.withdrawIdentifyHint'))
   wLoading.value = true
   wResult.value = ''
+  const owner = wallet.address
   const context = requestStorageKey.value
   const token = selectedWithdrawToken.value
   const displayAmount = String(wAmount.value)
@@ -1242,7 +1245,7 @@ async function submitWithdraw() {
         amountText: `${summary.amount} ${summary.asset}`,
         requestTxId: String(res.txId),
         phase: 'submitted',
-      })
+      }, { expectedOwner: owner })
     }
     wToAddress.value = ''
     wAmount.value = ''
@@ -1293,77 +1296,81 @@ async function submitWithdraw() {
     <div v-if="(mode === 'recharge' && pendingRecharge) || (mode === 'withdraw' && pendingWithdraw)" class="form-card">
       <p v-if="targetStatus === 'unavailable'" role="alert">
         {{ t(mode === 'withdraw' ? 'bridge.withdrawAssetUnavailable' : 'bridge.rechargeAssetUnavailable') }}
-        <a class="recharge-asset-recovery" href="#bridge">{{ t(mode === 'withdraw' ? 'bridge.withdrawChooseAsset' : 'bridge.rechargeChooseAsset') }}</a>
+        <a class="recharge-asset-recovery" href="/bridge">{{ t(mode === 'withdraw' ? 'bridge.withdrawChooseAsset' : 'bridge.rechargeChooseAsset') }}</a>
       </p>
       <p v-else role="status">{{ t(mode === 'withdraw' ? 'bridge.withdrawAssetLoading' : 'bridge.rechargeAssetLoading') }}</p>
     </div>
-    <div v-else-if="mode === 'recharge'" class="form-card">
-      <div class="form-title">
+    <div v-else-if="mode === 'recharge'" class="form-card recharge-card">
+      <div class="form-title recharge-title">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
-        {{ t('bridge.depositTitle') }}
+        <span>{{ t('bridge.depositTitle') }}</span>
       </div>
 
       <p v-if="isBTCRecharge" class="notice amber" data-testid="btc-min-recharge">{{ btcPolicy?.active ? 'BTC 最少充值 0.001 BTC（100000 sat），按每个输出计算。低于门槛的转账不能充值入账，请在转账前检查。 / Minimum 0.001 BTC per output. Check before sending BTC.' : btcPolicy ? 'BTC 充值新门槛尚未在本链激活 / The new BTC deposit threshold is not active on this chain.' : '正在读取链上 BTC 充值规则，请先等待规则确认再转账 / Waiting for finalized BTC policy before transfer.' }}</p>
       <p v-if="isBTCRecharge && btcPolicyError" class="tx-result error">{{ btcPolicyError }}</p>
 
-      <div :class="isBTCRecharge ? 'field-group' : 'field-row recharge-primary-row'">
-        <div class="field-group" style="flex:1">
-          <label class="asset-label-row">
-            <span>{{ t('bridge.asset') }}</span>
-            <span v-if="selectedRechargeToken || rChain" class="asset-current">
-              <AssetIcon :asset="selectedRechargeToken ? tokenIconAsset(selectedRechargeToken) : rChain" :size="18" />
-              <span>{{ selectedRechargeToken ? tokenDisplay(selectedRechargeToken) : rChain }}</span>
-            </span>
-          </label>
-          <div class="select-wrap">
-            <select v-if="rechargeTokens.length" v-model="rTokenAddress">
-              <option :value="CUSTOM_ASSET">{{ t('bridge.contract') }}</option>
-              <option v-for="token in rechargeTokens" :key="token.address" :value="token.address">
-                {{ tokenDisplay(token) }}
-              </option>
-            </select>
-            <select v-else v-model="rChain">
-              <option v-for="c in chains" :key="c" :value="c">{{ c }}</option>
-            </select>
-          </div>
-          <div v-if="rechargeTokens.length && isCustomRecharge" class="select-wrap" style="margin-top:8px">
-            <select v-model="rChain">
-              <option v-for="c in chains" :key="c" :value="c">{{ c }}</option>
-            </select>
-          </div>
-          <span v-if="bridgeTokenError" class="hint">{{ bridgeTokenError }}</span>
+      <div class="hero-input-card" :class="{ 'is-asset-only': isBTCRecharge }">
+        <div class="hero-card-meta">
+          <label v-if="!isBTCRecharge" for="bridge-recharge-amount">{{ t('bridge.amount') }}</label>
+          <span v-else class="hero-meta-label">{{ t('bridge.asset') }}</span>
+          <span v-if="!isBTCRecharge" class="hero-meta-label">{{ t('bridge.asset') }}</span>
         </div>
-
-        <div v-if="!isBTCRecharge" class="field-group" style="flex:1">
-          <label for="bridge-recharge-amount">{{ t('bridge.amount') }}</label>
-          <input id="bridge-recharge-amount" v-model="rAmount" class="field-input" placeholder="0.001" inputmode="decimal" type="text" />
+        <div class="hero-amount-row">
+          <input v-if="!isBTCRecharge" id="bridge-recharge-amount" v-model="rAmount" class="hero-amount-input" placeholder="0.001" inputmode="decimal" type="text" autocomplete="off" />
+          <div class="hero-asset-controls">
+            <div class="asset-pill" :title="selectedRechargeToken ? tokenDisplay(selectedRechargeToken) : rChain">
+              <span class="asset-current">
+                <AssetIcon :asset="selectedRechargeToken ? tokenIconAsset(selectedRechargeToken) : rChain" :size="20" />
+                <span>{{ selectedRechargeToken ? tokenDisplay(selectedRechargeToken) : rChain }}</span>
+              </span>
+              <svg class="asset-pill-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg>
+              <select v-if="rechargeTokens.length" v-model="rTokenAddress" class="asset-pill-select" :aria-label="t('bridge.asset')">
+                <option :value="CUSTOM_ASSET">{{ t('bridge.contract') }}</option>
+                <option v-for="token in rechargeTokens" :key="token.address" :value="token.address">
+                  {{ tokenDisplay(token) }}
+                </option>
+              </select>
+              <select v-else v-model="rChain" class="asset-pill-select" :aria-label="t('bridge.asset')">
+                <option v-for="c in chains" :key="c" :value="c">{{ c }}</option>
+              </select>
+            </div>
+            <div v-if="rechargeTokens.length && isCustomRecharge" class="asset-pill chain-pill">
+              <span class="asset-current"><span>{{ rChain }}</span></span>
+              <svg class="asset-pill-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg>
+              <select v-model="rChain" class="asset-pill-select" :aria-label="t('bridge.chain')">
+                <option v-for="c in chains" :key="c" :value="c">{{ c }}</option>
+              </select>
+            </div>
+          </div>
         </div>
+        <span v-if="bridgeTokenError" class="hint hero-error-hint">{{ bridgeTokenError }}</span>
       </div>
 
-      <div v-if="isCustomRecharge && rChain !== 'BTC'" class="field-group">
+      <div v-if="isCustomRecharge && rChain !== 'BTC'" class="field-group custom-contract-group">
         <label>{{ t('bridge.contract') }} <span class="hint">{{ t('bridge.contractHint') }}</span></label>
         <input v-model="rNativeContract" class="field-input mono" :placeholder="t('bridge.contractPh')" />
       </div>
 
-      <div class="receiver-row">
-        <div v-if="!showReceiverInput" class="receiver-compact">
-          <span class="receiver-compact-label">{{ t('bridge.receiver') }}</span>
-          <code class="mono receiver-compact-val" :title="wallet.address">{{ shortHash(wallet.address, 8) }}</code>
-          <button type="button" class="link-btn" data-testid="edit-receiver-btn" @click="editingReceiver = true">{{ t('bridge.receiverEdit') }}</button>
+      <div class="hero-input-card hero-receiver-card" :class="{ 'is-invalid': receiverInvalid }">
+        <div class="hero-card-meta">
+          <label v-if="showReceiverInput" for="bridge-recharge-receiver">{{ t('bridge.receiver') }} <span class="hint">{{ t('bridge.receiverHint') }}</span></label>
+          <span v-else class="hero-meta-label">{{ t('bridge.receiver') }}</span>
+          <button v-if="!showReceiverInput" type="button" class="link-btn" data-testid="edit-receiver-btn" @click="editingReceiver = true">{{ t('bridge.receiverEdit') }}</button>
+          <button v-else-if="wallet.connected && !receiverInvalid" type="button" class="link-btn" @click="editingReceiver = false">{{ t('bridge.receiverDone') }}</button>
         </div>
-        <div v-else class="field-group" style="margin-bottom:0">
-          <label class="asset-label-row">
-            <span>{{ t('bridge.receiver') }} <span class="hint">{{ t('bridge.receiverHint') }}</span></span>
-            <button v-if="wallet.connected && !receiverInvalid" type="button" class="link-btn" @click="editingReceiver = false">{{ t('bridge.receiverDone') }}</button>
-          </label>
-          <input v-model="rReceiverAddress" class="field-input mono" data-testid="recharge-receiver-input" :placeholder="wallet.address || t('bridge.receiverPh')" />
+        <div v-if="!showReceiverInput" class="hero-receiver-display" :title="wallet.address">
+          <code class="mono hero-receiver-val">{{ wallet.address || '—' }}</code>
+        </div>
+        <template v-else>
+          <input id="bridge-recharge-receiver" v-model="rReceiverAddress" class="hero-receiver-input mono" data-testid="recharge-receiver-input" :placeholder="wallet.address || t('bridge.receiverPh')" />
           <p v-if="receiverInvalid" class="field-note error" role="alert">{{ t('bridge.invalidReceiver') }}</p>
-        </div>
+        </template>
       </div>
 
       <template v-if="!isBTCRecharge">
         <p class="recharge-auto-summary" data-testid="recharge-auto-summary">
-          {{ rechargeCreditPreview ? t('bridge.autoFeeSummary', rechargeCreditPreview) : t('bridge.autoFeeSummarySimple') }}
+          <span class="summary-dot" aria-hidden="true"></span>
+          <span>{{ rechargeCreditPreview ? t('bridge.autoFeeSummary', rechargeCreditPreview) : t('bridge.autoFeeSummarySimple') }}</span>
         </p>
 
         <p v-if="rFetchingAddr" class="vault-preparing" role="status">
@@ -1377,49 +1384,49 @@ async function submitWithdraw() {
 
         <AccountDepositPanel v-if="depositInfo" :info="depositInfo" :chain="rChain" :receiver="depositReceiver" :token="rNativeContract" :amount="rAmount" :node="node" :submitted-id="routedRequestID" :current-height="withdrawCurrentHeight" @proof="receiveDepositProof" @tracked="receiveTrackedDeposit" />
 
-        <FbExchangeOrderBox :chain="rChain" :contract="rNativeContract" :receiver="depositReceiver || rReceiverAddress || wallet.address" :node="node" />
-
-        <details v-if="depositInfo" class="recharge-advanced" data-testid="recharge-advanced">
-          <summary>{{ t('bridge.advancedFallbackTitle') }}</summary>
-          <div class="recharge-advanced-body">
-            <div class="vault-card compact">
-              <div class="vault-header">
-                <span class="vault-badge">Vault #{{ depositInfo.vault_id }}</span>
-                <span class="vault-label">{{ t('depositFlow.vault') }}</span>
+        <div class="recharge-footer">
+          <details v-if="depositInfo" class="recharge-advanced" data-testid="recharge-advanced">
+            <summary>{{ t('bridge.advancedFallbackTitle') }}</summary>
+            <div class="recharge-advanced-body">
+              <div class="vault-card compact">
+                <div class="vault-header">
+                  <span class="vault-badge">Vault #{{ depositInfo.vault_id }}</span>
+                  <span class="vault-label">{{ t('depositFlow.vault') }}</span>
+                </div>
+                <div class="vault-row">
+                  <span class="vault-val mono addr">{{ depositInfo.vault_address }}</span>
+                  <button type="button" class="copy-btn" @click="copy(depositInfo!.vault_address || '')">{{ t('bridge.copy') }}</button>
+                </div>
+                <p class="vault-hint">{{ t('depositFlow.noDirectTransfer') }}</p>
               </div>
-              <div class="vault-row">
-                <span class="vault-val mono addr">{{ depositInfo.vault_address }}</span>
-                <button type="button" class="copy-btn" @click="copy(depositInfo!.vault_address || '')">{{ t('bridge.copy') }}</button>
+
+              <p v-if="manualFallbackBlocked" class="watch-status success" data-testid="manual-already-submitted">
+                {{ t('bridge.manualAlreadySubmitted', { id: trackedDeposit.requestID }) }}
+              </p>
+
+              <div class="field-row">
+                <div class="field-group half">
+                  <label>{{ t('bridge.witnessFee') }}</label>
+                  <input v-model="rFee" class="field-input" placeholder="0.01" type="number" min="0.01" step="0.00000001" />
+                </div>
               </div>
-              <p class="vault-hint">{{ t('depositFlow.noDirectTransfer') }}</p>
-            </div>
 
-            <p v-if="manualFallbackBlocked" class="watch-status success" data-testid="manual-already-submitted">
-              {{ t('bridge.manualAlreadySubmitted', { id: trackedDeposit.requestID }) }}
-            </p>
-
-            <div class="field-row">
-              <div class="field-group half">
-                <label>{{ t('bridge.witnessFee') }}</label>
-                <input v-model="rFee" class="field-input" placeholder="0.01" type="number" min="0.01" step="0.00000001" />
+              <div class="recharge-economics" role="note">
+                <p>{{ t('bridge.depositEconomics') }}</p>
+                <p>{{ t('bridge.requesterBond') }}</p>
+                <p>{{ t('bridge.autoAccountRequester') }}</p>
+                <p>{{ t('bridge.manualRequester') }}</p>
+                <p v-if="rechargeCreditPreview">{{ t('bridge.creditPreview', rechargeCreditPreview) }}</p>
               </div>
-            </div>
 
-            <div class="recharge-economics" role="note">
-              <p>{{ t('bridge.depositEconomics') }}</p>
-              <p>{{ t('bridge.requesterBond') }}</p>
-              <p>{{ t('bridge.autoAccountRequester') }}</p>
-              <p>{{ t('bridge.manualRequester') }}</p>
-              <p v-if="rechargeCreditPreview">{{ t('bridge.creditPreview', rechargeCreditPreview) }}</p>
+              <button class="submit-btn green" @click="submitRecharge" :disabled="rLoading || !wallet.connected || !routedProof || !!routedRequestID || manualFallbackBlocked">
+                <svg v-if="rLoading" class="spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+                {{ rLoading ? t('bridge.submitting') : t('bridge.submitDeposit') }}
+              </button>
+              <div v-if="rResult" class="tx-result" :class="{ error: rResult.startsWith(t('bridge.errorPrefix')) }">{{ rResult }}</div>
             </div>
-
-            <button class="submit-btn green" @click="submitRecharge" :disabled="rLoading || !wallet.connected || !routedProof || !!routedRequestID || manualFallbackBlocked">
-              <svg v-if="rLoading" class="spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-              {{ rLoading ? t('bridge.submitting') : t('bridge.submitDeposit') }}
-            </button>
-            <div v-if="rResult" class="tx-result" :class="{ error: rResult.startsWith(t('bridge.errorPrefix')) }">{{ rResult }}</div>
-          </div>
-        </details>
+          </details>
+        </div>
       </template>
 
       <template v-else>
@@ -1654,13 +1661,13 @@ async function submitWithdraw() {
           @click="emit('select-tx', tx.tx_id)"
         >
           <span :class="['dir-pill', bridgeDirClass(tx.tx_type)]">{{ bridgeDirLabel(tx.tx_type) }}</span>
-          <code class="mono hist-txid" :title="tx.tx_id">{{ shortHash(tx.tx_id, 8) }}</code>
-          <span class="hist-height">#{{ tx.height }}</span>
+          <code class="mono hist-txid" :data-label="t('bridge.historyLabel.tx')" :title="tx.tx_id">{{ shortHash(tx.tx_id, 8) }}</code>
+          <span class="hist-height" :data-label="t('bridge.historyLabel.height')">#{{ tx.height }}</span>
           <span class="mono hist-amount hist-asset-amount" :title="bridgeMeta(tx)">
             <AssetIcon :asset="bridgeIconAsset(tx)" :size="18" />
             <span>{{ bridgeAmount(tx) }}</span>
           </span>
-          <code class="mono hist-peer" :title="bridgePeer(tx)">{{ shortHash(bridgePeer(tx), 6) }}</code>
+          <code class="mono hist-peer" :data-label="t('bridge.historyLabel.peer')" :title="bridgePeer(tx)">{{ shortHash(bridgePeer(tx), 6) }}</code>
           <span :class="['status-chip', bridgeStatusClass(bridgeDisplayStatus(tx))]">{{ bridgeStatusLabel(bridgeDisplayStatus(tx)) }}</span>
           <div v-if="tx.tx_type === 'WitnessRequest'" class="history-recharge-reward" @click.stop>
             <p v-if="tx.bridge_gross_amount">{{ t('bridge.rewardGross') }}: {{ formatAssetAmount(tx.bridge_gross_amount, tx.bridge_asset || '') }} {{ assetDisplayLabel(tx.bridge_asset) }}</p>
@@ -1694,8 +1701,7 @@ async function submitWithdraw() {
 </template>
 
 <style scoped>
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-.bridge-panel { font-family: 'Outfit', sans-serif; color: #e2e8f0; width: 100%; max-width: 820px; margin: 0 auto; box-sizing: border-box; }
+.bridge-panel { font-family: var(--font-main); color: #e2e8f0; width: 100%; max-width: 820px; margin: 0 auto; box-sizing: border-box; }
 .recharge-economics{margin:10px 0 14px;padding:10px 12px;border:1px solid rgba(16,185,129,.25);border-radius:8px;background:rgba(16,185,129,.06);color:#cbd5e1;font-size:12px;line-height:1.5}.recharge-economics p{margin:4px 0}
 .withdraw-flow-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px;flex-wrap:wrap}
 .withdraw-flow-heading h3{font-size:16px;margin:0;color:#e2e8f0}.withdraw-flow-heading p{font-size:12px;color:#94a3b8;margin:5px 0 0}
@@ -1740,21 +1746,43 @@ async function submitWithdraw() {
 .field-row { display: flex; gap: 20px; }
 .recharge-primary-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .field-group.half { flex: 1; }
-.asset-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.asset-current { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: #cbd5e1; font-size: 0.74rem; font-weight: 700; text-transform: none; letter-spacing: 0; }
+.recharge-card { padding: 24px 28px; display: flex; flex-direction: column; gap: 12px; }
+.recharge-title { margin-bottom: 4px; font-size: 0.96rem; color: #e2e8f0; }
+.hero-input-card { display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; border-radius: 16px; background: rgba(2, 6, 23, 0.56); border: 1px solid rgba(148, 163, 184, 0.14); transition: border-color 0.2s, box-shadow 0.2s; }
+.hero-input-card:focus-within { border-color: rgba(99, 102, 241, 0.55); box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12); }
+.hero-input-card.is-invalid { border-color: rgba(248, 113, 113, 0.55); }
+.hero-card-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.hero-card-meta label, .hero-meta-label { font-size: 0.74rem; font-weight: 700; color: #94a3b8; letter-spacing: 0.02em; }
+.hero-amount-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.hero-input-card.is-asset-only .hero-amount-row { justify-content: flex-start; }
+.hero-amount-input { flex: 1 1 auto; min-width: 0; border: 0; background: transparent; color: #f8fafc; font-size: 2rem; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; outline: none; padding: 2px 0; }
+.hero-amount-input::placeholder { color: #475569; }
+.hero-asset-controls { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; max-width: 55%; }
+.asset-pill { position: relative; display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px 8px 10px; border-radius: 999px; background: rgba(30, 41, 59, 0.9); border: 1px solid rgba(148, 163, 184, 0.24); color: #f1f5f9; max-width: 220px; transition: border-color 0.15s, background 0.15s; cursor: pointer; }
+.asset-pill:hover, .asset-pill:focus-within { border-color: rgba(129, 140, 248, 0.6); background: rgba(30, 41, 59, 1); }
+.asset-pill.chain-pill { padding-left: 12px; }
+.asset-pill-select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 16px; color-scheme: dark; }
+.asset-pill-chevron { color: #94a3b8; flex: 0 0 auto; }
+.asset-current { display: inline-flex; align-items: center; gap: 7px; min-width: 0; color: #f1f5f9; font-size: 0.9rem; font-weight: 700; text-transform: none; letter-spacing: 0; }
 .asset-current span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.receiver-row { margin-bottom: 14px; }
-.receiver-compact { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px; background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.06); font-size: 0.8rem; }
-.receiver-compact-label { font-size: 0.72rem; font-weight: 700; color: #64748b; }
-.receiver-compact-val { flex: 1; color: #cbd5e1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.link-btn { border: 0; background: transparent; color: #818cf8; font-size: 0.74rem; font-weight: 600; cursor: pointer; padding: 0; text-transform: none; }
+.hero-error-hint { margin-left: 0; color: #f87171; }
+.custom-contract-group { margin: 0; }
+.hero-receiver-card { gap: 8px; }
+.hero-receiver-display { display: flex; align-items: center; min-height: 28px; }
+.hero-receiver-val { color: #f1f5f9; font-size: 0.96rem; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; word-break: break-all; }
+.hero-receiver-input { width: 100%; box-sizing: border-box; border: 0; background: transparent; color: #f8fafc; font-size: 0.92rem; font-weight: 500; line-height: 1.45; outline: none; padding: 2px 0; }
+.hero-receiver-input::placeholder { color: #475569; }
+.link-btn { border: 0; background: transparent; color: #818cf8; font-size: 0.78rem; font-weight: 600; cursor: pointer; padding: 0; text-transform: none; }
 .link-btn:hover { text-decoration: underline; }
-.recharge-auto-summary { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.22); color: #a7f3d0; font-size: 0.8rem; line-height: 1.5; }
-.vault-preparing { display: flex; align-items: center; gap: 8px; margin: 10px 0; font-size: 0.8rem; color: #94a3b8; }
-.vault-error-row { justify-content: space-between; }
-.recharge-advanced { margin-top: 14px; padding: 10px 14px; border-radius: 12px; border: 1px solid rgba(148,163,184,0.16); background: rgba(0,0,0,0.2); }
-.recharge-advanced.nested { margin-top: 12px; background: rgba(15,23,42,0.45); }
-.recharge-advanced > summary { cursor: pointer; font-size: 0.78rem; font-weight: 600; color: #94a3b8; user-select: none; }
+.recharge-auto-summary { display: flex; align-items: center; gap: 8px; margin: 2px 2px 4px; padding: 0; color: #94a3b8; font-size: 0.8rem; line-height: 1.5; }
+.summary-dot { width: 6px; height: 6px; border-radius: 999px; background: #10b981; flex: 0 0 auto; }
+.vault-preparing { display: flex; align-items: center; gap: 8px; margin: 4px 2px; font-size: 0.8rem; color: #94a3b8; }
+.vault-error-row { justify-content: space-between; margin-bottom: 0; }
+.recharge-footer { display: flex; flex-direction: column; margin-top: 6px; border-top: 1px solid rgba(148, 163, 184, 0.12); padding-top: 6px; }
+.recharge-advanced { margin-top: 0; padding: 8px 2px 0; border: 0; border-radius: 0; background: transparent; }
+.recharge-advanced[open] { margin-top: 6px; padding: 12px 14px; border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.16); background: rgba(0, 0, 0, 0.22); }
+.recharge-advanced.nested { margin-top: 12px; padding: 10px 14px; border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.16); background: rgba(15, 23, 42, 0.45); }
+.recharge-advanced > summary { cursor: pointer; font-size: 0.78rem; font-weight: 600; color: #64748b; user-select: none; }
 .recharge-advanced > summary:hover { color: #cbd5e1; }
 .recharge-advanced-body { display: grid; gap: 10px; margin-top: 12px; }
 .vault-card.compact { margin-bottom: 0; padding: 12px 14px; }
@@ -1850,9 +1878,67 @@ async function submitWithdraw() {
 .withdraw-rent-warning.is-warn { background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.38); color: #fcd34d; }
 .withdraw-rent-warning.is-danger { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; }
 
-@media (max-width: 720px) {
-  .form-card { padding: 22px; }
+@media (max-width: 768px) {
+  .bp-header { margin-bottom: 16px; }
+  .bp-title-group { gap: 12px; }
+  .icon-orb { width: 40px; height: 40px; border-radius: 12px; flex-shrink: 0; }
+  .bp-title { font-size: 1.1rem; }
+  .mode-tabs { margin-bottom: 16px; }
+  .mode-btn { min-width: 0; padding: 8px 4px; gap: 4px; font-size: 0.74rem; line-height: 1.25; min-height: 40px; white-space: normal; text-align: center; }
+  .mode-btn svg { flex-shrink: 0; }
+  .form-card { padding: 14px; border-radius: 14px; }
+  .recharge-card { padding: 14px; gap: 10px; }
+  .hero-input-card { padding: 13px 14px; border-radius: 14px; }
+  .hero-amount-row { gap: 10px; }
+  .hero-amount-input { font-size: 1.55rem; }
+  .hero-asset-controls { max-width: 58%; }
+  .asset-pill { padding: 7px 10px 7px 8px; max-width: 170px; }
+  .asset-current { font-size: 0.84rem; }
+  .hero-receiver-val { font-size: 0.8rem; }
+  .hero-receiver-input { font-size: 16px; }
+  .form-title { margin-bottom: 16px; flex-wrap: wrap; gap: 8px; }
+  .recharge-title { margin-bottom: 2px; }
   .field-row { flex-direction: column; gap: 0; }
-  .recharge-primary-row { grid-template-columns: minmax(0, 1fr); }
+  .field-input, .select-wrap select { font-size: 16px; min-height: 42px; }
+  .vault-val { min-width: 0; }
+  .copy-btn { min-height: 32px; }
+  .history-title { flex-wrap: wrap; }
+  .withdrawal-pager { flex-wrap: wrap; }
+  .history-list { max-height: none; overflow-y: visible; gap: 10px; }
+  .history-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px 10px;
+    padding: 12px;
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.56);
+    border-color: rgba(148, 163, 184, 0.14);
+  }
+  .history-row .dir-pill { grid-column: 1; grid-row: 1; justify-self: start; }
+  .history-row .status-chip { grid-column: 2; grid-row: 1; justify-self: end; }
+  .history-row .hist-asset-amount {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-content: flex-start;
+    text-align: left;
+    font-size: 0.96rem;
+    font-weight: 700;
+  }
+  .history-row .hist-txid { grid-column: 1; grid-row: 3; min-width: 0; }
+  .history-row .hist-height { grid-column: 2; grid-row: 3; justify-self: end; }
+  .history-row .hist-peer { grid-column: 1 / -1; grid-row: 4; min-width: 0; }
+  .history-row [data-label]::before {
+    content: attr(data-label) ': ';
+    color: #64748b;
+    font-family: 'Outfit', sans-serif;
+    font-size: 0.7rem;
+    font-weight: 700;
+  }
+  .history-recharge-reward,
+  .history-actions {
+    padding-top: 8px;
+    border-top: 1px solid rgba(148, 163, 184, 0.1);
+  }
+  .history-actions { justify-content: stretch; }
+  .history-actions .refresh-btn { flex: 1 1 auto; justify-content: center; min-height: 38px; }
 }
 </style>

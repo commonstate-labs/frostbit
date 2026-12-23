@@ -1,5 +1,6 @@
 import {
   approveDepositToken,
+  checkDepositBalances,
   readDepositProof,
   readDepositTokenDecimals,
   readDepositTokenMetadata,
@@ -37,6 +38,7 @@ export const externalWalletGateway = {
     readTokenDecimals: readDepositTokenDecimals,
     readTokenMetadata: readDepositTokenMetadata,
     verifyVault: verifyDepositVault,
+    checkBalances: checkDepositBalances,
     approveToken: approveDepositToken,
     readProof: readDepositProof,
   },

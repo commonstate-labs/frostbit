@@ -154,5 +154,34 @@
   "set_referrer": {
     "oneof": "set_referrer_tx", "primaryType": "SetReferrer",
     "fields": [["referrerAddress", "referrer_address", "string", ""]]
+  },
+  "session_create": {
+    "oneof": "session_create_tx", "primaryType": "CreateSession",
+    "fields": [
+      ["sessionAlgo", "session_algo", "enum", "SIGN_ALGO_ECDSA_SECP256K1_DEX"],
+      ["sessionPubKey", "session_public_key", "hex", "0x"],
+      ["allowedPairs", "allowed_pairs", "csv", ""],
+      ["maxLeverage", "max_leverage", "uint", "0"],
+      ["expiresAtHeight", "expires_at_height", "positiveUint", "0"],
+      ["initialFunds", "initial_funds", "funds", ""]
+    ]
+  },
+  "session_fund": {
+    "oneof": "session_fund_tx", "primaryType": "FundSession",
+    "fields": [
+      ["sessionId", "session_id", "string", ""],
+      ["funds", "funds", "funds", ""]
+    ]
+  },
+  "session_withdraw": {
+    "oneof": "session_withdraw_tx", "primaryType": "WithdrawSession",
+    "fields": [
+      ["sessionId", "session_id", "string", ""],
+      ["funds", "funds", "funds", ""]
+    ]
+  },
+  "session_revoke": {
+    "oneof": "session_revoke_tx", "primaryType": "RevokeSession",
+    "fields": [["sessionId", "session_id", "string", ""]]
   }
 }

@@ -8,7 +8,7 @@ FrostBit is a fully decentralized blockchain and on-chain trading system. It fea
 
 ## Run a node & mine
 
-[v1.0.5](https://github.com/commonstate-labs/frostbit/releases/tag/v1.0.5) provides a native Linux `amd64` bundle (`dex-v1.0.5-linux-amd64.zip`) with the frozen mainnet (`Chain ID 51025`) runtime config pre-bundled, plus a standalone `dex-node-v1.0.5-linux-amd64` binary for in-place upgrades. This release adds consensus network fault tolerance (inline Chits with idempotent reply caching, 1-hop authenticated PullQuery/AcceptedFrontier relay for asymmetric link loss, and authenticated miner endpoint self-healing), while retaining automatic P2P HTTP/3-to-TCP/TLS 1.3 fallback and the scheduled mainnet upgrades (`H = 100,000` Phase 2 EVM/TVM V4 vault activation, `H = 103,680` Epoch 6 activation churn quota `2 -> 4` and BLS12-381 Phase A key registration, `H = 120,000` BLS12-381 consensus/CertChain V4 cutover). Existing `v1.0.2`/`v1.0.3`/`v1.0.4` nodes should upgrade to `v1.0.5` promptly and must upgrade before height `100,000` (also replace `miner-register` from the `v1.0.5` bundle). For Docker quick start, obtain the image digest separately from the target network.
+[v1.1](https://github.com/commonstate-labs/frostbit/releases/tag/v1.1.0) provides a native Linux `amd64` bundle (`dex-v1.1.0-linux-amd64.zip`) with the frozen mainnet (`Chain ID 51025`) runtime config pre-bundled, plus a standalone `dex-node-v1.1.0-linux-amd64` binary for in-place upgrades and the `pq-wallet` CLI for native post-quantum (`pq1...` / `ML-DSA-65`) accounts. This release activates the v1.1 protocol bundle on mainnet at height `H = 200,000`: native `pq1...` post-quantum addresses (preserving existing `0x` compatibility), restricted Session Key escrow sub-accounts (`session:<32-hex>`), a batched multi-source price oracle and governance-gated perpetual markets (`ETH.DAI` Quanto settlement, 33 `ACTIVE` markets / 192 keyless public sources, per-block settlement, scheduled-closed pause with Yahoo fallback, and multi-position isolated margin with FIFO closing and a 100-position cap), and real-time FB buyback-and-burn. Existing `v1.0.5` nodes should upgrade to `v1.1` (`v1.1.0`) before height `200,000` (also replace `miner-register` from the bundle); earlier scheduled mainnet milestones remain at `H = 100,000` (EVM/TVM V4 vault activation), `H = 103,680` (Epoch 6 churn quota `2 -> 4` and BLS12-381 Phase A), and `H = 120,000` (BLS12-381 consensus/CertChain V4 cutover). For Docker quick start, obtain the image digest separately from the target network.
 
 ### Requirements
 
@@ -21,17 +21,17 @@ FrostBit is a fully decentralized blockchain and on-chain trading system. It fea
 1. **Download and extract the release archive**
 
 ```bash
-curl -fLO https://github.com/commonstate-labs/frostbit/releases/download/v1.0.5/dex-v1.0.5-linux-amd64.zip
-unzip dex-v1.0.5-linux-amd64.zip
+curl -fLO https://github.com/commonstate-labs/frostbit/releases/download/v1.1.0/dex-v1.1.0-linux-amd64.zip
+unzip dex-v1.1.0-linux-amd64.zip
 # Or without unzip installed:
-# python3 -m zipfile -e dex-v1.0.5-linux-amd64.zip .
+# python3 -m zipfile -e dex-v1.1.0-linux-amd64.zip .
 cd dex
-chmod +x dex explorer frost-ceremony miner-register node-key start-dex-node frostbit-node
+chmod +x dex explorer frost-ceremony miner-register node-key pq-wallet start-dex-node frostbit-node
 ```
 
 2. **Validate the mainnet configuration (`Chain ID 51025`)**
 
-`dex-v1.0.5-linux-amd64.zip` already includes the frozen public FrostBit mainnet (`Chain ID 51025`) five-file configuration under `./config/runtime/` (`config.json`, `genesis.json`, `frost_default.json`, `witness_default.json`, and `peers.json`). Create `./logs` and run the offline preflight checks (if you are starting from a template bundle without bundled config, copy the five files from [`config/env/prod/`](config/env/prod/) into `./config/runtime/` and remove `CONFIGURATION_REQUIRED` first):
+`dex-v1.1.0-linux-amd64.zip` already includes the frozen public FrostBit mainnet (`Chain ID 51025`) five-file configuration under `./config/runtime/` (`config.json`, `genesis.json`, `frost_default.json`, `witness_default.json`, and `peers.json`). Create `./logs` and run the offline preflight checks (if you are starting from a template bundle without bundled config, copy the five files from [`config/env/prod/`](config/env/prod/) into `./config/runtime/` and remove `CONFIGURATION_REQUIRED` first):
 
 ```bash
 mkdir -p ./logs
@@ -151,10 +151,10 @@ sudo ./frostbit-node register --confirm-ready
 
 ## Explorer and wallet
 
-The Linux bundle includes `explorer` and `explorer_web/dist/`. Connect MetaMask or OKX Wallet from the Explorer wallet menu. See the [Explorer Backend guide](https://frostbit.io/#docs_center/explorer-backend) and the [Wallet guide](https://frostbit.io/#docs_center/wallet-setup).
+The Linux bundle includes `explorer`, `explorer_web/dist/`, and the standalone `pq-wallet` CLI. Connect MetaMask or OKX Wallet from the Explorer wallet menu (Session Keys stay in browser `sessionStorage`; Explorer provides read-only views for `pq1...` addresses without browser PQ key custody). Use `./pq-wallet` to manage `ML-DSA-65` (`pq1...`) accounts locally; when registering a `pq1...` miner, pass `--secp-key-file` (or `--secp-key-hex`) so the companion `secp256k1` transport key is preserved. See the [Explorer Backend guide](https://frostbit.io/#docs_center/explorer-backend) and the [Wallet guide](https://frostbit.io/#docs_center/wallet-setup).
 
 ## Develop from source
 
-Use Go 1.24 and Node.js 22. Run `bash scripts/verify-public.sh` from the source root to build and test. To create a separate development network, see `go run ./cmd/network-init --help`. See the [publication and deployment guide](https://github.com/commonstate-labs/frostbit/blob/main/deploy/PUBLICATION.md).
+Use Go 1.27.5 and Node.js 22. Run `bash scripts/verify-public.sh` from the source root to build and test. To create a separate development network, see `go run ./cmd/network-init --help`. See the [publication and deployment guide](https://github.com/commonstate-labs/frostbit/blob/main/deploy/PUBLICATION.md).
 
 Except where stated otherwise, project source is licensed under [GPL-3.0-only](LICENSE). See [NOTICE](NOTICE) for component licenses.

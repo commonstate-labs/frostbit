@@ -119,3 +119,28 @@ it('supports mainnet 51025 public HTTPS origin with FrostBit domain and 0xc751 c
   })
   expect(td.domain).toEqual({ name: 'FrostBit', version: '1', chainId: 51025 })
 })
+
+it('replays observation nodes received before /api/wallet/network settles and notifies reactive readers', async () => {
+  const { computed } = await import('vue')
+  let finish!: (response: Response) => void
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { finish = resolve })))
+  const network = await import('./local20Network')
+  const configured = computed(() => network.isLocal20NetworkConfigured())
+  const observed = computed(() => network.isLocal20Node('192.168.1.9:6000'))
+  const chainHex = computed(() => network.activeWalletChainHex())
+
+  const loading = network.loadLocal20Network()
+  network.setLocal20ObservationNodes(['192.168.1.9:6000', 'https://evil.invalid/'], true)
+  expect(configured.value).toBe(false)
+  expect(observed.value).toBe(false)
+
+  finish(Response.json({
+    ...config, chain_id: 51025, network_name: 'FrostBit',
+  }))
+  await loading
+  expect(configured.value).toBe(true)
+  expect(chainHex.value).toBe('0xc751')
+  expect(observed.value).toBe(true)
+  expect(network.isLocal20Node('https://evil.invalid/')).toBe(false)
+  expect(network.local20WalletNode('192.168.1.9:6000')).toBe(walletNode)
+})

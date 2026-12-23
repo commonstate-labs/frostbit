@@ -26,7 +26,7 @@ func metadataWalletFixture(t *testing.T, legacy bool) *pb.AnyTx {
 		}
 	}
 	intent := Local20WalletActionIntent{Account: strings.ToLower(crypto.PubkeyToAddress(key.PublicKey).Hex()), Action: "issue_token", Fields: fields, Nonce: "0", ValidUntilHeight: "100"}
-	_, digest, err := projectWalletActionWithSpec(Local20EVMChainID, intent, action)
+	_, digest, err := projectWalletActionWithSpec(Local20EVMChainID, intent, action, !legacy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func metadataWalletFixture(t *testing.T, legacy bool) *pb.AnyTx {
 		t.Fatal(err)
 	}
 	sig[64] += 27
-	tx, err := buildWalletActionWithSpec(Local20EVMChainID, intent, sig, action)
+	tx, err := buildWalletActionWithSpec(Local20EVMChainID, intent, sig, action, !legacy)
 	if err != nil {
 		t.Fatal(err)
 	}

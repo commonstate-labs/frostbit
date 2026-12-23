@@ -6,6 +6,7 @@ import {
   aggregateFutureOrders,
   CLOSED_POSITION_TOOLTIP_KEYS,
   chooseRegisteredFuturePair,
+  groupAggregatedFutureOrdersByLabel,
   isMatchingFuturePositionRequest,
   latestFutureKLineHeight,
   mergeFutureKLineBuckets,
@@ -67,6 +68,21 @@ describe('chooseRegisteredFuturePair', () => {
 
   it('returns an empty selection when the backend advertises no markets', () => {
     expect(chooseRegisteredFuturePair([], 'BTC_ARB.USDT')).toBe('')
+  })
+})
+
+describe('groupAggregatedFutureOrdersByLabel', () => {
+  it('merges distinct raw prices sharing a display tick and preserves best raw price', () => {
+    const bids = aggregateFutureOrders([
+      { price: '39854740000', amount: '751600000', filled: '0' },
+      { price: '39854710000', amount: '751600000', filled: '0' },
+      { price: '39829000000', amount: '500000000', filled: '0' },
+    ], false)
+    const grouped = groupAggregatedFutureOrdersByLabel(bids, raw => (Number(raw) / 1e8).toFixed(3))
+    expect(grouped).toEqual([
+      { price: '39854740000', amount: '1503200000', total: '1503200000', count: 2 },
+      { price: '39829000000', amount: '500000000', total: '2003200000', count: 1 },
+    ])
   })
 })
 

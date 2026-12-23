@@ -671,9 +671,17 @@ func (p *RealBlockProposer) validatePrivateBatch(ctx interfaces.ProposalContext,
 }
 
 func (p *RealBlockProposer) pruneExpiredProposalCandidates(candidates []*pb.AnyTx, height uint64) []*pb.AnyTx {
+	return p.filterExpiredCandidates(candidates, height, p.pool.RemoveAnyTx)
+}
+
+func (p *RealBlockProposer) filterExpiredCandidates(candidates []*pb.AnyTx, height uint64, remove func(string)) []*pb.AnyTx {
 	if len(candidates) == 0 {
 		return nil
 	}
+	chainID := pb.GetDefaultChainID()
+	v11Inactive := chainID != 0 && !protocol.V11Active(chainID, height)
+	oracleRoundResolved := false
+	var oracleExpectedRound uint64
 	out := make([]*pb.AnyTx, 0, len(candidates))
 	for _, tx := range candidates {
 		if tx == nil {
@@ -681,20 +689,40 @@ func (p *RealBlockProposer) pruneExpiredProposalCandidates(candidates []*pb.AnyT
 		}
 		if lastHeight := pb.TxLastValidHeight(tx); lastHeight != 0 && lastHeight < height {
 			if txID := tx.GetTxId(); txID != "" {
-				p.pool.RemoveAnyTx(txID)
+				remove(txID)
 			}
 			continue
+		}
+		                                                                                                 
+		if v11Inactive && txverify.IsV11GatedTransaction(tx) {
+			continue
+		}
+		                                                                                                                     
+		if rtx := tx.GetOracleReportTx(); rtx != nil && chainID != 0 {
+			if !oracleRoundResolved {
+				oracleExpectedRound = protocol.OracleRoundForHeight(height, p.pool.OracleRoundInterval(chainID))
+				oracleRoundResolved = true
+			}
+			if rtx.Round < oracleExpectedRound {
+				if txID := tx.GetTxId(); txID != "" && p.pool != nil {
+					remove(txID)
+				}
+				continue
+			}
+			if rtx.Round > oracleExpectedRound {
+				continue
+			}
 		}
 		                                                                         
 		                                                                        
 		if len(tx.GetTransaction().GetEvmRawTx()) != 0 {
 			if err := txverify.ValidateAdmittedLocal20EVMFeeAtHeight(tx.GetTransaction(), height); err != nil {
-				p.pool.RemoveAnyTx(tx.GetTxId())
+				remove(tx.GetTxId())
 				continue
 			}
 		}
 		if issue := tx.GetIssueTokenTx(); issue != nil {
-			if activationHeight := protocol.TokenMetadataActivationHeight(pb.GetDefaultChainID()); activationHeight > 0 {
+			if activationHeight := protocol.TokenMetadataActivationHeight(chainID); activationHeight > 0 {
 				if height < activationHeight {
 					                                                                  
 					                                                                
@@ -702,7 +730,7 @@ func (p *RealBlockProposer) pruneExpiredProposalCandidates(candidates []*pb.AnyT
 						continue
 					}
 				} else if err := pb.ValidateTokenMetadata(issue.Metadata); err != nil {
-					p.pool.RemoveAnyTx(tx.GetTxId())
+					remove(tx.GetTxId())
 					continue
 				}
 			}
@@ -962,7 +990,7 @@ func (p *RealBlockProposer) ProposeBlock(parentID string, height uint64, propose
 	}
 
 	baseHeader := types.BlockHeader{
-		Height: height, ParentID: parentID, Proposer: string(proposer), Miner: keys.KeyNode() + string(proposer),
+		Height: height, ParentID: parentID, Timestamp: time.Now().Unix(), Proposer: string(proposer), Miner: keys.KeyNode() + string(proposer),
 		Window: window, StateRoot: string(stateFingerprint), TxHash: txpool.ComputeTxsHash(nil),
 		VRFProof: vrfProof, VRFOutput: vrfOutput, PublicKey: pubKeyBytes,
 		OfflineReports: offlineReports, SampledReports: sampledReports, OnlineReports: onlineReports,
@@ -1290,7 +1318,7 @@ func estimateBlockBaseSize(baseHeader types.BlockHeader, chainID uint64, useBLS1
                                                                      
 func proposalDBBlock(header types.BlockHeader, blockID string, signature []byte, body []*pb.AnyTx, shortTxs []byte) *pb.Block {
 	return &pb.Block{BlockHash: blockID, MinerSignature: append([]byte(nil), signature...),
-		Header: &pb.BlockHeader{Height: header.Height, TxsHash: header.TxHash, PrevBlockHash: header.ParentID, Miner: header.Miner, Window: int32(header.Window),
+		Header: &pb.BlockHeader{Height: header.Height, Timestamp: header.Timestamp, TxsHash: header.TxHash, PrevBlockHash: header.ParentID, Miner: header.Miner, Window: int32(header.Window),
 			StateRoot: []byte(header.StateRoot), VrfProof: append([]byte(nil), header.VRFProof...), VrfOutput: append([]byte(nil), header.VRFOutput...), PublicKey: append([]byte(nil), header.PublicKey...),
 			OfflineReports: append([]uint32(nil), header.OfflineReports...), SampledReports: append([]uint32(nil), header.SampledReports...), OnlineReports: append([]uint32(nil), header.OnlineReports...)},
 		Body: append([]*pb.AnyTx(nil), body...), ShortTxs: append([]byte(nil), shortTxs...)}

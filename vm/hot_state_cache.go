@@ -745,9 +745,19 @@ func isHotStateKey(key string) bool {
 		return true
 	case strings.HasPrefix(key, "v1_future_owner_pair_side_"):
 		return true
+	case strings.HasPrefix(key, keys.KeyFuturePosMetaPrefix()):
+		return true
 	case strings.HasPrefix(key, keys.KeyFutureMarketConfigPrefix()):
 		return true
 	case strings.HasPrefix(key, "v1_future_liq_ref_"):
+		return true
+	case key == keys.KeyOracleMeta():
+		return true
+	case strings.HasPrefix(key, keys.KeyOracleMarketPrefix()) ||
+		strings.HasPrefix(key, keys.KeyOracleFeedPrefix()) ||
+		strings.HasPrefix(key, keys.KeyOracleFeedStatePrefix()) ||
+		strings.HasPrefix(key, keys.KeyOracleMarketRuntimePrefix()) ||
+		strings.HasPrefix(key, keys.KeyOracleFeedMarketFamilyPrefix()):
 		return true
 	default:
 		return false

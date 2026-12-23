@@ -230,11 +230,11 @@ func newBatchQueueFixture(t *testing.T, background int) *batchQueueFixture {
 				t.Fatal(err)
 			}
 		}
-		manager := frostruntime.NewManager(frostruntime.ManagerConfig{NodeID: types.NodeID(member), MaxInFlightPerChainAsset: 1}, frostruntime.ManagerDeps{StateReader: reader, TxSubmitter: f.submitter, RoastMessenger: f.net, VaultProvider: provider, AdapterFactory: factory, CryptoFactory: adapters.NewDefaultCryptoExecutorFactory(), LocalShareStore: store, NonceStore: adapters.NewDBNonceStore(localDB), LocalIdentity: h.KeyManagers[member], LogReporter: batchQuietLogs{}, Logger: logs.NewNodeLogger("queue-roast", 0)})
+		manager := frostruntime.NewManager(frostruntime.ManagerConfig{NodeID: types.NodeID(member), MaxInFlightPerChainAsset: 1}, frostruntime.ManagerDeps{StateReader: reader, TxSubmitter: f.submitter, RoastMessenger: f.net, VaultProvider: provider, AdapterFactory: factory, CryptoFactory: adapters.NewDefaultCryptoExecutorFactory(), LocalShareStore: store, NonceStore: adapters.NewDBNonceStore(localDB), LocalIdentity: &batchSecpLocalIdentity{h.KeyManagers[member]}, LogReporter: batchQuietLogs{}, Logger: logs.NewNodeLogger("queue-roast", 0)})
 		f.net.nodes[types.NodeID(member)] = manager
 		service := services.NewDualCustodySigningService(services.NewRoastSigningService(manager.GetCoordinator(), manager.GetParticipant(), provider), reader, batchGuardianSigner(t, reader))
 		signers[member] = service
-		f.workers[member] = workers.NewWithdrawWorker(reader, factory, f.submitter, batchQuietLogs{}, service, provider, 1, member, h.KeyManagers[member], logs.NewNodeLogger("queue-worker", 0))
+		f.workers[member] = workers.NewWithdrawWorker(reader, factory, f.submitter, batchQuietLogs{}, service, provider, 1, member, &batchSecpLocalIdentity{h.KeyManagers[member]}, logs.NewNodeLogger("queue-worker", 0))
 	}
 	t.Cleanup(func() {
 		cancel()

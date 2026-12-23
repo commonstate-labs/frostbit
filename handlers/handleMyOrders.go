@@ -4,15 +4,53 @@ import (
 	"dex/future"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"encoding/json"
 	"math/big"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"google.golang.org/protobuf/proto"
 )
+
+func isValidOrderQueryAddress(addr string) bool {
+	return protocol.IsCanonicalAccountAddress(addr) || protocol.IsSessionAddress(addr)
+}
+
+func isValidOrderStatusFilter(status string, allowed []string) bool {
+	return status == "" || status == "all" || slices.Contains(allowed, status)
+}
+
+func (hm *HandlerManager) batchResolveRecentOrders(recentToPrimary map[string]string) (map[string][]byte, error) {
+	if len(recentToPrimary) == 0 {
+		return map[string][]byte{}, nil
+	}
+	seen := make(map[string]struct{}, len(recentToPrimary))
+	uniq := make([]string, 0, len(recentToPrimary))
+	for _, pk := range recentToPrimary {
+		if pk == "" {
+			continue
+		}
+		if _, dup := seen[pk]; !dup {
+			seen[pk] = struct{}{}
+			uniq = append(uniq, pk)
+		}
+	}
+	fetched, err := hm.dbManager.GetKVs(uniq)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]byte, len(recentToPrimary))
+	for rk, pk := range recentToPrimary {
+		if data := fetched[pk]; len(data) > 0 {
+			out[rk] = data
+		}
+	}
+	return out, nil
+}
 
                                   
 type MyOrderEntry struct {
@@ -33,8 +71,9 @@ type MyOrderEntry struct {
 
                                       
 type MyOrdersResponse struct {
-	Orders []MyOrderEntry `json:"orders"`
-	Error  string         `json:"error,omitempty"`
+	Orders           []MyOrderEntry `json:"orders"`
+	SessionAddresses []string       `json:"session_addresses,omitempty"`
+	Error            string         `json:"error,omitempty"`
 }
 
                                                    
@@ -48,7 +87,14 @@ func (hm *HandlerManager) HandleMyOrders(w http.ResponseWriter, r *http.Request)
 	}
 
 	pairFilter := r.URL.Query().Get("pair")
-	statusFilter := strings.ToLower(r.URL.Query().Get("status"))                             
+	statusFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))                             
+	if !isValidOrderStatusFilter(statusFilter, keys.SpotAccountOrderStatusKeys()) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(MyOrdersResponse{Error: "invalid status filter"})
+		return
+	}
+	includeSessions := r.URL.Query().Get("include_sessions") == "1"
 	limit := 100
 	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 {
 		limit = l
@@ -57,60 +103,64 @@ func (hm *HandlerManager) HandleMyOrders(w http.ResponseWriter, r *http.Request)
 		limit = 500
 	}
 
-	indexData, err := hm.scanSpotAccountOrderIndex(addr, pairFilter, statusFilter, limit)
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(MyOrdersResponse{Error: "scan failed: " + err.Error()})
-		return
+	targets := []string{addr}
+	var sessionAddresses []string
+	if includeSessions {
+		sessionAddresses = sessionAddressesFromRefs(listOwnerSessions(hm.dbManager, addr))
+		targets = append(targets, sessionAddresses...)
 	}
 
-	sortedKeys := make([]string, 0, len(indexData))
-	for k := range indexData {
-		sortedKeys = append(sortedKeys, k)
-	}
-	sort.Strings(sortedKeys)
-
-	orders := make([]MyOrderEntry, 0, len(indexData))
-	for _, k := range sortedKeys {
-		stateBytes := indexData[k]
-		var state pb.OrderState
-		if err := proto.Unmarshal(stateBytes, &state); err != nil || state.OrderId == "" {
-			continue
+	orders := make([]MyOrderEntry, 0, limit)
+	seen := make(map[string]struct{})
+	for _, targetAddr := range targets {
+		indexData, err := hm.scanSpotAccountOrderIndex(targetAddr, pairFilter, statusFilter, limit)
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(MyOrdersResponse{Error: "scan failed: " + err.Error()})
+			return
 		}
-		if state.Owner != addr {
-			continue
+		sortedKeys := make([]string, 0, len(indexData))
+		for k := range indexData {
+			sortedKeys = append(sortedKeys, k)
 		}
-
-		pair := state.BaseToken + "_" + state.QuoteToken
-		if pairFilter != "" && pair != pairFilter {
-			continue
+		sort.Strings(sortedKeys)
+		for _, k := range sortedKeys {
+			var state pb.OrderState
+			if err := proto.Unmarshal(indexData[k], &state); err != nil || state.OrderId == "" || state.Owner != targetAddr {
+				continue
+			}
+			if _, dup := seen[state.OrderId]; dup {
+				continue
+			}
+			pair := state.BaseToken + "_" + state.QuoteToken
+			if pairFilter != "" && pair != pairFilter {
+				continue
+			}
+			statusStr := orderStateStatusStr(state.Status)
+			if statusFilter != "" && statusFilter != "all" && statusStr != statusFilter {
+				continue
+			}
+			sideStr := "buy"
+			if state.Side == pb.OrderSide_SELL {
+				sideStr = "sell"
+			}
+			seen[state.OrderId] = struct{}{}
+			orders = append(orders, MyOrderEntry{
+				OrderID:      state.OrderId,
+				Pair:         pair,
+				BaseToken:    state.BaseToken,
+				QuoteToken:   state.QuoteToken,
+				Side:         sideStr,
+				Price:        state.Price,
+				Amount:       state.Amount,
+				FilledBase:   state.FilledBase,
+				FilledQuote:  state.FilledQuote,
+				IsFilled:     state.IsFilled,
+				Status:       statusStr,
+				Owner:        state.Owner,
+				CreateHeight: state.CreateHeight,
+			})
 		}
-
-		statusStr := orderStateStatusStr(state.Status)
-		if statusFilter != "" && statusFilter != "all" && statusStr != statusFilter {
-			continue
-		}
-
-		sideStr := "buy"
-		if state.Side == pb.OrderSide_SELL {
-			sideStr = "sell"
-		}
-
-		orders = append(orders, MyOrderEntry{
-			OrderID:      state.OrderId,
-			Pair:         pair,
-			BaseToken:    state.BaseToken,
-			QuoteToken:   state.QuoteToken,
-			Side:         sideStr,
-			Price:        state.Price,
-			Amount:       state.Amount,
-			FilledBase:   state.FilledBase,
-			FilledQuote:  state.FilledQuote,
-			IsFilled:     state.IsFilled,
-			Status:       statusStr,
-			Owner:        state.Owner,
-			CreateHeight: state.CreateHeight,
-		})
 	}
 
 	                                                                                                                         
@@ -125,7 +175,7 @@ func (hm *HandlerManager) HandleMyOrders(w http.ResponseWriter, r *http.Request)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(MyOrdersResponse{Orders: orders})
+	json.NewEncoder(w).Encode(MyOrdersResponse{Orders: orders, SessionAddresses: sessionAddresses})
 }
 
 func (hm *HandlerManager) scanSpotAccountOrderIndex(addr, pairFilter, statusFilter string, limit int) (map[string][]byte, error) {
@@ -134,20 +184,17 @@ func (hm *HandlerManager) scanSpotAccountOrderIndex(addr, pairFilter, statusFilt
 		if statusFilter != "" && statusFilter != "all" {
 			statuses = []string{statusFilter}
 		}
-		out := make(map[string][]byte)
+		recentToPrimary := make(map[string]string)
 		for _, status := range statuses {
 			part, err := hm.dbManager.ScanKVWithLimit(keys.KeySpotAccountOrderRecentPrefix(addr, status), limit)
 			if err != nil {
 				return nil, err
 			}
 			for recentKey, primaryKey := range part {
-				data, getErr := hm.dbManager.Get(string(primaryKey))
-				if getErr == nil && len(data) > 0 {
-					out[recentKey] = data
-				}
+				recentToPrimary[recentKey] = string(primaryKey)
 			}
 		}
-		return out, nil
+		return hm.batchResolveRecentOrders(recentToPrimary)
 	}
 	if statusFilter != "" && statusFilter != "all" {
 		return hm.dbManager.ScanKVWithLimit(keys.KeySpotAccountOrderPrefix(addr, pairFilter, statusFilter), limit)
@@ -196,22 +243,42 @@ type FutureMyOrderEntry struct {
 
                                                   
 type FutureMyOrdersResponse struct {
-	Orders []FutureMyOrderEntry `json:"orders"`
-	Error  string               `json:"error,omitempty"`
+	Orders           []FutureMyOrderEntry `json:"orders"`
+	SessionAddresses []string             `json:"session_addresses,omitempty"`
+	Error            string               `json:"error,omitempty"`
 }
 
                                                                      
                                                                      
 func (hm *HandlerManager) HandleFutureMyOrders(w http.ResponseWriter, r *http.Request) {
-	addr := r.URL.Query().Get("address")
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	addr := strings.TrimSpace(r.URL.Query().Get("address"))
 	if addr == "" {
 		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(FutureMyOrdersResponse{Error: "missing address parameter"})
+		return
+	}
+	if !isValidOrderQueryAddress(addr) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(FutureMyOrdersResponse{Error: "invalid address parameter"})
 		return
 	}
 
 	pairFilter := r.URL.Query().Get("pair")
-	statusFilter := strings.ToLower(r.URL.Query().Get("status"))
+	statusFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+	if !isValidOrderStatusFilter(statusFilter, keys.FutureAccountOrderStatusKeys()) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(FutureMyOrdersResponse{Error: "invalid status filter"})
+		return
+	}
+	includeSessions := r.URL.Query().Get("include_sessions") == "1"
 	limit := 100
 	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 {
 		limit = l
@@ -220,57 +287,67 @@ func (hm *HandlerManager) HandleFutureMyOrders(w http.ResponseWriter, r *http.Re
 		limit = 500
 	}
 
-	indexData, err := hm.scanFutureAccountOrderIndex(addr, pairFilter, statusFilter, limit)
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(FutureMyOrdersResponse{Error: "scan failed: " + err.Error()})
-		return
+	targets := []string{addr}
+	var sessionAddresses []string
+	if includeSessions {
+		sessionAddresses = sessionAddressesFromRefs(listOwnerSessions(hm.dbManager, addr))
+		targets = append(targets, sessionAddresses...)
 	}
 
-	                                                                              
-	sortedKeys := make([]string, 0, len(indexData))
-	for k := range indexData {
-		sortedKeys = append(sortedKeys, k)
-	}
-	sort.Strings(sortedKeys)
-
-	orders := make([]FutureMyOrderEntry, 0, len(indexData))
-	for _, k := range sortedKeys {
-		stateBytes := indexData[k]
-		var state pb.FutureOrderState
-		if err := proto.Unmarshal(stateBytes, &state); err != nil || state.OrderId == "" {
-			continue
+	orders := make([]FutureMyOrderEntry, 0, limit)
+	seen := make(map[string]struct{})
+	for _, targetAddr := range targets {
+		indexData, err := hm.scanFutureAccountOrderIndex(targetAddr, pairFilter, statusFilter, limit)
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(FutureMyOrdersResponse{Error: "scan failed: " + err.Error()})
+			return
 		}
-
-		if pairFilter != "" && state.Pair != pairFilter {
-			continue
+		                                                                              
+		sortedKeys := make([]string, 0, len(indexData))
+		for k := range indexData {
+			sortedKeys = append(sortedKeys, k)
 		}
-
-		statusStr := futureOrderStatusStr(state.Status)
-		if statusFilter != "" && statusFilter != "all" && statusStr != statusFilter {
-			continue
+		sort.Strings(sortedKeys)
+		for _, k := range sortedKeys {
+			var state pb.FutureOrderState
+			if err := proto.Unmarshal(indexData[k], &state); err != nil || state.OrderId == "" {
+				continue
+			}
+			if _, dup := seen[state.OrderId]; dup {
+				continue
+			}
+			if pairFilter != "" && state.Pair != pairFilter {
+				continue
+			}
+			statusStr := futureOrderStatusStr(state.Status)
+			if statusFilter != "" && statusFilter != "all" && statusStr != statusFilter {
+				continue
+			}
+			sideStr := "buy"
+			if state.Side == 2 {
+				sideStr = "sell"
+			}
+			owner := state.OwnerAddress
+			if owner == "" {
+				owner = state.Owner
+			}
+			seen[state.OrderId] = struct{}{}
+			orders = append(orders, FutureMyOrderEntry{
+				OrderID:      state.OrderId,
+				Pair:         state.Pair,
+				Side:         sideStr,
+				Price:        state.Price,
+				Amount:       state.Amount,
+				FilledBase:   state.FilledBase,
+				FilledQuote:  ensureFilledQuoteFallback(&state),
+				Leverage:     state.Leverage,
+				IsClose:      state.IsClose,
+				Status:       statusStr,
+				Owner:        owner,
+				CreateHeight: state.CreateHeight,
+			})
 		}
-
-		sideStr := "buy"
-		if state.Side == 2 {
-			sideStr = "sell"
-		}
-
-		orders = append(orders, FutureMyOrderEntry{
-			OrderID:      state.OrderId,
-			Pair:         state.Pair,
-			Side:         sideStr,
-			Price:        state.Price,
-			Amount:       state.Amount,
-			FilledBase:   state.FilledBase,
-			FilledQuote:  ensureFilledQuoteFallback(&state),
-			Leverage:     state.Leverage,
-			IsClose:      state.IsClose,
-			Status:       statusStr,
-			Owner:        state.OwnerAddress,
-			CreateHeight: state.CreateHeight,
-		})
-
 	}
 
 	sort.Slice(orders, func(i, j int) bool {
@@ -284,7 +361,7 @@ func (hm *HandlerManager) HandleFutureMyOrders(w http.ResponseWriter, r *http.Re
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(FutureMyOrdersResponse{Orders: orders})
+	json.NewEncoder(w).Encode(FutureMyOrdersResponse{Orders: orders, SessionAddresses: sessionAddresses})
 }
 
                                                                             
@@ -294,20 +371,17 @@ func (hm *HandlerManager) scanFutureAccountOrderIndex(addr, pairFilter, statusFi
 		if statusFilter != "" && statusFilter != "all" {
 			statuses = []string{statusFilter}
 		}
-		out := make(map[string][]byte)
+		recentToPrimary := make(map[string]string)
 		for _, status := range statuses {
 			part, err := hm.dbManager.ScanKVWithLimit(keys.KeyFutureAccountOrderRecentPrefix(addr, status), limit)
 			if err != nil {
 				return nil, err
 			}
 			for recentKey, primaryKey := range part {
-				data, getErr := hm.dbManager.Get(string(primaryKey))
-				if getErr == nil && len(data) > 0 {
-					out[recentKey] = data
-				}
+				recentToPrimary[recentKey] = string(primaryKey)
 			}
 		}
-		return out, nil
+		return hm.batchResolveRecentOrders(recentToPrimary)
 	}
 	if statusFilter != "" && statusFilter != "all" {
 		return hm.dbManager.ScanKVWithLimit(keys.KeyFutureAccountOrderPrefix(addr, pairFilter, statusFilter), limit)

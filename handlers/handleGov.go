@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"crypto/sha256"
 	"dex/keys"
 	"dex/pb"
 	"dex/protocol"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"sort"
@@ -45,6 +47,10 @@ type govProposalJSON struct {
 	Title              string               `json:"title"`
 	Description        string               `json:"description,omitempty"`
 	Changes            []govParamChangeJSON `json:"changes"`
+	OracleActions      []*pb.GovOracleAction `json:"oracle_actions,omitempty"`
+	WasmSHA256         string                `json:"wasm_sha256,omitempty"`
+	WasmSize           int                   `json:"wasm_size,omitempty"`
+	ExecDelayBlocks    uint64                `json:"exec_delay_blocks,omitempty"`
 	Status             string               `json:"status"`
 	CreateHeight       uint64               `json:"create_height"`
 	VotingEndHeight    uint64               `json:"voting_end_height"`
@@ -99,11 +105,40 @@ func govOptionLabel(opt pb.GovVoteOption) string {
 	}
 }
 
-func proposalToJSON(p *pb.GovProposal) govProposalJSON {
+func proposalToJSON(p *pb.GovProposal, includeWasm bool) govProposalJSON {
 	changes := make([]govParamChangeJSON, 0, len(p.Changes))
 	for _, ch := range p.Changes {
 		if ch != nil {
 			changes = append(changes, govParamChangeJSON{Key: ch.Key, Value: ch.Value})
+		}
+	}
+	actions := p.OracleActions
+	var wasmSHA256 string
+	var wasmSize int
+	clonedActions := false
+	for i, act := range p.OracleActions {
+		if act == nil || act.Module == nil {
+			continue
+		}
+		m := act.Module
+		sum := m.Sha256
+		if len(sum) == 0 && len(m.WasmBytecode) > 0 {
+			h := sha256.Sum256(m.WasmBytecode)
+			sum = h[:]
+		}
+		if wasmSHA256 == "" && len(sum) > 0 {
+			wasmSHA256 = hex.EncodeToString(sum)
+		}
+		wasmSize += len(m.WasmBytecode)
+		if !includeWasm {
+			if !clonedActions {
+				actions = append([]*pb.GovOracleAction(nil), p.OracleActions...)
+				clonedActions = true
+			}
+			actCopy := proto.Clone(act).(*pb.GovOracleAction)
+			actCopy.Module.Sha256 = sum
+			actCopy.Module.WasmBytecode = nil
+			actions[i] = actCopy
 		}
 	}
 	return govProposalJSON{
@@ -112,6 +147,10 @@ func proposalToJSON(p *pb.GovProposal) govProposalJSON {
 		Title:              p.Title,
 		Description:        p.Description,
 		Changes:            changes,
+		OracleActions:      actions,
+		WasmSHA256:         wasmSHA256,
+		WasmSize:           wasmSize,
+		ExecDelayBlocks:    p.ExecDelayBlocks,
 		Status:             govStatusLabel(p.Status),
 		CreateHeight:       p.CreateHeight,
 		VotingEndHeight:    p.VotingEndHeight,
@@ -239,18 +278,37 @@ func (hm *HandlerManager) HandleGovProposals(w http.ResponseWriter, r *http.Requ
 		afterID = n
 	}
 
+	const maxGovScan = 500
+	pageLimit := limit
+	if statusFilter != "" {
+		pageLimit = 100
+	}
 	byID := make(map[uint64]*pb.GovProposal)
-	if hot, err := hm.dbManager.Scan(keys.KeyGovProposalPrefix()); err == nil {
-		for _, raw := range hot {
+	hotCursor := ""
+	if afterID > 0 {
+		hotCursor = keys.KeyGovProposal(afterID)
+	}
+	for scanned := 0; scanned < maxGovScan && len(byID) < limit; {
+		pairs, err := hm.dbManager.ScanKVWithLimitOrderedAfter(keys.KeyGovProposalPrefix(), hotCursor, pageLimit, true)
+		if err != nil || len(pairs) == 0 {
+			break
+		}
+		for _, pair := range pairs {
+			hotCursor = pair.Key
+			scanned++
 			p := new(pb.GovProposal)
-			if proto.Unmarshal(raw, p) == nil && p.ProposalId > 0 {
-				if afterID > 0 && p.ProposalId >= afterID {
-					continue
-				}
-				if matchesGovStatusFilter(statusFilter, p.Status) {
-					byID[p.ProposalId] = p
-				}
+			if proto.Unmarshal(pair.Value, p) != nil || p.ProposalId == 0 {
+				continue
 			}
+			if afterID > 0 && p.ProposalId >= afterID {
+				continue
+			}
+			if matchesGovStatusFilter(statusFilter, p.Status) {
+				byID[p.ProposalId] = p
+			}
+		}
+		if len(pairs) < pageLimit {
+			break
 		}
 	}
 	if statusFilter != "open" && statusFilter != "voting" && statusFilter != "locked" {
@@ -259,11 +317,7 @@ func (hm *HandlerManager) HandleGovProposals(w http.ResponseWriter, r *http.Requ
 		if afterID > 0 {
 			cursor = keys.KeyArchiveGovProposal(afterID)
 		}
-		pageLimit := limit
-		if statusFilter != "" {
-			pageLimit = 100
-		}
-		for scanned := 0; scanned < 500 && len(byID) < limit; {
+		for scanned := 0; scanned < maxGovScan && len(byID) < limit; {
 			pairs, err := hm.dbManager.ScanKVWithLimitOrderedAfter(prefix, cursor, pageLimit, true)
 			if err != nil || len(pairs) == 0 {
 				break
@@ -298,7 +352,7 @@ func (hm *HandlerManager) HandleGovProposals(w http.ResponseWriter, r *http.Requ
 	}
 	items := make([]govProposalJSON, 0, len(ids))
 	for _, id := range ids {
-		items = append(items, proposalToJSON(byID[id]))
+		items = append(items, proposalToJSON(byID[id], false))
 	}
 	var nextAfter uint64
 	if len(items) == limit && len(items) > 0 {
@@ -345,7 +399,7 @@ func (hm *HandlerManager) HandleGovProposal(w http.ResponseWriter, r *http.Reque
 	}
 
 	resp := map[string]any{
-		"proposal": proposalToJSON(&prop),
+		"proposal": proposalToJSON(&prop, true),
 	}
 	incVotes := strings.ToLower(strings.TrimSpace(q.Get("include_votes")))
 	if incVotes == "1" || incVotes == "true" {
@@ -364,6 +418,10 @@ func (hm *HandlerManager) HandleGovProposal(w http.ResponseWriter, r *http.Reque
 		voteAfter := strings.TrimSpace(q.Get("vote_after"))
 		cursor := ""
 		if voteAfter != "" {
+			if !protocol.IsCanonicalAccountAddress(voteAfter) {
+				http.Error(w, "invalid vote_after address", http.StatusBadRequest)
+				return
+			}
 			cursor = keys.KeyArchiveGovVote(id, voteAfter)
 		}
 		pairs, err := hm.dbManager.ScanKVWithLimitOrderedAfter(keys.KeyArchiveGovVotePrefix(id), cursor, voteLimit, false)

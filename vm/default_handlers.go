@@ -65,6 +65,13 @@ func RegisterDefaultHandlers(reg *HandlerRegistry, args ...interface{}) error {
 		                     
 		&GovProposalTxHandler{},                                     
 		&GovVoteTxHandler{},                                
+		                                        
+		&SessionCreateTxHandler{},
+		&SessionFundTxHandler{},
+		&SessionWithdrawTxHandler{},
+		&SessionRevokeTxHandler{},
+		                                           
+		&OracleReportTxHandler{},
 	}
 
 	for _, h := range handlers {

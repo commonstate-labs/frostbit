@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { detailRouteHref, isValidTxId, navigateToDetail } from '../detailRoutes'
+import { currentRoutePath, isSpaRoutePath, normalizeSpaRoute } from '../route'
 import { closeTxModal } from '../txModal'
 
 const TxDetail = defineAsyncComponent(() => import('./TxDetail.vue'))
@@ -30,7 +31,7 @@ const unknownNode = computed(() =>
 )
 const activeNode = computed(() => {
   if (props.requestedNode) {
-    if (props.requestedNode === 'auto' && props.nodes.length > 0) return 'auto'
+    if (props.requestedNode === 'auto') return (props.defaultNode || props.nodes.length > 0) ? 'auto' : ''
     return props.nodes.includes(props.requestedNode) ? props.requestedNode : ''
   }
   return props.defaultNode
@@ -62,11 +63,16 @@ function onDialogClick(event: MouseEvent) {
 function onSurfaceClick(event: MouseEvent) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   const target = event.target instanceof Element ? event.target : (event.target as Node | null)?.parentElement
-  const anchor = target?.closest<HTMLAnchorElement>('a[href^="#"]')
+  const anchor = target?.closest<HTMLAnchorElement>('a[href]')
   if (!anchor || anchor.hasAttribute('download')) return
   const targetAttr = anchor.getAttribute('target')
   if (targetAttr && targetAttr !== '_self') return
-  if ((anchor.getAttribute('href') || '') === window.location.hash) closeTxModal()
+  const href = anchor.getAttribute('href') || ''
+  if (!href.startsWith('#') && !(href.startsWith('/') && !href.startsWith('//'))) return
+  const normalized = normalizeSpaRoute(href)
+  const pathname = normalized.split('?')[0] || ''
+  if (!isSpaRoutePath(pathname)) return
+  if (normalized === currentRoutePath()) closeTxModal()
 }
 
 function openAddress(address: string) {
@@ -77,7 +83,7 @@ function openAddress(address: string) {
 
 onMounted(() => {
   previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  openedHash = window.location.hash
+  openedHash = currentRoutePath()
   const el = dialogRef.value
   if (el && el.isConnected && !el.open) {
     if (typeof el.showModal === 'function') el.showModal()
@@ -93,7 +99,7 @@ onBeforeUnmount(() => {
     if (typeof el.close === 'function') el.close()
     else el.removeAttribute('open')
   }
-  if (window.location.hash === openedHash && previousFocus?.isConnected) {
+  if (currentRoutePath() === openedHash && previousFocus?.isConnected) {
     previousFocus.focus({ preventScroll: true })
   }
 })
@@ -226,9 +232,9 @@ onBeforeUnmount(() => {
 }
 .tx-modal-error { color: #fca5a5; }
 :global(body:has(dialog.tx-global-dialog[open])) { overflow: hidden; }
-@media (max-width: 640px) {
-  .tx-global-dialog { width: calc(100vw - 16px); max-height: calc(100vh - 16px); }
-  .tx-modal-surface { max-height: calc(100vh - 16px); border-radius: 14px; }
+@media (max-width: 768px) {
+  .tx-global-dialog { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }
+  .tx-modal-surface { max-height: calc(100dvh - 16px); border-radius: 14px; }
   .tx-modal-header { padding: 12px 14px; gap: 8px; }
   .tx-modal-body { padding: 14px 12px 20px; }
 }

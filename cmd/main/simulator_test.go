@@ -1360,3 +1360,63 @@ func TestSimulatorWithdrawIntervalConfig(t *testing.T) {
 		t.Fatalf("clamped withdraw interval mismatch: got=%d want=%d", got, simMaxWithdrawIntervalSeconds)
 	}
 }
+
+func TestSimOracleFuturePairsAndParams(t *testing.T) {
+	pairs := buildSimOracleFuturePairs()
+	if len(pairs) != len(protocol.SeedCryptoPerpBaseCodes) {
+		t.Fatalf("oracle future pairs = %d, want %d", len(pairs), len(protocol.SeedCryptoPerpBaseCodes))
+	}
+	for _, p := range pairs {
+		if !p.oracleAnchored || p.pairKey() != protocol.OraclePerpPair(p.BaseToken) {
+			t.Fatalf("unexpected oracle future pair: %+v", p)
+		}
+	}
+	spotBTC := new(big.Int).Mul(big.NewInt(44800), simOracleWAD)
+	qty, price := simOracleFutureOrderParams(spotBTC, future.Long)
+	if qty == nil || price == nil || qty.Sign() <= 0 || price.Sign() <= 0 {
+		t.Fatalf("invalid BTC params: qty=%v price=%v", qty, price)
+	}
+	margin := future.CalcRequiredMargin(qty, price, simFutureCrossLeverage)
+	minDAI := new(big.Int).Mul(big.NewInt(9), simOracleWAD)
+	maxDAI := new(big.Int).Mul(big.NewInt(42), simOracleWAD)
+	if margin.Cmp(minDAI) < 0 || margin.Cmp(maxDAI) > 0 {
+		t.Fatalf("BTC margin out of expected 10..40 DAI range: %s", margin)
+	}
+	spotDOGE := new(big.Int).Quo(new(big.Int).Mul(big.NewInt(2), simOracleWAD), big.NewInt(10))
+	dQty, dPrice := simOracleFutureOrderParams(spotDOGE, future.Short)
+	dMargin := future.CalcRequiredMargin(dQty, dPrice, simFutureCrossLeverage)
+	if dMargin.Cmp(minDAI) < 0 || dMargin.Cmp(maxDAI) > 0 {
+		t.Fatalf("DOGE margin out of expected 10..40 DAI range: %s", dMargin)
+	}
+}
+
+func TestSimHotSpotAndDynamicWave(t *testing.T) {
+	all := buildSimTradingPairs(config.DefaultGenesisConfig())
+	hot := simHotSpotMarkets(all)
+	fbDAI := utils.GeneratePairKey(assetid.FB, assetid.ETHDAI)
+	if len(hot) == 0 || hot[0].pairKey() != fbDAI || len(hot) > 7 {
+		t.Fatalf("unexpected hot spot set: len=%d first=%s", len(hot), hot[0].pairKey())
+	}
+	seen := make(map[int64]bool)
+	for ts := int64(0); ts < 240; ts += 15 {
+		w := simDynamicWaveOffsetBPS(ts, simDynamicSpotWavePeriodSec, simDynamicSpotWaveBoundBPS)
+		if w < -simDynamicSpotWaveBoundBPS || w > simDynamicSpotWaveBoundBPS {
+			t.Fatalf("wave out of bound at ts=%d: %d", ts, w)
+		}
+		seen[w] = true
+	}
+	if len(seen) < 5 {
+		t.Fatalf("wave did not move enough: %v", seen)
+	}
+}
+
+func TestSimFuturePosOpenCountDecode(t *testing.T) {
+	buf := make([]byte, 16)
+	buf[15] = 95
+	if got := simFuturePosOpenCount(buf); got != 95 {
+		t.Fatalf("openCount = %d, want 95", got)
+	}
+	if got := simFuturePosOpenCount([]byte{1, 2}); got != 0 {
+		t.Fatalf("short buffer should decode to 0, got %d", got)
+	}
+}

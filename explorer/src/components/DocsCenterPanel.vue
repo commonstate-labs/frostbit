@@ -1,21 +1,39 @@
+<script lang="ts">
+import type { DocLang, DocPage } from '../docs/meta'
+
+const docsCache: Partial<Record<DocLang, DocPage[]>> = {}
+const docsInflight: Partial<Record<DocLang, Promise<DocPage[]>>> = {}
+
+function loadDocs(lang: DocLang): Promise<DocPage[]> {
+  const cached = docsCache[lang]
+  if (cached) return Promise.resolve(cached)
+  const pending = docsInflight[lang]
+  if (pending) return pending
+  const promise = (lang === 'en' ? import('../docs/en.js').then(m => m.englishDocs) : import('../docs/zh.js').then(m => m.zhDocs))
+    .then(list => { docsCache[lang] = list; return list })
+    .finally(() => { delete docsInflight[lang] })
+  docsInflight[lang] = promise
+  return promise
+}
+</script>
+
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronRight, ExternalLink, FileText, Folder, FolderOpen, Link, Search, X } from 'lucide-vue-next'
+import { BookOpen, ChevronDown, ChevronRight, ExternalLink, FileText, Folder, FolderOpen, Link, Search, X } from 'lucide-vue-next'
 import { MdCatalog, MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/preview.css'
+import { currentRoutePath, isSpaRoutePath, navigateTo, normalizeSpaRoute, onRouteChange } from '../route'
 import {
   DOCS_LAST_UPDATED,
   DOC_PUBLIC_ADDRESSES,
   docToMarkdown,
   findDocPath,
-  getLocalizedDocs,
   getLocalizedTree,
   staticDocPath,
-  zhDocs,
-  type DocPage,
+  validDocIds,
   type DocTreeNode,
-} from '../docs/catalog'
+} from '../docs/meta'
 
 type TreeRow = {
   node: DocTreeNode
@@ -29,26 +47,44 @@ const emit = defineEmits<{ 'doc-title': [title: string] }>()
 
 const { locale } = useI18n()
 const isEnglish = computed(() => locale.value === 'en')
-const docLang = computed<'en' | 'zh'>(() => (isEnglish.value ? 'en' : 'zh'))
-const docs = computed<DocPage[]>(() => getLocalizedDocs(docLang.value))
+const docLang = computed<DocLang>(() => (isEnglish.value ? 'en' : 'zh'))
+const docs = shallowRef<DocPage[]>(docsCache[docLang.value] ?? [])
+const docsLoading = ref(!docs.value.length)
+let loadSeq = 0
+watch(docLang, lang => {
+  const cached = docsCache[lang]
+  if (cached) { docs.value = cached; docsLoading.value = false; return }
+  const seq = ++loadSeq
+  docs.value = []
+  docsLoading.value = true
+  void loadDocs(lang).then(list => {
+    if (seq === loadSeq && docLang.value === lang) { docs.value = list; docsLoading.value = false }
+  }, () => {
+    if (seq === loadSeq && docLang.value === lang) docsLoading.value = false
+  })
+}, { immediate: true })
 const docTree = computed<DocTreeNode[]>(() => getLocalizedTree(docLang.value))
 const docsById = computed(() => new Map(docs.value.map(doc => [doc.id, doc])))
 const initialExpanded = new Set(['start', 'account', 'trading', 'spot', 'futures', 'cross-chain', 'explorer-use', 'miners', 'witness-mining', 'node-mining', 'risk-faq'])
 const expandedIds = ref<Set<string>>(initialExpanded)
 const activeId = ref(readDocId())
 const activeDoc = computed(() => docsById.value.get(activeId.value) || docs.value[0])
-const editorId = computed(() => `docs-center-${activeDoc.value.id}`)
+const activeDocId = computed(() => activeDoc.value?.id || activeId.value)
+const activeTitle = computed(() => activeDoc.value?.title || findDocPath(docTree.value, activeDocId.value)?.slice(-1)[0] || (isEnglish.value ? 'Documentation' : '文档中心'))
+const editorId = computed(() => `docs-center-${activeDocId.value}`)
 const scrollElement = document.documentElement
 const searchQuery = ref('')
+const searchInput = ref<HTMLInputElement | null>(null)
+const mobileTreeOpen = ref(false)
 const reader = ref<HTMLElement | null>(null)
 const linkMessage = ref('')
 const teamAddrOpen = ref(false)
 const teamAddrCopied = ref(false)
 const { orderbookLaunchAddress, incentivePoolAddress, teamPublicAddresses } = DOC_PUBLIC_ADDRESSES
-const articleLink = computed(() => `#docs_center/${activeDoc.value.id}`)
-const staticDocUrl = computed(() => staticDocPath(docLang.value, activeDoc.value.id))
+const articleLink = computed(() => `/docs_center/${activeDocId.value}`)
+const staticDocUrl = computed(() => staticDocPath(docLang.value, activeDocId.value))
 
-watch(() => activeDoc.value.title, title => emit('doc-title', title), { immediate: true })
+watch(activeTitle, title => emit('doc-title', title), { immediate: true })
 
 const searchResults = computed(() => {
   const terms = searchQuery.value.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean)
@@ -71,29 +107,64 @@ async function copyTeamAddresses() {
 }
 
 function readDocId() {
-  const id = window.location.hash.startsWith('#docs_center/') ? window.location.hash.slice('#docs_center/'.length) : 'docs-home'
-  return zhDocs.some(doc => doc.id === id) ? id : 'docs-home'
+  const path = currentRoutePath().split(/[?#]/)[0]
+  const id = path.startsWith('/docs_center/') ? path.slice('/docs_center/'.length) : 'docs-home'
+  return validDocIds.has(id) ? id : 'docs-home'
 }
 
 function onDocLocationChange() {
-  if (window.location.hash.split('/')[0] !== '#docs_center') return
+  if (currentRoutePath().split(/[/?#]/)[1] !== 'docs_center') return
   activeId.value = readDocId()
   linkMessage.value = ''
+  mobileTreeOpen.value = false
 }
 
 async function openDoc(id: string) {
   activeId.value = id
   linkMessage.value = ''
-  if (window.location.hash !== articleLink.value) history.pushState(null, '', articleLink.value)
+  mobileTreeOpen.value = false
+  navigateTo(articleLink.value, { replace: false, notify: false })
   await nextTick()
   reader.value?.focus({ preventScroll: true })
   reader.value?.scrollIntoView({ block: 'start' })
 }
 
+function onReaderClick(event: MouseEvent) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  const target = event.target instanceof Element ? event.target : (event.target as Node | null)?.parentElement
+  const anchor = target?.closest<HTMLAnchorElement>('a[href]')
+  if (!anchor || anchor.closest('h1, h2, h3, h4, h5, h6') || anchor.hasAttribute('download')) return
+  const href = anchor.getAttribute('href') || ''
+  if (!href.startsWith('#')) return
+  const normalized = normalizeSpaRoute(href)
+  if (!isSpaRoutePath(normalized.split('?')[0] || '')) return
+  event.preventDefault()
+  navigateTo(normalized)
+}
+
+async function openMobileSearch() {
+  mobileTreeOpen.value = true
+  await nextTick()
+  searchInput.value?.focus()
+}
+
+function onDocKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && mobileTreeOpen.value) mobileTreeOpen.value = false
+}
+
+watch(mobileTreeOpen, (isOpen) => {
+  if (typeof document === 'undefined') return
+  document.body.classList.toggle('docs-tree-scroll-lock', isOpen)
+  if (isOpen) document.addEventListener('keydown', onDocKeydown)
+  else document.removeEventListener('keydown', onDocKeydown)
+})
+
 async function copyArticleLink() {
   try {
     const url = new URL(window.location.href)
-    url.hash = articleLink.value
+    url.pathname = articleLink.value
+    url.search = ''
+    url.hash = ''
     await navigator.clipboard.writeText(url.href)
     linkMessage.value = isEnglish.value ? 'Link copied' : '链接已复制'
   } catch {
@@ -101,16 +172,19 @@ async function copyArticleLink() {
   }
 }
 
+let stopRouteWatch: (() => void) | undefined
 onMounted(() => {
-  window.addEventListener('hashchange', onDocLocationChange)
-  window.addEventListener('popstate', onDocLocationChange)
+  stopRouteWatch = onRouteChange(onDocLocationChange)
 })
 onUnmounted(() => {
-  window.removeEventListener('hashchange', onDocLocationChange)
-  window.removeEventListener('popstate', onDocLocationChange)
+  stopRouteWatch?.()
+  if (typeof document !== 'undefined') {
+    document.body.classList.remove('docs-tree-scroll-lock')
+    document.removeEventListener('keydown', onDocKeydown)
+  }
 })
 
-const activeMarkdown = computed(() => docToMarkdown(activeDoc.value, docLang.value))
+const activeMarkdown = computed(() => activeDoc.value ? docToMarkdown(activeDoc.value, docLang.value) : '')
 
 function hasActiveDoc(node: DocTreeNode, docId: string): boolean {
   if (node.docId === docId) return true
@@ -123,7 +197,7 @@ const visibleRows = computed<TreeRow[]>(() => {
     for (const node of nodes) {
       const branch = !!node.children?.length
       const expanded = expandedIds.value.has(node.id)
-      rows.push({ node, depth, branch, expanded, active: hasActiveDoc(node, activeDoc.value.id) })
+      rows.push({ node, depth, branch, expanded, active: hasActiveDoc(node, activeDocId.value) })
       if (branch && expanded && node.children) visit(node.children, depth + 1)
     }
   }
@@ -131,7 +205,7 @@ const visibleRows = computed<TreeRow[]>(() => {
   return rows
 })
 
-const activePath = computed(() => findDocPath(docTree.value, activeDoc.value.id)?.join(' / ') || (isEnglish.value ? 'Documentation' : '文档中心'))
+const activePath = computed(() => findDocPath(docTree.value, activeDocId.value)?.join(' / ') || (isEnglish.value ? 'Documentation' : '文档中心'))
 
 function toggleNode(node: DocTreeNode) {
   const next = new Set(expandedIds.value)
@@ -155,21 +229,55 @@ function rowPadding(depth: number) {
 
 <template>
   <div class="docs-center">
-    <aside class="docs-tree">
+    <div class="docs-mobile-bar">
+      <button
+        type="button"
+        class="docs-mobile-trigger"
+        :aria-expanded="mobileTreeOpen"
+        aria-controls="docs-tree-drawer"
+        @click="mobileTreeOpen = !mobileTreeOpen"
+      >
+        <BookOpen :size="16" class="docs-mobile-icon" aria-hidden="true" />
+        <span class="docs-mobile-tag">{{ isEnglish ? 'Docs' : '目录' }}</span>
+        <span class="docs-mobile-current">{{ activeTitle }}</span>
+        <ChevronDown :size="15" class="docs-mobile-chevron" :class="{ open: mobileTreeOpen }" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        class="docs-mobile-search-btn"
+        :aria-label="isEnglish ? 'Search documentation' : '搜索文档'"
+        @click="openMobileSearch"
+      >
+        <Search :size="16" aria-hidden="true" />
+      </button>
+    </div>
+    <div v-if="mobileTreeOpen" class="docs-tree-backdrop" aria-hidden="true" @click="mobileTreeOpen = false"></div>
+    <aside id="docs-tree-drawer" class="docs-tree" :class="{ 'is-mobile-open': mobileTreeOpen }">
       <div class="tree-head">
         <div>
           <div class="tree-title">{{ isEnglish ? 'Documentation' : '文档中心' }}</div>
           <div class="tree-subtitle">{{ isEnglish ? 'User and miner guide' : '用户与矿工手册' }}</div>
         </div>
-        <div class="tree-meta">
-          <span>{{ docTree.length }} {{ isEnglish ? 'sections' : '组' }}</span>
-          <span>{{ docs.length }} {{ isEnglish ? 'articles' : '篇' }}</span>
+        <div class="tree-head-right">
+          <div class="tree-meta">
+            <span>{{ docTree.length }} {{ isEnglish ? 'sections' : '组' }}</span>
+            <span>{{ validDocIds.size }} {{ isEnglish ? 'articles' : '篇' }}</span>
+          </div>
+          <button
+            type="button"
+            class="tree-close-btn"
+            :aria-label="isEnglish ? 'Close navigation' : '关闭目录'"
+            @click="mobileTreeOpen = false"
+          >
+            <X :size="17" aria-hidden="true" />
+          </button>
         </div>
       </div>
 
       <div class="docs-search">
         <Search :size="16" aria-hidden="true" />
         <input
+          ref="searchInput"
           v-model="searchQuery"
           type="search"
           :aria-label="isEnglish ? 'Search documentation' : '搜索文档'"
@@ -182,7 +290,7 @@ function rowPadding(depth: number) {
       </div>
       <nav v-if="searchQuery.trim()" class="search-results" :aria-label="isEnglish ? 'Search results' : '搜索结果'">
         <p class="search-count" role="status">{{ isEnglish ? `${searchResults.length} matching articles` : `找到 ${searchResults.length} 篇文章` }}</p>
-        <button v-for="result in searchResults" :key="result.id" type="button" class="search-result" :class="{ active: activeDoc.id === result.id }" @click="openDoc(result.id)">
+        <button v-for="result in searchResults" :key="result.id" type="button" class="search-result" :class="{ active: activeDocId === result.id }" @click="openDoc(result.id)">
           <strong>{{ result.title }}</strong>
           <span>{{ result.summary }}</span>
         </button>
@@ -213,7 +321,7 @@ function rowPadding(depth: number) {
       </a>
     </aside>
 
-    <article ref="reader" class="doc-reader" tabindex="-1" :aria-label="activeDoc.title">
+    <article ref="reader" class="doc-reader" tabindex="-1" :aria-label="activeTitle" @click="onReaderClick">
       <div class="doc-breadcrumb">{{ activePath }}</div>
       <div class="doc-meta">
         <span>{{ isEnglish ? `Documentation updated ${DOCS_LAST_UPDATED}` : `文档更新于 ${DOCS_LAST_UPDATED}` }}</span>
@@ -221,6 +329,7 @@ function rowPadding(depth: number) {
         <span v-if="linkMessage" role="status">{{ linkMessage }} <a :href="articleLink">{{ isEnglish ? 'Article link' : '文章链接' }}</a></span>
       </div>
       <MdPreview
+        v-if="activeDoc"
         :key="editorId"
         :id="editorId"
         :model-value="activeMarkdown"
@@ -229,11 +338,14 @@ function rowPadding(depth: number) {
         preview-theme="vuepress"
         code-theme="github"
         :show-code-row-number="false"
+        no-mermaid
+        no-highlight
         no-katex
         no-echarts
       />
+      <p v-else-if="docsLoading" class="doc-loading" role="status">{{ isEnglish ? 'Loading documentation…' : '正在加载文档…' }}</p>
       <div
-        v-if="activeDoc.id === 'token-allocation'"
+        v-if="activeDoc?.id === 'token-allocation'"
         class="team-addr-pop-wrap"
         @mouseenter="teamAddrOpen = true"
         @mouseleave="teamAddrOpen = false"
@@ -278,6 +390,7 @@ function rowPadding(depth: number) {
     <aside class="doc-toc">
       <div class="doc-toc-title">{{ isEnglish ? 'On this page' : '本页目录' }}</div>
       <MdCatalog
+        v-if="activeDoc"
         :key="editorId"
         :editor-id="editorId"
         :scroll-element="scrollElement"
@@ -297,7 +410,7 @@ function rowPadding(depth: number) {
   gap: clamp(20px, 3vw, 56px);
   width: 100%;
   color: #dbe4ef;
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--font-main);
 }
 
 .docs-tree {
@@ -496,6 +609,7 @@ function rowPadding(depth: number) {
 .doc-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 20px 18px; color: #94a3b8; font-size: 12px; line-height: 1.6; }
 .doc-meta button { display: inline-flex; align-items: center; gap: 5px; border: 1px solid #334155; border-radius: 6px; padding: 4px 8px; background: transparent; color: #67e8f9; cursor: pointer; font: inherit; }
 .doc-meta a { color: #67e8f9; }
+.doc-loading { margin: 0 20px; color: #94a3b8; font-size: 13px; }
 
 .doc-reader :deep(.md-editor) {
   --md-bk-color: transparent;
@@ -508,7 +622,7 @@ function rowPadding(depth: number) {
   padding: 0 20px;
   overflow-x: auto;
   word-break: normal;
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--font-main);
 }
 
 .doc-reader :deep(.md-editor-preview h1) {
@@ -702,6 +816,18 @@ function rowPadding(depth: number) {
   background-color: #22d3ee;
 }
 
+.docs-mobile-bar,
+.docs-tree-backdrop,
+.tree-close-btn {
+  display: none;
+}
+
+.tree-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 @media (max-width: 1180px) {
   .docs-center {
     grid-template-columns: 260px minmax(0, 1fr);
@@ -713,38 +839,174 @@ function rowPadding(depth: number) {
   }
 }
 
-@media (max-width: 820px) {
+@media (max-width: 768px) {
+  :global(body.docs-tree-scroll-lock) {
+    overflow: hidden;
+  }
+
   .docs-center {
-    grid-template-columns: 1fr;
-    gap: 18px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .docs-mobile-bar {
+    position: sticky;
+    top: calc(56px + env(safe-area-inset-top));
+    z-index: 15;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    background: rgba(8, 13, 27, 0.88);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  }
+
+  .docs-mobile-trigger {
+    flex: 1;
+    min-width: 0;
+    min-height: 38px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 11px;
+    border-radius: 10px;
+    border: 1px solid rgba(56, 189, 248, 0.24);
+    background: rgba(15, 23, 42, 0.72);
+    color: #e2e8f0;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .docs-mobile-icon { color: #38bdf8; flex-shrink: 0; }
+  .docs-mobile-tag {
+    font-size: 11px;
+    font-weight: 800;
+    color: #67e8f9;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: rgba(8, 145, 178, 0.18);
+    flex-shrink: 0;
+  }
+  .docs-mobile-current {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #f1f5f9;
+  }
+  .docs-mobile-chevron { color: #94a3b8; flex-shrink: 0; transition: transform 0.18s ease; }
+  .docs-mobile-chevron.open { transform: rotate(180deg); color: #67e8f9; }
+
+  .docs-mobile-search-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    background: rgba(15, 23, 42, 0.72);
+    color: #cbd5e1;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .docs-tree-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    background: rgba(2, 6, 23, 0.72);
+    backdrop-filter: blur(5px);
+    -webkit-backdrop-filter: blur(5px);
   }
 
   .docs-tree {
-    position: static;
-    max-height: 360px;
-    border-right: 0;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.16);
-    padding: 0 0 16px;
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 201;
+    width: min(88vw, 340px);
+    max-height: none;
+    height: 100dvh;
+    box-sizing: border-box;
+    padding: calc(14px + env(safe-area-inset-top)) 14px calc(24px + env(safe-area-inset-bottom));
+    background: rgba(8, 13, 27, 0.98);
+    border-right: 1px solid rgba(148, 163, 184, 0.18);
+    box-shadow: 16px 0 44px rgba(0, 0, 0, 0.65);
+    transform: translateX(-100%);
+    visibility: hidden;
+    pointer-events: none;
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.22s;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
+  }
+
+  .docs-tree.is-mobile-open {
+    transform: translateX(0);
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  .tree-close-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    background: rgba(30, 41, 59, 0.65);
+    color: #cbd5e1;
+    cursor: pointer;
+  }
+
+  .docs-search input {
+    font-size: 16px;
+  }
+
+  .tree-row {
+    min-height: 40px;
+  }
+
+  .doc-reader {
+    padding: 14px 16px 32px;
+    scroll-margin-top: calc(108px + env(safe-area-inset-top));
+  }
+
+  .doc-breadcrumb,
+  .doc-meta,
+  .team-addr-pop-wrap {
+    margin-left: 0;
+    margin-right: 0;
   }
 
   .doc-reader :deep(.md-editor-preview) {
     padding: 0;
   }
+
+  .doc-reader :deep(.md-editor-preview table) {
+    display: block;
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .team-addr-popover {
+    width: min(calc(100vw - 32px), 400px);
+    max-width: calc(100vw - 32px);
+  }
 }
 
-@media (max-width: 640px) {
-  .tree-head {
-    flex-direction: column;
-  }
-
-  .tree-meta {
-    flex-direction: row;
-    align-items: center;
-  }
-
-  .doc-breadcrumb, .doc-meta {
-    margin-left: 0;
-    margin-right: 0;
-  }
+@media (prefers-reduced-motion: reduce) {
+  .docs-tree { transition: none; }
 }
 </style>

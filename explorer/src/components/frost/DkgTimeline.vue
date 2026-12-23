@@ -11,11 +11,13 @@ import {
   frostHandoverPresentation,
   frostHandoverRemainingBlocks,
   frostShouldPollDkgProgress,
+  isRetiredVaultEntry,
 } from '../../frostHandoverUi'
 import { subscribe, refreshSubscription, unsubscribe } from '../../useWebSocket'
 import AssetIcon from '../AssetIcon.vue'
 import BtcVaultUtxos from './BtcVaultUtxos.vue'
 import { detailRouteHref } from '../../detailRoutes'
+import { currentRoutePath, navigateTo, onRouteChange as listenRouteChange } from '../../route'
 import { vaultAddressExplorerURL } from '../../vaultAddressExplorer'
 
 const props = defineProps<{
@@ -39,7 +41,7 @@ function vaultKey(session: { chain: string; vault_id: number }): string {
   return `${session.chain.toLowerCase()}/${session.vault_id}`
 }
 function readVaultRoute() {
-  const parts = window.location.hash.replace(/^#/, '').split('/')
+  const parts = currentRoutePath().replace(/^(?:\/#|#|\/)/, '').split(/[?#]/)[0].split('/')
   if (parts.length === 1) return { key: '', invalid: false }
   if (parts[0] !== 'dkg' || parts.length !== 3 || !/^[a-z0-9]+$/i.test(parts[1] || '') || !/^\d+$/.test(parts[2] || '') || !Number.isSafeInteger(Number(parts[2]))) return { key: '', invalid: true }
   return { key: `${parts[1]!.toLowerCase()}/${Number(parts[2])}`, invalid: false }
@@ -71,13 +73,13 @@ function selectVault(session: DKGSession, replace = false) {
   if (selectedKey.value === key && !invalidRoute.value) return
   selectedKey.value = key
   invalidRoute.value = false
-  history[replace ? 'replaceState' : 'pushState'](null, '', `#dkg/${key}`)
+  navigateTo(`/dkg/${key}`, { replace, notify: false })
 }
 function selectFirstIfNeeded() {
   if (!selectedKey.value && !invalidRoute.value && vaultsReady.value && sessionsReady.value && displaySessions.value.length) selectVault(displaySessions.value[0]!, true)
 }
 function onRouteChange() {
-  if (window.location.hash.split('/')[0] !== '#dkg') return
+  if (currentRoutePath().replace(/^(?:\/#|#|\/)/, '').split(/[/?#]/)[0] !== 'dkg') return
   const route = readVaultRoute()
   selectedKey.value = route.key
   invalidRoute.value = route.invalid
@@ -158,7 +160,7 @@ const displaySessions = computed<DKGSession[]>(() => {
     byKey.set(key, {
       ...session,
       session_source: 'RUNTIME_DKG',
-      vault_status: vault?.status || session.vault_status,
+      vault_status: vault?.status?.trim() || session.vault_status?.trim() || '',
       chain_addresses: vault?.vault_ref ? { [vault.chain.toLowerCase()]: vault.vault_ref } : session.chain_addresses,
       managed_assets: vault?.managed_assets || session.managed_assets,
       vault_funds: vault?.vault_funds || session.vault_funds,
@@ -176,10 +178,9 @@ const displaySessions = computed<DKGSession[]>(() => {
     if (!byKey.has(key)) byKey.set(key, vaultOverviewAsSession(vault))
   })
 
-  return Array.from(byKey.values()).sort((a, b) => {
-    if (a.chain !== b.chain) return a.chain.localeCompare(b.chain)
-    return a.vault_id - b.vault_id
-  })
+  return Array.from(byKey.values())
+    .filter(entry => !isRetiredVaultEntry(entry))
+    .sort((a, b) => a.chain !== b.chain ? a.chain.localeCompare(b.chain) : a.vault_id - b.vault_id)
 })
 
 const filteredSessions = computed(() => selectedChain.value
@@ -340,13 +341,12 @@ onUnmounted(() => {
   if (pushCallback) unsubscribe('dkg_sessions', pushCallback)
   if (sessionTimeout) clearTimeout(sessionTimeout)
   if (progressTimer) clearInterval(progressTimer)
-  window.removeEventListener('hashchange', onRouteChange)
-  window.removeEventListener('popstate', onRouteChange)
+  stopRouteWatch?.()
 })
+let stopRouteWatch: (() => void) | undefined
 onMounted(() => {
-  mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose', fontFamily: 'Outfit, monospace', flowchart: { htmlLabels: true, curve: 'basis' } })
-  window.addEventListener('hashchange', onRouteChange)
-  window.addEventListener('popstate', onRouteChange)
+  mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', flowchart: { htmlLabels: true, curve: 'basis' } })
+  stopRouteWatch = listenRouteChange(onRouteChange)
   startNode()
   progressTimer = setInterval(refreshSelectedProgress, 10_000)
 })
@@ -599,6 +599,9 @@ async function renderPendingDiagram() {
   } finally { diagramBusy = false }
 }
 watch([displaySessions, metadataComplete], selectFirstIfNeeded)
+watch([availableChains, metadataComplete], () => {
+  if (selectedChain.value && metadataComplete.value && !availableChains.value.includes(selectedChain.value)) selectedChain.value = ''
+})
 watch(() => {
   const session = selectedSession.value
   return session ? `${props.node}/${vaultKey(session)}/${session.dkg_session_id}/${session.epoch_id}` : ''
@@ -1006,10 +1009,8 @@ watch(selectedSession, session => {
 </template>
 
 <style scoped>
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-
 .dkg-dashboard {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--font-main);
   color: #fff;
   background: rgba(13, 17, 23, 0.4);
   border: 1px solid rgba(255, 255, 255, 0.05);
@@ -1333,10 +1334,81 @@ watch(selectedSession, session => {
 .member-item:hover .m-copy { opacity: 1; color: #6366f1; }
 .m-tooltip { display: none; }
 
-@media (max-width: 760px) {
+@media (max-width: 768px) {
+  .dkg-dashboard { padding: 10px; border-radius: 10px; }
+  .header-section { align-items: flex-start; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+  .header-left { gap: 8px; }
+  .icon-orb { width: 30px; height: 30px; border-radius: 8px; }
+  .premium-title { font-size: 0.96rem; }
+  .premium-subtitle { display: none; }
+  .header-actions { width: 100%; justify-content: space-between; gap: 6px; }
+  .chain-filter { flex: 1; font-size: 16px; min-height: 34px; padding: 4px 8px; }
+  .glass-btn { min-height: 34px; padding: 5px 10px; font-size: 0.74rem; gap: 5px; }
+  .vault-workspace { gap: 10px; }
+  .vault-navigation-heading { padding: 0 2px 6px; font-size: 0.58rem; }
+  .vault-navigation-list {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 6px;
+    padding: 2px;
+    max-height: none;
+    scrollbar-width: none;
+  }
+  .vault-navigation-list::-webkit-scrollbar { display: none; }
+  .vault-nav-card {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 138px;
+    padding: 7px 10px;
+    border-radius: 9px;
+  }
+  .vault-nav-card.selected { box-shadow: inset 0 -2px #818cf8; }
+  .vault-nav-chain { font-size: 0.78rem; gap: 6px; }
+  .vault-nav-number { font-size: 0.8rem; }
+  .vault-nav-status { margin-top: 5px; font-size: 0.6rem; gap: 6px; }
+  .vault-nav-assets, .vault-nav-footer { display: none; }
+  .vault-detail .card-top { padding: 10px 11px; margin-bottom: 10px; gap: 8px; align-items: flex-start; flex-direction: column; }
+  .vault-info-group { gap: 8px; }
+  .vault-hero-icon { width: 30px; height: 30px; border-radius: 8px; }
+  .vault-num { font-size: 0.84rem; }
+  .status-action-group { width: 100%; justify-content: flex-start; }
+  .status-stack { text-align: left; align-items: center; min-width: 0; flex-direction: row; flex-wrap: wrap; gap: 6px; }
+  .mini-progress-track { margin: 0; }
+  .vault-detail .expanded-pane { padding: 0 10px 12px; }
+  .vault-detail .asset-section:first-child { margin-bottom: 10px; }
+  .vault-fund-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .vault-fund-card { padding: 7px 9px; border-radius: 8px; }
+  .vault-fund-amount { font-size: 0.84rem; }
+  .handover-diagnostics, .vault-details-panel, .embedded-flow-section { padding: 10px; border-radius: 10px; margin-bottom: 10px; }
+  .handover-hint { margin: 6px 0 8px; font-size: 0.72rem; line-height: 1.45; }
+  .handover-meta-grid, .progress-count-grid, .info-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 1px;
+    background: rgba(148, 163, 184, 0.12);
+    border: 1px solid rgba(148, 163, 184, 0.12);
+    border-radius: 9px;
+    overflow: hidden;
+  }
+  .handover-meta, .progress-count-card, .info-box {
+    border: 0;
+    border-radius: 0;
+    padding: 6px 8px;
+    gap: 2px;
+    background: rgba(2, 6, 23, 0.72);
+  }
+  .i-head { margin-bottom: 1px; }
+  .i-val { font-size: 0.76rem; }
+  .id-card { padding: 7px 9px; }
+  .id-val { font-size: 0.72rem; gap: 6px; align-items: flex-start; }
+  .history-item { flex-direction: column; align-items: flex-start; gap: 5px; padding: 7px 9px; }
+  .h-keys { text-align: left; width: 100%; }
+  .key-row { justify-content: flex-start; flex-wrap: wrap; }
   .vault-activity-grid { grid-template-columns: 1fr; }
-  .header-section, .card-top { align-items: flex-start; flex-direction: column; }
-  .status-action-group { width: 100%; justify-content: space-between; }
+  .asset-ledger-card { padding: 8px 10px; margin-bottom: 6px; }
+  .deposit-row { padding: 7px 8px; }
+  .member-item { padding: 4px 8px; gap: 6px; }
+  .m-copy { opacity: 1; padding: 2px 4px; color: #94a3b8; }
 }
 
 @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }

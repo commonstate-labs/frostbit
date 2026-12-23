@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronDown, Coins, LogOut, Network, Wallet } from 'lucide-vue-next'
 import Local20IconMenu from './Local20IconMenu.vue'
 import Local20WalletLogo from './Local20WalletLogo.vue'
-import { activeWalletChainId, activeWalletNetworkName } from '../local20Network'
+import { activeWalletChainHex, activeWalletChainId, activeWalletNetworkName, isLocal20NetworkConfigured } from '../local20Network'
 import { shortAddr } from '../walletStore'
 import {
   connectLocal20Wallet,
@@ -12,7 +12,6 @@ import {
   discoveredLocal20Wallets,
   getLocal20WalletName,
   listAvailableLocal20Wallets,
-  local20ChainId,
   local20Wallet,
   local20WalletErrorMessage,
   mountLocal20WalletSession,
@@ -39,7 +38,15 @@ const switchLabel = computed(() => {
 const disconnectLabel = computed(() => english.value ? 'Disconnect wallet' : '断开钱包')
 
 let stopSession: (() => void) | undefined
-onMounted(() => { stopSession = mountLocal20WalletSession() })
+watch(isLocal20NetworkConfigured, configured => {
+  if (configured) {
+    errorText.value = ''
+    if (!stopSession) stopSession = mountLocal20WalletSession()
+  } else {
+    stopSession?.()
+    stopSession = undefined
+  }
+}, { immediate: true })
 onUnmounted(() => { stopSession?.(); stopSession = undefined })
 
 function walletLabel(w: DiscoveredLocal20Wallet): string {
@@ -103,7 +110,7 @@ function disconnect(close: () => void) {
               <Coins :size="17" aria-hidden="true" />
             </button>
             <button
-              v-if="local20Wallet.chainId !== local20ChainId"
+              v-if="local20Wallet.chainId !== activeWalletChainHex()"
               class="local-wallet-control"
               type="button"
               :aria-label="switchLabel"
@@ -158,8 +165,17 @@ function disconnect(close: () => void) {
 .local-wallet-control[aria-current='true'] { border-color: rgba(52, 211, 153, .48); }
 .local-wallet-control:disabled { cursor: default; }
 .local-wallet-error { color: #f87171; font-size: .78rem; margin-top: 5px; }
-@media (max-width: 720px) {
-  .local-wallet.connected :deep(.icon-menu-content) { width: 100%; }
-  .local-wallet-options { flex-wrap: wrap; }
+@media (max-width: 768px) {
+  .local-wallet :deep(.icon-menu-content) {
+    position: fixed;
+    top: calc(58px + env(safe-area-inset-top));
+    right: 12px;
+    left: auto;
+    width: min(320px, calc(100vw - 24px));
+    padding: 10px;
+    z-index: 120;
+  }
+  .local-wallet-options { flex-wrap: wrap; gap: 6px; }
+  .local-wallet-control { width: 40px; height: 40px; }
 }
 </style>

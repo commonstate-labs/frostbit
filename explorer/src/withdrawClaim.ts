@@ -1,4 +1,5 @@
 import { Interface, ZeroAddress, decodeBase58, encodeBase58, getBytes, hexlify, id, keccak256, sha256, toBeHex, toUtf8Bytes } from 'ethers'
+import { btcMempoolBaseURL } from './btcAddressExplorer'
 import type { WithdrawResult } from './types'
 
 const BATCH_TUPLE_TYPE = '(bytes32 domain,uint256 chainId,address vault,uint256 epoch,uint256 batchSeq,address[] rewardTokens,(bytes32 requestId,address token,address to,uint256 grossAmount,uint256 rewardIndex)[] items)'
@@ -369,8 +370,8 @@ export function validateWithdrawResult(result: WithdrawResult): ValidatedWithdra
 export function withdrawalExplorerURL(result: WithdrawResult, hash: string): string {
   if (!/^(?:0x)?[a-fA-F0-9]{64}$/.test(hash)) return ''
   if (result.chain.toUpperCase() === 'BTC') {
-    const path = result.btc_network === 'testnet' || result.btc_network === 'testnet3' ? '/testnet' : result.btc_network === 'signet' ? '/signet' : result.btc_network === 'mainnet' ? '' : null
-    return path === null ? '' : `https://mempool.space${path}/tx/${hash}`
+    const base = btcMempoolBaseURL(result.btc_network)
+    return base ? `${base}/tx/${hash}` : ''
   }
   const explorers: Record<string, Record<string, string>> = {
     ETH: { '1': 'https://etherscan.io/tx/', '11155111': 'https://sepolia.etherscan.io/tx/' },

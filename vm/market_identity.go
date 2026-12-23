@@ -7,6 +7,8 @@ import (
 	"dex/keys"
 	"dex/pb"
 	"dex/protocol"
+
+	"google.golang.org/protobuf/proto"
 )
 
                                                                             
@@ -108,6 +110,26 @@ func loadFutureMarketConfig(sv StateView, pair string) (*future.MarketConfig, er
 	return loadFutureMarketConfigAt(sv, pair, executionHeightFromView(sv))
 }
 
+func applyOracleMarketRiskOverrides(sv StateView, pair string, height uint64, cfg *future.MarketConfig) {
+	if cfg == nil || !protocol.V11Active(networkChainIDFromView(sv), height) {
+		return
+	}
+	raw, exists, err := sv.Get(keys.KeyOracleMarket(pair))
+	if err != nil || !exists || len(raw) == 0 {
+		return
+	}
+	var mkt pb.OracleMarket
+	if proto.Unmarshal(raw, &mkt) != nil || mkt.LegacyUnpermissioned {
+		return
+	}
+	if mkt.MaxLeverage > 0 {
+		cfg.MaxLeverage = mkt.MaxLeverage
+	}
+	if mkt.MmRateBps > 0 {
+		cfg.MaintenanceMarginRateBps = uint64(mkt.MmRateBps)
+	}
+}
+
 func loadFutureMarketConfigAt(sv StateView, pair string, height uint64) (*future.MarketConfig, error) {
 	if height == 0 {
 		height = executionHeightFromView(sv)
@@ -119,6 +141,7 @@ func loadFutureMarketConfigAt(sv StateView, pair string, height uint64) (*future
 			cp := cfg
 			cp.MaxLeverage = gp.FutureDefaultMaxLeverage
 			cp.MaintenanceMarginRateBps = gp.FutureDefaultMaintenanceMarginRateBPS
+			applyOracleMarketRiskOverrides(sv, pair, height, &cp)
 			return &cp, nil
 		}
 	}
@@ -143,6 +166,7 @@ func loadFutureMarketConfigAt(sv StateView, pair string, height uint64) (*future
 	if hasCache {
 		ov.rememberFutureMarket(pair, cfg)
 	}
+	applyOracleMarketRiskOverrides(sv, pair, height, &cfg)
 	return &cfg, nil
 }
 

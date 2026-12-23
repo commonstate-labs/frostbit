@@ -110,7 +110,7 @@ type RealBlockStore struct {
 	compactionRunning            atomic.Bool
 	diskPruneRunning             atomic.Bool
 	recoveryErr                  error
-	historyRuntimeRecoveryNeeded bool                           
+	historyRuntimeRecoveryNeeded atomic.Bool
 }
 
                               
@@ -1082,7 +1082,7 @@ func (s *RealBlockStore) SetFinalized(height uint64, blockID string) (err error)
 		blocktrace.Record(height, blockID, "RealBlockStore.vmCommit", durVMCommit)
 		if commitErr != nil {
 			if s.vmExecutor.ExplorerObserverEnabled() {
-				s.historyRuntimeRecoveryNeeded = true
+				s.historyRuntimeRecoveryNeeded.Store(true)
 			}
 			logs.Error("[RealBlockStore] VM CommitFinalizedBlock failed for block %s: %v", block.ID, commitErr)
 			return fmt.Errorf("vm commit failed: %w", commitErr)
@@ -1142,7 +1142,7 @@ func (s *RealBlockStore) SetFinalized(height uint64, blockID string) (err error)
 		}
 		if saveErr != nil {
 			if observerMode {
-				s.historyRuntimeRecoveryNeeded = true
+				s.historyRuntimeRecoveryNeeded.Store(true)
 			}
 			logs.Error("[RealBlockStore] Failed to save finalized block %s: %v", block.ID, saveErr)
 			return fmt.Errorf("save finalized block failed: %w", saveErr)
@@ -1159,7 +1159,7 @@ func (s *RealBlockStore) SetFinalized(height uint64, blockID string) (err error)
 		finalizeFlushAt := time.Now()
 		if s.vmExecutor.ExplorerObserverEnabled() {
 			if err := s.flushObserverBlock(height, blockID); err != nil {
-				s.historyRuntimeRecoveryNeeded = true
+				s.historyRuntimeRecoveryNeeded.Store(true)
 				return fmt.Errorf("persist finalized observer block: %w", err)
 			}
 		} else {
@@ -1541,20 +1541,38 @@ func (s *RealBlockStore) validateVRF(block *types.Block) error {
 }
 
 const (
-	lightweightValidateParallelMinTxs = 64
-	lightweightValidateMaxWorkers     = 8
+	lightweightValidateParallelMinTxs   = 64
+	lightweightValidateParallelMinPQTxs = 8
+	lightweightValidateMaxWorkers       = 8
 )
 
-func lightweightValidateWorkers(n int) int {
-	if n < lightweightValidateParallelMinTxs {
+func lightweightValidateWorkers(body []*pb.AnyTx) int {
+	n := len(body)
+	shouldParallel := n >= lightweightValidateParallelMinTxs
+	if !shouldParallel && n >= lightweightValidateParallelMinPQTxs {
+		pqCount := 0
+		for _, tx := range body {
+			if base := tx.GetBase(); base != nil && len(base.Signature) >= 1024 {
+				pqCount++
+				if pqCount >= lightweightValidateParallelMinPQTxs {
+					shouldParallel = true
+					break
+				}
+			}
+		}
+	}
+	if !shouldParallel {
 		return 1
 	}
 	workers := runtime.GOMAXPROCS(0)
 	if workers > lightweightValidateMaxWorkers {
 		workers = lightweightValidateMaxWorkers
 	}
-	if workers < 2 || n < workers*2 {
+	if workers < 2 {
 		return 1
+	}
+	if workers > n {
+		workers = n
 	}
 	return workers
 }
@@ -1576,7 +1594,7 @@ func (s *RealBlockStore) lightweightValidateBlock(block *pb.Block) error {
 	body := block.Body
 	workers := 1
 	if chainID != 0 {
-		workers = lightweightValidateWorkers(len(body))
+		workers = lightweightValidateWorkers(body)
 	}
 	if workers <= 1 {
 		seenTxIDs := make(map[string]struct{}, len(body))
@@ -1637,7 +1655,7 @@ func (s *RealBlockStore) lightweightValidateBlock(block *pb.Block) error {
 	                                                                                    
 	                                                                           
 	if firstPreErrIdx > 0 {
-		verifyWorkers := lightweightValidateWorkers(firstPreErrIdx)
+		verifyWorkers := lightweightValidateWorkers(body[:firstPreErrIdx])
 		if verifyWorkers <= 1 {
 			for i := 0; i < firstPreErrIdx; i++ {
 				tx := body[i]
@@ -1737,6 +1755,7 @@ func (s *RealBlockStore) saveBlockToDB(block *types.Block) {
 			Header: &pb.BlockHeader{
 				Height:        block.Header.Height,
 				PrevBlockHash: block.Header.ParentID,
+				Timestamp:     block.Header.Timestamp,
 				Miner:         miner,
 				Window:        int32(block.Header.Window),
 				VrfProof:      block.Header.VRFProof,

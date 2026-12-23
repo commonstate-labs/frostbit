@@ -99,7 +99,7 @@ onUnmounted(() => { generation++; controller?.abort() })
     <div v-else-if="page?.items.length" class="utxo-table-scroll">
       <table><thead><tr><th>{{ t('dkg.utxoAddress') }}</th><th>{{ t('dkg.utxoAmount') }}</th><th>{{ t('dkg.utxoHeight') }}</th><th>{{ t('dkg.utxoSource') }}</th><th>{{ t('dkg.utxoReservation') }}</th></tr></thead>
         <tbody><tr v-for="item in rows" :key="`${item.txid}:${item.vout}`" data-testid="utxo-row">
-          <td class="utxo-custody">
+          <td class="utxo-custody" :data-label="t('dkg.utxoAddress')">
             <template v-if="item.custodyAddress">
               <a v-if="item.addressURL" class="utxo-address" :href="item.addressURL" target="_blank" rel="noopener noreferrer" :title="t('dkg.utxoOpenAddress')"><code>{{ item.custodyAddress }}</code></a>
               <code v-else class="utxo-address">{{ item.custodyAddress }}</code>
@@ -108,10 +108,10 @@ onUnmounted(() => { generation++; controller?.abort() })
             <span v-else class="utxo-address-unavailable">{{ t('dkg.utxoAddressUnavailable') }}</span>
             <details class="utxo-outpoint"><summary>Outpoint</summary><code>{{ item.txid }}:{{ item.vout }}</code><button class="utxo-copy" data-action="utxo-copy-outpoint" :aria-label="`${t('dkg.copy')} ${item.txid}:${item.vout}`" @click="copy(`${item.txid}:${item.vout}`)">{{ copied === `${item.txid}:${item.vout}` ? t('dkg.utxoCopied') : t('dkg.copy') }}</button></details>
           </td>
-          <td class="utxo-amount"><strong>{{ btcAmount(item.amount) }} BTC</strong><small>{{ item.amount }} sats</small></td>
-          <td class="utxo-height">#{{ item.finalize_height }}</td>
-          <td><a v-if="source(item) === 'recharge'" :href="detailRouteHref('recharge', item.request_id)" :title="item.request_id">{{ t('dkg.utxoRecharge') }}</a><span v-else :title="item.request_id">{{ t(`dkg.utxoSource_${source(item)}`) }}</span><code v-if="item.origin_id" class="utxo-job" :title="item.origin_id">Origin: {{ item.origin_id }}</code><small v-if="item.origin_legacy">Legacy boundary · 历史边界</small></td>
-          <td><span :class="['utxo-lock', { reserved: !!item.lock_job_id }]">{{ item.lock_job_id ? t('dkg.utxoReserved') : t('dkg.utxoUnreserved') }}</span><code v-if="item.lock_job_id" class="utxo-job" :title="item.lock_job_id">{{ item.lock_job_id }}</code></td>
+          <td class="utxo-amount" :data-label="t('dkg.utxoAmount')"><strong>{{ btcAmount(item.amount) }} BTC</strong><small>{{ item.amount }} sats</small></td>
+          <td class="utxo-height" :data-label="t('dkg.utxoHeight')">#{{ item.finalize_height }}</td>
+          <td class="utxo-c-source" :data-label="t('dkg.utxoSource')"><a v-if="source(item) === 'recharge'" :href="detailRouteHref('recharge', item.request_id)" :title="item.request_id">{{ t('dkg.utxoRecharge') }}</a><span v-else :title="item.request_id">{{ t(`dkg.utxoSource_${source(item)}`) }}</span><code v-if="item.origin_id" class="utxo-job" :title="item.origin_id">Origin: {{ item.origin_id }}</code><small v-if="item.origin_legacy">Legacy boundary · 历史边界</small></td>
+          <td class="utxo-c-lock" :data-label="t('dkg.utxoReservation')"><span :class="['utxo-lock', { reserved: !!item.lock_job_id }]">{{ item.lock_job_id ? t('dkg.utxoReserved') : t('dkg.utxoUnreserved') }}</span><code v-if="item.lock_job_id" class="utxo-job" :title="item.lock_job_id">{{ item.lock_job_id }}</code></td>
         </tr></tbody>
       </table>
     </div>
@@ -163,5 +163,58 @@ a:hover { text-decoration: underline; }
 .utxo-footer { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-top: 10px; }
 .utxo-footer p { max-width: 380px; color: #64748b; font-size: .62rem; }
 .utxo-pager { display: flex; gap: 6px; flex-shrink: 0; }
-@media(max-width: 760px) { .utxo-panel { padding: 14px; } .utxo-footer { flex-direction: column; gap: 10px; } .utxo-heading { gap: 10px; } }
+@media (max-width: 768px) {
+  .utxo-panel { padding: 10px; border-radius: 10px; }
+  .utxo-heading { gap: 8px; }
+  p { margin-top: 3px; font-size: 0.66rem; }
+  .utxo-toolbar { margin: 8px 0 6px; gap: 8px; flex-wrap: wrap; }
+  .utxo-toolbar select { font-size: 16px; min-height: 32px; }
+  .utxo-table-scroll { overflow-x: visible; }
+  table, tbody { display: block; width: 100%; }
+  thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  tbody { display: flex; flex-direction: column; gap: 6px; }
+  tr[data-testid="utxo-row"] {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px 8px;
+    padding: 8px 10px;
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    border-radius: 9px;
+    background: rgba(2, 6, 23, 0.48);
+  }
+  tr[data-testid="utxo-row"] td {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    border: 0;
+    padding: 0;
+    min-width: 0;
+    white-space: normal;
+  }
+  tr[data-testid="utxo-row"] td[data-label]::before {
+    content: attr(data-label);
+    font-size: 0.58rem;
+    font-weight: 700;
+    color: #64748b;
+  }
+  .utxo-amount { order: 1; }
+  .utxo-amount small { margin-top: 1px; }
+  .utxo-c-lock { order: 2; align-items: flex-end; }
+  .utxo-height { order: 3; }
+  .utxo-c-source { order: 4; align-items: flex-end; text-align: right; }
+  .utxo-custody { order: 5; grid-column: 1 / -1; min-width: 0; max-width: none; padding-top: 5px !important; border-top: 1px solid rgba(148, 163, 184, 0.12) !important; }
+  .utxo-outpoint { margin-top: 5px; }
+  .utxo-job { max-width: none; margin-top: 2px; }
+  .utxo-footer { flex-direction: column; gap: 6px; margin-top: 8px; }
+}
 </style>

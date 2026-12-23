@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,27 +22,39 @@ import (
 )
 
 const (
-	minerVersionCacheEntries        = 1024
-	minerVersionCacheMaxBytes       = 512 << 10
-	minerVersionFreshTTL            = 5 * time.Minute
-	minerVersionRetainTTL           = 15 * time.Minute
-	minerVersionNegativeTTL         = 60 * time.Second
-	minerVersionProbeWorkers        = 4
-	minerVersionProbeQueueSize      = 256
-	minerVersionProbeTimeout        = 2 * time.Second
-	minerVersionDNSTimeout          = 1 * time.Second
-	minerVersionDialTimeout         = 1 * time.Second
-	minerVersionTLSHandshakeTimeout = 1 * time.Second
-	minerVersionRespHeaderTimeout   = 1500 * time.Millisecond
-	minerVersionMaxResponseBytes    = 8 << 10
-	minerVersionMaxEndpointLen      = 259
-	minerVersionMaxDNSAttempts      = 2
+	minerVersionCacheEntries           = 1024
+	minerVersionCacheMaxBytes          = 512 << 10
+	minerVersionFreshTTL               = 5 * time.Minute
+	minerVersionRetainTTL              = 15 * time.Minute
+	minerVersionNegativeTTL            = 60 * time.Second
+	minerVersionProbeWorkers           = 4
+	minerVersionProbeQueueSize         = 256
+	minerVersionProbeTimeout           = 2 * time.Second
+	minerVersionDNSTimeout             = 1 * time.Second
+	minerVersionDialTimeout            = 1 * time.Second
+	minerVersionTLSHandshakeTimeout    = 1 * time.Second
+	minerVersionRespHeaderTimeout      = 1500 * time.Millisecond
+	minerVersionMaxResponseBytes       = 8 << 10
+	minerVersionMaxEndpointLen         = 259
+	minerVersionMaxDNSAttempts         = 2
+	minerVersionWarmupInitialDelay     = 2 * time.Second
+	minerVersionWarmupInterval         = 3 * time.Minute
+	minerVersionWarmupRetryBase        = 15 * time.Second
+	minerVersionWarmupRoundTimeout     = 15 * time.Second
+	minerVersionWarmupPageTimeout      = 5 * time.Second
+	minerVersionWarmupConsistencyRetry = 150 * time.Millisecond
+	minerVersionWarmupMaxPages         = 20
+	minerVersionWarmupMaxItems         = 1000
+	minerVersionWarmupMaxNodeAttempts  = 3
 )
 
 var (
-	errMinerVersionInvalidEndpoint = errors.New("invalid miner probe endpoint")
-	errMinerVersionBlockedIP       = errors.New("miner probe target IP is not public")
-	errMinerVersionBlockedNetwork  = errors.New("miner probe network is not tcp")
+	errMinerVersionInvalidEndpoint     = errors.New("invalid miner probe endpoint")
+	errMinerVersionBlockedIP           = errors.New("miner probe target IP is not public")
+	errMinerVersionBlockedNetwork      = errors.New("miner probe network is not tcp")
+	errMinerVersionWarmupNoNode        = errors.New("no configured node available for miner version warmup")
+	errMinerVersionWarmupQueueFull     = errors.New("miner version probe queue full during warmup")
+	errMinerVersionWarmupInvalidCursor = errors.New("invalid or duplicate miner list cursor during warmup")
 )
 
 var blockedMinerProbePrefixes = []netip.Prefix{
@@ -97,18 +111,23 @@ type minerVersionProbeTask struct {
 	endpoint string
 }
 
-                                                                                             
+                                                                                                      
                                                                                                   
 type minerVersionProber struct {
-	cache       *boundedTTLCache[minerVersionRecord]
-	client      *http.Client
-	queue       chan minerVersionProbeTask
-	onChange    func()
-	now         func() time.Time
-	freshTTL    time.Duration
-	retainTTL   time.Duration
-	negativeTTL time.Duration
-	probeLimit  time.Duration
+	cache              *boundedTTLCache[minerVersionRecord]
+	client             *http.Client
+	queue              chan minerVersionProbeTask
+	onChange           func()
+	warmupFetch        func(ctx context.Context, emit func(address, endpoint string) bool) error
+	now                func() time.Time
+	freshTTL           time.Duration
+	retainTTL          time.Duration
+	negativeTTL        time.Duration
+	probeLimit         time.Duration
+	warmupInitialDelay time.Duration
+	warmupInterval     time.Duration
+	warmupRetryBase    time.Duration
+	warmupRoundTimeout time.Duration
 
 	mu      sync.Mutex
 	pending map[string]string
@@ -124,17 +143,29 @@ type minerVersionProber struct {
 
 func newMinerVersionProber(onChange func()) *minerVersionProber {
 	return &minerVersionProber{
-		cache:       newBoundedTTLCache[minerVersionRecord](minerVersionCacheEntries, minerVersionCacheMaxBytes, 1),
-		client:      newMinerVersionHTTPClient(nil),
-		queue:       make(chan minerVersionProbeTask, minerVersionProbeQueueSize),
-		onChange:    onChange,
-		now:         time.Now,
-		freshTTL:    minerVersionFreshTTL,
-		retainTTL:   minerVersionRetainTTL,
-		negativeTTL: minerVersionNegativeTTL,
-		probeLimit:  minerVersionProbeTimeout,
-		pending:     make(map[string]string),
+		cache:              newBoundedTTLCache[minerVersionRecord](minerVersionCacheEntries, minerVersionCacheMaxBytes, 1),
+		client:             newMinerVersionHTTPClient(nil),
+		queue:              make(chan minerVersionProbeTask, minerVersionProbeQueueSize),
+		onChange:           onChange,
+		now:                time.Now,
+		freshTTL:           minerVersionFreshTTL,
+		retainTTL:          minerVersionRetainTTL,
+		negativeTTL:        minerVersionNegativeTTL,
+		probeLimit:         minerVersionProbeTimeout,
+		warmupInitialDelay: minerVersionWarmupInitialDelay,
+		warmupInterval:     minerVersionWarmupInterval,
+		warmupRetryBase:    minerVersionWarmupRetryBase,
+		warmupRoundTimeout: minerVersionWarmupRoundTimeout,
+		pending:            make(map[string]string),
 	}
+}
+
+                                                                                                                                
+func (p *minerVersionProber) SetWarmupFetcher(fn func(ctx context.Context, emit func(address, endpoint string) bool) error) {
+	if p == nil || p.started.Load() {
+		return
+	}
+	p.warmupFetch = fn
 }
 
 func (p *minerVersionProber) Start() {
@@ -149,6 +180,13 @@ func (p *minerVersionProber) Start() {
 			go func() {
 				defer p.wg.Done()
 				p.runWorker()
+			}()
+		}
+		if p.warmupFetch != nil {
+			p.wg.Add(1)
+			go func() {
+				defer p.wg.Done()
+				p.runWarmupLoop()
 			}()
 		}
 	})
@@ -201,55 +239,270 @@ func (p *minerVersionProber) RecordObserved(address, endpoint, dexVersion, build
 
                                                                                                                                     
 func (p *minerVersionProber) LookupOrEnqueue(address, endpoint string) (minerVersionInfo, bool) {
+	info, ok, _ := p.lookupAndMaybeEnqueue(address, endpoint)
+	return info, ok
+}
+
+func (p *minerVersionProber) lookupAndMaybeEnqueue(address, endpoint string) (minerVersionInfo, bool, bool) {
 	if p == nil || !minerlifecycle.ValidAddress(address) {
-		return minerVersionInfo{}, false
+		return minerVersionInfo{}, false, false
 	}
 	ep := strings.TrimSpace(endpoint)
 	now := p.now()
 	if rec, ok := p.cache.Get(address); ok {
 		if rec.observed {
-			return rec.visible()
+			info, vis := rec.visible()
+			return info, vis, false
 		}
 		if rec.endpoint == ep {
+			queueFull := false
 			if rec.reachable && !now.Before(rec.refreshAfter) && ep != "" {
-				p.enqueue(address, ep)
+				queueFull = p.enqueue(address, ep)
 			}
-			return rec.visible()
+			info, vis := rec.visible()
+			return info, vis, queueFull
 		}
 	}
+	queueFull := false
 	if ep != "" {
-		p.enqueue(address, ep)
+		queueFull = p.enqueue(address, ep)
 	}
-	return minerVersionInfo{}, false
+	return minerVersionInfo{}, false, queueFull
 }
 
-func (p *minerVersionProber) enqueue(address, endpoint string) {
+func (p *minerVersionProber) enqueue(address, endpoint string) bool {
 	if !p.started.Load() || p.stopped.Load() {
-		return
+		return false
 	}
 	if _, _, err := validateProbeEndpoint(endpoint); err != nil {
 		p.storeRecord(address, minerVersionRecord{endpoint: endpoint}, p.negativeTTL)
-		return
+		return false
 	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.stopped.Load() {
-		p.mu.Unlock()
-		return
+		return false
 	}
 	if _, exists := p.pending[address]; exists {
-		p.mu.Unlock()
-		return
+		return false
 	}
 	if len(p.pending) >= minerVersionProbeQueueSize+minerVersionProbeWorkers {
-		p.mu.Unlock()
-		return
+		return true
 	}
 	select {
 	case p.queue <- minerVersionProbeTask{address: address, endpoint: endpoint}:
 		p.pending[address] = endpoint
+		return false
 	default:
+		return true
 	}
-	p.mu.Unlock()
+}
+
+func (p *minerVersionProber) effectiveWarmupInterval() time.Duration {
+	if p.warmupInterval > 0 {
+		return p.warmupInterval
+	}
+	return minerVersionWarmupInterval
+}
+
+func (p *minerVersionProber) warmupBackoff(consecutiveFails int) time.Duration {
+	maxDelay := p.effectiveWarmupInterval()
+	base := p.warmupRetryBase
+	if base <= 0 {
+		base = minerVersionWarmupRetryBase
+	}
+	if base >= maxDelay {
+		return maxDelay
+	}
+	shift := consecutiveFails - 1
+	if shift < 0 {
+		shift = 0
+	}
+	if shift > 4 {
+		shift = 4
+	}
+	if d := base << shift; d > 0 && d < maxDelay {
+		return d
+	}
+	return maxDelay
+}
+
+func (p *minerVersionProber) runWarmupLoop() {
+	delay := p.warmupInitialDelay
+	if delay < 0 {
+		delay = 0
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	consecutiveFails := 0
+	for {
+		select {
+		case <-p.ctx.Done():
+			return
+		case <-timer.C:
+		}
+		if err := p.runWarmupRound(); err != nil {
+			if p.ctx.Err() != nil {
+				return
+			}
+			consecutiveFails++
+			delay = p.warmupBackoff(consecutiveFails)
+		} else {
+			consecutiveFails = 0
+			delay = p.effectiveWarmupInterval()
+		}
+		timer.Reset(delay)
+	}
+}
+
+func (p *minerVersionProber) runWarmupRound() error {
+	timeout := p.warmupRoundTimeout
+	if timeout <= 0 {
+		timeout = minerVersionWarmupRoundTimeout
+	}
+	roundCtx, cancel := context.WithTimeout(p.ctx, timeout)
+	defer cancel()
+	return p.warmupFetch(roundCtx, func(address, endpoint string) bool {
+		if roundCtx.Err() != nil || p.stopped.Load() {
+			return false
+		}
+		_, _, queueFull := p.lookupAndMaybeEnqueue(address, endpoint)
+		return !queueFull
+	})
+}
+
+type warmupMinerListPage struct {
+	Consistent bool   `json:"consistent"`
+	Error      string `json:"error"`
+	HasMore    bool   `json:"has_more"`
+	NextCursor string `json:"next_cursor"`
+	Items      []struct {
+		Address  string `json:"address"`
+		State    string `json:"state"`
+		Endpoint string `json:"endpoint"`
+	} `json:"items"`
+}
+
+func (s *server) fetchWarmupMinerVersions(ctx context.Context, emit func(address, endpoint string) bool) error {
+	candidates := s.orderedStickyNodes("", explorerHealthHeightLag, minerVersionWarmupMaxNodeAttempts)
+	if len(candidates) == 0 {
+		return errMinerVersionWarmupNoNode
+	}
+	pageTimeout := s.timeoutOrDefault()
+	if pageTimeout > minerVersionWarmupPageTimeout {
+		pageTimeout = minerVersionWarmupPageTimeout
+	}
+	var lastErr error
+	for _, node := range candidates {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		seenAddrs := make(map[string]struct{})
+		seenCursors := make(map[string]struct{})
+		cursor, scanned := "", 0
+		failedFirstPage := false
+		for page := 0; page < minerVersionWarmupMaxPages && scanned < minerVersionWarmupMaxItems; page++ {
+			res, err := s.fetchWarmupMinerListPage(ctx, node, cursor, pageTimeout)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if page == 0 {
+					lastErr = err
+					failedFirstPage = true
+					break
+				}
+				return err
+			}
+			for _, item := range res.Items {
+				if scanned >= minerVersionWarmupMaxItems {
+					return nil
+				}
+				scanned++
+				if item.State != "active" && item.State != "probation" {
+					continue
+				}
+				addr := strings.TrimSpace(item.Address)
+				ep := strings.TrimSpace(item.Endpoint)
+				if ep == "" || !minerlifecycle.ValidAddress(addr) {
+					continue
+				}
+				if _, dup := seenAddrs[addr]; dup {
+					continue
+				}
+				seenAddrs[addr] = struct{}{}
+				if !emit(addr, ep) {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					return errMinerVersionWarmupQueueFull
+				}
+			}
+			if !res.HasMore || res.NextCursor == "" || page+1 >= minerVersionWarmupMaxPages || scanned >= minerVersionWarmupMaxItems {
+				return nil
+			}
+			if _, err := minerlifecycle.DecodeListCursor("all", res.NextCursor); err != nil {
+				return errMinerVersionWarmupInvalidCursor
+			}
+			if _, dup := seenCursors[res.NextCursor]; dup {
+				return errMinerVersionWarmupInvalidCursor
+			}
+			seenCursors[res.NextCursor] = struct{}{}
+			cursor = res.NextCursor
+		}
+		if !failedFirstPage {
+			return nil
+		}
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	return errMinerVersionWarmupNoNode
+}
+
+func (s *server) fetchWarmupMinerListPage(ctx context.Context, node, cursor string, pageTimeout time.Duration) (warmupMinerListPage, error) {
+	params := url.Values{"state": {"all"}, "limit": {strconv.Itoa(minerlifecycle.MaxListLimit)}}
+	if cursor != "" {
+		params.Set("cursor", cursor)
+	}
+	endpoint := (&url.URL{Scheme: "https", Host: node, Path: "/miner/list", RawQuery: params.Encode()}).String()
+	for attempt := 0; attempt < 2; attempt++ {
+		pageCtx, cancel := context.WithTimeout(ctx, pageTimeout)
+		req, err := http.NewRequestWithContext(pageCtx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			cancel()
+			return warmupMinerListPage{}, err
+		}
+		resp, err := s.nodeDo(req)
+		if err != nil {
+			cancel()
+			return warmupMinerListPage{}, err
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, minerListMaxBodyBytes+1))
+		_ = resp.Body.Close()
+		cancel()
+		if readErr != nil || len(raw) > minerListMaxBodyBytes || resp.StatusCode != http.StatusOK {
+			return warmupMinerListPage{}, errors.New("miner list warmup upstream error")
+		}
+		var parsed warmupMinerListPage
+		if err := json.Unmarshal(raw, &parsed); err != nil || parsed.Error != "" {
+			return warmupMinerListPage{}, errors.New("miner list warmup invalid payload")
+		}
+		if parsed.Consistent {
+			return parsed, nil
+		}
+		if attempt == 0 {
+			timer := time.NewTimer(minerVersionWarmupConsistencyRetry)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return warmupMinerListPage{}, ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	return warmupMinerListPage{}, errors.New("miner list warmup inconsistent snapshot")
 }
 
 func (p *minerVersionProber) runWorker() {

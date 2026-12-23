@@ -287,4 +287,19 @@ describe('selectable global tooltips', () => {
     expect(subtreeScans).toHaveBeenCalledTimes(1)
     expect(pageScans).not.toHaveBeenCalled()
   })
+
+  it('suppresses sticky hover and tap-triggered tooltips on touch pointers while keeping keyboard focus working', () => {
+    let now = 10_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const { trigger, tip } = setup('<button title="mobile help">help</button>')
+    trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
+    mouse(trigger, 'mouseover')
+    trigger.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(visible(tip)).toBe(false)
+    now += 900
+    trigger.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(visible(tip)).toBe(true)
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
+    expect(visible(tip)).toBe(false)
+  })
 })

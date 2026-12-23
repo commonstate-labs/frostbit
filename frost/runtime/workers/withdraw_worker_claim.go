@@ -13,7 +13,6 @@ import (
 	"dex/frost/runtime/planning"
 	"dex/keys"
 	"dex/pb"
-	"dex/txverify"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -44,7 +43,10 @@ func (w *WithdrawWorker) submitWithdrawClaim(ctx context.Context, job *planning.
 		BtcGrossAmount:     job.BTCGrossAmount,
 	}
 	anyTx := &pb.AnyTx{Content: &pb.AnyTx_FrostWithdrawClaimTx{FrostWithdrawClaimTx: claimTx}}
-	if _, err := txverify.SignWithSigner(anyTx, w.localIdentity); err != nil {
+	if w.localIdentity == nil {
+		return fmt.Errorf("sign withdraw claim tx: missing local identity")
+	}
+	if _, err := w.localIdentity.SignAnyTx(anyTx); err != nil {
 		return fmt.Errorf("sign withdraw claim tx: %w", err)
 	}
 	if err := w.txSubmitter.SubmitWithdrawClaimTx(ctx, claimTx); err != nil {

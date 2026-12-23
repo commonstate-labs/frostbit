@@ -34,17 +34,17 @@ func (s *server) minerListCacheInstance() *boundedTTLCache[[]byte] {
 }
 
 func (s *server) invalidateMinerNetworkStatusCache() {
-	if s == nil || s.minerListCache == nil {
+	if s == nil {
 		return
 	}
-	s.minerListCache.DeleteFunc(func(key string) bool { return strings.HasPrefix(key, "status|") })
+	s.minerListCacheInstance().DeleteFunc(func(key string) bool { return strings.HasPrefix(key, "status|") })
 }
 
 func (s *server) invalidateMinerListCache() {
-	if s == nil || s.minerListCache == nil {
+	if s == nil {
 		return
 	}
-	s.minerListCache.DeleteFunc(func(key string) bool { return strings.HasPrefix(key, "list|") })
+	s.minerListCacheInstance().DeleteFunc(func(key string) bool { return strings.HasPrefix(key, "list|") })
 }
 
 type minerListEarningsAvailable struct {

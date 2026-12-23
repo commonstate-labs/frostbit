@@ -5,6 +5,7 @@ import (
 	"dex/future"
 	"dex/keys"
 	"dex/pb"
+	"dex/protocol"
 	"dex/rent"
 	"fmt"
 	"math/big"
@@ -12,6 +13,39 @@ import (
 
 	"google.golang.org/protobuf/proto"
 )
+
+type futureMatchOutcome struct {
+	trades   []TradeResult
+	forceIOC bool
+	events   []Event
+}
+
+type inMatchMakerTracker struct {
+	addedNewPos    map[string]uint64
+	consumedOppQty map[string]*big.Int
+}
+
+func newInMatchMakerTracker() *inMatchMakerTracker {
+	return &inMatchMakerTracker{
+		addedNewPos:    make(map[string]uint64),
+		consumedOppQty: make(map[string]*big.Int),
+	}
+}
+
+func (t *inMatchMakerTracker) record(owner string, opensNewPos bool, closeUsed *big.Int) {
+	if owner == "" {
+		return
+	}
+	if opensNewPos {
+		t.addedNewPos[owner]++
+	}
+	if closeUsed != nil && closeUsed.Sign() > 0 {
+		if t.consumedOppQty[owner] == nil {
+			t.consumedOppQty[owner] = new(big.Int)
+		}
+		t.consumedOppQty[owner].Add(t.consumedOppQty[owner], closeUsed)
+	}
+}
 
                                  
 type TradeResult struct {
@@ -229,6 +263,262 @@ func futureMakerOppositeCloseSolvent(sv StateView, pair string, maker *makerOrde
 	return !future.PreviewPositionCloseBankrupt(opposite, pending, tradeQty, maker.price)
 }
 
+type v11MakerEval struct {
+	execOK           bool
+	shouldLazyCancel bool
+	takerDustStop    bool
+	cancelCode       string
+	opensNewPos      bool
+	closeUsed        *big.Int
+}
+
+                                                                                                                     
+                                                                      
+                                                                                                                                            
+                                                                                                                          
+func evaluateFutureMakerV11(
+	sv StateView,
+	pair, takerOwner string,
+	maker *makerOrderSnapshot,
+	tradeQty *big.Int,
+	matchHeight, liquidationHeight uint64,
+	skipSelfTrade bool,
+	tracker *inMatchMakerTracker,
+) (v11MakerEval, error) {
+	if maker == nil || maker.future == nil || maker.owner == "" || maker.leverage == 0 ||
+		maker.remain == nil || maker.remain.Sign() <= 0 || maker.price == nil || maker.price.Sign() <= 0 ||
+		tradeQty == nil || tradeQty.Sign() <= 0 || tradeQty.Cmp(maker.remain) > 0 {
+		return v11MakerEval{shouldLazyCancel: true, cancelCode: "malformed"}, nil
+	}
+	makerSide := future.Side(maker.side)
+	if makerSide != future.Long && makerSide != future.Short {
+		return v11MakerEval{shouldLazyCancel: true, cancelCode: "invalid_side"}, nil
+	}
+	makerFullNotional, fullErr := QuoteFromBasePrice(maker.remain, maker.price)
+	if fullErr != nil || makerFullNotional == nil || makerFullNotional.Sign() == 0 {
+		return v11MakerEval{shouldLazyCancel: true, cancelCode: "zero_notional"}, nil
+	}
+	tradeNotional, trErr := QuoteFromBasePrice(tradeQty, maker.price)
+	if trErr != nil || tradeNotional == nil || tradeNotional.Sign() == 0 {
+		                                                                                                                                        
+		return v11MakerEval{takerDustStop: true}, nil
+	}
+	if skipSelfTrade && takerOwner != "" && maker.owner == takerOwner {
+		return v11MakerEval{}, nil
+	}
+	rentEligible, rentErr := makerRentCanTrade(sv, maker.owner, matchHeight, liquidationHeight)
+	if rentErr != nil {
+		return v11MakerEval{}, rentErr
+	}
+	if !rentEligible {
+		return v11MakerEval{shouldLazyCancel: true, cancelCode: "rent_suspended"}, nil
+	}
+
+	selfTrade := takerOwner != "" && maker.owner == takerOwner
+	store := &svPositionStore{sv: sv, height: matchHeight}
+	eng := newFutureEngine(sv, matchHeight)
+	cfg, cfgErr := loadFutureMarketConfigAt(sv, pair, matchHeight)
+	if cfgErr != nil || cfg == nil || cfg.QuoteToken == "" {
+		return v11MakerEval{shouldLazyCancel: true, cancelCode: "missing_config"}, nil
+	}
+	maxLev := cfg.MaxLeverageOrDefault()
+
+	closeQty := new(big.Int)
+	openQty := new(big.Int).Set(tradeQty)
+	if !selfTrade {
+		oppCount, cntErr := store.GetOpenPositionCount(maker.owner, pair, makerSide.Opposite())
+		if cntErr != nil {
+			return v11MakerEval{}, cntErr
+		}
+		if oppCount > 0 {
+			alreadyClosed := new(big.Int)
+			if tracker != nil && tracker.consumedOppQty[maker.owner] != nil {
+				alreadyClosed.Set(tracker.consumedOppQty[maker.owner])
+			}
+			needScan, addErr := SafeAdd(alreadyClosed, tradeQty)
+			if addErr != nil {
+				return v11MakerEval{}, addErr
+			}
+			opps, oppErr := store.GetOpenPositionsFIFO(maker.owner, pair, makerSide.Opposite(), needScan)
+			if oppErr != nil {
+				return v11MakerEval{}, oppErr
+			}
+			skipRem := new(big.Int).Set(alreadyClosed)
+			remClose := new(big.Int).Set(tradeQty)
+			for _, opp := range opps {
+				if remClose.Sign() <= 0 {
+					break
+				}
+				if opp == nil || opp.Status != future.StatusOpen || opp.Quantity == nil || opp.Quantity.Sign() <= 0 {
+					continue
+				}
+				availQty := new(big.Int).Set(opp.Quantity)
+				if skipRem.Sign() > 0 {
+					if skipRem.Cmp(availQty) >= 0 {
+						skipRem.Sub(skipRem, availQty)
+						continue
+					}
+					availQty.Sub(availQty, skipRem)
+					skipRem.SetInt64(0)
+				}
+				segQty := new(big.Int).Set(remClose)
+				if segQty.Cmp(availQty) > 0 {
+					segQty.Set(availQty)
+				}
+				pending, pErr := eng.PreviewPendingFundingStrict(opp)
+				if pErr != nil {
+					return v11MakerEval{}, pErr
+				}
+				if future.PreviewPositionCloseBankrupt(opp, pending, segQty, maker.price) {
+					return v11MakerEval{shouldLazyCancel: true, cancelCode: "bankrupt_close"}, nil
+				}
+				closeQty.Add(closeQty, segQty)
+				remClose.Sub(remClose, segQty)
+			}
+			openQty.Sub(tradeQty, closeQty)
+		}
+	}
+
+	                                                                 
+	data, exists, gErr := sv.Get(keys.KeyFutureOrderReservedMargin(maker.future.OrderId))
+	if gErr != nil {
+		return v11MakerEval{}, gErr
+	}
+	var allocation *futureReservedMarginAllocation
+	versioned := false
+	if exists && len(data) > 0 {
+		var decErr error
+		allocation, versioned, decErr = decodeFutureReservedMarginAllocation(data)
+		if decErr != nil {
+			return v11MakerEval{shouldLazyCancel: true, cancelCode: "corrupt_reserve"}, nil
+		}
+	} else {
+		allocation = &futureReservedMarginAllocation{
+			Remaining:     future.CalcRequiredMargin(maker.remain, maker.price, maker.leverage),
+			MakerPrice:    new(big.Int).Set(maker.price),
+			MakerLeverage: maker.leverage,
+		}
+	}
+
+	opensNewPos := false
+	if openQty.Sign() > 0 {
+		                                                                                                                                   
+		canMerge := false
+		if allocation.OpenedPositionID != "" {
+			bound, bErr := store.GetPosition(allocation.OpenedPositionID)
+			if bErr != nil {
+				return v11MakerEval{}, bErr
+			}
+			if bound != nil && bound.Status == future.StatusOpen && bound.Owner == maker.owner && bound.Pair == pair && bound.Side == makerSide {
+				if pending, pErr := eng.PreviewPendingFundingStrict(bound); pErr == nil {
+					if future.ProjectedPositionMargin(bound.Margin, pending).Sign() > 0 {
+						canMerge = true
+					}
+				}
+			}
+		}
+		if !canMerge {
+			sameCount, cntErr := store.GetOpenPositionCount(maker.owner, pair, makerSide)
+			if cntErr != nil {
+				return v11MakerEval{}, cntErr
+			}
+			var pendingAdded uint64
+			if tracker != nil {
+				pendingAdded = tracker.addedNewPos[maker.owner]
+			}
+			if sameCount+pendingAdded >= protocol.MaxOpenFuturePositionsPerMarket {
+				return v11MakerEval{shouldLazyCancel: true, cancelCode: "max_positions_reached"}, nil
+			}
+			opensNewPos = true
+		}
+	}
+
+	                                                                                              
+	var nextOpen *big.Int
+	if versioned {
+		expectedRemain, subErr := SafeSub(allocation.BaselineQty, allocation.ConsumedQty)
+		if subErr != nil || expectedRemain.Cmp(maker.remain) != 0 || allocation.MakerPrice.Cmp(maker.price) != 0 || allocation.MakerLeverage != maker.leverage {
+			return v11MakerEval{shouldLazyCancel: true, cancelCode: "allocation_mismatch"}, nil
+		}
+		var addErr error
+		nextOpen, addErr = SafeAdd(allocation.OpenConsumedQty, openQty)
+		if addErr != nil || nextOpen.Cmp(allocation.BaselineQty) > 0 {
+			return v11MakerEval{shouldLazyCancel: true, cancelCode: "allocation_overflow"}, nil
+		}
+	}
+	actualFrozen := parseBigOrZero(GetBalance(sv, maker.owner, cfg.QuoteToken).OrderFrozenBalance)
+	if actualFrozen.Cmp(allocation.Remaining) < 0 {
+		return v11MakerEval{shouldLazyCancel: true, cancelCode: "frozen_shortfall"}, nil
+	}
+	if openQty.Sign() > 0 {
+		minMaxLevMargin := future.CalcRequiredMargin(openQty, maker.price, maxLev)
+		var orderDelta *big.Int
+		if versioned {
+			consumedMargin, subErr := SafeSub(allocation.BaselineReserve, allocation.Remaining)
+			if subErr != nil {
+				return v11MakerEval{shouldLazyCancel: true, cancelCode: "corrupt_reserve"}, nil
+			}
+			nextT := future.CalcRequiredMargin(nextOpen, allocation.MakerPrice, allocation.MakerLeverage)
+			orderDelta, subErr = SafeSub(nextT, consumedMargin)
+			if subErr != nil {
+				orderDelta = new(big.Int)
+			}
+		} else {
+			orderDelta = future.CalcRequiredMargin(openQty, maker.price, maker.leverage)
+		}
+		consume := new(big.Int).Set(orderDelta)
+		if minMaxLevMargin.Cmp(consume) > 0 {
+			consume.Set(minMaxLevMargin)
+		}
+		if consume.Cmp(allocation.Remaining) > 0 {
+			return v11MakerEval{shouldLazyCancel: true, cancelCode: "insufficient_margin"}, nil
+		}
+	}
+
+	return v11MakerEval{
+		execOK:      true,
+		opensNewPos: opensNewPos,
+		closeUsed:   closeQty,
+	}, nil
+}
+
+func lazyCancelFutureMakerInMatch(sv StateView, orderID, indexKey string, maker *makerOrderSnapshot, matchHeight uint64, reason string) (Event, bool, error) {
+	var state *pb.FutureOrderState
+	if raw, ok, err := sv.Get(keys.KeyFutureOrderState(orderID)); err != nil {
+		return Event{}, false, err
+	} else if ok && len(raw) > 0 {
+		var st pb.FutureOrderState
+		if uErr := proto.Unmarshal(raw, &st); uErr == nil && st.Status == pb.FutureOrderStatus_FUTURE_ORDER_OPEN {
+			state = &st
+		}
+	}
+	if state == nil && maker != nil && maker.future != nil && maker.future.Status == pb.FutureOrderStatus_FUTURE_ORDER_OPEN {
+		state = maker.future
+	}
+	if state == nil {
+		if indexKey != "" {
+			sv.Del(indexKey)
+		}
+		return Event{}, false, nil
+	}
+	refund, quoteToken, err := cancelFutureOpenOrderState(sv, state, matchHeight, "future_order_margin_unfreeze")
+	if err != nil {
+		return Event{}, false, err
+	}
+	owner := futureOrderStateOwner(state)
+	return Event{
+		Kind: EventOrderCancelled,
+		Payload: map[string]string{
+			"order_id":      state.OrderId,
+			"owner":         owner,
+			"pair":          state.Pair,
+			"refund_margin": refund.String(),
+			"token":         quoteToken,
+			"reason":        "lazy_cancel_" + reason,
+		},
+	}, true, nil
+}
+
 func futureMakerExposureKey(maker *makerOrderSnapshot) string {
 	if maker == nil {
 		return ""
@@ -267,6 +557,28 @@ func matchOrderFromSV(
 	liquidationHeight uint64,
 	scanLimits ...int,
 ) ([]TradeResult, error) {
+	out, err := matchOrderFromSVDetailed(sv, prefixFn, stateKeyFn, pair, takerSide, takerQty, takerPrice, isMarket, batchSize, kind, maxSlippageBps, takerOwner, skipSelfTrade, matchHeight, liquidationHeight, scanLimits...)
+	return out.trades, err
+}
+
+func matchOrderFromSVDetailed(
+	sv StateView,
+	prefixFn OrderIndexKeyFn,
+	stateKeyFn OrderStateKeyFn,
+	pair string,
+	takerSide pb.OrderSide,
+	takerQty *big.Int,
+	takerPrice *big.Int,
+	isMarket bool,
+	batchSize int,
+	kind MarketKind,
+	maxSlippageBps uint32,
+	takerOwner string,
+	skipSelfTrade bool,
+	matchHeight uint64,
+	liquidationHeight uint64,
+	scanLimits ...int,
+) (futureMatchOutcome, error) {
 	writeMakerState := kind == MarketFuture
 	                                                                                    
 	var worstBuy, worstSell *big.Int
@@ -280,7 +592,7 @@ func matchOrderFromSV(
 		}
 	}
 	if takerQty == nil || takerQty.Sign() <= 0 {
-		return nil, nil
+		return futureMatchOutcome{}, nil
 	}
 	if batchSize <= 0 {
 		batchSize = 200
@@ -302,14 +614,18 @@ func matchOrderFromSV(
 	worstSellKey := priceKeyFromBigInt(worstSell)
 
 	if kind == MarketFuture {
-		if trades, ok, err := matchFutureOrderFromSnapshots(sv, stateKeyFn, pair, takerSide, takerQty, batchSize, counterPrefix, takerPriceKey, worstBuyKey, worstSellKey, isMarket, useReverse, takerOwner, skipSelfTrade, matchHeight, liquidationHeight); ok || err != nil {
-			return trades, err
+		if out, ok, err := matchFutureOrderFromSnapshots(sv, stateKeyFn, pair, takerSide, takerQty, batchSize, counterPrefix, takerPriceKey, worstBuyKey, worstSellKey, isMarket, useReverse, takerOwner, skipSelfTrade, matchHeight, liquidationHeight); ok || err != nil {
+			return out, err
 		}
 	}
 
 	remain := new(big.Int).Set(takerQty)
-	var trades []TradeResult
+	var out futureMatchOutcome
 	touchedMakerExposure := make(map[string]struct{})
+	v11Multi := kind == MarketFuture && isMultiPositionV11(sv, matchHeight)
+	canLazyCancel := v11Multi && liquidationHeight == 0
+	tracker := newInMatchMakerTracker()
+	lazyCancelCount := 0
 	startAfter := ""
 	scanBudget := 0
 	if len(scanLimits) > 0 {
@@ -372,7 +688,7 @@ func matchOrderFromSV(
 				return scannedInBatch < limit
 			})
 			if err != nil {
-				return nil, err
+				return futureMatchOutcome{}, err
 			}
 			if scannedInBatch == 0 {
 				break
@@ -398,7 +714,7 @@ func matchOrderFromSV(
 				indexKeys, err = scanStateViewOrderedKeysAfter(sv, counterPrefix, startAfter, limit, useReverse)
 			}
 			if err != nil {
-				return nil, err
+				return futureMatchOutcome{}, err
 			}
 			if len(indexKeys) == 0 {
 				break
@@ -450,7 +766,7 @@ func matchOrderFromSV(
 			var err error
 			stateDataByKey, err = getStateMany(sv, stateKeys)
 			if err != nil {
-				return nil, err
+				return futureMatchOutcome{}, err
 			}
 		}
 
@@ -470,7 +786,7 @@ func matchOrderFromSV(
 
 			maker, err := parseMakerOrderSnapshot(stateData, kind)
 			if err != nil && scanBudget > 0 {
-				return nil, fmt.Errorf("rent maker %s: %w", c.orderID, err)
+				return futureMatchOutcome{}, fmt.Errorf("rent maker %s: %w", c.orderID, err)
 			}
 			if err != nil || maker == nil || maker.remain.Sign() <= 0 || maker.price == nil || maker.price.Sign() <= 0 {
 				sv.Del(c.indexKey)
@@ -481,35 +797,70 @@ func matchOrderFromSV(
 				advancedInBatch = true
 				continue
 			}
-			if skipSelfTrade && takerOwner != "" && maker.owner == takerOwner {
-				advancedInBatch = true
-				continue
-			}
-			rentEligible, rentErr := makerRentCanTrade(sv, maker.owner, matchHeight, liquidationHeight)
-			if rentErr != nil {
-				return nil, rentErr
-			}
-			if !rentEligible {
-				advancedInBatch = true
-				continue
-			}
 
 			tradeQty := new(big.Int).Set(remain)
 			if tradeQty.Cmp(maker.remain) > 0 {
 				tradeQty.Set(maker.remain)
 			}
-			makerNewRemain := new(big.Int).Sub(maker.remain, tradeQty) // safe-math-ok: 成交量先取 maker 与 taker 剩余量较小值，余量不下溢
+			makerNewRemain := new(big.Int).Sub(maker.remain, tradeQty) // safe-math-ok: 上方已钳位 tradeQty <= maker.remain
 			makerFilled := makerNewRemain.Sign() == 0
 			exposureKey := futureMakerExposureKey(maker)
-			_, forceStandalone := touchedMakerExposure[exposureKey]
-			if kind == MarketFuture {
-				if !futureMakerTradeExecutable(sv, pair, takerOwner, maker, tradeQty, forceStandalone) {
+
+			var v11Eval v11MakerEval
+			if v11Multi {
+				v11Eval, err = evaluateFutureMakerV11(sv, pair, takerOwner, maker, tradeQty, matchHeight, liquidationHeight, skipSelfTrade, tracker)
+				if err != nil {
+					return futureMatchOutcome{}, err
+				}
+				if v11Eval.takerDustStop {
+					out.forceIOC = true
+					stopAtPriceBoundary = true
+					break
+				}
+				if !v11Eval.execOK {
+					if canLazyCancel && v11Eval.shouldLazyCancel {
+						if lazyCancelCount < protocol.MaxLazyCancelPerFutureMatch {
+							ev, emitted, cErr := lazyCancelFutureMakerInMatch(sv, c.orderID, c.indexKey, maker, matchHeight, v11Eval.cancelCode)
+							if cErr != nil {
+								return futureMatchOutcome{}, cErr
+							}
+							if emitted {
+								out.events = append(out.events, ev)
+							}
+							lazyCancelCount++
+							advancedInBatch = true
+							continue
+						}
+						out.forceIOC = true
+						stopAtPriceBoundary = true
+						break
+					}
 					advancedInBatch = true
 					continue
 				}
-			} else if notional, nerr := QuoteFromBasePrice(tradeQty, maker.price); nerr != nil || notional.Sign() == 0 {
-				advancedInBatch = true
-				continue
+			} else {
+				if skipSelfTrade && takerOwner != "" && maker.owner == takerOwner {
+					advancedInBatch = true
+					continue
+				}
+				rentEligible, rentErr := makerRentCanTrade(sv, maker.owner, matchHeight, liquidationHeight)
+				if rentErr != nil {
+					return futureMatchOutcome{}, rentErr
+				}
+				if !rentEligible {
+					advancedInBatch = true
+					continue
+				}
+				_, forceStandalone := touchedMakerExposure[exposureKey]
+				if kind == MarketFuture {
+					if !futureMakerTradeExecutable(sv, pair, takerOwner, maker, tradeQty, forceStandalone) {
+						advancedInBatch = true
+						continue
+					}
+				} else if notional, nerr := QuoteFromBasePrice(tradeQty, maker.price); nerr != nil || notional.Sign() == 0 {
+					advancedInBatch = true
+					continue
+				}
 			}
 			if writeMakerState {
 				if err := updateMakerOrderSnapshotState(sv, stateKeyFn, kind, c.indexKey, c.orderID, maker, tradeQty, maker.price, makerFilled, matchHeight); err != nil {
@@ -520,11 +871,13 @@ func matchOrderFromSV(
 				sv.Del(c.indexKey)
 				advancedInBatch = true
 			}
-			if kind == MarketFuture && exposureKey != "" {
+			if v11Multi {
+				tracker.record(maker.owner, v11Eval.opensNewPos, v11Eval.closeUsed)
+			} else if kind == MarketFuture && exposureKey != "" {
 				touchedMakerExposure[exposureKey] = struct{}{}
 			}
 
-			trades = append(trades, TradeResult{
+			out.trades = append(out.trades, TradeResult{
 				MakerOrderID:      c.orderID,
 				Quantity:          tradeQty,
 				Price:             new(big.Int).Set(maker.price),
@@ -559,7 +912,7 @@ func matchOrderFromSV(
 		}
 	}
 
-	return trades, nil
+	return out, nil
 }
 
 func matchFutureOrderFromSnapshots(
@@ -579,24 +932,28 @@ func matchFutureOrderFromSnapshots(
 	skipSelfTrade bool,
 	matchHeight uint64,
 	liquidationHeight uint64,
-) ([]TradeResult, bool, error) {
+) (futureMatchOutcome, bool, error) {
 	if visitor, ok := sv.(futureOrderbookSnapshotVisitor); ok {
-		if trades, used, err := matchFutureOrderFromSnapshotVisitor(sv, visitor, stateKeyFn, pair, takerSide, takerQty, batchSize, counterPrefix, takerPriceKey, worstBuyKey, worstSellKey, isMarket, useReverse, takerOwner, skipSelfTrade, matchHeight, liquidationHeight); used || err != nil {
-			return trades, used, err
+		if out, used, err := matchFutureOrderFromSnapshotVisitor(sv, visitor, stateKeyFn, pair, takerSide, takerQty, batchSize, counterPrefix, takerPriceKey, worstBuyKey, worstSellKey, isMarket, useReverse, takerOwner, skipSelfTrade, matchHeight, liquidationHeight); used || err != nil {
+			return out, used, err
 		}
 	}
 	scanner, ok := sv.(futureOrderbookSnapshotScanner)
 	if !ok {
-		return nil, false, nil
+		return futureMatchOutcome{}, false, nil
 	}
 	remain := new(big.Int).Set(takerQty)
-	var trades []TradeResult
+	var out futureMatchOutcome
 	touchedMakerExposure := make(map[string]struct{})
+	v11Multi := isMultiPositionV11(sv, matchHeight)
+	canLazyCancel := v11Multi && liquidationHeight == 0
+	tracker := newInMatchMakerTracker()
+	lazyCancelCount := 0
 	startAfter := ""
 	for remain.Sign() > 0 {
 		entries, ok, err := scanner.ScanFutureOrderbookSnapshots(counterPrefix, startAfter, batchSize, useReverse)
 		if err != nil || !ok {
-			return nil, ok, err
+			return futureMatchOutcome{}, ok, err
 		}
 		if len(entries) == 0 {
 			break
@@ -650,32 +1007,67 @@ func matchFutureOrderFromSnapshots(
 				advancedInBatch = true
 				continue
 			}
-			if skipSelfTrade && takerOwner != "" && maker.owner == takerOwner {
-				advancedInBatch = true
-				continue
-			}
-			rentEligible, rentErr := makerRentCanTrade(sv, maker.owner, matchHeight, liquidationHeight)
-			if rentErr != nil {
-				return nil, true, rentErr
-			}
-			if !rentEligible {
-				advancedInBatch = true
-				continue
-			}
 
 			tradeQty := new(big.Int).Set(remain)
 			if tradeQty.Cmp(maker.remain) > 0 {
 				tradeQty.Set(maker.remain)
 			}
-			makerNewRemain := new(big.Int).Sub(maker.remain, tradeQty) // safe-math-ok: 成交量先取 maker 与 taker 剩余量较小值，余量不下溢
+			makerNewRemain := new(big.Int).Sub(maker.remain, tradeQty) // safe-math-ok: 上方已钳位 tradeQty <= maker.remain
 			makerFilled := makerNewRemain.Sign() == 0
 			exposureKey := futureMakerExposureKey(maker)
-			_, forceStandalone := touchedMakerExposure[exposureKey]
-			if !futureMakerTradeExecutable(sv, pair, takerOwner, maker, tradeQty, forceStandalone) {
-				advancedInBatch = true
-				continue
-			}
 			indexKey := entry.indexKey(counterPrefix)
+
+			var v11Eval v11MakerEval
+			if v11Multi {
+				v11Eval, err = evaluateFutureMakerV11(sv, pair, takerOwner, maker, tradeQty, matchHeight, liquidationHeight, skipSelfTrade, tracker)
+				if err != nil {
+					return futureMatchOutcome{}, true, err
+				}
+				if v11Eval.takerDustStop {
+					out.forceIOC = true
+					stopAtPriceBoundary = true
+					break
+				}
+				if !v11Eval.execOK {
+					if canLazyCancel && v11Eval.shouldLazyCancel {
+						if lazyCancelCount < protocol.MaxLazyCancelPerFutureMatch {
+							ev, emitted, cErr := lazyCancelFutureMakerInMatch(sv, entry.orderID, indexKey, maker, matchHeight, v11Eval.cancelCode)
+							if cErr != nil {
+								return futureMatchOutcome{}, true, cErr
+							}
+							if emitted {
+								out.events = append(out.events, ev)
+							}
+							lazyCancelCount++
+							advancedInBatch = true
+							continue
+						}
+						out.forceIOC = true
+						stopAtPriceBoundary = true
+						break
+					}
+					advancedInBatch = true
+					continue
+				}
+			} else {
+				if skipSelfTrade && takerOwner != "" && maker.owner == takerOwner {
+					advancedInBatch = true
+					continue
+				}
+				rentEligible, rentErr := makerRentCanTrade(sv, maker.owner, matchHeight, liquidationHeight)
+				if rentErr != nil {
+					return futureMatchOutcome{}, true, rentErr
+				}
+				if !rentEligible {
+					advancedInBatch = true
+					continue
+				}
+				_, forceStandalone := touchedMakerExposure[exposureKey]
+				if !futureMakerTradeExecutable(sv, pair, takerOwner, maker, tradeQty, forceStandalone) {
+					advancedInBatch = true
+					continue
+				}
+			}
 			if err := updateMakerOrderSnapshotState(sv, stateKeyFn, MarketFuture, indexKey, entry.orderID, maker, tradeQty, maker.price, makerFilled, matchHeight); err != nil {
 				continue
 			}
@@ -683,11 +1075,13 @@ func matchFutureOrderFromSnapshots(
 				sv.Del(indexKey)
 				advancedInBatch = true
 			}
-			if exposureKey != "" {
+			if v11Multi {
+				tracker.record(maker.owner, v11Eval.opensNewPos, v11Eval.closeUsed)
+			} else if exposureKey != "" {
 				touchedMakerExposure[exposureKey] = struct{}{}
 			}
 
-			trades = append(trades, TradeResult{
+			out.trades = append(out.trades, TradeResult{
 				MakerOrderID:      entry.orderID,
 				Quantity:          tradeQty,
 				Price:             new(big.Int).Set(maker.price),
@@ -719,7 +1113,7 @@ func matchFutureOrderFromSnapshots(
 		}
 		startAfter = lastScannedKey
 	}
-	return trades, true, nil
+	return out, true, nil
 }
 
 func matchFutureOrderFromSnapshotVisitor(
@@ -740,10 +1134,14 @@ func matchFutureOrderFromSnapshotVisitor(
 	skipSelfTrade bool,
 	matchHeight uint64,
 	liquidationHeight uint64,
-) ([]TradeResult, bool, error) {
+) (futureMatchOutcome, bool, error) {
 	remain := new(big.Int).Set(takerQty)
-	var trades []TradeResult
+	var out futureMatchOutcome
 	touchedMakerExposure := make(map[string]struct{})
+	v11Multi := isMultiPositionV11(sv, matchHeight)
+	canLazyCancel := v11Multi && liquidationHeight == 0
+	tracker := newInMatchMakerTracker()
+	lazyCancelCount := 0
 	startAfter := ""
 	step := batchSize
 	if step > 8 {
@@ -751,10 +1149,6 @@ func matchFutureOrderFromSnapshotVisitor(
 	}
 	entries := make([]futureOrderbookEntry, 0, step)
 	for remain.Sign() > 0 {
-		                                                                        
-		                                                                          
-		                                                                           
-		                                                          
 		entries = entries[:0]
 		scannedInBatch := 0
 		stopAtPriceBoundary := false
@@ -772,7 +1166,7 @@ func matchFutureOrderFromSnapshotVisitor(
 			return scannedInBatch < step
 		})
 		if err != nil || !ok {
-			return nil, ok, err
+			return futureMatchOutcome{}, ok, err
 		}
 		if len(entries) == 0 {
 			break
@@ -811,32 +1205,71 @@ func matchFutureOrderFromSnapshotVisitor(
 				advancedInBatch = true
 				continue
 			}
-			if skipSelfTrade && takerOwner != "" && maker.owner == takerOwner {
-				advancedInBatch = true
-				continue
-			}
-			rentEligible, rentErr := makerRentCanTrade(sv, maker.owner, matchHeight, liquidationHeight)
-			if rentErr != nil {
-				return nil, true, rentErr
-			}
-			if !rentEligible {
-				advancedInBatch = true
-				continue
-			}
 
 			tradeQty := new(big.Int).Set(remain)
 			if tradeQty.Cmp(maker.remain) > 0 {
 				tradeQty.Set(maker.remain)
 			}
-			makerNewRemain := new(big.Int).Sub(maker.remain, tradeQty) // safe-math-ok: 成交量先取 maker 与 taker 剩余量较小值，余量不下溢
+			makerNewRemain := new(big.Int).Sub(maker.remain, tradeQty) // safe-math-ok: 上方已钳位 tradeQty <= maker.remain
 			makerFilled := makerNewRemain.Sign() == 0
 			exposureKey := futureMakerExposureKey(maker)
-			_, forceStandalone := touchedMakerExposure[exposureKey]
-			if !futureMakerTradeExecutable(sv, pair, takerOwner, maker, tradeQty, forceStandalone) {
-				advancedInBatch = true
-				continue
-			}
 			indexKey := entry.indexKey(counterPrefix)
+
+			var v11Eval v11MakerEval
+			if v11Multi {
+				v11Eval, err = evaluateFutureMakerV11(sv, pair, takerOwner, maker, tradeQty, matchHeight, liquidationHeight, skipSelfTrade, tracker)
+				if err != nil {
+					return futureMatchOutcome{}, true, err
+				}
+				if v11Eval.takerDustStop {
+					out.forceIOC = true
+					stopAtPriceBoundary = true
+					break
+				}
+				if !v11Eval.execOK {
+					if canLazyCancel && v11Eval.shouldLazyCancel {
+						if lazyCancelCount < protocol.MaxLazyCancelPerFutureMatch {
+							if len(pendingOps) > 0 {
+								applyStateViewOps(sv, pendingOps)
+								pendingOps = pendingOps[:0]
+							}
+							ev, emitted, cErr := lazyCancelFutureMakerInMatch(sv, entry.orderID, indexKey, maker, matchHeight, v11Eval.cancelCode)
+							if cErr != nil {
+								return futureMatchOutcome{}, true, cErr
+							}
+							if emitted {
+								out.events = append(out.events, ev)
+							}
+							lazyCancelCount++
+							advancedInBatch = true
+							continue
+						}
+						out.forceIOC = true
+						stopAtPriceBoundary = true
+						break
+					}
+					advancedInBatch = true
+					continue
+				}
+			} else {
+				if skipSelfTrade && takerOwner != "" && maker.owner == takerOwner {
+					advancedInBatch = true
+					continue
+				}
+				rentEligible, rentErr := makerRentCanTrade(sv, maker.owner, matchHeight, liquidationHeight)
+				if rentErr != nil {
+					return futureMatchOutcome{}, true, rentErr
+				}
+				if !rentEligible {
+					advancedInBatch = true
+					continue
+				}
+				_, forceStandalone := touchedMakerExposure[exposureKey]
+				if !futureMakerTradeExecutable(sv, pair, takerOwner, maker, tradeQty, forceStandalone) {
+					advancedInBatch = true
+					continue
+				}
+			}
 			ops, err := prepareMakerOrderSnapshotStateUpdate(sv, stateKeyFn, MarketFuture, indexKey, entry.orderID, maker, tradeQty, maker.price, makerFilled, matchHeight)
 			if err != nil {
 				continue
@@ -846,11 +1279,13 @@ func matchFutureOrderFromSnapshotVisitor(
 				pendingOps = append(pendingOps, WriteOp{Key: indexKey, Del: true})
 				advancedInBatch = true
 			}
-			if exposureKey != "" {
+			if v11Multi {
+				tracker.record(maker.owner, v11Eval.opensNewPos, v11Eval.closeUsed)
+			} else if exposureKey != "" {
 				touchedMakerExposure[exposureKey] = struct{}{}
 			}
 
-			trades = append(trades, TradeResult{
+			out.trades = append(out.trades, TradeResult{
 				MakerOrderID:      entry.orderID,
 				Quantity:          tradeQty,
 				Price:             new(big.Int).Set(maker.price),
@@ -888,7 +1323,7 @@ func matchFutureOrderFromSnapshotVisitor(
 			}
 		}
 	}
-	return trades, true, nil
+	return out, true, nil
 }
 
 func orderbookPriceBoundaryExceeded(takerSide pb.OrderSide, isMarket bool, priceKey, takerPriceKey, worstBuyKey, worstSellKey string) bool {
@@ -1246,6 +1681,9 @@ func prepareMakerOrderSnapshotStateUpdate(sv StateView, stateKeyFn OrderStateKey
 		if indexKey != "" {
 			ops = append(ops, WriteOp{Key: indexKey, Del: true})
 		}
+		if sid, ok := protocol.SessionIDFromAddress(futureOrderOwner(fos)); ok {
+			ops = append(ops, WriteOp{Key: keys.KeySessionOpenFutureOrder(sid, fos.OrderId), Del: true})
+		}
 	} else {
 		ops = append(ops, WriteOp{Key: stateKey, Value: data})
 		ops = append(ops, WriteOp{Key: keys.KeyRentOwnerMarker(futureOrderOwner(fos), rent.OwnerMarkerFutureOrder), Value: []byte{1}, Category: "rent_owner_marker"})
@@ -1308,6 +1746,9 @@ func updateMakerOrderState(sv StateView, stateKeyFn OrderStateKeyFn, kind Market
 		}
 		if filled {
 			sv.Del(stateKey)
+			if sid, ok := protocol.SessionIDFromAddress(futureOrderOwner(&fos)); ok {
+				sv.Del(keys.KeySessionOpenFutureOrder(sid, fos.OrderId))
+			}
 		} else {
 			sv.Set(stateKey, data)
 			rent.MarkOwnerActivity(sv, futureOrderOwner(&fos), rent.OwnerMarkerFutureOrder)
@@ -1374,8 +1815,13 @@ func MatchFutureOrder(sv StateView, pair string, takerSide pb.OrderSide, takerQt
 	return MatchFutureOrderAtHeight(sv, pair, takerSide, takerQty, takerPrice, isMarket, maxSlippageBps, takerOwner, 0)
 }
 
+func matchFutureOrderDetailedAtHeight(sv StateView, pair string, takerSide pb.OrderSide, takerQty, takerPrice *big.Int, isMarket bool, maxSlippageBps uint32, takerOwner string, skipSelfTrade bool, matchHeight, liquidationHeight uint64) (futureMatchOutcome, error) {
+	return matchOrderFromSVDetailed(sv, keys.KeyFutureOrderPriceIndexPrefix, keys.KeyFutureOrderState, pair, takerSide, takerQty, takerPrice, isMarket, 200, MarketFuture, maxSlippageBps, takerOwner, skipSelfTrade, matchHeight, liquidationHeight)
+}
+
 func MatchFutureOrderAtHeight(sv StateView, pair string, takerSide pb.OrderSide, takerQty, takerPrice *big.Int, isMarket bool, maxSlippageBps uint32, takerOwner string, matchHeight uint64) ([]TradeResult, error) {
-	return matchOrderFromSV(sv, keys.KeyFutureOrderPriceIndexPrefix, keys.KeyFutureOrderState, pair, takerSide, takerQty, takerPrice, isMarket, 200, MarketFuture, maxSlippageBps, takerOwner, false, matchHeight, 0)
+	out, err := matchFutureOrderDetailedAtHeight(sv, pair, takerSide, takerQty, takerPrice, isMarket, maxSlippageBps, takerOwner, false, matchHeight, 0)
+	return out.trades, err
 }
 
                                                                               

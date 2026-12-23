@@ -88,6 +88,14 @@ export const USER_ACTIVITY_KIND_OPTIONS = [
   'future_order_margin_unfreeze_expired',
   'future_liquidation_self_margin_topup',
   'rent_sweep_future_unfreeze',
+  'future_net_fee_to_buyback_pool',
+  'oracle_delist_insurance_to_buyback',
+  'oracle_delist_insurance_to_recycle',
+  'no_liquidity_within_limit',
+  'session_sweep_in',
+  'session_sweep_out',
+  'spot_ioc_buy_refund_unfilled',
+  'spot_ioc_buy_zero_fill_refund',
                                                                         
   'future_open_margin',
 ] as const

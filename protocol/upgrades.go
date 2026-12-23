@@ -25,14 +25,19 @@ const (
 	UpgradeLocal20EVMFee  = "local20-evm-native-fee"
 	UpgradeEVMV4Init      = "evm-vault-v4-init"
 	UpgradeEVMV4Activate  = "evm-vault-v4-activate"
+	UpgradeV11            = "v1.1-pq-session-oracle-buyback"
 
 	                                                                           
 	Local20EVMFeeActivationHeight uint64 = 1
+	                                                                                                           
+	Local20V11ActivationHeight uint64 = 2
 
 	                                                                                                                                
 	ProductionEVMV4InitActivationHeight uint64 = 40000
 	                                                                                                                                                            
 	ProductionEVMV4ActivateActivationHeight uint64 = 100000
+	                                                                                                                                                                                                     
+	ProductionV11ActivationHeight uint64 = 200000
 	                                                                                                                     
 	ProductionEVMV4DepositGraceBlocks uint64 = 180
 	                                                                                                                                      
@@ -197,10 +202,14 @@ type Upgrade struct {
 var (
 	upgradeScheduleMu        sync.RWMutex
 	compiledUpgradeSchedules = map[uint64][]Upgrade{
-		Local20ChainID: {{Version: 2, ActivationHeight: Local20EVMFeeActivationHeight, ID: UpgradeLocal20EVMFee}},
+		Local20ChainID: {
+			{Version: 2, ActivationHeight: Local20EVMFeeActivationHeight, ID: UpgradeLocal20EVMFee},
+			{Version: 3, ActivationHeight: Local20V11ActivationHeight, ID: UpgradeV11},
+		},
 		ProductionChainID: {
 			{Version: 2, ActivationHeight: ProductionEVMV4InitActivationHeight, ID: UpgradeEVMV4Init},
 			{Version: 3, ActivationHeight: ProductionEVMV4ActivateActivationHeight, ID: UpgradeEVMV4Activate},
+			{Version: 4, ActivationHeight: ProductionV11ActivationHeight, ID: UpgradeV11},
 		},
 	}
 )
@@ -208,11 +217,27 @@ var (
                                                                                                 
 func IsKnownUpgradeID(id string) bool {
 	switch id {
-	case UpgradeBTCFeeConfigV2, UpgradeBTCIsolationV3, UpgradeLocal20EVMFee, UpgradeEVMV4Init, UpgradeEVMV4Activate:
+	case UpgradeBTCFeeConfigV2, UpgradeBTCIsolationV3, UpgradeLocal20EVMFee, UpgradeEVMV4Init, UpgradeEVMV4Activate, UpgradeV11:
 		return true
 	default:
 		return false
 	}
+}
+
+                                                                                                 
+func V11ActivationHeight(chainID uint64) uint64 {
+	for _, up := range UpgradeSchedule(chainID) {
+		if up.ID == UpgradeV11 {
+			return up.ActivationHeight
+		}
+	}
+	return 0
+}
+
+                                                                                     
+func V11Active(chainID, height uint64) bool {
+	h := V11ActivationHeight(chainID)
+	return h > 0 && height >= h
 }
 
                                                                               

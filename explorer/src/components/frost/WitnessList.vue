@@ -20,7 +20,7 @@ function onPush(data: any) {
 }
 
 function loadWitnesses() {
-  if (!props.node) return
+  if (!props.node) { unsubscribe('witness_list', onPush); witnesses.value = []; return }
   subscribe('witness_list', { node: props.node }, onPush)
 }
 
@@ -197,12 +197,25 @@ const searchResult = computed<WitnessInfo | null | false>(() => {
   .registry-stats > div:first-child { padding-left: 0; border-left: 0; }
 }
 
-@container (max-width: 500px) {
-  .registry-bar { padding: 8px 10px; }
-  .registry-title { font-size: 0.85rem; }
-  .registry-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.25fr); align-items: start; }
-  .registry-stats > div { padding: 0 7px; }
-  .registry-stats > div:last-child { padding-right: 0; }
-  .registry-search input { height: 36px; }
+@container (max-width: 640px) {
+  .registry-bar { padding: 7px 10px; gap: 6px; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); }
+  .registry-title { font-size: 0.86rem; gap: 6px; }
+  .registry-stats {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px;
+    background: #293446;
+    border: 1px solid #293446;
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .registry-stats > div { padding: 5px 8px; border-left: 0; background: #0d1626; }
+  .registry-stats > div:first-child { padding-left: 8px; }
+  .registry-stats > div:last-child { padding-right: 8px; }
+  .registry-stats dt { font-size: 0.66rem; }
+  .registry-stats dd { margin-top: 1px; font-size: 0.84rem; }
+  .registry-search { padding: 0 7px; }
+  .registry-search input { height: 34px; font-size: 16px; }
+  .search-result { padding: 7px 10px; gap: 4px 8px; font-size: 0.74rem; }
 }
 </style>

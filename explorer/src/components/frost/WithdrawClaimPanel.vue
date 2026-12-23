@@ -3,7 +3,8 @@ import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatUnits } from 'ethers'
 import { fetchWalletTransactionReceipt, fetchWithdrawResult, fetchBTCWithdrawPart, fetchFrostWithdrawDetail } from '../../api'
-import { upsertBridgeTask } from '../../bridgeTaskStore'
+import { removeBridgeTaskByRef, upsertBridgeTask } from '../../bridgeTaskStore'
+import { btcAddressExplorerURL } from '../../btcAddressExplorer'
 import { baseHttp } from '../../explorerStore'
 import { sendWalletTransaction, wallet, walletAvailable } from '../../walletStore'
 import { assetDisplayLabel, assetMetadata, assetMetadataForAddress } from '../../assetMetadata'
@@ -94,6 +95,7 @@ const okxBTCReady = computed(() => externalWalletGateway.bitcoin.canBroadcast(va
 const externalWalletKind = computed<ExternalWalletKind>(() => validated.value?.kind === 'tron' ? 'tron' : 'evm')
 const externalWalletName = computed(() => externalWalletGateway.wallets.options(externalWalletKind.value).find(option => option.id === externalWalletID.value)?.name || externalWalletID.value)
 const explorerURL = computed(() => result.value ? withdrawalExplorerURL(result.value, txHash.value) : '')
+const receiverExplorerURL = computed(() => isBTC.value && result.value ? btcAddressExplorerURL(result.value.receiver, result.value.btc_network) : '')
 const externalPaymentBlocked = computed(() => Boolean(externalExecution.value && ['pending', 'executed', 'consumed', 'payment_failed'].includes(externalExecution.value.state)))
 const batchSequenceMismatch = computed(() => Boolean(
   ['unclaimed', 'failed'].includes(externalExecution.value?.state || '') &&
@@ -217,16 +219,20 @@ async function checkExternalExecution(selected: ExternalWalletConnection | null 
     const status = await externalWalletGateway.withdrawal.readExecution(selected, call, txHash.value || undefined)
     if (disposed || current !== identity.value || selected !== connection.value) return
     externalExecution.value = status
-    if (status.state === 'executed' && result.value) {
-      upsertBridgeTask({
-        id: result.value.request_tx_id ? `wd-${result.value.request_tx_id}` : `wd-${result.value.withdraw_id}`,
-        kind: 'withdraw',
-        chain: result.value.chain,
-        asset: result.value.asset,
-        withdrawId: result.value.withdraw_id,
-        requestTxId: result.value.request_tx_id,
-        phase: 'completed',
-      })
+    if (status.state === 'executed' && result.value && !props.jobId && !result.value.job_id) {
+      const account = String(wallet.address || '').trim().toLowerCase()
+      const req = String(result.value.requester || result.value.requester_address || '').trim().toLowerCase()
+      if (account && (!req || req === account)) {
+        upsertBridgeTask({
+          id: result.value.request_tx_id ? `wd-${result.value.request_tx_id}` : `wd-${result.value.withdraw_id}`,
+          kind: 'withdraw',
+          chain: result.value.chain,
+          asset: result.value.asset,
+          withdrawId: result.value.withdraw_id,
+          requestTxId: result.value.request_tx_id,
+          phase: 'completed',
+        }, { expectedOwner: account, updateOnly: true })
+      }
     }
     if (status.transactionHash && status.transactionHash.replace(/^0x/i, '').toLowerCase() !== txHash.value.replace(/^0x/i, '').toLowerCase()) saveExternalHash(status.transactionHash)
     saveExternalExecution(status)
@@ -278,7 +284,7 @@ async function load() {
           requestTxId: props.requestTxId,
           phase: 'failed',
           stageText: receipt.error || 'FAILED',
-        })
+        }, { expectedOwner: wallet.address, updateOnly: true })
         return
       }
       if (!['SUCCESS', 'SUCCEED', 'OK'].includes(receipt.status || '')) {
@@ -306,21 +312,31 @@ async function load() {
     if (!['QUEUED', 'SIGNING', 'SIGNED', 'CANCELLED', 'PARTIALLY_CANCELLED', 'CLAIMED'].includes(next.status)) throw new Error(t('withdrawClaim.invalidResult'))
     if (next.status === 'SIGNED' && !(next.btc_protocol_version === 3 && !next.job_id)) validateWithdrawResult(next)
     result.value = next
-    const capsulePhase = next.status === 'SIGNED'
-      ? (next.chain.toUpperCase() === 'BTC' ? 'signed_btc' : 'ready_to_claim')
-      : next.status === 'CLAIMED' ? 'completed'
-      : next.status === 'CANCELLED' ? 'cancelled'
-      : next.status === 'SIGNING' || next.status === 'PARTIALLY_CANCELLED' ? 'processing'
-      : 'queued'
-    upsertBridgeTask({
-      id: next.request_tx_id ? `wd-${next.request_tx_id}` : `wd-${next.withdraw_id}`,
-      kind: 'withdraw',
-      chain: next.chain,
-      asset: next.asset,
-      withdrawId: next.withdraw_id,
-      requestTxId: next.request_tx_id || props.requestTxId,
-      phase: capsulePhase,
-    })
+    if (!props.jobId && !next.job_id) {
+      const account = String(wallet.address || '').trim().toLowerCase()
+      const req = String(next.requester || next.requester_address || '').trim().toLowerCase()
+      const taskId = next.request_tx_id ? `wd-${next.request_tx_id}` : `wd-${next.withdraw_id}`
+      const requestTxId = next.request_tx_id || props.requestTxId
+      if (account && req && req !== account) {
+        removeBridgeTaskByRef({ id: taskId, withdrawId: next.withdraw_id, requestTxId }, account)
+      } else if (account) {
+        const capsulePhase = next.status === 'SIGNED'
+          ? (next.chain.toUpperCase() === 'BTC' ? 'signed_btc' : 'ready_to_claim')
+          : next.status === 'CLAIMED' ? 'completed'
+          : next.status === 'CANCELLED' ? 'cancelled'
+          : next.status === 'SIGNING' || next.status === 'PARTIALLY_CANCELLED' ? 'processing'
+          : 'queued'
+        upsertBridgeTask({
+          id: taskId,
+          kind: 'withdraw',
+          chain: next.chain,
+          asset: next.asset,
+          withdrawId: next.withdraw_id,
+          requestTxId,
+          phase: capsulePhase,
+        }, { expectedOwner: account, updateOnly: !req })
+      }
+    }
     restoreExternalHash(next)
     frostSigningFailed.value = false
     if (next.status === 'CANCELLED') {
@@ -661,7 +677,7 @@ function download() {
           <div><dt>{{ isBTC ? t('withdrawClaim.requestedAmount') : t('withdrawClaim.amount') }}</dt><dd :title="result.asset">{{ amount }} {{ assetDisplayLabel(result.asset) || (signed && result.is_native === false ? t('withdrawClaim.unrecognizedToken') : '') }}</dd></div>
           <div v-if="isBTC && result.network_fee"><dt>{{ t('withdrawClaim.networkFee') }}</dt><dd>{{ networkFee }} {{ assetDisplayLabel(result.asset) }}</dd></div>
           <div v-if="isBTC && result.received_amount"><dt>{{ t('withdrawClaim.receivedAmount') }}</dt><dd>{{ receivedAmount }} {{ assetDisplayLabel(result.asset) }}</dd></div>
-          <div><dt>{{ t('withdrawClaim.receiver') }}</dt><dd><code>{{ result.receiver }}</code></dd></div>
+          <div><dt>{{ t('withdrawClaim.receiver') }}</dt><dd><a v-if="receiverExplorerURL" :href="receiverExplorerURL" target="_blank" rel="noopener noreferrer" :title="t('dkg.utxoOpenAddress')"><code>{{ result.receiver }}</code></a><code v-else>{{ result.receiver }}</code></dd></div>
         </dl>
         <slot v-else name="summary" />
         <div v-if="canCancel" class="cancel-withdrawal" data-testid="cancel-withdrawal">

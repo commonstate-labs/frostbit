@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { fetchWalletTransactionReceipt, fetchWitnessRequests, type DepositAddressResponse } from '../../api'
+import { fetchAddress, fetchFBExchangeConfig, fetchWalletTransactionReceipt, fetchWitnessRequests, type DepositAddressResponse, type FBExchangeConfig } from '../../api'
 import { baseHttp } from '../../explorerStore'
 import { wallet } from '../../walletStore'
 import { externalWalletErrorMessage, externalWalletGateway, ExternalWalletConnectionError, type ExternalWalletConnection, type ExternalWalletID, type ExternalWalletKind } from '../../externalWalletGateway'
 import { buildDepositIntent, canonicalDepositHash, DepositReceiptPendingError, DepositReceiptUnavailableError, depositCall, type DepositProof, type DepositTokenMetadata, type PendingDeposit } from '../../deposit'
+import { classifyAvailableFB, fbPendingStorageKey, formatScaledDecimal, parsePendingFBExchange, resolveSameChainFBPlan, type PendingFBExchange } from '../../fbExchange'
+import { normalizeDexAccountAddress } from '../../dexAccountAddress'
 import { normalizeClaimAddress, unsignedInteger } from '../../withdrawClaim'
 import { toRawAmt } from '../../utils'
 import { assetMetadata, saveAssetMetadata } from '../../assetMetadata'
@@ -45,6 +47,12 @@ const trackedStageHint = computed(() => formatRechargeStageProgress(trackedReque
 const archived = ref<{ hash: string; raw: string } | null>(null)
 const detectedMetadata = ref<DepositTokenMetadata | null>(null)
 const inspectedConnection = shallowRef<ExternalWalletConnection | null>(null)
+const fbConfig = ref<FBExchangeConfig | null>(null)
+const buyFB = ref(false)
+const fbUserToggled = ref(false)
+const fbStep = ref<'idle' | 'preflight' | 'step1' | 'step2'>('idle')
+const pendingFB = ref<PendingFBExchange | null>(null)
+const pendingFBCorrupt = ref(false)
 type ExternalTransactionState = 'idle' | 'checking' | 'pending' | 'unavailable' | 'complete' | 'failed' | 'timeout'
 const externalTransactionState = ref<ExternalTransactionState>('idle')
 const monitoringExternalTransaction = ref(false)
@@ -62,6 +70,8 @@ let dexTrackTimer: ReturnType<typeof setTimeout> | undefined
 let dexTrackAbort: AbortController | undefined
 let dexPollCount = 0
 let dexErrorCount = 0
+let fbCheckSeq = 0
+let lastFBCheckedReceiver = ''
 const DEX_POLL_MAX = 36
 const DEX_ERROR_MAX = 3
 const DEX_INITIAL_DELAY_MS = 5_000
@@ -70,9 +80,82 @@ const identity = computed(() => JSON.stringify([baseHttp(), props.node, wallet.a
                                                                               
                                                              
 const storageKey = computed(() => `dex-pending-deposit-v1:${identity.value}`)
-const selection = computed(() => JSON.stringify([identity.value, props.info, props.receiver, props.token, props.amount, externalWalletID.value]))
+const fbKey = computed(() => fbPendingStorageKey(identity.value))
+const selection = computed(() => JSON.stringify([identity.value, props.info, props.receiver, props.token, props.amount, externalWalletID.value, buyFB.value]))
 const tokenIdentity = computed(() => JSON.stringify([props.chain, props.info.evm_chain_id, props.token, externalWalletID.value]))
-const canStartDeposit = computed(() => Boolean(props.receiver && wallet.connected && !recoveryBlocked.value))
+const canonicalReceiver = computed(() => normalizeDexAccountAddress(props.receiver))
+const fbDecimals = computed<number | null>(() => {
+  if (props.token) return detectedMetadata.value?.decimals ?? null
+  const decimals = assetMetadata({ address: '', native_chain: props.chain, native_contract: '' })?.decimals
+  return Number.isInteger(decimals) && decimals! >= 0 && decimals! <= 255 ? decimals! : null
+})
+const fbPlan = computed(() => resolveSameChainFBPlan(fbConfig.value, props.chain, props.token, canonicalReceiver.value || props.receiver, props.amount, fbDecimals.value))
+const normalizedTargetToken = computed(() => {
+  try { return props.token ? normalizeClaimAddress(props.token, !isEVM.value) : normalizeClaimAddress('0x0000000000000000000000000000000000000000', !isEVM.value) } catch { return '' }
+})
+const normalizedTargetVault = computed(() => {
+  try { return props.info.vault_address ? normalizeClaimAddress(props.info.vault_address, !isEVM.value) : '' } catch { return '' }
+})
+const pendingFBMatchesCurrent = computed(() => {
+  const saved = pendingFB.value
+  if (!saved) return false
+  return saved.chain === props.chain.toUpperCase()
+    && saved.chainID === String(props.info.evm_chain_id)
+    && saved.receiver.toLowerCase() === (canonicalReceiver.value || props.receiver).toLowerCase()
+    && saved.token === normalizedTargetToken.value
+    && saved.vault === normalizedTargetVault.value
+    && saved.vaultID === props.info.vault_id
+})
+const pendingFBAmountDiffers = computed(() => {
+  const saved = pendingFB.value, plan = fbPlan.value
+  if (!saved || !pendingFBMatchesCurrent.value || !plan || plan.inputRaw === null) return false
+  const expected = plan.isToken ? plan.inputRaw : plan.inputRaw - plan.fbCostRaw
+  return expected !== BigInt(saved.depositAmountRaw)
+})
+const pendingFBDepositDisplay = computed(() => {
+  if (!pendingFB.value || fbDecimals.value === null) return ''
+  try { return formatScaledDecimal(BigInt(pendingFB.value.depositAmountRaw), fbDecimals.value) } catch { return '' }
+})
+const buyFBMode = computed(() => Boolean(buyFB.value && fbPlan.value))
+const fbSummaryText = computed(() => {
+  const plan = fbPlan.value
+  if (pendingFBCorrupt.value) return t('depositFlow.buyFBCorrupt')
+  if (pendingFB.value && !pendingFBMatchesCurrent.value) return t('depositFlow.buyFBPendingMismatch', { hash: shortTxHash(pendingFB.value.hash) })
+  if (pendingFB.value && pendingFBMatchesCurrent.value) {
+    const base = t('depositFlow.buyFBPending', { fb: plan?.minFBDisplay || '1', hash: shortTxHash(pendingFB.value.hash) })
+    if (pendingFBAmountDiffers.value && pendingFBDepositDisplay.value) {
+      return `${base} ${t('depositFlow.buyFBPendingAmountChanged', { deposit: pendingFBDepositDisplay.value, symbol: plan?.asset.symbol || props.chain.toUpperCase() })}`
+    }
+    return base
+  }
+  if (!plan) return ''
+  if (!plan.isToken) {
+    return plan.enough
+      ? t('depositFlow.buyFBSummaryNative', { cost: plan.fbCostDisplay, symbol: plan.asset.symbol, fb: plan.minFBDisplay, deposit: plan.depositDisplay })
+      : t('depositFlow.buyFBInsufficient', { cost: plan.fbCostDisplay, symbol: plan.asset.symbol })
+  }
+  return plan.enough
+    ? t('depositFlow.buyFBSummaryToken', { symbol: plan.asset.symbol, cost: plan.fbCostDisplay, fb: plan.minFBDisplay, amount: props.amount.trim(), tokenSymbol: detectedMetadata.value?.symbol || '' })
+    : ''
+})
+const canStartDeposit = computed(() => {
+  if (!props.receiver || !wallet.connected || recoveryBlocked.value) return false
+  if (!buyFBMode.value) return true
+  if (pendingFBCorrupt.value) return false
+  if (pendingFB.value) return pendingFBMatchesCurrent.value
+  if (props.token && !detectedMetadata.value) return true
+  return Boolean(fbPlan.value?.enough && (fbPlan.value.evmTx || fbPlan.value.tronIntent))
+})
+const primaryButtonLabel = computed(() => {
+  if (busy.value) {
+    if (fbStep.value === 'step1') return t('depositFlow.buyFBStep1')
+    if (fbStep.value === 'step2') return t('depositFlow.buyFBStep2')
+    return t('depositFlow.walletPrompt')
+  }
+  if (buyFBMode.value && pendingFBMatchesCurrent.value) return t('depositFlow.buyFBContinue')
+  if (buyFBMode.value) return t('depositFlow.buyFBSend')
+  return t('depositFlow.send')
+})
 const canCheckDexStatus = computed(() => Boolean(pending.value?.dexRequestID || (!recoveryBlocked.value && (pending.value?.eventIndex !== undefined || proofReady.value))))
 const activeDexRequestID = computed(() => pending.value?.dexRequestID || trackedRequestID.value)
 const detectedRawAmount = computed(() => {
@@ -116,9 +199,41 @@ function dexStageLabel(status: string): string {
   const key = map[(status || '').toUpperCase()]
   return key ? t(key) : status
 }
+function shortTxHash(value: string): string {
+  return value.length > 18 ? `${value.slice(0, 10)}…${value.slice(-6)}` : value
+}
 function errorMessage(cause: unknown): string {
+  if (cause instanceof Error && cause.message === 'INSUFFICIENT_NATIVE_BALANCE') {
+    return t('depositFlow.buyFBLowNative', { symbol: fbPlan.value?.asset.symbol || props.chain.toUpperCase() })
+  }
+  if (cause instanceof Error && cause.message === 'INSUFFICIENT_TOKEN_BALANCE') {
+    return t('depositFlow.buyFBLowToken')
+  }
   if (cause instanceof ExternalWalletConnectionError) return t(`externalWallet.${cause.reason}`, { wallet: cause.walletName })
   return externalWalletErrorMessage(cause)
+}
+function onToggleBuyFB(event: Event) {
+  buyFB.value = (event.target as HTMLInputElement).checked
+  fbUserToggled.value = true
+}
+function clearPendingFB() {
+  if (busy.value) return
+  try { localStorage.removeItem(fbKey.value) } catch {              }
+  pendingFB.value = null
+  pendingFBCorrupt.value = false
+  error.value = ''
+}
+function restorePendingFB() {
+  pendingFB.value = null
+  pendingFBCorrupt.value = false
+  try {
+    const raw = localStorage.getItem(fbKey.value)
+    if (!raw) return
+    pendingFB.value = parsePendingFBExchange(raw, props.chain)
+    if (!fbUserToggled.value) buyFB.value = true
+  } catch {
+    pendingFBCorrupt.value = true
+  }
 }
 function save(key = storageKey.value) {
   if (pending.value) localStorage.setItem(key, JSON.stringify(pending.value))
@@ -212,7 +327,7 @@ async function pollDexByEvent(saved: PendingDeposit, eventIndex: number, context
         id: `dep-${props.chain}-${saved.hash}-${eventIndex}`,
         kind: 'deposit', chain: props.chain, witnessRequestId: req.request_id, nativeTxHash: saved.hash, depositEventIndex: eventIndex,
         phase: 'completed',
-      })
+      }, { expectedOwner: wallet.address })
       emit('tracked', { requestID: req.request_id, status: req.status, credited: true })
       return
     }
@@ -225,7 +340,7 @@ async function pollDexByEvent(saved: PendingDeposit, eventIndex: number, context
         id: `dep-${props.chain}-${saved.hash}-${eventIndex}`,
         kind: 'deposit', chain: props.chain, witnessRequestId: req.request_id, nativeTxHash: saved.hash, depositEventIndex: eventIndex,
         phase: 'failed',
-      })
+      }, { expectedOwner: wallet.address })
       emit('tracked', { requestID: req.request_id, status: req.status, credited: false })
       return
     }
@@ -235,7 +350,7 @@ async function pollDexByEvent(saved: PendingDeposit, eventIndex: number, context
       id: `dep-${props.chain}-${saved.hash}-${eventIndex}`,
       kind: 'deposit', chain: props.chain, witnessRequestId: req.request_id, nativeTxHash: saved.hash, depositEventIndex: eventIndex,
       phase: 'witnessing', stageText: req.status,
-    })
+    }, { expectedOwner: wallet.address })
     emit('tracked', { requestID: req.request_id, status: req.status, credited: false })
     scheduleNextDexPoll(saved, eventIndex, context, generation, dexBackoffDelayMs(dexPollCount))
   } catch (cause) {
@@ -319,6 +434,7 @@ watch([identity, () => props.info], () => {
   externalTransactionState.value = 'idle'
   retryAllowed.value = false; credited.value = false; dexStatus.value = ''
   trackedRequestID.value = ''; trackedRequest.value = null; dexTrackState.value = 'idle'
+  restorePendingFB()
   try {
     const raw = localStorage.getItem(storageKey.value)
     if (!raw) return
@@ -346,6 +462,37 @@ watch([identity, () => props.info], () => {
       externalTransactionState.value = 'pending'
     }
   } catch (cause) { recoveryBlocked.value = true; error.value = errorMessage(cause) }
+}, { immediate: true })
+watch(baseHttp, async (_base, _prev, onCleanup) => {
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  fbConfig.value = null
+  try {
+    const loaded = await fetchFBExchangeConfig(controller.signal)
+    if (!controller.signal.aborted && !disposed) fbConfig.value = loaded?.enabled ? loaded : null
+  } catch {
+    if (!controller.signal.aborted && !disposed) fbConfig.value = null
+  }
+}, { immediate: true })
+watch([() => Boolean(fbPlan.value), canonicalReceiver, () => props.node, baseHttp], ([enabled, addr, node], _prev, onCleanup) => {
+  const seq = ++fbCheckSeq
+  if (!enabled || !addr || pendingFB.value || pending.value) return
+  if (addr !== lastFBCheckedReceiver) {
+    lastFBCheckedReceiver = addr
+    fbUserToggled.value = false
+  }
+  if (fbUserToggled.value) return
+  const controller = new AbortController()
+  const timer = setTimeout(async () => {
+    try {
+      const resp = await fetchAddress({ node, address: addr }, controller.signal)
+      if (disposed || controller.signal.aborted || seq !== fbCheckSeq || addr !== canonicalReceiver.value || fbUserToggled.value) return
+      const result = classifyAvailableFB(resp, addr, fbConfig.value?.fb_asset_id)
+      if (result === 'zero') buyFB.value = true
+      else if (result === 'positive') buyFB.value = false
+    } catch {                                                }
+  }, 200)
+  onCleanup(() => { clearTimeout(timer); controller.abort() })
 }, { immediate: true })
 watch(tokenIdentity, () => { detectedMetadata.value = null; inspectedConnection.value = null })
 watch(identity, () => { archived.value = null })
@@ -386,12 +533,21 @@ async function inspectToken() {
 
 async function send() {
   if (busy.value || pending.value || recoveryBlocked.value || !props.receiver || (props.token && !detectedMetadata.value)) return
-  busy.value = true; error.value = ''; emit('proof', null); emit('tracked', { credited: false })
+  const useBuyFB = buyFBMode.value
+  const activePlan = useBuyFB ? fbPlan.value : null
+  const resumingFB = useBuyFB && pendingFBMatchesCurrent.value ? pendingFB.value : null
+  if (useBuyFB) {
+    if (pendingFBCorrupt.value) { error.value = t('depositFlow.buyFBCorrupt'); return }
+    if (pendingFB.value && !resumingFB) { error.value = t('depositFlow.buyFBPendingMismatch', { hash: shortTxHash(pendingFB.value.hash) }); return }
+    if (!resumingFB && (!activePlan || !activePlan.enough || (!activePlan.evmTx && !activePlan.tronIntent))) return
+  }
+  busy.value = true; fbStep.value = useBuyFB ? 'preflight' : 'idle'; error.value = ''; emit('proof', null); emit('tracked', { credited: false })
   const current = selection.value
   const context = identity.value
   const key = storageKey.value
+  const savedFBKey = fbKey.value
+  const stillCurrent = () => !disposed && current === selection.value
   try {
-    const connection = inspectedConnection.value || await externalWalletGateway.wallets.connect({ kind: props.chain.toUpperCase() === 'TRX' ? 'tron' : 'evm' }, externalWalletID.value)
     const chainID = String(props.info.evm_chain_id)
     let metadata: DepositTokenMetadata
     if (props.token) {
@@ -402,12 +558,16 @@ async function send() {
       if (!Number.isInteger(decimals) || decimals! < 0 || decimals! > 255) throw new Error(t('bridge.alertContractDecimals'))
       metadata = { decimals: decimals!, symbol: builtin?.symbol, name: builtin?.name }
     }
-    if (current !== selection.value) throw new Error('Deposit selection changed')
-    if (props.token) detectedMetadata.value = metadata
-    const intent = buildDepositIntent(props.info, props.chain, props.receiver, props.token, toRawAmt(props.amount, metadata.decimals))
-                                                                         
+    const depositAmountRaw = useBuyFB
+      ? (resumingFB ? resumingFB.depositAmountRaw : activePlan!.depositAmountRaw!.toString())
+      : toRawAmt(props.amount, metadata.decimals)
+    const intent = buildDepositIntent(props.info, props.chain, props.receiver, props.token, depositAmountRaw)
+                                                                              
     localStorage.setItem(key, 'null'); localStorage.removeItem(key)
-    const stillCurrent = () => !disposed && current === selection.value
+    if (useBuyFB && !resumingFB) { localStorage.setItem(savedFBKey, 'null'); localStorage.removeItem(savedFBKey) }
+    const connection = inspectedConnection.value || await externalWalletGateway.wallets.connect({ kind: props.chain.toUpperCase() === 'TRX' ? 'tron' : 'evm' }, externalWalletID.value)
+    if (!stillCurrent()) throw new Error('Deposit selection changed')
+    if (props.token) detectedMetadata.value = metadata
     await externalWalletGateway.deposit.verifyVault(connection, intent)
     if (props.token) {
       const freshDecimals = await externalWalletGateway.deposit.readTokenDecimals(connection, chainID, props.token)
@@ -415,19 +575,69 @@ async function send() {
       metadata = { ...metadata, decimals: freshDecimals }
       cacheDetectedMetadata(metadata)
     }
+    if (useBuyFB) {
+      const depositBig = BigInt(intent.amount)
+      const nativeRequiredRaw = resumingFB
+        ? (props.token ? 0n : depositBig)
+        : (props.token ? activePlan!.fbCostRaw : activePlan!.fbCostRaw + depositBig)
+      await externalWalletGateway.deposit.checkBalances(connection, {
+        chainID: intent.chainID,
+        nativeRequiredRaw,
+        token: props.token || undefined,
+        tokenRequiredRaw: props.token ? depositBig : undefined,
+      })
+    }
     await externalWalletGateway.deposit.approveToken(connection, intent, stillCurrent)
+    if (useBuyFB && !resumingFB) {
+      if (!stillCurrent()) throw new Error('Deposit selection changed')
+      fbStep.value = 'step1'
+      const rawFBHash = isEVM.value && activePlan!.evmTx
+        ? await externalWalletGateway.exchange.sendEVM(connection, {
+            chainID: activePlan!.evmTx.chainID,
+            to: activePlan!.evmTx.to,
+            valueRaw: activePlan!.evmTx.value,
+            dataHex: activePlan!.evmTx.data,
+          })
+        : await externalWalletGateway.exchange.sendTRON(connection, {
+            to: activePlan!.tronIntent!.to,
+            amountRaw: activePlan!.tronIntent!.amountRaw,
+            memoText: activePlan!.tronIntent!.memoText,
+            chainID: activePlan!.tronIntent!.chainID,
+          })
+      const savedFB: PendingFBExchange = {
+        version: 1,
+        chain: intent.chain,
+        chainID: intent.chainID,
+        receiver: intent.receiver,
+        token: intent.token,
+        fbTo: isEVM.value ? activePlan!.evmTx!.to : normalizeClaimAddress(activePlan!.tronIntent!.to, true),
+        fbCostRaw: activePlan!.fbCostRaw.toString(),
+        minFBRaw: activePlan!.minFBRaw.toString(),
+        depositAmountRaw: intent.amount,
+        vault: intent.vault,
+        vaultID: intent.vaultID,
+        hash: canonicalDepositHash(rawFBHash, intent.chain === 'TRX'),
+      }
+                                                                                        
+      localStorage.setItem(savedFBKey, JSON.stringify(savedFB))
+      if (!disposed && context === identity.value) pendingFB.value = savedFB
+      if (!stillCurrent()) return
+    }
+    fbStep.value = useBuyFB ? 'step2' : 'idle'
     const hash = await externalWalletGateway.contract.submit(connection, depositCall(intent), 100_000_000, stillCurrent)
     const saved = { intent, hash: canonicalDepositHash(hash, intent.chain === 'TRX') }
-                                                                                 
+                                                                     
     if (!disposed && context === identity.value) pending.value = saved
     localStorage.setItem(key, JSON.stringify(saved))
+    if (useBuyFB) {
+      try { localStorage.removeItem(savedFBKey) } catch {                                    }
+      if (!disposed && context === identity.value) pendingFB.value = null
+    }
     if (disposed || context !== identity.value) return
-                                                                               
-                                                                           
     const active = pending.value
     if (active) startExternalMonitor(connection, active, context)
   } catch (cause) { if (!disposed) error.value = errorMessage(cause) }
-  finally { busy.value = false }
+  finally { busy.value = false; fbStep.value = 'idle' }
 }
 async function refresh() {
   if (busy.value || monitoringExternalTransaction.value || !pending.value || recoveryBlocked.value) return
@@ -533,20 +743,33 @@ async function retryDexRequest() {
 </script>
 
 <template>
-  <section class="account-deposit" :aria-busy="busy || monitoringExternalTransaction">
-    <p class="deposit-hint">{{ t('depositFlow.hint') }}</p>
-    <ExternalWalletSelector v-model="externalWalletID" :kind="externalWalletKind" :disabled="busy || monitoringExternalTransaction" />
+  <section class="account-deposit" :class="{ 'is-pending': Boolean(pending) }" :aria-busy="busy || monitoringExternalTransaction">
     <dl v-if="token && detectedMetadata" class="detected-token" data-testid="detected-token-metadata">
       <dt>{{ t('depositFlow.detectedAsset') }}</dt><dd>{{ detectedAssetLabel }}</dd>
       <dt>{{ t('bridge.precision') }}</dt><dd>{{ detectedMetadata.decimals }}</dd>
       <dt>{{ t('depositFlow.rawAmount') }}</dt><dd>{{ detectedRawAmount || '-' }}</dd>
     </dl>
     <template v-if="!pending">
-      <button v-if="token && !detectedMetadata" type="button" class="primary-deposit-btn" :disabled="busy || !canStartDeposit" @click="inspectToken">{{ busy ? t('depositFlow.detectingToken') : t('depositFlow.detectToken') }}</button>
+      <div v-if="fbPlan || pendingFB || pendingFBCorrupt" class="fb-inline" data-testid="fb-inline">
+        <label v-if="fbPlan" class="fb-inline-toggle">
+          <input :checked="buyFB" type="checkbox" :disabled="busy" data-testid="fb-inline-toggle" @change="onToggleBuyFB" />
+          <span>{{ t('depositFlow.buyFBToggle', { fb: fbPlan.minFBDisplay, cost: fbPlan.fbCostDisplay, symbol: fbPlan.asset.symbol }) }}</span>
+        </label>
+        <p v-if="(buyFB || pendingFB || pendingFBCorrupt) && fbSummaryText" class="fb-inline-summary" :class="{ warn: pendingFBCorrupt || (pendingFB && !pendingFBMatchesCurrent) || (fbPlan && !fbPlan.isToken && !fbPlan.enough && !pendingFB) }" data-testid="fb-inline-summary">
+          <span>{{ fbSummaryText }}</span>
+          <button v-if="pendingFB || pendingFBCorrupt" type="button" class="fb-inline-clear" :disabled="busy" data-testid="fb-inline-clear" @click="clearPendingFB">{{ t('depositFlow.buyFBClear') }}</button>
+        </p>
+      </div>
       <p v-if="token && detectedMetadata" class="metadata-review">{{ t('depositFlow.reviewToken') }}</p>
-      <button v-if="!token || detectedMetadata" type="button" class="primary-deposit-btn" :disabled="busy || !canStartDeposit" @click="send">{{ busy ? t('depositFlow.walletPrompt') : t('depositFlow.send') }}</button>
+      <div class="deposit-action-row">
+        <ExternalWalletSelector v-model="externalWalletID" :kind="externalWalletKind" :disabled="busy || monitoringExternalTransaction" />
+        <button v-if="token && !detectedMetadata" type="button" class="primary-deposit-btn" :disabled="busy || !canStartDeposit" @click="inspectToken">{{ busy ? t('depositFlow.detectingToken') : t('depositFlow.detectToken') }}</button>
+        <button v-if="!token || detectedMetadata" type="button" class="primary-deposit-btn" :disabled="busy || !canStartDeposit" @click="send">{{ primaryButtonLabel }}</button>
+      </div>
+      <p class="deposit-hint">{{ t('depositFlow.hint') }}</p>
     </template>
     <template v-else>
+      <ExternalWalletSelector v-model="externalWalletID" :kind="externalWalletKind" :disabled="busy || monitoringExternalTransaction" />
       <p class="sent-notice">{{ t('depositFlow.sent') }}</p>
       <dl class="pending-summary">
         <dt>{{ t('bridge.receiver') }}</dt><dd>{{ pending.intent.receiver }}</dd>
@@ -589,9 +812,19 @@ async function retryDexRequest() {
 </template>
 
 <style scoped>
-.account-deposit { display: grid; gap: 10px; padding: 14px; margin: 12px 0; border: 1px solid rgba(16, 185, 129, 0.28); border-radius: 12px; background: rgba(16, 185, 129, 0.04); font-size: 13px; }
-.account-deposit p { margin: 0; line-height: 1.55; }
-.deposit-hint { color: #cbd5e1; font-size: 12.5px; }
+.account-deposit { display: grid; gap: 8px; margin: 2px 0 0; font-size: 13px; }
+.account-deposit.is-pending { gap: 10px; padding: 14px; border: 1px solid rgba(16, 185, 129, 0.28); border-radius: 14px; background: rgba(16, 185, 129, 0.05); }
+.account-deposit p { margin: 0; line-height: 1.5; }
+.deposit-action-row { display: flex; align-items: stretch; gap: 10px; flex-wrap: wrap; }
+.deposit-action-row :deep(.external-wallet-choice) { margin-bottom: 0; flex: 0 0 auto; gap: 6px; font-size: 12px; color: #94a3b8; }
+.deposit-action-row :deep(.external-wallet-choice select) { min-height: 48px; padding: 0 12px; border-radius: 12px; border-color: rgba(148, 163, 184, 0.24); background: rgba(2, 6, 23, 0.56); font-size: 13px; }
+.deposit-hint { color: #64748b; font-size: 12px; text-align: center; }
+.fb-inline { display: grid; gap: 4px; padding: 2px 2px 4px; }
+.fb-inline-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #cbd5e1; cursor: pointer; user-select: none; }
+.fb-inline-toggle input { width: 15px; height: 15px; accent-color: #10b981; cursor: pointer; }
+.fb-inline-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: #94a3b8; padding-left: 23px; }
+.fb-inline-summary.warn { color: #fbbf24; }
+.account-deposit button.fb-inline-clear { padding: 2px 8px; font-size: 11.5px; font-weight: 500; border-color: rgba(148, 163, 184, 0.3); background: rgba(148, 163, 184, 0.08); color: #cbd5e1; border-radius: 6px; }
 .sent-notice { color: #e2e8f0; font-weight: 500; }
 .account-deposit dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0; }
 .account-deposit dt { color: #94a3b8; font-size: 12px; }
@@ -600,7 +833,8 @@ async function retryDexRequest() {
 .detected-token { padding: 10px 12px; border-radius: 8px; background: rgba(16, 185, 129, 0.08); }
 .metadata-review { color: #fbbf24; font-size: 12.5px; }
 .account-deposit button { padding: 9px 14px; border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 9px; background: rgba(16, 185, 129, 0.14); color: inherit; cursor: pointer; font-weight: 600; }
-.account-deposit button.primary-deposit-btn { width: 100%; padding: 12px 16px; border: none; border-radius: 11px; background: linear-gradient(135deg, #10b981, #34d399); color: #052e16; font-size: 0.92rem; font-weight: 700; box-shadow: 0 4px 18px rgba(16, 185, 129, 0.28); }
+.account-deposit button.primary-deposit-btn { flex: 1 1 220px; min-height: 48px; padding: 12px 20px; border: none; border-radius: 12px; background: linear-gradient(135deg, #10b981, #34d399); color: #052e16; font-size: 0.94rem; font-weight: 700; box-shadow: 0 2px 12px rgba(16, 185, 129, 0.2); transition: opacity 0.15s, transform 0.15s; }
+.account-deposit button.primary-deposit-btn:hover:not(:disabled) { opacity: 0.92; transform: translateY(-1px); }
 .account-deposit button.secondary-btn { background: rgba(148, 163, 184, 0.1); border-color: rgba(148, 163, 184, 0.28); color: #cbd5e1; font-size: 12px; font-weight: 500; padding: 7px 12px; }
 .account-deposit button:disabled { opacity: 0.45; cursor: not-allowed; }
 .pending-actions { display: flex; flex-wrap: wrap; gap: 8px; }

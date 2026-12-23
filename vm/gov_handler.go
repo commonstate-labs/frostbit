@@ -20,8 +20,9 @@ import (
 )
 
 type govSnapshotEntry struct {
-	addr  [20]byte
-	stake uint64
+	addrType  byte                                             
+	addrBytes []byte
+	stake     uint64
 }
 
 func decodeCanonical20Addr(addr string) ([20]byte, bool) {
@@ -43,46 +44,135 @@ func decodeCanonical20Addr(addr string) ([20]byte, bool) {
 	return out, true
 }
 
+func compareGovSnapshotKey(aType byte, aBytes []byte, bType byte, bBytes []byte) int {
+	if aType != bType {
+		if aType < bType {
+			return -1
+		}
+		return 1
+	}
+	return bytes.Compare(aBytes, bBytes)
+}
+
 func encodeGovSnapshot(entries []govSnapshotEntry) []byte {
-	buf := make([]byte, protocol.GovSnapshotHeaderBytes+len(entries)*protocol.GovSnapshotEntryBytes)
-	buf[0] = protocol.GovSnapshotBinaryVersion
-	binary.BigEndian.PutUint32(buf[1:5], uint32(len(entries)))
-	off := protocol.GovSnapshotHeaderBytes
+	return encodeGovSnapshotVersion(entries, protocol.GovSnapshotBinaryVersion)
+}
+
+                                                                                                                                                  
+func encodeGovSnapshotVersion(entries []govSnapshotEntry, version byte) []byte {
+	if version == protocol.GovSnapshotBinaryVersion {
+		buf := make([]byte, protocol.GovSnapshotHeaderBytes+len(entries)*protocol.GovSnapshotEntryBytes)
+		buf[0] = protocol.GovSnapshotBinaryVersion
+		binary.BigEndian.PutUint32(buf[1:5], uint32(len(entries)))
+		off := protocol.GovSnapshotHeaderBytes
+		for _, e := range entries {
+			copy(buf[off:off+20], e.addrBytes)
+			binary.BigEndian.PutUint64(buf[off+20:off+28], e.stake)
+			off += protocol.GovSnapshotEntryBytes
+		}
+		return buf
+	}
+	offsetTableStart := protocol.GovSnapshotHeaderBytes
+	dataStart := offsetTableStart + len(entries)*4
+	totalLen := dataStart
 	for _, e := range entries {
-		copy(buf[off:off+20], e.addr[:])
-		binary.BigEndian.PutUint64(buf[off+20:off+28], e.stake)
-		off += protocol.GovSnapshotEntryBytes
+		totalLen += 1 + len(e.addrBytes) + 8
+	}
+	buf := make([]byte, totalLen)
+	buf[0] = protocol.GovSnapshotBinaryVersionV2
+	binary.BigEndian.PutUint32(buf[1:5], uint32(len(entries)))
+	cur := dataStart
+	for i, e := range entries {
+		binary.BigEndian.PutUint32(buf[offsetTableStart+i*4:offsetTableStart+(i+1)*4], uint32(cur))
+		buf[cur] = e.addrType
+		copy(buf[cur+1:cur+1+len(e.addrBytes)], e.addrBytes)
+		binary.BigEndian.PutUint64(buf[cur+1+len(e.addrBytes):cur+1+len(e.addrBytes)+8], e.stake)
+		cur += 1 + len(e.addrBytes) + 8
 	}
 	return buf
 }
 
+func govSnapshotV2EntryLen(addrType byte) (int, bool) {
+	switch addrType {
+	case 0:
+		return 20, true
+	case 1:
+		return 33, true
+	default:
+		return 0, false
+	}
+}
+
 func lookupGovSnapshot(blob []byte, voter string) (int, uint64, bool) {
-	if len(blob) < protocol.GovSnapshotHeaderBytes || blob[0] != protocol.GovSnapshotBinaryVersion {
+	if len(blob) < protocol.GovSnapshotHeaderBytes {
 		return -1, 0, false
 	}
 	count := int(binary.BigEndian.Uint32(blob[1:5]))
-	if len(blob) != protocol.GovSnapshotHeaderBytes+count*protocol.GovSnapshotEntryBytes || count == 0 {
+	if count == 0 {
 		return -1, 0, false
 	}
-	target, ok := decodeCanonical20Addr(voter)
-	if !ok {
+	switch blob[0] {
+	case protocol.GovSnapshotBinaryVersion:
+		if len(blob) != protocol.GovSnapshotHeaderBytes+count*protocol.GovSnapshotEntryBytes {
+			return -1, 0, false
+		}
+		target, ok := decodeCanonical20Addr(voter)
+		if !ok {
+			return -1, 0, false
+		}
+		lo, hi := 0, count
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			off := protocol.GovSnapshotHeaderBytes + mid*protocol.GovSnapshotEntryBytes
+			cmp := bytes.Compare(blob[off:off+20], target[:])
+			if cmp == 0 {
+				return mid, binary.BigEndian.Uint64(blob[off+20 : off+28]), true
+			}
+			if cmp < 0 {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		return -1, 0, false
+
+	case protocol.GovSnapshotBinaryVersionV2:
+		offsetTableStart := protocol.GovSnapshotHeaderBytes
+		dataStart := offsetTableStart + count*4
+		if len(blob) < dataStart {
+			return -1, 0, false
+		}
+		targetType, targetBytes, ok := protocol.DecodeCanonicalAccountKey(voter)
+		if !ok {
+			return -1, 0, false
+		}
+		lo, hi := 0, count
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			off := int(binary.BigEndian.Uint32(blob[offsetTableStart+mid*4 : offsetTableStart+(mid+1)*4]))
+			if off < dataStart || off >= len(blob) {
+				return -1, 0, false
+			}
+			entryType := blob[off]
+			addrLen, validType := govSnapshotV2EntryLen(entryType)
+			if !validType || off+1+addrLen+8 > len(blob) {
+				return -1, 0, false
+			}
+			cmp := compareGovSnapshotKey(entryType, blob[off+1:off+1+addrLen], targetType, targetBytes)
+			if cmp == 0 {
+				return mid, binary.BigEndian.Uint64(blob[off+1+addrLen : off+1+addrLen+8]), true
+			}
+			if cmp < 0 {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		return -1, 0, false
+
+	default:
 		return -1, 0, false
 	}
-	lo, hi := 0, count
-	for lo < hi {
-		mid := int(uint(lo+hi) >> 1)
-		off := protocol.GovSnapshotHeaderBytes + mid*protocol.GovSnapshotEntryBytes
-		cmp := bytes.Compare(blob[off:off+20], target[:])
-		if cmp == 0 {
-			return mid, binary.BigEndian.Uint64(blob[off+20 : off+28]), true
-		}
-		if cmp < 0 {
-			lo = mid + 1
-		} else {
-			hi = mid
-		}
-	}
-	return -1, 0, false
 }
 
 func govVoteBitmapSize(count int) int { return (count + 7) / 8 }
@@ -205,10 +295,10 @@ func loadActiveMinerInfoByAddr(sv StateView, addr string) (*liveness.MinerInfo, 
 	return &info, nil
 }
 
-func buildGovActiveSnapshot(sv StateView) ([]govSnapshotEntry, *big.Int, error) {
+func buildGovActiveSnapshot(sv StateView, v11Active bool) ([]govSnapshotEntry, *big.Int, error) {
 	prefix := keys.KeyLivenessMinerPrefix()
 	cursor := ""
-	seen := make(map[[20]byte]struct{})
+	seen := make(map[string]struct{})
 	entries := make([]govSnapshotEntry, 0, 64)
 	total := new(big.Int)
 	for {
@@ -232,15 +322,16 @@ func buildGovActiveSnapshot(sv StateView) ([]govSnapshotEntry, *big.Int, error) 
 			if stake == 0 {
 				continue
 			}
-			addr20, ok := decodeCanonical20Addr(info.Address)
-			if !ok {
+			addrType, addrBytes, ok := protocol.DecodeCanonicalAccountKey(info.Address)
+			if !ok || (!v11Active && addrType != 0) {
 				return nil, nil, fmt.Errorf("invalid canonical miner address %q", info.Address)
 			}
-			if _, dup := seen[addr20]; dup {
+			dedupKey := string(append([]byte{addrType}, addrBytes...))
+			if _, dup := seen[dedupKey]; dup {
 				return nil, nil, fmt.Errorf("duplicate active miner address %q", info.Address)
 			}
-			seen[addr20] = struct{}{}
-			entries = append(entries, govSnapshotEntry{addr: addr20, stake: stake})
+			seen[dedupKey] = struct{}{}
+			entries = append(entries, govSnapshotEntry{addrType: addrType, addrBytes: addrBytes, stake: stake})
 			total.Add(total, new(big.Int).SetUint64(stake)) // safe-math-ok: 治理活跃矿工快照总质押权重的非负累加，不写账户余额。
 		}
 		if len(pairs) < protocol.GovMinerScanPageSize {
@@ -251,7 +342,7 @@ func buildGovActiveSnapshot(sv StateView) ([]govSnapshotEntry, *big.Int, error) 
 		return nil, nil, fmt.Errorf("no active validators with matured stake")
 	}
 	sort.Slice(entries, func(i, j int) bool {
-		return bytes.Compare(entries[i].addr[:], entries[j].addr[:]) < 0
+		return compareGovSnapshotKey(entries[i].addrType, entries[i].addrBytes, entries[j].addrType, entries[j].addrBytes) < 0
 	})
 	return entries, total, nil
 }
@@ -280,7 +371,14 @@ func (h *GovProposalTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *R
 	if len(ptx.Description) > protocol.GovMaxDescriptionBytes || !utf8.ValidString(ptx.Description) {
 		return nil, failedReceipt(base, "invalid proposal description"), errors.New("invalid proposal description")
 	}
-	if len(ptx.Changes) == 0 || len(ptx.Changes) > protocol.GovMaxChangesPerProposal {
+	v11Active := protocol.V11Active(chainID, height)
+	if len(ptx.OracleActions) > 0 && !v11Active {
+		return nil, failedReceipt(base, "oracle governance actions require v1.1 activation"), errors.New("oracle governance actions require v1.1 activation")
+	}
+	if len(ptx.OracleActions) > protocol.GovMaxOracleActionsPerProp {
+		return nil, failedReceipt(base, "too many oracle governance actions"), errors.New("too many oracle governance actions")
+	}
+	if (len(ptx.Changes) == 0 && len(ptx.OracleActions) == 0) || len(ptx.Changes) > protocol.GovMaxChangesPerProposal {
 		return nil, failedReceipt(base, "invalid proposal changes count"), errors.New("invalid proposal changes count")
 	}
 
@@ -313,25 +411,45 @@ func (h *GovProposalTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *R
 	}
 
 	                                                                           
-	parsedChanges, err := pbChangesToKV(ptx.Changes)
-	if err != nil {
-		return nil, failedReceipt(base, err.Error()), err
+	var parsedChanges []protocol.GovParamKV
+	if len(ptx.Changes) > 0 {
+		parsedChanges, err = pbChangesToKV(ptx.Changes)
+		if err != nil {
+			return nil, failedReceipt(base, err.Error()), err
+		}
+		gp, err := loadGovParamsProto(sv)
+		if err != nil {
+			return nil, failedReceipt(base, err.Error()), err
+		}
+		currentOverrides, err := pbChangesToKV(gp.Entries)
+		if err != nil {
+			return nil, failedReceipt(base, err.Error()), err
+		}
+		if _, _, err := protocol.MergeAndValidateGovParams(chainID, height, currentOverrides, parsedChanges); err != nil {
+			return nil, failedReceipt(base, err.Error()), err
+		}
+		sort.Slice(parsedChanges, func(i, j int) bool { return parsedChanges[i].Key < parsedChanges[j].Key })
 	}
-	gp, err := loadGovParamsProto(sv)
-	if err != nil {
-		return nil, failedReceipt(base, err.Error()), err
-	}
-	currentOverrides, err := pbChangesToKV(gp.Entries)
-	if err != nil {
-		return nil, failedReceipt(base, err.Error()), err
-	}
-	if _, _, err := protocol.MergeAndValidateGovParams(chainID, height, currentOverrides, parsedChanges); err != nil {
-		return nil, failedReceipt(base, err.Error()), err
-	}
-	sort.Slice(parsedChanges, func(i, j int) bool { return parsedChanges[i].Key < parsedChanges[j].Key })
 
-	                                                            
-	entries, totalStake, err := buildGovActiveSnapshot(sv)
+	                                                                                                                         
+	highRisk := false
+	for _, act := range ptx.OracleActions {
+		if act == nil || act.Kind == pb.GovOracleActionKind_GOV_ORACLE_UNSPECIFIED {
+			return nil, failedReceipt(base, "invalid oracle governance action"), errors.New("invalid oracle governance action")
+		}
+		if protocol.IsHighRiskGovOracleAction(act.Kind) {
+			highRisk = true
+		}
+	}
+	if len(ptx.OracleActions) > 0 {
+		if err := validateGovOracleActionsHook(sv, chainID, height, ptx.OracleActions); err != nil {
+			return nil, failedReceipt(base, err.Error()), err
+		}
+	}
+	execDelay := protocol.GovExecutionDelayForRisk(chainID, highRisk)
+
+	                                                                                                                 
+	entries, totalStake, err := buildGovActiveSnapshot(sv, v11Active)
 	if err != nil {
 		return nil, failedReceipt(base, err.Error()), err
 	}
@@ -346,6 +464,8 @@ func (h *GovProposalTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *R
 		Title:              ptx.Title,
 		Description:        ptx.Description,
 		Changes:            kvToPBChanges(parsedChanges),
+		OracleActions:      ptx.OracleActions,
+		ExecDelayBlocks:    execDelay,
 		Status:             pb.GovProposalStatus_GOV_PROPOSAL_VOTING,
 		CreateHeight:       height,
 		VotingEndHeight:    votingEnd,
@@ -358,8 +478,12 @@ func (h *GovProposalTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *R
 	if err != nil {
 		return nil, failedReceipt(base, err.Error()), err
 	}
+	snapVer := protocol.GovSnapshotBinaryVersion
+	if v11Active {
+		snapVer = protocol.GovSnapshotBinaryVersionV2
+	}
 	sv.Set(keys.KeyGovProposal(proposalID), propBytes)
-	sv.Set(keys.KeyGovSnapshot(proposalID), encodeGovSnapshot(entries))
+	sv.Set(keys.KeyGovSnapshot(proposalID), encodeGovSnapshotVersion(entries, snapVer))
 	sv.Set(keys.KeyGovVoteBitmap(proposalID), make([]byte, govVoteBitmapSize(len(entries))))
 	sv.Set(keys.KeyGovVotingDue(votingEnd, proposalID), []byte{1})
 
@@ -474,7 +598,18 @@ func (h *GovVoteTxHandler) DryRun(tx *pb.AnyTx, sv StateView) ([]WriteOp, *Recei
 
 	switch {
 	case protocol.GovVoteSupermajorityReached(yesStake, totalStake):
-		_, execDelay := protocol.GovTimingParams(chainID)
+		highRisk := false
+		for _, act := range prop.OracleActions {
+			if act != nil && protocol.IsHighRiskGovOracleAction(act.Kind) {
+				highRisk = true
+				break
+			}
+		}
+		execDelay := protocol.GovExecutionDelayForRisk(chainID, highRisk)
+		if prop.ExecDelayBlocks > execDelay {
+			execDelay = prop.ExecDelayBlocks
+		}
+		prop.ExecDelayBlocks = execDelay
 		execHeight := height + execDelay
 		prop.Status = pb.GovProposalStatus_GOV_PROPOSAL_LOCKED
 		prop.LockHeight = height

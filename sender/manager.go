@@ -1002,6 +1002,7 @@ func (sm *SenderManager) SendSyncBlocksRequest(
 	fromHeight,
 	toHeight uint64,
 	onSuccess func(*types.SyncBlocksResponse),
+	onFailure func(error),
 ) error {
 	ip, err := sm.AddressToIP(targetAddress)
 	if err != nil {
@@ -1023,6 +1024,7 @@ func (sm *SenderManager) SendSyncBlocksRequest(
 		SendFunc:    sm.sendSyncBlocks,
 		Priority:    PriorityControl,
 		NodeAddress: sm.address,
+		OnFailure:   onFailure,
 	}
 	if !sm.SendQueue.Enqueue(task) {
 		return fmt.Errorf("sync block request to %s was not admitted to send queue", targetAddress)

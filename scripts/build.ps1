@@ -1,6 +1,6 @@
   
          
-                                                                                      
+                                                                                                  
         
                                                
   
@@ -46,4 +46,8 @@ Write-Host "==> building node-key"
 & go build -trimpath -buildvcs=false -o bin/node-key.exe ./cmd/node-key
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "==> done: bin/node.exe bin/explorer.exe bin/node-key.exe"
+Write-Host "==> building pq-wallet"
+& go build -trimpath -buildvcs=false -o bin/pq-wallet.exe ./cmd/pq-wallet
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+Write-Host "==> done: bin/node.exe bin/explorer.exe bin/node-key.exe bin/pq-wallet.exe"

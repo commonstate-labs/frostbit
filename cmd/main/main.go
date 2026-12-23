@@ -105,6 +105,7 @@ func runMain() error {
 	defer importCleanup.close()
 	defer func() {
 		opts.KeyManager = nil
+		opts.PQPrivateKey = nil
 		opts.ArbitrageKeyManager = nil
 	}()
 	defer wipeBytes(opts.FrostWrapKey)
@@ -244,6 +245,7 @@ func runMain() error {
 	defer cancel()
 	launcher, err := startSingleNode(ctx, cfg, genesisCfg, opts, peers, peerManifest.BootstrapEndpoints, peerManifestDigest, activeMinerCount, basePort)
 	opts.KeyManager = nil
+	opts.PQPrivateKey = nil
 	opts.ArbitrageKeyManager = nil
 	if err != nil {
 		return fmt.Errorf("start node: %w", err)
@@ -448,7 +450,11 @@ func startSingleNode(ctx context.Context, cfg *config.Config, genesisCfg *config
 	if err != nil {
 		return nil, err
 	}
-	if err := validateExpectedAddress(opts.ExpectedAddress, localIdentity.Address); err != nil {
+	effectiveAddr, err := effectiveNodeAddress(opts.KeyManager, opts.PQPrivateKey)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateExpectedAddress(opts.ExpectedAddress, effectiveAddr); err != nil {
 		return nil, err
 	}
 	var arbitrageAddress string
@@ -462,7 +468,7 @@ func startSingleNode(ctx context.Context, cfg *config.Config, genesisCfg *config
 		if err := validateExpectedArbitrageAddress(opts.ExpectedArbitrageAddress, arbitrageAddress); err != nil {
 			return nil, fmt.Errorf("arbitrage account: %w", err)
 		}
-		if err := validateIndependentArbitrageAddress(localIdentity.Address, arbitrageAddress); err != nil {
+		if err := validateIndependentArbitrageAddress(effectiveAddr, arbitrageAddress); err != nil {
 			return nil, fmt.Errorf("arbitrage account: %w", err)
 		}
 	}
@@ -475,23 +481,31 @@ func startSingleNode(ctx context.Context, cfg *config.Config, genesisCfg *config
 	default:
 		return nil, fmt.Errorf("unsupported bootstrap mode %q (want genesis or latejoin)", opts.BootstrapMode)
 	}
+	if opts.PQPrivateKey != nil && mode != LateJoin {
+		return nil, fmt.Errorf("pq1 miner requires --bootstrap-mode=latejoin")
+	}
 
-	localPeer, listed := findPeerByAddress(peers, localIdentity.Address)
+	localPeer, listed := findPeerByAddress(peers, effectiveAddr)
 	if listed {
 		if err := validateLocalPeerIdentity(localPeer, localIdentity); err != nil {
 			return nil, err
 		}
 	} else {
 		if mode == GenesisBootstrap {
-			return nil, fmt.Errorf("genesis node address %s is absent from the public peer manifest", localIdentity.Address)
+			return nil, fmt.Errorf("genesis node address %s is absent from the public peer manifest", effectiveAddr)
 		}
 		localPeer = localIdentity
+		localPeer.Address = effectiveAddr
 		                                                                      
 		                                                                         
 		localPeer.Index = len(peers)
 		localPeer.IsMiner = false
 	}
 
+	manifestAdvertiseAddr := ""
+	if listed {
+		manifestAdvertiseAddr = localPeer.AdvertiseAddr
+	}
 	if opts.BasePort > 0 {
 		localPeer.Port = strconv.Itoa(opts.BasePort)
 	} else if localPeer.Port == "" {
@@ -499,8 +513,8 @@ func startSingleNode(ctx context.Context, cfg *config.Config, genesisCfg *config
 	}
 	if raw := strings.TrimSpace(opts.AdvertiseAddr); raw != "" {
 		advertiseAddr := normalizeAdvertiseAddr(raw, localPeer.Port)
-		if listed && advertiseAddr != localPeer.AdvertiseAddr {
-			return nil, fmt.Errorf("--advertise-addr %s conflicts with manifest endpoint %s for %s", advertiseAddr, localPeer.AdvertiseAddr, localPeer.Address)
+		if listed && !opts.Resume && advertiseAddr != manifestAdvertiseAddr {
+			return nil, fmt.Errorf("--advertise-addr %s conflicts with manifest endpoint %s for %s", advertiseAddr, manifestAdvertiseAddr, localPeer.Address)
 		}
 		localPeer.AdvertiseAddr = advertiseAddr
 	}
@@ -518,7 +532,7 @@ func startSingleNode(ctx context.Context, cfg *config.Config, genesisCfg *config
 		}
 	}
 
-	bootstrapEndpoints := buildBootstrapEndpoints(manifestEndpoints, localIdentity.Address)
+	bootstrapEndpoints := buildBootstrapEndpoints(manifestEndpoints, effectiveAddr)
 	if mode == LateJoin && len(bootstrapEndpoints) == 0 {
 		return nil, fmt.Errorf("latejoin requires at least one manifest bootstrap endpoint other than the local address")
 	}
@@ -530,12 +544,14 @@ func startSingleNode(ctx context.Context, cfg *config.Config, genesisCfg *config
 	launcher, err := NewNodeLauncher(NodeConfig{
 		ID:                          localPeer.Index,
 		KeyManager:                  opts.KeyManager,
+		PQPrivateKey:                opts.PQPrivateKey,
 		ArbitrageKeyManager:         opts.ArbitrageKeyManager,
 		ArbitrageAddress:            arbitrageAddress,
 		Port:                        localPeer.Port,
 		ListenAddr:                  opts.ListenAddr,
 		AdvertiseAddr:               localPeer.AdvertiseAddr,
-		DataPath:                    nodeDataPath(opts.DataDir, localIdentity.Address),
+		ManifestAdvertiseAddr:       manifestAdvertiseAddr,
+		DataPath:                    nodeDataPath(opts.DataDir, effectiveAddr),
 		KeystorePath:                opts.KeystorePath,
 		BootstrapEndpoints:          bootstrapEndpoints,
 		Mode:                        mode,
@@ -558,6 +574,7 @@ func startSingleNode(ctx context.Context, cfg *config.Config, genesisCfg *config
 	}
 	launcher.Instance().observerReplayFromGenesis = opts.ObserverReplayFromGenesis
 	if err := launcher.Start(ctx, peers); err != nil {
+		_ = launcher.Stop(context.Background())
 		return nil, err
 	}
 	logs.Info("Node started: address=%s listen_addr=%s advertise_addr=%s mode=%v", launcher.Instance().Address, launcher.Instance().ListenAddr, nodeAdvertiseAddr(launcher.Instance()), mode)

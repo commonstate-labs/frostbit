@@ -3,18 +3,26 @@ import type { DetailKind, DetailRoute } from './detailRoutes'
 export type AppTab =
   | 'overview' | 'miner_status' | 'search' | 'trading' | 'campaigns' | 'withdrawals'
   | 'recharges' | 'dkg' | 'witness_miner' | 'bridge' | 'recent_txs' | 'tokens'
-  | 'referral' | 'activity' | 'docs_center' | 'assets'
+  | 'referral' | 'activity' | 'docs_center' | 'assets' | 'protocol'
+
+export type ProtocolSection = 'buyback' | 'oracle' | 'governance'
 
 export const DEFAULT_TAB: AppTab = 'docs_center'
 
 export const VALID_TABS: ReadonlySet<AppTab> = new Set<AppTab>([
   'overview', 'miner_status', 'search', 'trading', 'campaigns', 'withdrawals', 'recharges', 'dkg',
   'witness_miner', 'bridge', 'recent_txs', 'tokens', 'referral', 'activity', 'docs_center', 'assets',
+  'protocol',
 ])
 
-export function parseTabHash(hash: string): AppTab | null {
-  const tab = hash.replace(/^#/, '').split(/[/?#]/)[0] as AppTab
+export function parseTabHash(route: string): AppTab | null {
+  const tab = route.replace(/^(?:\/#|#|\/)/, '').split(/[/?#]/)[0] as AppTab
   return VALID_TABS.has(tab) ? tab : null
+}
+
+export function parseProtocolSectionHash(route: string): ProtocolSection {
+  const [, sub] = route.replace(/^(?:\/#|#|\/)/, '').split(/[?#]/)[0].split('/')
+  return sub === 'oracle' || sub === 'governance' || sub === 'buyback' ? sub : 'buyback'
 }
 
 export function resolveInitialTab(hash: string): AppTab {
@@ -42,6 +50,7 @@ export function formatDetailShortId(kind: DetailKind, id: string): string {
 export function formatPageTitle(params: {
   tab: AppTab
   tradingSubTab: 'spot' | 'futures'
+  protocolSection?: ProtocolSection
   detailRoute: DetailRoute | null
   docTitle?: string
   locale: string
@@ -56,6 +65,14 @@ export function formatPageTitle(params: {
   if (params.tab === 'trading') {
     const sub = params.tradingSubTab === 'futures' ? (isEn ? 'Perpetual' : '永续合约') : (isEn ? 'Spot' : '现货')
     return `${sub} · ${BRAND}`
+  }
+  if (params.tab === 'protocol' && params.protocolSection) {
+    const labels: Record<ProtocolSection, [string, string]> = {
+      buyback: ['FB 回购销毁', 'FB Buyback & Burn'],
+      oracle: ['价格源 & 市场', 'Price Feeds & Markets'],
+      governance: ['链上治理', 'Governance'],
+    }
+    return `${labels[params.protocolSection][isEn ? 1 : 0]} · ${BRAND}`
   }
   const navLabel = params.t(`nav.${params.tab}`)
   const baseLabel = navLabel && navLabel !== `nav.${params.tab}` ? navLabel : ''

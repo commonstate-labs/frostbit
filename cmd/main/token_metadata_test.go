@@ -36,6 +36,10 @@ func TestTokenMetadataStartupReceiptBounds(t *testing.T) {
 					data[keys.KeyProtocolVersion()] = "2"
 					data[keys.KeyProtocolUpgradeReceipt(2)] = protocol.UpgradeReceiptValue(protocol.UpgradeSchedule(protocol.Local20ChainID)[0])
 				}
+				if chainID == protocol.Local20ChainID && tc.height >= protocol.Local20V11ActivationHeight {
+					data[keys.KeyProtocolVersion()] = "3"
+					data[keys.KeyProtocolUpgradeReceipt(3)] = protocol.UpgradeReceiptValue(protocol.UpgradeSchedule(protocol.Local20ChainID)[1])
+				}
 				if tc.receipt != "" {
 					data[keys.KeyTokenMetadataUpgradeReceipt()] = tc.receipt
 				}

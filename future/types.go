@@ -629,6 +629,7 @@ type Position struct {
 	MaxQuantity       *big.Int                                             
 	InitialMargin     *big.Int                                                        
 	CloseHeight       uint64                                                    
+	FifoSeq           uint64                                                                                                
 }
 
                                   

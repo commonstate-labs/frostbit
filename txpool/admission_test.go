@@ -11,6 +11,7 @@ import (
 	"dex/keys"
 	"dex/logs"
 	"dex/pb"
+	"dex/protocol"
 	"dex/rent"
 	"dex/txverify"
 	"dex/utils"
@@ -536,5 +537,59 @@ func TestAdmissionAccountCountAndBytesAreBounded(t *testing.T) {
 				t.Fatalf("%s overflow changed pending count", mode)
 			}
 		})
+	}
+}
+
+func TestVerifyOracleReportAdmission(t *testing.T) {
+	pool := newAdmissionPool(t, nil, "")
+	makeTx := func(chainID, round uint64) *pb.AnyTx {
+		return &pb.AnyTx{Content: &pb.AnyTx_OracleReportTx{OracleReportTx: &pb.OracleReportTx{
+			Base:  &pb.BaseMessage{ChainId: chainID},
+			Round: round,
+		}}}
+	}
+	setHeight := func(h uint64) {
+		pool.dbManager.EnqueueSet(keys.KeyLatestHeight(), fmt.Sprint(h))
+		if err := pool.dbManager.ForceFlush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const actH = protocol.ProductionV11ActivationHeight
+	setHeight(actH - 2)
+	if err := pool.verifyOracleReportAdmission(makeTx(protocol.ProductionChainID, actH-1)); !errors.Is(err, ErrPendingAdmission) {
+		t.Fatalf("pre-v1.1 err=%v, want ErrPendingAdmission", err)
+	}
+
+	setHeight(actH - 1)                               
+	if err := pool.verifyOracleReportAdmission(makeTx(protocol.ProductionChainID, actH-1)); !errors.Is(err, ErrPendingAdmission) {
+		t.Fatalf("stale round err=%v, want ErrPendingAdmission", err)
+	}
+	for _, r := range []uint64{actH, actH + 1} {
+		if err := pool.verifyOracleReportAdmission(makeTx(protocol.ProductionChainID, r)); err != nil {
+			t.Fatalf("round %d rejected: %v", r, err)
+		}
+	}
+	if err := pool.verifyOracleReportAdmission(makeTx(protocol.ProductionChainID, actH+2)); !errors.Is(err, ErrPendingAdmission) {
+		t.Fatalf("future round err=%v, want ErrPendingAdmission", err)
+	}
+
+	meta, err := proto.Marshal(&pb.OracleGlobalConfig{RoundIntervalBlocks: 6, ConfigVersion: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.dbManager.EnqueueSet(keys.KeyOracleMeta(), string(meta))
+	setHeight(23)                                           
+	if err := pool.verifyOracleReportAdmission(makeTx(protocol.Local20ChainID, 3)); !errors.Is(err, ErrPendingAdmission) {
+		t.Fatalf("interval=6 stale round err=%v, want ErrPendingAdmission", err)
+	}
+	if err := pool.verifyOracleReportAdmission(makeTx(protocol.Local20ChainID, 4)); err != nil {
+		t.Fatalf("interval=6 expected round rejected: %v", err)
+	}
+	if err := pool.verifyOracleReportAdmission(makeTx(protocol.Local20ChainID, 5)); err != nil {
+		t.Fatalf("interval=6 +1 round rejected: %v", err)
+	}
+	if err := pool.verifyOracleReportAdmission(makeTx(protocol.Local20ChainID, 6)); !errors.Is(err, ErrPendingAdmission) {
+		t.Fatalf("interval=6 +2 round err=%v, want ErrPendingAdmission", err)
 	}
 }

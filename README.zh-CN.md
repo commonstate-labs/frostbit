@@ -8,7 +8,7 @@ FrostBit 是一个完全去中心化的区块链与链上交易系统，特点�
 
 ## 启动节点与挖矿
 
-[v1.0.5](https://github.com/commonstate-labs/frostbit/releases/tag/v1.0.5) 提供 Linux `amd64` 原生发布包（`dex-v1.0.5-linux-amd64.zip`，已内置主网 `Chain ID 51025` 五件套运行配置），以及用于原地升级的单体二进制 `dex-node-v1.0.5-linux-amd64`。本版本新增共识网络容错三件套（内联 Chits 同步回复与同摘要幂等缓存、1 跳受限签名查询/Frontier 中继以抗单向链路丢包、认证矿工换 IP 端点自愈与自动提交 `MinerInfoTx`），并保留 P2P HTTP/3 → TCP/TLS 1.3 自动回退及主网协议升级排期（`H = 100,000` Phase 2 EVM/TVM V4 金库激活、`H = 103,680` Epoch 6 转正保底限额 `2 → 4` 与 BLS12-381 Phase A 公钥自动补登、`H = 120,000` BLS12-381 共识/CertChain V4 正式切流）。建议现有 `v1.0.2`/`v1.0.3`/`v1.0.4` 节点尽快手动升级至 `v1.0.5`（最迟须在高度 `100,000` 之前完成，请同步替换新版 `miner-register`）。Docker 快速部署需另外取得目标网络的镜像摘要。
+[v1.1](https://github.com/commonstate-labs/frostbit/releases/tag/v1.1.0) 提供 Linux `amd64` 原生发布包（`dex-v1.1.0-linux-amd64.zip`，已内置主网 `Chain ID 51025` 五件套运行配置）、用于原地升级的单体二进制 `dex-node-v1.1.0-linux-amd64`，以及原生抗量子账户（`pq1...` / `ML-DSA-65`）命令行钱包 `pq-wallet`。本版本将在主网高度 `H = 200,000` 激活 v1.1 四合一协议升级：原生抗量子 `pq1...` 地址（兼容保留现有 `0x`）、受限 Session Key 托管子账本（`session:<32-hex>`）、批量多源价格预言机与治理准入永续市场（`ETH.DAI` Quanto 结算、33 个 `ACTIVE` 市场 / 192 免 Key 公开源、每块结算、休市停采与 Yahoo 兜底、多仓位独立逐仓 FIFO 平仓与 100 仓上限）以及 FB 实时自动回购销毁。建议现有 `v1.0.5` 节点在高度 `200,000` 之前升级至 `v1.1`（`v1.1.0`）并同步替换新版 `miner-register`；此前主网排期节点保持为 `H = 100,000`（EVM/TVM V4 金库激活）、`H = 103,680`（Epoch 6 转正配额 `2 → 4` 与 BLS12-381 Phase A）与 `H = 120,000`（BLS12-381 共识/CertChain V4 切流）。Docker 快速部署需另外取得目标网络的镜像摘要。
 
 ### 硬件与质押要求
 
@@ -21,17 +21,17 @@ FrostBit 是一个完全去中心化的区块链与链上交易系统，特点�
 1. **下载并解压发布包**
 
 ```bash
-curl -fLO https://github.com/commonstate-labs/frostbit/releases/download/v1.0.5/dex-v1.0.5-linux-amd64.zip
-unzip dex-v1.0.5-linux-amd64.zip
+curl -fLO https://github.com/commonstate-labs/frostbit/releases/download/v1.1.0/dex-v1.1.0-linux-amd64.zip
+unzip dex-v1.1.0-linux-amd64.zip
 # 若系统未安装 unzip，可直接用 python3 解压：
-# python3 -m zipfile -e dex-v1.0.5-linux-amd64.zip .
+# python3 -m zipfile -e dex-v1.1.0-linux-amd64.zip .
 cd dex
-chmod +x dex explorer frost-ceremony miner-register node-key start-dex-node frostbit-node
+chmod +x dex explorer frost-ceremony miner-register node-key pq-wallet start-dex-node frostbit-node
 ```
 
 2. **校验主网公开配置（`Chain ID 51025`）并做离线预检**
 
-`dex-v1.0.5-linux-amd64.zip` 已在 `./config/runtime/` 目录内置冻结后的 FrostBit 主网（`Chain ID 51025`）公开 5 件套配置（`config.json`、`genesis.json`、`frost_default.json`、`witness_default.json`、`peers.json`）。创建 `./logs` 并执行离线预检即可（若使用未内置配置的模板包，请先从本仓库 [`config/env/prod/`](config/env/prod/) 获取这 5 个文件放入 `./config/runtime/` 并删除 `CONFIGURATION_REQUIRED`）：
+`dex-v1.1.0-linux-amd64.zip` 已在 `./config/runtime/` 目录内置冻结后的 FrostBit 主网（`Chain ID 51025`）公开 5 件套配置（`config.json`、`genesis.json`、`frost_default.json`、`witness_default.json`、`peers.json`）。创建 `./logs` 并执行离线预检即可（若使用未内置配置的模板包，请先从本仓库 [`config/env/prod/`](config/env/prod/) 获取这 5 个文件放入 `./config/runtime/` 并删除 `CONFIGURATION_REQUIRED`）：
 
 ```bash
 mkdir -p ./logs
@@ -151,10 +151,10 @@ sudo ./frostbit-node register --confirm-ready
 
 ## Explorer 与钱包
 
-Linux 发布包带有 `explorer` 和 `explorer_web/dist/`。在 Explorer 钱包菜单中选择 MetaMask 或 OKX 钱包进行连接。详见[运行 Explorer 后端](https://frostbit.io/#docs_center/explorer-backend)和[连接与使用钱包](https://frostbit.io/#docs_center/wallet-setup)。
+Linux 发布包带有 `explorer`、`explorer_web/dist/` 和独立命令行钱包 `pq-wallet`。在 Explorer 钱包菜单中选择 MetaMask 或 OKX 钱包进行连接（Session Key 仅驻留浏览器 `sessionStorage`；Explorer 对 `pq1...` 地址仅提供只读展示与查询，不托管浏览器 PQ 私钥）。使用 `./pq-wallet` 在本地管理 `ML-DSA-65`（`pq1...`）账户；注册 `pq1...` 矿工时务必传入 `--secp-key-file`（或 `--secp-key-hex`）保存配套的 `secp256k1` 传输密钥。详见[运行 Explorer 后端](https://frostbit.io/#docs_center/explorer-backend)和[连接与使用钱包](https://frostbit.io/#docs_center/wallet-setup)。
 
 ## 从源码开发
 
-使用 Go 1.24 和 Node.js 22。在源码根目录运行 `bash scripts/verify-public.sh` 完成构建与测试。创建独立开发网络可用 `go run ./cmd/network-init --help` 查看参数。部署边界见[发布与部署说明](https://github.com/commonstate-labs/frostbit/blob/main/deploy/PUBLICATION.md)。
+使用 Go 1.27.5 和 Node.js 22。在源码根目录运行 `bash scripts/verify-public.sh` 完成构建与测试。创建独立开发网络可用 `go run ./cmd/network-init --help` 查看参数。部署边界见[发布与部署说明](https://github.com/commonstate-labs/frostbit/blob/main/deploy/PUBLICATION.md)。
 
 除另有注明外，项目源码遵循 [GPL-3.0-only](LICENSE)。各组件许可见 [NOTICE](NOTICE)。

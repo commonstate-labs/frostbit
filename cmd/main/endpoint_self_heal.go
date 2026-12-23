@@ -53,6 +53,7 @@ type EndpointSelfHealWatcher struct {
 	allowLoopback   bool
 
 	keyMgr           *utils.KeyManager
+	txSigner         txverify.AccountTxSigner
 	dbManager        *db.Manager
 	senderManager    *sender.SenderManager
 	consensusManager *consensus.ConsensusNodeManager
@@ -87,6 +88,10 @@ func newEndpointSelfHealWatcher(
 	liveness interfaces.LivenessTracker,
 	autoUpdateChain bool,
 ) *EndpointSelfHealWatcher {
+	txSigner := node.TxSigner
+	if txSigner == nil && node.KeyManager != nil {
+		txSigner = txverify.NewSecp256k1TxSigner(node.KeyManager)
+	}
 	w := &EndpointSelfHealWatcher{
 		chainID:          chainID,
 		address:          node.Address,
@@ -94,6 +99,7 @@ func newEndpointSelfHealWatcher(
 		advertiseAddr:    strings.TrimSpace(node.AdvertiseAddr),
 		autoUpdateChain:  autoUpdateChain,
 		keyMgr:           node.KeyManager,
+		txSigner:         txSigner,
 		dbManager:        node.DBManager,
 		senderManager:    node.SenderManager,
 		consensusManager: node.ConsensusManager,
@@ -337,7 +343,11 @@ func (w *EndpointSelfHealWatcher) Tick(ctx context.Context) (claimsAccepted int,
 		}
 	}
 
-	tx, err := buildEndpointMinerInfoTx(w.chainID, acc, candidate, w.keyMgr)
+	txSigner := w.txSigner
+	if txSigner == nil {
+		txSigner = txverify.NewSecp256k1TxSigner(w.keyMgr)
+	}
+	tx, err := buildEndpointMinerInfoTxWithSigner(w.chainID, w.address, acc, candidate, txSigner)
 	if err != nil {
 		if w.logger != nil {
 			w.logger.Warn("[EndpointHeal] build MinerInfoTx failed: %v", err)
@@ -433,19 +443,29 @@ func isHostnameEndpoint(endpoint string) bool {
 }
 
 func buildEndpointMinerInfoTx(chainID uint64, account *pb.Account, newEndpoint string, keyMgr *utils.KeyManager) (*pb.AnyTx, error) {
-	if chainID == 0 || account == nil || newEndpoint == "" || keyMgr == nil || !keyMgr.HasPrivateKey() {
+	if keyMgr == nil || !keyMgr.HasPrivateKey() {
 		return nil, fmt.Errorf("missing MinerInfoTx dependencies")
+	}
+	return buildEndpointMinerInfoTxWithSigner(chainID, keyMgr.GetAddress(), account, newEndpoint, txverify.NewSecp256k1TxSigner(keyMgr))
+}
+
+func buildEndpointMinerInfoTxWithSigner(chainID uint64, address string, account *pb.Account, newEndpoint string, txSigner txverify.AccountTxSigner) (*pb.AnyTx, error) {
+	if chainID == 0 || account == nil || newEndpoint == "" || txSigner == nil {
+		return nil, fmt.Errorf("missing MinerInfoTx dependencies")
+	}
+	if address == "" {
+		address = txSigner.Address()
 	}
 	tx := &pb.AnyTx{Content: &pb.AnyTx_MinerInfoTx{MinerInfoTx: &pb.MinerInfoTx{
 		Base: &pb.BaseMessage{
-			FromAddress: keyMgr.GetAddress(),
+			FromAddress: address,
 			Nonce:       account.Nonce,
 			Fee:         strconv.FormatInt(protocol.MinRuntimeFeeRaw, 10),
 			ChainId:     chainID,
 		},
 		Endpoint: newEndpoint,
 	}}}
-	if _, err := txverify.SignWithKeyManager(tx, keyMgr); err != nil {
+	if _, err := txSigner.SignAnyTx(tx); err != nil {
 		return nil, fmt.Errorf("sign endpoint MinerInfoTx: %w", err)
 	}
 	return tx, nil

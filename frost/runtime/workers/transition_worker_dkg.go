@@ -8,7 +8,6 @@ import (
 	"dex/frost/security"
 	"dex/keys"
 	"dex/pb"
-	"dex/txverify"
 	"fmt"
 	"math/big"
 	"strings"
@@ -501,9 +500,15 @@ func (w *TransitionWorker) newBaseMessage() *pb.BaseMessage {
 	return base
 }
 
-                                                                                       
+                                                                                                                                             
 func (w *TransitionWorker) signAndSetTxID(anyTx *pb.AnyTx) {
-	if _, err := txverify.SignWithSigner(anyTx, w.localIdentity); err != nil {
+	if w.localIdentity == nil {
+		if w.Logger != nil {
+			w.Logger.Warn("[TransitionWorker] sign tx failed: missing local identity")
+		}
+		return
+	}
+	if _, err := w.localIdentity.SignAnyTx(anyTx); err != nil {
 		if w.Logger != nil {
 			w.Logger.Warn("[TransitionWorker] sign tx failed: %v", err)
 		}

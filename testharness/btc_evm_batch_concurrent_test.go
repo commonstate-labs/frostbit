@@ -43,6 +43,12 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+type batchSecpLocalIdentity struct{ *utils.KeyManager }
+
+func (i *batchSecpLocalIdentity) SignAnyTx(tx *pb.AnyTx) (string, error) {
+	return txverify.SignWithKeyManager(tx, i.KeyManager)
+}
+
 type batchReadStats struct{ Points, Batches, Keys, Scans, Pages int }
 type batchCountedReader struct {
 	*adapters.StateDBReader
@@ -377,7 +383,7 @@ func TestConcurrentBTC256EVM64WithdrawalFlow(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				manager := frostruntime.NewManager(frostruntime.ManagerConfig{NodeID: types.NodeID(member), MaxInFlightPerChainAsset: 1}, frostruntime.ManagerDeps{StateReader: reader, TxSubmitter: submitter, RoastMessenger: net, VaultProvider: provider, AdapterFactory: factory, CryptoFactory: adapters.NewDefaultCryptoExecutorFactory(), LocalShareStore: store, NonceStore: adapters.NewDBNonceStore(localDB), LocalIdentity: h.KeyManagers[member], LogReporter: batchQuietLogs{}, Logger: logs.NewNodeLogger("batch-roast", 0)})
+				manager := frostruntime.NewManager(frostruntime.ManagerConfig{NodeID: types.NodeID(member), MaxInFlightPerChainAsset: 1}, frostruntime.ManagerDeps{StateReader: reader, TxSubmitter: submitter, RoastMessenger: net, VaultProvider: provider, AdapterFactory: factory, CryptoFactory: adapters.NewDefaultCryptoExecutorFactory(), LocalShareStore: store, NonceStore: adapters.NewDBNonceStore(localDB), LocalIdentity: &batchSecpLocalIdentity{h.KeyManagers[member]}, LogReporter: batchQuietLogs{}, Logger: logs.NewNodeLogger("batch-roast", 0)})
 				net.nodes[types.NodeID(member)] = manager
 				signers[member] = services.NewDualCustodySigningService(services.NewRoastSigningService(manager.GetCoordinator(), manager.GetParticipant(), provider), reader, batchGuardianSigner(t, reader))
 			}
@@ -404,7 +410,7 @@ func TestConcurrentBTC256EVM64WithdrawalFlow(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				worker := workers.NewWithdrawWorker(reader, factory, submitter, batchQuietLogs{}, signers[coord], provider, 1, coord, h.KeyManagers[coord], logs.NewNodeLogger("batch-worker", 0))
+				worker := workers.NewWithdrawWorker(reader, factory, submitter, batchQuietLogs{}, signers[coord], provider, 1, coord, &batchSecpLocalIdentity{h.KeyManagers[coord]}, logs.NewNodeLogger("batch-worker", 0))
 				activeWorkers[name] = worker
 				planned, err := worker.ProcessWindow(ctx, name, assets[name])
 				if err != nil || len(planned) != 1 || planned[0].JobID != jobs[name].JobID {

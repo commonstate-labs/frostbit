@@ -225,3 +225,77 @@ func TestTokenIconConcurrentRequestsFetchSourceOnce(t *testing.T) {
 		t.Fatalf("source calls=%d want=1", sourceCalls.Load())
 	}
 }
+
+func TestTokenIconURLNormalizesAutoNodeAndNeverLeaksLoopback(t *testing.T) {
+	identity := testIconIdentity(t)
+	token := tradingPairToken{
+		Address: identity.ID, Type: "bridged", NativeChain: identity.Chain, NativeContract: identity.Contract,
+	}
+	for _, raw := range []string{"", "auto", " AUTO "} {
+		got := tokenWithIconURL(raw, token)
+		parsed, err := url.Parse(got.IconURL)
+		if err != nil || parsed.Query().Get("node") != "auto" || parsed.Query().Get("addr") != identity.ID {
+			t.Fatalf("raw=%q icon_url=%q err=%v, want node=auto", raw, got.IconURL, err)
+		}
+	}
+	if got := tokenIconNodeParam("auto", "127.0.0.1:19000"); got != "auto" {
+		t.Fatalf("tokenIconNodeParam(auto, loopback) = %q, want auto", got)
+	}
+	if got := tokenIconNodeParam("", "127.0.0.1:19000"); got != "auto" {
+		t.Fatalf("tokenIconNodeParam(empty, loopback) = %q, want auto", got)
+	}
+
+	                                                                                                                 
+	mux := http.NewServeMux()
+	mux.HandleFunc("/listtokens", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]tradingPairToken{token, {Address: "FB", Type: "system"}})
+	})
+	mux.HandleFunc("/spot/markets", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"markets":[{"pair":"` + identity.ID + `_FB","base_token":"` + identity.ID + `","quote_token":"FB"}]}`))
+	})
+	upstream := httptest.NewTLSServer(mux)
+	defer upstream.Close()
+	loopbackAddr := strings.TrimPrefix(upstream.URL, "https://")
+	gw := newNodeGateway(upstream.Client(), []string{loopbackAddr, "203.0.113.1:19000"}, 4)
+	s := &server{client: upstream.Client(), gateway: gw, timeout: time.Second, defaultNodes: []string{loopbackAddr, "203.0.113.1:19000"}}
+
+	for _, target := range []string{
+		"/api/tokens?node=auto&addresses=" + identity.ID,
+		"/api/tokens?addresses=" + identity.ID,
+		"/api/tradingpairs?node=auto&market=spot",
+		"/api/tradingpairs?market=spot",
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		if strings.HasPrefix(target, "/api/tokens") {
+			s.handleTokens(rec, req)
+		} else {
+			s.handleTradingPairs(rec, req)
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", target, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "127.0.0.1") {
+			t.Fatalf("%s leaked loopback address in response: %s", target, rec.Body.String())
+		}
+		var payload struct {
+			Tokens []tradingPairToken `json:"tokens"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		foundIcon := false
+		for _, tok := range payload.Tokens {
+			if tok.Address == identity.ID {
+				parsed, err := url.Parse(tok.IconURL)
+				if err != nil || parsed.Query().Get("node") != "auto" {
+					t.Fatalf("%s icon_url=%q err=%v, want node=auto", target, tok.IconURL, err)
+				}
+				foundIcon = true
+			}
+		}
+		if !foundIcon {
+			t.Fatalf("%s did not return bridged token icon URL: %+v", target, payload.Tokens)
+		}
+	}
+}

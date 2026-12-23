@@ -65,7 +65,7 @@ describe('bounded token holder page', () => {
     expect(rows[1].querySelector('.holder-total')?.getAttribute('title')).toBe('900719925474099312345678901')
     expect(rows[2].textContent).toContain('Protocol account')
     expect(rows[2].querySelector('a')).toBeNull()
-    expect(rows[0].querySelector('a')?.getAttribute('href')).toBe(`#address/${alice}?node=node%3A19000`)
+    expect(rows[0].querySelector('a')?.getAttribute('href')).toBe(`/address/${alice}?node=node%3A19000`)
     expect(root.textContent).toContain('Indexed height #200')
     expect(root.textContent).toContain('challenge contributions')
     expect(mocks.token).toHaveBeenCalledExactlyOnceWith('node:19000', 'FB', { signal: expect.any(AbortSignal) })

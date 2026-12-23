@@ -7,6 +7,7 @@ import { normalizeDexAccountAddress } from '../dexAccountAddress'
 import { sendWalletTransaction, wallet, walletAvailable } from '../walletStore'
 import { assetDisplayLabel, assetPairDisplayLabelForKey, assetPairIdentityForKey, formatAssetAmount } from '../assetMetadata'
 import { createSubscriptionTimeout, subscribe, unsubscribe } from '../useWebSocket'
+import { computePopoverPosition } from '../oracleInspect'
 import type { AccountInfo, RentStatus } from '../types'
 import { fetchReferralHistory, type ReferralHistoryRecord } from '../api'
 import {
@@ -288,8 +289,91 @@ watch(() => [wallet.connected, wallet.address, props.node], () => {
   bindResult.value = ''
   loadInfo()
 }, { immediate: true })
+                                                              
+const activePop = ref<'' | 'rent' | 'invitees'>('')
+const popPinned = ref(false)
+const popAnchor = ref<HTMLElement | null>(null)
+const popEl = ref<HTMLElement | null>(null)
+const popPos = ref({ left: 8, top: 8 })
+let popCloseTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearPopTimer() {
+  if (popCloseTimer !== undefined) { clearTimeout(popCloseTimer); popCloseTimer = undefined }
+}
+function closePop() {
+  clearPopTimer(); activePop.value = ''; popPinned.value = false; popAnchor.value = null
+}
+function schedulePopClose() {
+  clearPopTimer()
+  if (popPinned.value) return
+  popCloseTimer = setTimeout(() => { popCloseTimer = undefined; if (!popPinned.value) closePop() }, 180)
+}
+function positionPop() {
+  const a = popAnchor.value
+  if (!a || !activePop.value || typeof window === 'undefined') return
+  if (!document.contains(a)) return closePop()
+  const r = a.getBoundingClientRect()
+  const pr = popEl.value?.getBoundingClientRect()
+  const p = computePopoverPosition(
+    { left: r.left, top: r.top, bottom: r.bottom, width: r.width },
+    pr?.width || Math.min(540, window.innerWidth - 16),
+    pr?.height || 280,
+    window.innerWidth,
+    window.innerHeight,
+  )
+  popPos.value = { left: p.left, top: p.top }
+}
+function openPop(kind: 'rent' | 'invitees', e: Event, pin: boolean) {
+  const el = e.currentTarget as HTMLElement | null
+  if (!el) return
+  clearPopTimer()
+  if (pin && popPinned.value && activePop.value === kind) return closePop()
+  if (!pin && popPinned.value && activePop.value && activePop.value !== kind) return
+  activePop.value = kind
+  popAnchor.value = el
+  if (pin) popPinned.value = true
+  requestAnimationFrame(positionPop)
+}
+function onPopDocPointerDown(e: PointerEvent) {
+  if (!activePop.value) return
+  const t = e.target as Node | null
+  if (t && (popEl.value?.contains(t) || popAnchor.value?.contains(t))) return
+  closePop()
+}
+function onPopDocKeyDown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && activePop.value) closePop()
+}
+function onPopViewportChange(e: Event) {
+  if (!activePop.value) return
+  if (e.type === 'scroll' && popEl.value && e.target instanceof Node && popEl.value.contains(e.target)) return
+  if (popPinned.value) positionPop()
+  else closePop()
+}
+watch(activePop, (val, oldVal) => {
+  if (typeof window === 'undefined') return
+  if (val && !oldVal) {
+    document.addEventListener('pointerdown', onPopDocPointerDown)
+    document.addEventListener('keydown', onPopDocKeyDown)
+    window.addEventListener('resize', onPopViewportChange)
+    window.addEventListener('scroll', onPopViewportChange, true)
+  } else if (!val && oldVal) {
+    document.removeEventListener('pointerdown', onPopDocPointerDown)
+    document.removeEventListener('keydown', onPopDocKeyDown)
+    window.removeEventListener('resize', onPopViewportChange)
+    window.removeEventListener('scroll', onPopViewportChange, true)
+  }
+})
+watch(() => [wallet.connected, wallet.address, props.node], closePop)
+
 onUnmounted(() => {
   disposed = true
+  closePop()
+  if (typeof window !== 'undefined') {
+    document.removeEventListener('pointerdown', onPopDocPointerDown)
+    document.removeEventListener('keydown', onPopDocKeyDown)
+    window.removeEventListener('resize', onPopViewportChange)
+    window.removeEventListener('scroll', onPopViewportChange, true)
+  }
   unsubscribe('referral', onReferralPush)
   referralSubscriptionTimeout.clear()
   resetReferralHistory(false)
@@ -354,7 +438,7 @@ const rentRecycleAccount = computed(() => rentStatus.value?.recycle_account || R
 const rentExemptHolding = computed(() => {
   const st = rentStatus.value
   if (!st?.exempt_asset || !st.exempt_asset_min) return ''
-  const label = assetDisplayLabel(st.exempt_asset) || '创世资产'
+  const label = assetDisplayLabel(st.exempt_asset) || t('stateRent.genesisAssetFallback')
   return `${formatBalance(st.exempt_asset_total, st.exempt_asset)} ${label} ≥ ${formatBalance(st.exempt_asset_min, st.exempt_asset)} ${label}`
 })
 
@@ -371,109 +455,55 @@ function rentDisplayState(status?: RentStatus): string {
 const rentDisplayStateKey = computed(() => rentDisplayState(rentStatus.value))
 
 const rentStateMeta = computed(() => {
-  if (!accountExists.value) return { label: '已清理 / 当前不存在', cls: 'bad' }
-  if (rentUnmanaged.value) return { label: '不纳入租金', cls: 'muted' }
-  if (!rentManaged.value) return { label: rentStatus.value ? '状态未知' : '读取中', cls: 'muted' }
+  if (!accountExists.value) return { label: t('stateRent.statusAbsent'), cls: 'bad' }
+  if (rentUnmanaged.value) return { label: t('stateRent.statusUnmanaged'), cls: 'muted' }
+  if (!rentManaged.value) return { label: t(rentStatus.value ? 'stateRent.statusUnknown' : 'stateRent.statusLoading'), cls: 'muted' }
   const state = rentDisplayStateKey.value
-  if (state === 'exempt') return { label: '免租', cls: 'good' }
-  if (state === 'renting') return { label: '收租中', cls: 'warn' }
-  if (state === 'needs_funding') return { label: '需要补租', cls: 'bad' }
-  if (state === 'deferred') return { label: '等待续办', cls: 'bad' }
-  if (state === 'sweeping') return { label: '清理中', cls: 'bad' }
-  return { label: '状态未知', cls: 'muted' }
+  if (state === 'exempt') return { label: t('stateRent.statusExempt'), cls: 'good' }
+  if (state === 'renting') return { label: t('stateRent.statusRenting'), cls: 'warn' }
+  if (state === 'needs_funding') return { label: t('stateRent.statusNeedsFunding'), cls: 'bad' }
+  if (state === 'deferred') return { label: t('stateRent.statusDeferred'), cls: 'bad' }
+  if (state === 'sweeping') return { label: t('stateRent.statusSweeping'), cls: 'bad' }
+  return { label: t('stateRent.statusUnknown'), cls: 'muted' }
 })
 
 const rentExpiryLabel = computed(() => {
   const st = rentStatus.value
-  if (!st?.managed || st.state === 'exempt') return '无到期高度'
-  if (!st.expire_height) return '等待链上计算'
-  const left = st.blocks_remaining || 0
+  if (!st?.managed || st.state === 'exempt') return t('stateRent.expiryNone')
+  if (!st.expire_height) return t('stateRent.expiryPending')
   if (rentDisplayState(st) !== 'renting') return `#${st.expire_height}`
-  return `#${st.expire_height} / 剩余 ${left} 块`
+  return t('stateRent.expiryBlocksLeft', { height: st.expire_height, blocks: st.blocks_remaining || 0 })
 })
 
 const rentWorkLabel = computed(() => {
   const work = rentStatus.value?.work
   if (!work?.next_action_height) return ''
-  return `下一次处理 #${work.next_action_height}${work.phase ? ` / ${work.phase}` : ''}`
+  return `${t('stateRent.nextActionLabel')} #${work.next_action_height}${work.phase ? ` / ${work.phase}` : ''}`
 })
 
 const rentNotice = computed(() => {
-  if (!accountExists.value) return '当前节点没有这个地址的实时账户状态。它可能从未激活，也可能已因租金不足被清理；出现 RENT_SWEEP 活动即可确认后者。'
+  if (!accountExists.value) return t('stateRent.absentNotice')
   const st = rentStatus.value
-  if (!st) return '正在读取链上租金状态。名义 FB 达到 10 FB，或任一创世资产达到各自门槛，即可免租。'
-  if (rentUnmanaged.value) return '该账户当前不参与租金计算。'
-  if (!st.managed) return '链上返回了未知租金状态。'
+  if (!st) return t('stateRent.loadingNotice')
+  if (rentUnmanaged.value) return t('stateRent.unmanagedNotice')
+  if (!st.managed) return t('stateRent.unknownNotice')
   const state = rentDisplayState(st)
-  if (state === 'exempt') return '账户资产已达到免租门槛；既往租金已经结清，当前没有新增租金。'
-  if (state === 'renting') return `当前数值投影到查询高度 #${st.as_of_height}，账户仍在正常租期内。`
-  if (state === 'needs_funding') return `账面可用 FB 无法覆盖累计租金与续租缓冲，还需补入 ${formatBalance(st.required_funding_fb, FB_ASSET_ID)} FB；结清前不能继续主动花费。`
-  if (state === 'deferred') return `自动补租或清理已达到本块工作上限，将在 #${st.work?.next_action_height || st.as_of_height + 1} 继续，期间账户仍不可主动花费。`
-  if (state === 'sweeping') return '账户正在分批清理，清理期间没有可花余额；剩余资产会转入协议回收账户。'
-  return st.warning || '链上返回了未知租金状态。'
+  if (state === 'exempt') return t('stateRent.exemptNotice')
+  if (state === 'renting') return t('stateRent.rentingNotice', { height: st.as_of_height })
+  if (state === 'needs_funding') return t('stateRent.needsFundingNotice', { amount: formatBalance(st.required_funding_fb, FB_ASSET_ID) })
+  if (state === 'deferred') return t('stateRent.deferredNotice', { height: st.work?.next_action_height || st.as_of_height + 1 })
+  if (state === 'sweeping') return t('stateRent.sweepingNotice')
+  return st.warning || t('stateRent.unknownNotice')
 })
+
+const rentNeedsAttention = computed(() =>
+  !accountExists.value || (rentManaged.value && rentDisplayStateKey.value !== 'exempt'),
+)
+watch(rentNeedsAttention, closePop)
 </script>
 
 <template>
   <div class="profile-panel">
-    <section class="rent-panel">
-      <div class="rent-head">
-        <div>
-          <div class="rent-kicker">STATE RENT</div>
-          <h3>账户租金安全</h3>
-        </div>
-        <span data-testid="rent-state" :class="['rent-status', rentStateMeta.cls]">{{ rentStateMeta.label }}</span>
-      </div>
-      <p v-if="!accountExists" data-testid="account-absent" class="rent-notice">{{ rentNotice }}</p>
-      <div v-if="rentManaged || rentUnmanaged" class="rent-grid" :class="{ 'rent-grid-compact': rentUnmanaged }">
-        <div class="rent-metric primary">
-          <span class="k">账面可用 FB（已落账）</span>
-          <span data-testid="rent-available" class="v"><FlashNumber :raw="rentAvailableRaw" :text="rentAvailableRaw ? formatBalance(rentAvailableRaw, FB_ASSET_ID) + ' FB' : '—'" /></span>
-        </div>
-        <div v-if="rentManaged" class="rent-metric">
-          <span class="k">预计可花 FB（按查询高度，未落账）</span>
-          <span data-testid="rent-spendable" class="v">{{ formatBalance(rentSpendableRaw, FB_ASSET_ID) }} FB</span>
-        </div>
-        <div v-if="rentManaged" class="rent-metric">
-          <span class="k">待结租 FB（未落账）</span>
-          <span data-testid="rent-pending" class="v">{{ formatBalance(rentPendingRaw, FB_ASSET_ID) }} FB</span>
-        </div>
-        <div v-if="rentManaged" :class="['rent-metric', { danger: rentUnpaidRaw !== '0' }]">
-          <span class="k">扣除账面 FB 后未付</span>
-          <span data-testid="rent-unpaid" class="v"><FlashNumber :raw="rentUnpaidRaw" :text="formatBalance(rentUnpaidRaw, FB_ASSET_ID)" /> FB</span>
-        </div>
-        <div v-if="rentManaged" :class="['rent-metric', { danger: rentRequiredFundingRaw !== '0' }]">
-          <span class="k">还需补入</span>
-          <span data-testid="rent-required" class="v"><FlashNumber :raw="rentRequiredFundingRaw" :text="formatBalance(rentRequiredFundingRaw, FB_ASSET_ID)" /> FB</span>
-        </div>
-        <div class="rent-metric">
-          <span class="k">总 FB 资产</span>
-          <span data-testid="rent-total" class="v"><FlashNumber :raw="rentNominalRaw" :text="rentNominalRaw ? formatBalance(rentNominalRaw, FB_ASSET_ID) + ' FB' : '—'" /></span>
-        </div>
-        <div v-if="rentManaged" class="rent-metric">
-          <span class="k">每区块租金</span>
-          <span class="v">{{ formatBalance(rentPerBlockRaw, FB_ASSET_ID) }} FB</span>
-        </div>
-        <div v-if="rentManaged" class="rent-metric">
-          <span class="k">计算截止高度</span>
-          <span data-testid="rent-as-of" class="v">#{{ rentStatus?.as_of_height ?? '—' }}</span>
-        </div>
-      </div>
-      <div v-if="rentManaged" class="rent-split">
-        <span>回收高度 {{ rentExpiryLabel }}</span>
-        <span>免租条件 {{ formatBalance(rentExemptMinRaw, FB_ASSET_ID) }} FB / 创世资产达标</span>
-        <span>余额桶 {{ formatBalance(rentBalanceBucketsRaw, FB_ASSET_ID) }} FB</span>
-        <span>归属索引 {{ formatBalance(rentIndexedClaimsRaw, FB_ASSET_ID) }} FB</span>
-        <span>新地址激活费 {{ formatBalance(rentActivationFeeRaw, FB_ASSET_ID) }} FB</span>
-        <span v-if="rentWorkLabel">{{ rentWorkLabel }}</span>
-      </div>
-      <template v-if="rentManaged">
-        <p v-if="rentExemptHolding" class="rent-notice" :title="rentStatus?.exempt_asset">已达标：{{ rentExemptHolding }}</p>
-        <p class="rent-notice">15 种创世资产各设固定数量门槛（约 10U），同一资产包含可用、冻结及实际押金，不同资产不合计。</p>
-        <p class="rent-notice">查询高度每增长一块，只会更新预计可花 FB 与待结租 FB 的投影；账面可用 FB 不会逐块写入。账户发生资金操作或到达租金处理高度时，才会把待结租金额落账。</p>
-      </template>
-      <p v-if="accountExists" class="rent-notice">{{ rentNotice }}<template v-if="rentManaged"> 回收账户：<code>{{ rentRecycleAccount }}</code></template></p>
-    </section>
                             
     <div v-if="!wallet.connected" class="ref-empty">
       <div class="ref-empty-icon">
@@ -484,7 +514,8 @@ const rentNotice = computed(() => {
 
     <template v-else>
       <div v-if="accountLoadError" class="load-error-banner">{{ accountLoadError }}</div>
-                                            
+
+                                                             
       <section class="identity">
         <div class="identity-main">
           <div class="avatar"></div>
@@ -519,15 +550,161 @@ const rentNotice = computed(() => {
             <span class="v amber"><FlashNumber :raw="account.unclaimed_reward" :text="formatBalance(account.unclaimed_reward, FB_ASSET_ID)" /></span>
           </div>
         </div>
+
+                                                                                           
+        <div v-if="!rentNeedsAttention" class="rent-compact-bar">
+          <div class="rent-compact-metrics">
+            <span data-testid="rent-state" :class="['rent-status', rentStateMeta.cls]">{{ rentStateMeta.label }}</span>
+            <span v-if="rentManaged || rentUnmanaged" class="rc-item">
+              <span class="rc-k">{{ t('stateRent.compactAvailable') }}</span>
+              <span data-testid="rent-available" class="rc-v primary"><FlashNumber :raw="rentAvailableRaw" :text="rentAvailableRaw ? formatBalance(rentAvailableRaw, FB_ASSET_ID) + ' FB' : '—'" /></span>
+            </span>
+            <span v-if="rentManaged || rentUnmanaged" class="rc-item">
+              <span class="rc-k">{{ t('stateRent.compactTotal') }}</span>
+              <span data-testid="rent-total" class="rc-v"><FlashNumber :raw="rentNominalRaw" :text="rentNominalRaw ? formatBalance(rentNominalRaw, FB_ASSET_ID) + ' FB' : '—'" /></span>
+            </span>
+            <span v-if="rentManaged && rentExemptHolding" class="rc-exempt-hint" :title="rentStatus?.exempt_asset">{{ t('stateRent.qualifyingShortPrefix', { holding: rentExemptHolding }) }}</span>
+          </div>
+          <button
+            v-if="rentManaged"
+            type="button"
+            class="pop-trigger-btn"
+            :class="{ active: activePop === 'rent' }"
+            :aria-expanded="activePop === 'rent'"
+            data-testid="rent-detail-trigger"
+            @mouseenter="openPop('rent', $event, false)"
+            @mouseleave="schedulePopClose"
+            @focus="openPop('rent', $event, false)"
+            @click="openPop('rent', $event, true)"
+          >{{ t('stateRent.detailTrigger') }} ▾</button>
+        </div>
       </section>
 
-                                      
-      <div class="grid">
+                                                                                                      
+      <section v-if="rentNeedsAttention" class="rent-panel">
+        <div class="rent-head">
+          <div>
+            <div class="rent-kicker">STATE RENT</div>
+            <h3>{{ t('stateRent.title') }}</h3>
+          </div>
+          <span data-testid="rent-state" :class="['rent-status', rentStateMeta.cls]">{{ rentStateMeta.label }}</span>
+        </div>
+        <p v-if="!accountExists" data-testid="account-absent" class="rent-notice">{{ rentNotice }}</p>
+        <div v-if="rentManaged" class="rent-grid">
+          <div class="rent-metric primary">
+            <span class="k">{{ t('stateRent.availableLabel') }}</span>
+            <span data-testid="rent-available" class="v"><FlashNumber :raw="rentAvailableRaw" :text="rentAvailableRaw ? formatBalance(rentAvailableRaw, FB_ASSET_ID) + ' FB' : '—'" /></span>
+          </div>
+          <div class="rent-metric">
+            <span class="k">{{ t('stateRent.spendableAtHeightLabel') }}</span>
+            <span data-testid="rent-spendable" class="v">{{ formatBalance(rentSpendableRaw, FB_ASSET_ID) }} FB</span>
+          </div>
+          <div class="rent-metric">
+            <span class="k">{{ t('stateRent.pendingLabel') }}</span>
+            <span data-testid="rent-pending" class="v">{{ formatBalance(rentPendingRaw, FB_ASSET_ID) }} FB</span>
+          </div>
+          <div :class="['rent-metric', { danger: rentUnpaidRaw !== '0' }]">
+            <span class="k">{{ t('stateRent.unpaidLabel') }}</span>
+            <span data-testid="rent-unpaid" class="v"><FlashNumber :raw="rentUnpaidRaw" :text="formatBalance(rentUnpaidRaw, FB_ASSET_ID)" /> FB</span>
+          </div>
+          <div :class="['rent-metric', { danger: rentRequiredFundingRaw !== '0' }]">
+            <span class="k">{{ t('stateRent.requiredLabel') }}</span>
+            <span data-testid="rent-required" class="v"><FlashNumber :raw="rentRequiredFundingRaw" :text="formatBalance(rentRequiredFundingRaw, FB_ASSET_ID)" /> FB</span>
+          </div>
+          <div class="rent-metric">
+            <span class="k">{{ t('stateRent.totalLabel') }}</span>
+            <span data-testid="rent-total" class="v"><FlashNumber :raw="rentNominalRaw" :text="rentNominalRaw ? formatBalance(rentNominalRaw, FB_ASSET_ID) + ' FB' : '—'" /></span>
+          </div>
+          <div class="rent-metric">
+            <span class="k">{{ t('stateRent.perBlockLabel') }}</span>
+            <span class="v">{{ formatBalance(rentPerBlockRaw, FB_ASSET_ID) }} FB</span>
+          </div>
+          <div class="rent-metric">
+            <span class="k">{{ t('stateRent.projectedAtLabel') }}</span>
+            <span data-testid="rent-as-of" class="v">#{{ rentStatus?.as_of_height ?? '—' }}</span>
+          </div>
+        </div>
+        <div v-if="rentManaged" class="rent-split">
+          <span>{{ t('stateRent.recycleHeightLabel') }} {{ rentExpiryLabel }}</span>
+          <span>{{ t('stateRent.exemptionLabel') }} {{ t('stateRent.exemptionShort', { amount: formatBalance(rentExemptMinRaw, FB_ASSET_ID) }) }}</span>
+          <span>{{ t('stateRent.balanceBucketsLabel') }} {{ formatBalance(rentBalanceBucketsRaw, FB_ASSET_ID) }} FB</span>
+          <span>{{ t('stateRent.indexedClaimsLabel') }} {{ formatBalance(rentIndexedClaimsRaw, FB_ASSET_ID) }} FB</span>
+          <span>{{ t('stateRent.activationFeeLabel') }} {{ formatBalance(rentActivationFeeRaw, FB_ASSET_ID) }} FB</span>
+          <span v-if="rentWorkLabel">{{ rentWorkLabel }}</span>
+        </div>
+        <template v-if="rentManaged">
+          <p v-if="rentExemptHolding" class="rent-notice" :title="rentStatus?.exempt_asset">{{ t('stateRent.qualifyingPrefix', { holding: rentExemptHolding }) }}</p>
+          <p class="rent-notice">{{ t('stateRent.exemptionTooltip') }}</p>
+          <p class="rent-notice">{{ t('stateRent.projectionNotice') }}</p>
+        </template>
+        <p v-if="accountExists" class="rent-notice">{{ rentNotice }}<template v-if="rentManaged"> {{ t('stateRent.recycleAccountLabel') }} <code>{{ rentRecycleAccount }}</code></template></p>
+      </section>
 
+                                                                    
+      <section class="invite-hero" data-testid="invite-hero">
+        <div class="invite-hero-head">
+          <div class="invite-hero-title">
+            <span class="invite-icon-badge" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            </span>
+            <div>
+              <h3>{{ t('referral.inviteLink') }}</h3>
+              <p class="invite-hero-sub">{{ locale.startsWith('zh') ? '分享专属链接，好友交易持续享受手续费折扣与返佣' : 'Share your link so friends get fee discounts while you earn rebates' }}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            class="invitee-pop-btn mono"
+            :class="{ active: activePop === 'invitees' }"
+            :aria-expanded="activePop === 'invitees'"
+            data-testid="invitees-pop-trigger"
+            @mouseenter="openPop('invitees', $event, false)"
+            @mouseleave="schedulePopClose"
+            @focus="openPop('invitees', $event, false)"
+            @click="openPop('invitees', $event, true)"
+          >{{ invitees.length }}{{ inviteesHasMore ? '+' : '' }} {{ t('referral.myInvitees') }} ▾</button>
+        </div>
+
+        <div class="invite-hero-bar">
+          <code class="invite-hero-url mono" :title="inviteLink">{{ inviteLink }}</code>
+          <button type="button" class="btn btn-primary invite-copy-btn" data-testid="invite-copy-btn" @click="copyLink">
+            <svg v-if="!copied" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+            {{ copied ? t('referral.copied') : t('referral.copy') }}
+          </button>
+        </div>
+
+        <div :class="['settings-strip invite-hero-strip', { 'settings-strip-single': showRegistrationOnly }]" data-testid="settings-strip">
+          <div v-if="!showRegistrationOnly" class="mini-card compact-sub" data-testid="miner-endpoint-card">
+            <div class="mh">
+              <span class="mh-title">{{ t('referral.endpointTitle') }}</span>
+              <span class="tiny">{{ currentEndpoint ? t('referral.endpointCurrent') : t('referral.endpointEmpty') }}</span>
+            </div>
+            <code v-if="currentEndpoint" class="ref-addr">{{ currentEndpoint }}</code>
+          </div>
+
+          <div class="mini-card compact-sub" data-testid="referrer-card">
+            <div class="mh">
+              <span class="mh-title">{{ t('referral.myReferrer') }}</span>
+              <span v-if="!referrer" class="tiny">{{ t('referral.unbound') }}</span>
+              <span v-else class="mini-chip small"><span class="bullet"></span>{{ t('referral.bound') }}</span>
+            </div>
+            <div v-if="referrer" class="ref-bound">
+              <code class="ref-addr">{{ shortAddr(referrer) }}</code>
+            </div>
+            <div v-else class="inline-form">
+              <input v-model="referrerInput" class="input sm" :placeholder="t('referral.local20ReferrerPlaceholder')" />
+              <button class="btn btn-ghost sm" @click="bindReferrer" :disabled="bindLoading">{{ bindLoading ? t('referral.binding') : t('referral.bind') }}</button>
+            </div>
+            <p v-if="bindResult" class="stake-result sm" :class="{ error: bindResult.startsWith(t('referral.error')) }">{{ bindResult }}</p>
+          </div>
+        </div>
+      </section>
+
+                                                                              
+      <div class="grid">
                             
         <div class="col">
-
-                                                              
           <section class="card">
             <div class="card-head">
               <div class="card-title">
@@ -558,11 +735,11 @@ const rentNotice = computed(() => {
                       </tr></thead>
                       <tbody>
                         <tr v-for="r in discountRecords" :key="r.tx_id">
-                          <td><span class="pair" :title="r.pair">{{ assetPairDisplayLabelForKey(r.pair) }}</span></td>
-                          <td>{{ formatPairQuoteAmount(r, 'notional') }}</td>
-                          <td>{{ formatPairQuoteAmount(r, 'full_fee') }}</td>
-                          <td class="green">{{ formatPairQuoteAmount(r, 'actual_fee') }}</td>
-                          <td>{{ r.height }}</td>
+                          <td :data-label="t('referral.pair')"><span class="pair" :title="r.pair">{{ assetPairDisplayLabelForKey(r.pair) }}</span></td>
+                          <td :data-label="t('referral.notional')">{{ formatPairQuoteAmount(r, 'notional') }}</td>
+                          <td :data-label="t('referral.fullFee')">{{ formatPairQuoteAmount(r, 'full_fee') }}</td>
+                          <td class="green" :data-label="t('referral.actualFee')">{{ formatPairQuoteAmount(r, 'actual_fee') }}</td>
+                          <td :data-label="t('referral.blockHeight')">{{ r.height }}</td>
                         </tr>
                       </tbody>
                     </table>
@@ -576,7 +753,7 @@ const rentNotice = computed(() => {
               </template>
             </div>
 
-                                                      
+                                
             <div v-show="detailTab==='rebates'">
               <div class="rebate-summary">
                 <div class="rebate-stat">
@@ -606,11 +783,11 @@ const rentNotice = computed(() => {
                       </tr></thead>
                       <tbody>
                         <tr v-for="r in rebateRecords" :key="`${r.tx_id}:${r.trader || ''}`">
-                          <td><code>{{ shortAddr(r.trader) }}</code></td>
-                          <td><span class="pair" :title="r.pair">{{ assetPairDisplayLabelForKey(r.pair) }}</span></td>
-                          <td>{{ formatPairQuoteAmount(r, 'notional') }}</td>
-                          <td class="accent">{{ formatPairQuoteAmount(r, 'referrer_rebate') }}</td>
-                          <td>{{ r.height }}</td>
+                          <td :data-label="t('referral.trader')"><code>{{ shortAddr(r.trader) }}</code></td>
+                          <td :data-label="t('referral.pair')"><span class="pair" :title="r.pair">{{ assetPairDisplayLabelForKey(r.pair) }}</span></td>
+                          <td :data-label="t('referral.notional')">{{ formatPairQuoteAmount(r, 'notional') }}</td>
+                          <td class="accent" :data-label="t('referral.rebateAmount')">{{ formatPairQuoteAmount(r, 'referrer_rebate') }}</td>
+                          <td :data-label="t('referral.blockHeight')">{{ r.height }}</td>
                         </tr>
                       </tbody>
                     </table>
@@ -626,12 +803,10 @@ const rentNotice = computed(() => {
           </section>
         </div>
 
-                             
+                                              
         <div class="col">
-
-                              
           <section class="card stake-card">
-            <div class="card-head">
+            <div class="card-head compact-head">
               <div class="card-title green">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 12l10 5 10-5"/></svg>
                 {{ t('referral.stakeTitle') }}
@@ -639,109 +814,104 @@ const rentNotice = computed(() => {
               <span v-if="minerStateLabel" :class="['stake-pill', minerStateClass]">{{ minerStateLabel }}</span>
             </div>
 
-            <p class="stake-warning info">{{ t('referral.local20NodeManaged') }}</p>
-            <p v-if="showRegistrationOnly" class="stake-warning info" data-testid="stake-registration-warning">
+            <p class="stake-note">{{ t('referral.local20NodeManaged') }}</p>
+            <p v-if="showRegistrationOnly" class="stake-note muted-line" data-testid="stake-registration-warning">
               {{ t('referral.stakeNeedsRegistration') }}
-              <a class="stake-registration-link" data-testid="stake-registration-guide" href="#docs_center/node-mining-deploy-join">{{ t('referral.stakeOpenQuickDeployment') }}</a>
+              <a class="stake-registration-link" data-testid="stake-registration-guide" href="/docs_center/node-mining-deploy-join">{{ t('referral.stakeOpenQuickDeployment') }}</a>
             </p>
 
             <template v-else>
-            <div class="stake-big">
-              <div>
-                <div class="k">{{ t('referral.stakeCurrent') }}</div>
-                <div class="stake-num-row">
-                  <span class="n"><FlashNumber :raw="minerLockedBalance" :text="formatBalance(minerLockedBalance, FB_ASSET_ID)" /></span>
-                  <span class="u">FB</span>
+              <div class="stake-big">
+                <div>
+                  <div class="k">{{ t('referral.stakeCurrent') }}</div>
+                  <div class="stake-num-row">
+                    <span class="n"><FlashNumber :raw="minerLockedBalance" :text="formatBalance(minerLockedBalance, FB_ASSET_ID)" /></span>
+                    <span class="u">FB</span>
+                  </div>
+                </div>
+                <div v-if="minerExitHeight" class="stake-exit">
+                  <div class="k">{{ t('referral.stakeExitHeight') }}</div>
+                  <div class="mono exit">#{{ minerExitHeight }}</div>
                 </div>
               </div>
-              <div v-if="minerExitHeight" class="stake-exit">
-                <div class="k">{{ t('referral.stakeExitHeight') }}</div>
-                <div class="mono exit">#{{ minerExitHeight }}</div>
+
+              <div class="stake-split">
+                <div class="split-cell"><div class="k">Mining</div><div class="v mining"><FlashNumber :raw="fbMining" :text="formatBalance(fbMining, FB_ASSET_ID)" /></div></div>
+                <div class="split-cell"><div class="k">Witness</div><div class="v witness"><FlashNumber :raw="fbWitness" :text="formatBalance(fbWitness, FB_ASSET_ID)" /></div></div>
+                <div class="split-cell"><div class="k">Order</div><div class="v order"><FlashNumber :raw="fbOrder" :text="formatBalance(fbOrder, FB_ASSET_ID)" /></div></div>
               </div>
-            </div>
 
-            <div class="stake-split">
-              <div class="split-cell"><div class="k">Mining</div><div class="v mining"><FlashNumber :raw="fbMining" :text="formatBalance(fbMining, FB_ASSET_ID)" /></div></div>
-              <div class="split-cell"><div class="k">Witness</div><div class="v witness"><FlashNumber :raw="fbWitness" :text="formatBalance(fbWitness, FB_ASSET_ID)" /></div></div>
-              <div class="split-cell"><div class="k">Order</div><div class="v order"><FlashNumber :raw="fbOrder" :text="formatBalance(fbOrder, FB_ASSET_ID)" /></div></div>
-            </div>
-
-                                             
-            <div v-if="hasBoundRewardAddress" class="stake-bind" data-testid="stake-bound-reward-address">
-              <div class="bind-row">
-                <span class="lbl">{{ t('referral.rewardAddr') }}</span>
-                <code class="val mono">{{ shortAddr(account?.reward_address?.trim()) }}</code>
+              <div v-if="hasBoundRewardAddress" class="stake-bind" data-testid="stake-bound-reward-address">
+                <div class="bind-row">
+                  <span class="lbl">{{ t('referral.rewardAddr') }}</span>
+                  <code class="val mono">{{ shortAddr(account?.reward_address?.trim()) }}</code>
+                </div>
               </div>
-            </div>
-
-
             </template>
           </section>
-
-                                                         
-          <div :class="['settings-strip', { 'settings-strip-single': showRegistrationOnly }]" data-testid="settings-strip">
-                             
-            <div v-if="!showRegistrationOnly" class="mini-card" data-testid="miner-endpoint-card">
-              <div class="mh">
-                <span class="mh-title">{{ t('referral.endpointTitle') }}</span>
-                <span class="tiny">{{ currentEndpoint ? t('referral.endpointCurrent') : t('referral.endpointEmpty') }}</span>
-              </div>
-              <code v-if="currentEndpoint" class="ref-addr">{{ currentEndpoint }}</code>
-            </div>
-
-                                
-            <div class="mini-card" data-testid="referrer-card">
-              <div class="mh">
-                <span class="mh-title">{{ t('referral.myReferrer') }}</span>
-                <span v-if="!referrer" class="tiny">未绑定</span>
-                <span v-else class="mini-chip small"><span class="bullet"></span>已绑定</span>
-              </div>
-              <div v-if="referrer" class="ref-bound">
-                <code class="ref-addr">{{ shortAddr(referrer) }}</code>
-              </div>
-              <div v-else class="inline-form">
-                <input v-model="referrerInput" class="input sm" :placeholder="t('referral.local20ReferrerPlaceholder')" />
-                <button class="btn btn-primary sm" @click="bindReferrer" :disabled="bindLoading">{{ bindLoading ? t('referral.binding') : t('referral.bind') }}</button>
-              </div>
-              <p v-if="bindResult" class="stake-result sm" :class="{ error: bindResult.startsWith(t('referral.error')) }">{{ bindResult }}</p>
-            </div>
-          </div>
-
-                                                       
-          <section class="card">
-            <div class="card-head">
-              <div class="card-title">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-                {{ t('referral.inviteLink') }}
-              </div>
-              <span class="tiny mono">{{ invitees.length }}{{ inviteesHasMore ? '+' : '' }} {{ t('referral.myInvitees') }}</span>
-            </div>
-            <div class="inline-form">
-              <code class="invite-text mono">{{ inviteLink }}</code>
-              <button class="btn btn-ghost sm" @click="copyLink">{{ copied ? t('referral.copied') : t('referral.copy') }}</button>
-            </div>
-            <div v-if="loading" class="ref-loading sm">{{ t('referral.loading') }}</div>
-            <div v-else-if="invitees.length === 0" class="ref-empty-list sm">{{ t('referral.noInvitees') }}</div>
-            <div v-else class="invitee-list">
-              <div v-for="addr in invitees" :key="addr" class="invitee-item">
-                <div class="dot"></div>
-                <code>{{ shortAddr(addr) }}</code>
-              </div>
-            </div>
-            <div v-if="inviteesHasMore" class="more-notice">{{ t('referral.moreInvitees') }}</div>
-          </section>
-
         </div>
       </div>
     </template>
+
+                                                                    
+    <Teleport to="body">
+      <div
+        v-if="activePop"
+        ref="popEl"
+        class="ref-popover"
+        role="dialog"
+        :data-testid="activePop === 'rent' ? 'rent-detail-popover' : 'invitees-popover'"
+        :style="{ left: `${popPos.left}px`, top: `${popPos.top}px` }"
+        @mouseenter="clearPopTimer"
+        @mouseleave="schedulePopClose"
+      >
+        <div class="rp-head">
+          <strong>{{ activePop === 'rent' ? t('stateRent.detailTitle') : `${t('referral.myInvitees')} (${invitees.length}${inviteesHasMore ? '+' : ''})` }}</strong>
+          <button type="button" class="rp-close" aria-label="Close" @click="closePop">×</button>
+        </div>
+
+        <template v-if="activePop === 'rent' && rentManaged">
+          <div class="rent-grid rp-grid">
+            <div class="rent-metric"><span class="k">{{ t('stateRent.spendableLabel') }}</span><span data-testid="rent-spendable" class="v">{{ formatBalance(rentSpendableRaw, FB_ASSET_ID) }} FB</span></div>
+            <div class="rent-metric"><span class="k">{{ t('stateRent.pendingLabel') }}</span><span data-testid="rent-pending" class="v">{{ formatBalance(rentPendingRaw, FB_ASSET_ID) }} FB</span></div>
+            <div :class="['rent-metric', { danger: rentUnpaidRaw !== '0' }]"><span class="k">{{ t('stateRent.unpaidLabel') }}</span><span data-testid="rent-unpaid" class="v">{{ formatBalance(rentUnpaidRaw, FB_ASSET_ID) }} FB</span></div>
+            <div :class="['rent-metric', { danger: rentRequiredFundingRaw !== '0' }]"><span class="k">{{ t('stateRent.requiredLabel') }}</span><span data-testid="rent-required" class="v">{{ formatBalance(rentRequiredFundingRaw, FB_ASSET_ID) }} FB</span></div>
+            <div class="rent-metric"><span class="k">{{ t('stateRent.perBlockLabel') }}</span><span class="v">{{ formatBalance(rentPerBlockRaw, FB_ASSET_ID) }} FB</span></div>
+            <div class="rent-metric"><span class="k">{{ t('stateRent.projectedAtLabel') }}</span><span data-testid="rent-as-of" class="v">#{{ rentStatus?.as_of_height ?? '—' }}</span></div>
+          </div>
+          <div class="rent-split rp-split">
+            <span>{{ t('stateRent.recycleHeightLabel') }} {{ rentExpiryLabel }}</span>
+            <span>{{ t('stateRent.exemptionLabel') }} {{ t('stateRent.exemptionShort', { amount: formatBalance(rentExemptMinRaw, FB_ASSET_ID) }) }}</span>
+            <span>{{ t('stateRent.balanceBucketsLabel') }} {{ formatBalance(rentBalanceBucketsRaw, FB_ASSET_ID) }} FB</span>
+            <span>{{ t('stateRent.indexedClaimsLabel') }} {{ formatBalance(rentIndexedClaimsRaw, FB_ASSET_ID) }} FB</span>
+            <span>{{ t('stateRent.activationFeeLabel') }} {{ formatBalance(rentActivationFeeRaw, FB_ASSET_ID) }} FB</span>
+            <span v-if="rentWorkLabel">{{ rentWorkLabel }}</span>
+          </div>
+          <p v-if="rentExemptHolding" class="rp-note" :title="rentStatus?.exempt_asset">{{ t('stateRent.qualifyingPrefix', { holding: rentExemptHolding }) }}</p>
+          <p class="rp-note">{{ t('stateRent.exemptionTooltip') }}</p>
+          <p class="rp-note">{{ t('stateRent.projectionNotice') }}</p>
+          <p class="rp-note">{{ rentNotice }} {{ t('stateRent.recycleAccountLabel') }} <code>{{ rentRecycleAccount }}</code></p>
+        </template>
+
+        <template v-else-if="activePop === 'invitees'">
+          <div v-if="loading" class="ref-loading sm">{{ t('referral.loading') }}</div>
+          <div v-else-if="invitees.length === 0" class="ref-empty-list sm">{{ t('referral.noInvitees') }}</div>
+          <div v-else class="invitee-list">
+            <div v-for="addr in invitees" :key="addr" class="invitee-item">
+              <div class="dot"></div>
+              <code>{{ shortAddr(addr) }}</code>
+            </div>
+          </div>
+          <div v-if="inviteesHasMore" class="more-notice">{{ t('referral.moreInvitees') }}</div>
+        </template>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
-
-.profile-panel { font-family: 'Outfit', sans-serif; width: 100%; color: #e2e8f0; }
-.mono { font-family: 'JetBrains Mono', ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+.profile-panel { font-family: var(--font-main); width: 100%; color: #e2e8f0; }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 
                                          
 .identity {
@@ -831,6 +1001,61 @@ const rentNotice = computed(() => {
 .rent-notice { margin: 10px 0 0; color: #f8fafc; font-size: 12px; line-height: 1.5; }
 .rent-notice code { color: #fbbf24; font-family: 'JetBrains Mono', monospace; word-break: break-all; }
 
+.rent-compact-bar {
+  grid-column: 1 / -1;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+  padding-top: 10px; border-top: 1px solid rgba(148,163,184,0.12);
+}
+.rent-compact-metrics { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; min-width: 0; }
+.rc-item { display: inline-flex; align-items: baseline; gap: 6px; font-size: 12px; }
+.rc-k { color: #94a3b8; font-weight: 600; font-size: 11px; }
+.rc-v { font-family: 'JetBrains Mono', monospace; font-weight: 700; color: #e2e8f0; }
+.rc-v.primary { color: #fbbf24; }
+.rc-exempt-hint { color: #6ee7b7; font-size: 11px; font-weight: 600; }
+.pop-trigger-btn {
+  padding: 4px 10px; border-radius: 7px; border: 1px solid rgba(148,163,184,0.22);
+  background: rgba(15,23,42,0.55); color: #cbd5e1; font-size: 11px; font-weight: 700; cursor: pointer;
+}
+.pop-trigger-btn:hover, .pop-trigger-btn.active { border-color: #818cf8; color: #eef2ff; background: rgba(99,102,241,0.18); }
+
+                                           
+.invite-hero {
+  margin-bottom: 16px; padding: 18px 20px; border-radius: 16px;
+  background: linear-gradient(135deg, rgba(99,102,241,0.16), rgba(16,185,129,0.08) 60%, rgba(13,17,23,0.9));
+  border: 1px solid rgba(129,140,248,0.42);
+  box-shadow: 0 10px 30px rgba(2,6,23,0.42), inset 0 1px 0 rgba(255,255,255,0.06);
+  display: grid; gap: 12px;
+}
+.invite-hero-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+.invite-hero-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.invite-icon-badge {
+  width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: linear-gradient(135deg, rgba(99,102,241,0.38), rgba(16,185,129,0.28));
+  color: #eef2ff; border: 1px solid rgba(165,180,252,0.35);
+}
+.invite-hero-title h3 { margin: 0; font-size: 16px; color: #f8fafc; font-weight: 800; }
+.invite-hero-sub { margin: 2px 0 0; font-size: 12px; color: #cbd5e1; }
+.invitee-pop-btn {
+  padding: 5px 11px; border-radius: 999px; border: 1px solid rgba(16,185,129,0.3);
+  background: rgba(16,185,129,0.1); color: #6ee7b7; font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.invitee-pop-btn:hover, .invitee-pop-btn.active { background: rgba(16,185,129,0.2); border-color: #34d399; color: #ecfdf5; }
+.invite-hero-bar { display: flex; gap: 10px; align-items: stretch; }
+.invite-hero-url {
+  flex: 1; min-width: 0; display: flex; align-items: center;
+  padding: 11px 14px; border-radius: 10px;
+  background: rgba(2,6,23,0.62); border: 1px solid rgba(129,140,248,0.28);
+  color: #eef2ff; font-size: 13px; font-weight: 600;
+  white-space: nowrap; overflow-x: auto; scrollbar-width: thin;
+}
+.invite-copy-btn { padding: 10px 20px; font-size: 13px; border-radius: 10px; box-shadow: 0 4px 14px rgba(99,102,241,0.35); }
+.invite-hero-strip { margin-top: 2px; }
+.compact-sub { background: rgba(2,6,23,0.38); border-color: rgba(255,255,255,0.08); padding: 10px 12px; }
+.compact-head { margin-bottom: 8px; }
+.stake-note { margin: 0; font-size: 12px; color: #94a3b8; line-height: 1.5; }
+.stake-note.muted-line { margin-top: 6px; color: #cbd5e1; }
+
 .grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 @media (max-width: 1280px) {
@@ -838,11 +1063,6 @@ const rentNotice = computed(() => {
   .id-stats { justify-content: flex-start; }
 }
 @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } .identity { grid-template-columns: 1fr; } }
-@media (max-width: 640px) {
-  .id-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-  .id-stat { min-width: 0; }
-  .rent-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
 
                               
 .card {
@@ -1011,4 +1231,143 @@ const rentNotice = computed(() => {
 .ref-loading { color: #64748b; font-size: 12px; text-align: center; padding: 16px; }
 .ref-loading.sm { padding: 8px; font-size: 11px; }
 .empty-state-mini { text-align: center; padding: 16px 0; color: #334155; font-size: 12px; }
+
+@media (max-width: 768px) {
+  .rent-panel { margin-bottom: 10px; padding: 10px; border-radius: 10px; }
+  .rent-head { gap: 8px; margin-bottom: 8px; }
+  .rent-kicker { display: none; }
+  .rent-head h3 { font-size: 14px; }
+  .rent-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 9px;
+    overflow: hidden;
+  }
+  .rent-metric { border: 0; border-radius: 0; padding: 6px 8px; background: rgba(13, 17, 23, 0.72); }
+  .rent-metric.primary { background: rgba(251, 191, 36, 0.08); }
+  .rent-metric.danger { background: rgba(239, 68, 68, 0.1); }
+  .rent-grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .rent-metric .k { font-size: 9px; margin-bottom: 2px; }
+  .rent-metric .v { font-size: 11px; }
+  .rent-metric.primary .v { font-size: 13px; }
+  .rent-split { gap: 5px; margin-top: 7px; }
+  .rent-split span { font-size: 10px; padding: 3px 6px; }
+  .rent-notice { margin-top: 7px; font-size: 11px; line-height: 1.4; }
+  .identity { padding: 10px; border-radius: 10px; gap: 8px; margin-bottom: 10px; }
+  .identity-main { gap: 9px; }
+  .avatar { width: 28px; height: 28px; border-radius: 8px; }
+  .id-label { font-size: 10px; margin-bottom: 1px; }
+  .id-addr { font-size: 12px; gap: 6px; }
+  .id-addr > span { min-width: 0; overflow-wrap: anywhere; word-break: break-all; }
+  .id-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
+  .id-stat { min-width: 0; gap: 1px; }
+  .id-stat .k { font-size: 10px; }
+  .id-stat .v { font-size: 12px; }
+  .grid, .col { gap: 8px; }
+  .card { padding: 10px; border-radius: 10px; }
+  .card-head { flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .tabs { width: 100%; }
+  .tab { flex: 1; justify-content: center; min-height: 30px; padding: 4px 8px; }
+  .rebate-summary { gap: 8px; padding: 8px 10px; }
+  .rebate-stat { min-width: 0; }
+  .rebate-stat .v { font-size: 15px; overflow-wrap: anywhere; }
+  .rebate-copy { font-size: 11px; padding-top: 6px; }
+  .stake-big { padding: 4px 0 8px; gap: 8px; }
+  .stake-big .n { font-size: 18px; }
+  .stake-split { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin: 8px 0; }
+  .split-cell { min-width: 0; padding: 6px 7px; }
+  .split-cell .v { font-size: 11px; overflow-wrap: anywhere; }
+  .stake-bind { padding: 6px 8px; margin-bottom: 8px; }
+  .settings-strip { grid-template-columns: 1fr; gap: 8px; }
+  .mini-card { padding: 9px 10px; border-radius: 10px; }
+  .input, .input.sm { font-size: 16px; min-height: 36px; padding: 6px 10px; }
+  .btn, .btn.sm { min-height: 36px; padding: 6px 10px; }
+  .pager-btn { min-width: 32px; min-height: 32px; }
+  .ref-table-wrap { overflow-x: visible; border: 0; border-radius: 0; }
+  .ref-table, .ref-table tbody { display: block; width: 100%; }
+  .ref-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .ref-table tbody { display: flex; flex-direction: column; gap: 6px; }
+  .ref-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px 8px;
+    padding: 8px 10px;
+    border-radius: 9px;
+    background: rgba(15, 23, 42, 0.56);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+  }
+  .ref-table td {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 0;
+    border: 0;
+    white-space: normal;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: 11px;
+  }
+  .ref-table td[data-label]::before {
+    content: attr(data-label);
+    color: #64748b;
+    font-family: 'Outfit', sans-serif;
+    font-size: 9px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .ref-table td:first-child {
+    grid-column: 1 / -1;
+    padding-bottom: 4px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  }
+  .ref-empty { padding: 30px 12px; gap: 10px; }
+  .invite-hero { padding: 12px; border-radius: 12px; }
+  .invite-hero-bar { flex-direction: column; }
+  .invite-hero-url { font-size: 12px; padding: 9px 10px; }
+  .invite-copy-btn { width: 100%; }
+}
+</style>
+
+<style>
+.ref-popover {
+  position: fixed; z-index: 1200;
+  width: min(560px, calc(100vw - 16px)); max-height: min(72vh, 520px); overflow-y: auto;
+  color-scheme: dark; scrollbar-width: thin; scrollbar-color: #334762 #0b1221;
+  box-sizing: border-box; padding: 12px 14px; border-radius: 12px;
+  border: 1px solid rgba(129,140,248,0.4); background: #0b1221; color: #e2e8f0;
+  box-shadow: 0 18px 48px rgba(2,6,23,0.78); display: grid; gap: 10px; font-size: 12px;
+}
+.ref-popover .rp-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 8px; border-bottom: 1px solid #1e293b; color: #f8fafc; }
+.ref-popover .rp-close { width: 24px; height: 24px; border-radius: 6px; border: 1px solid #334762; background: #152238; color: #cbd5e1; cursor: pointer; font-size: 15px; line-height: 1; }
+.ref-popover .rp-close:hover { background: #1e3a5f; color: #fff; }
+.ref-popover .rp-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.ref-popover .rent-metric { background: rgba(15,23,42,0.85); border: 1px solid rgba(255,255,255,0.06); border-radius: 8px; padding: 8px; min-width: 0; }
+.ref-popover .rent-metric.danger { border-color: rgba(239,68,68,0.3); background: rgba(239,68,68,0.08); }
+.ref-popover .rent-metric .k { display: block; color: #94a3b8; font-size: 10px; font-weight: 700; margin-bottom: 3px; }
+.ref-popover .rent-metric .v { display: block; color: #f8fafc; font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700; word-break: break-word; }
+.ref-popover .rent-metric.danger .v { color: #f87171; }
+.ref-popover .rp-split { display: flex; flex-wrap: wrap; gap: 6px; }
+.ref-popover .rp-split span { color: #cbd5e1; font-size: 10px; font-weight: 700; background: #0f172a; border: 1px solid #1e293b; border-radius: 6px; padding: 4px 7px; }
+.ref-popover .rp-note { margin: 0; color: #cbd5e1; font-size: 11px; line-height: 1.5; }
+.ref-popover .rp-note code { color: #fbbf24; font-family: 'JetBrains Mono', monospace; word-break: break-all; }
+.ref-popover .invitee-list { display: flex; flex-direction: column; gap: 4px; }
+.ref-popover .invitee-item { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: rgba(15,23,42,0.6); border-radius: 6px; }
+.ref-popover .invitee-item .dot { width: 5px; height: 5px; background: #10b981; border-radius: 50%; }
+.ref-popover .invitee-item code { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #cbd5e1; }
+.ref-popover .ref-empty-list, .ref-popover .ref-loading { text-align: center; color: #94a3b8; padding: 12px; font-size: 12px; }
+.ref-popover .more-notice { color: #fbbf24; background: rgba(245,158,11,0.08); border: 1px solid rgba(245,158,11,0.2); border-radius: 6px; padding: 7px 10px; font-size: 11px; }
+@media (max-width: 560px) { .ref-popover .rp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>

@@ -225,6 +225,7 @@ func backendBuildTargets() []backendBuildTarget {
 		{"frost-ceremony", "./cmd/frost-ceremony"},
 		{"miner-register", "./cmd/miner-register"},
 		{"node-key", "./cmd/node-key"},
+		{"pq-wallet", "./cmd/pq-wallet"},
 	}
 }
 

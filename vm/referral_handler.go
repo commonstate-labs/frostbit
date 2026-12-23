@@ -31,19 +31,14 @@ func (s *svReferrerStore) SetReferrer(user, referrer string) error {
 }
 
                                                                                    
-type svInsuranceFundDepositor struct{ sv StateView }
+type svInsuranceFundDepositor struct {
+	sv     StateView
+	height uint64
+	txID   string
+}
 
 func (s *svInsuranceFundDepositor) DepositInsuranceFund(pair string, amount *big.Int) error {
-	ins := &svInsuranceFund{sv: s.sv}
-	bal, _ := ins.GetBalance(pair)
-	if bal == nil {
-		bal = new(big.Int)
-	}
-	newBal, err := SafeAdd(bal, amount)
-	if err != nil {
-		return fmt.Errorf("insurance fund add overflow pair=%s: %w", pair, err)
-	}
-	return ins.SetBalance(pair, newBal)
+	return depositFutureNetTakerFeeWithBuybackSplit(s.sv, pair, amount, s.height, s.txID)
 }
 
                                                                                                             
@@ -91,7 +86,7 @@ func newReferralEngine(sv StateView, height uint64, txID string) *referral.Engin
 	return referral.NewEngine(
 		&svReferrerStore{sv: sv},
 		&svReferralBalanceAccessor{sv: sv, height: height, txID: txID},
-		&svInsuranceFundDepositor{sv: sv},
+		&svInsuranceFundDepositor{sv: sv, height: height, txID: txID},
 		cfg,
 	)
 }

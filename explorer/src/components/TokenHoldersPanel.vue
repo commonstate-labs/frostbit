@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronLeft, ChevronRight, ChevronsLeft, RefreshCw, Users } from 'lucide-vue-next'
 import { APIRequestError, fetchToken, fetchTokenHolders } from '../api'
+import { isCanonicalSessionAddress, isCanonicalUserAddress } from '../dexAccountAddress'
 import { detailRouteHref } from '../detailRoutes'
 import { baseHttp } from '../explorerStore'
 import { fmtAmt } from '../utils'
@@ -31,7 +32,7 @@ const lockFields = [
 const rows = computed(() => (page.value?.items || []).map(holder => ({
   ...holder,
   locked: lockFields.reduce((sum, [field]) => sum + BigInt(holder[field]), 0n).toString(),
-  isAccount: /^0x[0-9a-f]{40}$/i.test(holder.address),
+  isAccount: isCanonicalUserAddress(holder.address) || isCanonicalSessionAddress(holder.address),
 })))
 let request: AbortController | undefined
 let generation = 0

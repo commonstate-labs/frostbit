@@ -1,7 +1,7 @@
 .trading-workspace {
   --trade-gap: 4px;
-                                                                                                       
-  --chart-height: clamp(260px, calc(100dvh - 220px), 680px);
+                                                                                           
+  --chart-height: clamp(320px, 55dvh, 720px);
   display: flex;
   flex-direction: column;
   gap: var(--trade-gap);
@@ -20,7 +20,7 @@
 
 .trading-workspace .trading-core-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(215px, 16vw, 255px) clamp(225px, 17vw, 270px);
+  grid-template-columns: minmax(0, 62.45fr) minmax(215px, 18.7fr) minmax(225px, 18.85fr);
   grid-template-areas:
     "chart book ticket"
     "account account account";
@@ -121,6 +121,20 @@
 
 .trading-core-grid .ob-count { margin-right: auto; }
 
+.order-book-premium .live-tag.preview-tag,
+.order-book-premium .spread-banner .preview-fill { color: #edb24c; }
+.order-book-premium .live-tag.preview-tag { background: #edb24c12; border-color: #edb24c40; }
+.order-book-premium[data-preview-height] .ob-row .row-bg { transition: width 280ms ease-out; }
+@media (prefers-reduced-motion: no-preference) {
+  .order-book-premium[data-preview-height] .ob-row .amount-val { animation: depth-change 900ms ease-out; }
+  .order-book-premium .ask { --depth-flash: #ef444438; }
+  .order-book-premium .bid { --depth-flash: #10b98138; }
+  @keyframes depth-change {
+    0%, 12% { background-color: var(--depth-flash); }
+    100% { background-color: transparent; }
+  }
+}
+
 .order-book-premium :is(.asks-viewport, .bids-viewport, .ob-table-header) {
   overflow-y: auto;
   scrollbar-width: thin;
@@ -163,6 +177,19 @@
   padding-block: 3px;
   font: 0.75rem/1.4 'Segoe UI', Roboto, Arial, sans-serif;
   font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.place-order-section .o-input.price-flash {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.28);
+}
+
+.trading-workspace .mobile-trade-tabs,
+.trading-workspace .mobile-chart-cta,
+.trading-workspace .mobile-account-tabs {
+  display: none;
 }
 
 .order-book-premium :is(.amount-col, .total-col, .amount-val, .total-val) { text-align: right; }
@@ -236,15 +263,24 @@
   .trading-workspace .trading-core-grid > .bottom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .trading-workspace .positions-section .section-header { margin-bottom: 3px; }
   .trading-core-grid .positions-section .pos-list { padding-top: 0; }
-}
-
-                                                                   
-@media (min-width: 1201px) and (max-width: 1279px) {
-  .futures-viewport.trading-workspace { --chart-height: clamp(260px, calc(100dvh - 256px), 680px); }
+  .trading-workspace .trading-core-grid > .order-book-premium .section-header { margin-bottom: 4px; }
+  .trading-workspace .order-book-premium .ob-table-header { padding-block: 4px; }
+  .trading-workspace .order-book-premium .ob-row { padding-block: 1.5px; line-height: 1.25; }
+  .trading-workspace .order-book-premium .spread-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 8px;
+    padding: 3px 6px;
+    margin: 2px 0;
+  }
+  .trading-workspace .order-book-premium .spread-banner .price-big { font-size: 1rem; }
+  .trading-workspace .order-book-premium .spread-banner :is(.book-price-unit, .usd-approx) { margin-top: 0; }
 }
 
 @media (max-width: 1200px) {
-  .trading-workspace { --chart-height: clamp(240px, calc(100dvh - 320px), 680px); }
+  .trading-workspace { --chart-height: clamp(240px, min(55dvh, calc(100dvh - 300px)), 620px); }
 }
 
 @media (max-width: 1099px) {
@@ -287,15 +323,19 @@
   .place-order-section > .ticket-body { overflow-y: visible; }
 }
 
-@media (max-width: 640px) {
-  .trading-workspace header.action-bar { padding-inline: 6px; }
-  .trading-workspace .market-switch .switch-btn { padding: 6px 9px; }
+@media (max-width: 768px) {
+  .trading-workspace {
+    --chart-height: clamp(360px, 56dvh, 460px);
+    --trade-gap: 6px;
+  }
+  .trading-workspace header.action-bar { padding: 6px 8px; }
+  .trading-workspace .market-switch .switch-btn { padding: 6px 10px; font-size: 0.78rem; min-height: 34px; }
   .trading-workspace .action-bar .settings-group { min-width: 0; }
   .trading-workspace .action-bar .setting-item { width: 100%; min-width: 0; }
   .trading-workspace .setting-item > label { display: none; }
   .trading-workspace .setting-item .pair-combobox { position: static; width: 100%; min-width: 0; }
   .trading-workspace .pair-combobox .pair-dropdown { top: calc(100% + 4px); left: 0; right: 0; width: auto; }
-  .trading-workspace .pair-combobox .pair-display { min-width: 0; padding: 6px; gap: 5px; }
+  .trading-workspace .pair-combobox .pair-display { min-width: 0; min-height: 36px; padding: 6px 8px; gap: 5px; }
   .trading-workspace .pair-display .pair-current {
     min-width: 0;
     overflow: hidden;
@@ -303,12 +343,287 @@
     white-space: nowrap;
   }
   .trading-workspace .pair-display .chevron { flex: none; }
-  .trading-workspace .trading-core-grid {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "chart" "account" "book" "ticket" "positions";
-    grid-template-rows: var(--chart-height) repeat(4, auto);
+  .trading-workspace .refresh-orb { width: 36px; height: 36px; }
+  .trading-workspace .market-inline { scrollbar-width: none; gap: 12px; padding-block: 2px; }
+  .trading-workspace .market-inline::-webkit-scrollbar { display: none; }
+  .trading-workspace .mi-val { font-size: 0.82rem; }
+
+                                                 
+  .trading-workspace .mobile-trade-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    padding: 3px;
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.14);
   }
-  .trading-core-grid > .trade-history-premium { padding: 4px; }
+  .trading-workspace .m-trade-tab {
+    min-height: 36px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #94a3b8;
+    font-family: inherit;
+    font-size: 0.82rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+  .trading-workspace .m-trade-tab.active {
+    background: rgba(99, 102, 241, 0.22);
+    color: #f8fafc;
+    box-shadow: inset 0 0 0 1px rgba(129, 140, 248, 0.42);
+  }
+
+                                                                                       
+  .trading-workspace .trading-core-grid.m-view-trade {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "book"
+      "ticket"
+      "account-tabs"
+      "positions"
+      "account";
+    grid-template-rows: auto;
+  }
+  .trading-workspace .trading-core-grid.m-view-trade > .trade-history-premium,
+  .trading-workspace .trading-core-grid.m-view-trade > .mobile-chart-cta {
+    display: none;
+  }
+
+                                                             
+  .trading-workspace .trading-core-grid.m-view-chart {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "chart"
+      "chart-cta";
+    grid-template-rows: var(--chart-height) auto;
+  }
+  .trading-workspace .trading-core-grid.m-view-chart > .order-book-premium,
+  .trading-workspace .trading-core-grid.m-view-chart > .place-order-section,
+  .trading-workspace .trading-core-grid.m-view-chart > .my-orders-section,
+  .trading-workspace .trading-core-grid.m-view-chart > .mobile-account-tabs,
+  .trading-workspace .trading-core-grid.m-view-chart > .bottom-grid {
+    display: none;
+  }
+  .trading-core-grid > .trade-history-premium { padding: 6px; }
+  .trading-workspace .trading-core-grid.m-view-chart > .mobile-chart-cta {
+    grid-area: chart-cta;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .trading-workspace .m-cta-btn {
+    min-height: 44px;
+    border: 0;
+    border-radius: 10px;
+    color: #fff;
+    font-family: inherit;
+    font-size: 0.9rem;
+    font-weight: 800;
+    cursor: pointer;
+  }
+  .trading-workspace .m-cta-btn.buy { background: linear-gradient(135deg, #10b981, #059669); }
+  .trading-workspace .m-cta-btn.sell { background: linear-gradient(135deg, #ef4444, #dc2626); }
+
+                                                                                            
+  .trading-core-grid > .order-book-premium {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 8px;
+    padding: 8px;
+  }
+  .order-book-premium > .section-header {
+    grid-column: 1 / -1;
+    margin-bottom: 4px;
+    flex-wrap: nowrap;
+  }
+  .order-book-premium > .error-notice { grid-column: 1 / -1; margin-bottom: 6px; }
+  .order-book-premium .ob-controls {
+    flex: 0 0 auto;
+    margin-left: auto;
+    gap: 4px;
+  }
+  .order-book-premium .ob-count,
+  .order-book-premium .ob-controls label,
+  .order-book-premium .ob-table-header {
+    display: none;
+  }
+  .order-book-premium .ob-controls select { min-height: 28px; padding-inline: 6px; }
+  .order-book-premium .spread-banner {
+    grid-column: 1 / -1;
+    order: 1;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 8px;
+    margin: 0 0 6px;
+    text-align: left;
+    border-radius: 6px;
+  }
+  .order-book-premium .spread-banner .price-big { font-size: 0.98rem; }
+  .order-book-premium .bids-viewport {
+    order: 2;
+    max-height: 136px;
+    min-height: 52px;
+    overflow-y: auto;
+    scrollbar-width: none;
+    scrollbar-gutter: auto;
+  }
+  .order-book-premium .asks-viewport {
+    order: 3;
+    max-height: 136px;
+    min-height: 52px;
+    overflow-y: auto;
+    scrollbar-width: none;
+    scrollbar-gutter: auto;
+    display: flex;
+    flex-direction: column-reverse;
+    justify-content: flex-end;
+  }
+  .order-book-premium :is(.bids-viewport, .asks-viewport)::-webkit-scrollbar { display: none; }
+  .order-book-premium .asks-viewport > .ob-row:first-child { margin-top: 0; }
+  .order-book-premium .ob-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    min-height: 26px;
+    padding: 2px 4px;
+    border-radius: 4px;
+    font-size: 0.74rem;
+  }
+  .order-book-premium .ob-row:active { background: rgba(99, 102, 241, 0.16); }
+  .order-book-premium .ob-row :is(.total-val, .conf-stats) { display: none; }
+
+                                      
+  .place-order-section .section-header .wallet-pill { display: none; }
+  .place-order-section .o-input { font-size: 16px; min-height: 40px; padding-block: 8px; }
+  .place-order-section .side-btn { min-height: 38px; padding: 8px; }
+  .place-order-section .percent-row button { min-height: 34px; }
+  .place-order-section .inline-mini-btn { min-height: 40px; padding: 0 12px; }
+  .place-order-section .submit-order-btn { min-height: 44px; }
+
+                                                                    
+  .trading-workspace .mobile-account-tabs {
+    grid-area: account-tabs;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    padding: 3px;
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+  }
+  .trading-workspace .trading-core-grid.m-acc-positions .bottom-grid > .my-orders-section { display: none; }
+  .trading-workspace .trading-core-grid.m-acc-orders .bottom-grid > .positions-section { display: none; }
+
+                                                                                    
+  .trading-core-grid .my-orders-section {
+    max-height: none;
+    overflow: visible;
+    padding: 10px;
+  }
+  .trading-workspace .my-orders-section .mo-table-header { display: none; }
+  .trading-workspace .my-orders-section :is(.mo-table-header, .mo-row) { min-width: 0; }
+  .trading-workspace .my-orders-section .mo-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .trading-workspace .my-orders-section .mo-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px 10px;
+    align-items: start;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.56);
+    border: 1px solid rgba(148, 163, 184, 0.12);
+    font-size: 0.78rem;
+  }
+  .trading-workspace .my-orders-section .mo-row > * { min-width: 0; }
+  .trading-workspace .my-orders-section .mo-row > [data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    color: #64748b;
+    font-family: 'Outfit', sans-serif;
+    font-size: 0.65rem;
+    font-weight: 700;
+    line-height: 1.2;
+    text-transform: uppercase;
+  }
+  .trading-workspace .my-orders-section .mo-row > .mo-tx[data-label] {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .trading-workspace .my-orders-section .mo-row > span:nth-child(1) {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: center;
+  }
+  .trading-workspace .my-orders-section .mo-row > span:nth-child(2) {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: center;
+  }
+  .trading-workspace .my-orders-section .mo-row > span:nth-child(3) { grid-column: 1; grid-row: 2; }
+  .trading-workspace .my-orders-section .mo-row > span:nth-child(4) { grid-column: 2; grid-row: 2; }
+  .trading-workspace .my-orders-section .mo-row > span:nth-child(5) { grid-column: 3; grid-row: 2; }
+
+                              
+  .trading-viewport:not(.futures-viewport) .my-orders-section .mo-row > span:nth-child(6) { grid-column: 1; grid-row: 3; }
+  .trading-viewport:not(.futures-viewport) .my-orders-section .mo-row > span:nth-child(7) {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+    align-self: center;
+  }
+  .trading-viewport:not(.futures-viewport) .my-orders-section .mo-row > span:nth-child(8) { grid-column: 2; grid-row: 3; }
+  .trading-viewport:not(.futures-viewport) .my-orders-section .mo-row > :nth-child(9) { grid-column: 3; grid-row: 3; }
+  .trading-viewport:not(.futures-viewport) .my-orders-section .mo-row > span:nth-child(10) {
+    grid-column: 1 / -1;
+    grid-row: 4;
+    padding-top: 6px;
+    border-top: 1px solid rgba(148, 163, 184, 0.1);
+    text-align: right;
+  }
+  .trading-viewport:not(.futures-viewport) .my-orders-section .mo-row > span:nth-child(10):not(:has(.cancel-btn)) {
+    display: none;
+  }
+
+                                 
+  .futures-viewport .my-orders-section .mo-row > span:nth-child(6) { grid-column: 1; grid-row: 3; }
+  .futures-viewport .my-orders-section .mo-row > span:nth-child(7) { grid-column: 2; grid-row: 3; }
+  .futures-viewport .my-orders-section .mo-row > span:nth-child(8) {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+    align-self: center;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .futures-viewport .my-orders-section .mo-row > span:nth-child(9) { grid-column: 3; grid-row: 3; }
+  .futures-viewport .my-orders-section .mo-row > :nth-child(10) { grid-column: 1 / 3; grid-row: 4; }
+  .futures-viewport .my-orders-section .mo-row > span:nth-child(11) {
+    grid-column: 3;
+    grid-row: 4;
+    justify-self: end;
+    align-self: end;
+  }
+  .futures-viewport .my-orders-section .mo-row > span:nth-child(11):not(:has(.cancel-btn)) {
+    display: none;
+  }
+
+  .trading-workspace .my-orders-section .cancel-btn {
+    min-height: 34px;
+    padding: 6px 14px;
+    font-size: 0.76rem;
+  }
 }
 
 .fee-highlight-pill {

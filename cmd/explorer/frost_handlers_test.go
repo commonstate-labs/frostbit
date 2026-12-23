@@ -1,12 +1,14 @@
 package main
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -814,5 +816,184 @@ func TestPublicWithdrawEndpointsSanitizeInternalLogsAndReasons(t *testing.T) {
 				t.Fatalf("expected WAIT_GUARDIAN derived_status in %s response: %s", tc.name, body)
 			}
 		})
+	}
+}
+
+func TestHandleFrostDKGSessionsParallelAndSingleBTCConfigFetch(t *testing.T) {
+	const node = "node.example:443"
+	pub1, _ := hex.DecodeString("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
+	pub2, _ := hex.DecodeString("02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5")
+	guardianPub, _ := hex.DecodeString("02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9")
+
+	var barrierWG sync.WaitGroup
+	barrierWG.Add(4)
+	var barrierOnce sync.Once
+	barrierDone := make(chan struct{})
+	waitParallel := func() {
+		barrierWG.Done()
+		go func() {
+			barrierWG.Wait()
+			barrierOnce.Do(func() { close(barrierDone) })
+		}()
+		select {
+		case <-barrierDone:
+		case <-time.After(time.Second):
+			t.Errorf("4 initial DKG RPCs did not execute in parallel")
+		}
+	}
+
+	var btcConfigCalls, totalCalls atomic.Int32
+	srv := newFrostWithdrawV2TestServer([]string{node}, func(req *http.Request) (*http.Response, error) {
+		totalCalls.Add(1)
+		switch req.URL.Path {
+		case "/frost/dkg/list":
+			waitParallel()
+			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.VaultTransitionStateList{States: []*pb.VaultTransitionState{
+				{Chain: "btc", VaultId: 0, EpochId: 1, NewGroupPubkey: pub1, DkgStatus: "KEY_READY"},
+				{Chain: "btc", VaultId: 1, EpochId: 1, NewGroupPubkey: pub2, DkgStatus: "KEY_READY"},
+			}})
+		case "/heightquery":
+			waitParallel()
+			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.HeightResponse{LastAcceptedHeight: 500})
+		case "/frost/vault/list":
+			waitParallel()
+			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.FrostVaultStateList{States: []*pb.FrostVaultState{
+				{Chain: "btc", VaultId: 0, Status: "ACTIVE"},
+			}})
+		case "/frost/vault/funds":
+			waitParallel()
+			body := `{"funds":[{"chain":"btc","asset":"BTC","vault_id":0,"total_balance":"100","available_balance":"100"}]}`
+			return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(body)), Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+		case "/frost/vault/config":
+			btcConfigCalls.Add(1)
+			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.FrostVaultConfig{
+				Chain: "btc", BtcNetwork: "mainnet", GuardianPubkey: guardianPub,
+			})
+		default:
+			return nil, fmt.Errorf("unexpected path %s", req.URL.Path)
+		}
+	})
+	srv.readAPICache = newBoundedTTLCache[[]byte](128, 16<<20, 8)
+
+	rec1 := httptest.NewRecorder()
+	srv.handleFrostDKGSessions(rec1, httptest.NewRequest(http.MethodGet, "/api/frost/dkg/list?node=auto", nil))
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	var items []DKGSessionItem
+	if err := json.Unmarshal(rec1.Body.Bytes(), &items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].ChainAddresses["btc"] == "" || items[1].ChainAddresses["btc"] == "" {
+		t.Fatalf("BTC addresses missing: %+v", items)
+	}
+	if btcConfigCalls.Load() != 1 {
+		t.Fatalf("btc config calls=%d want 1 across 2 BTC sessions", btcConfigCalls.Load())
+	}
+	                                                                     
+	before := totalCalls.Load()
+	rec2 := httptest.NewRecorder()
+	srv.handleFrostDKGSessions(rec2, httptest.NewRequest(http.MethodGet, "/api/frost/dkg/list", nil))
+	if rec2.Code != http.StatusOK || totalCalls.Load() != before || rec2.Body.String() != rec1.Body.String() {
+		t.Fatalf("expected readAPICache hit: status=%d calls=%d->%d", rec2.Code, before, totalCalls.Load())
+	}
+}
+
+func TestHandleFrostWithdrawAvailabilityAndVaultsParallelAndCached(t *testing.T) {
+	const node = "node.example:443"
+	var availWG sync.WaitGroup
+	availWG.Add(3)
+	var availOnce sync.Once
+	availDone := make(chan struct{})
+	waitAvail := func() {
+		availWG.Done()
+		go func() {
+			availWG.Wait()
+			availOnce.Do(func() { close(availDone) })
+		}()
+		select {
+		case <-availDone:
+		case <-time.After(time.Second):
+			t.Errorf("3 availability RPCs did not execute in parallel")
+		}
+	}
+
+	var calls atomic.Int32
+	srv := newFrostWithdrawV2TestServer([]string{node}, func(req *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		switch req.URL.Path {
+		case "/heightquery":
+			waitAvail()
+			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.HeightResponse{LastAcceptedHeight: 200})
+		case "/frost/dkg/list":
+			waitAvail()
+			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.VaultTransitionStateList{})
+		case "/frost/vault/list":
+			waitAvail()
+			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.FrostVaultStateList{States: []*pb.FrostVaultState{
+				{Chain: "eth", VaultId: 0, KeyEpoch: 1, Status: "ACTIVE"},
+			}})
+		default:
+			return nil, fmt.Errorf("unexpected path %s", req.URL.Path)
+		}
+	})
+	srv.readAPICache = newBoundedTTLCache[[]byte](128, 16<<20, 8)
+
+	rec1 := httptest.NewRecorder()
+	srv.handleFrostWithdrawAvailability(rec1, httptest.NewRequest(http.MethodGet, "/api/frost/withdraw/availability?node=auto", nil))
+	if rec1.Code != http.StatusOK || calls.Load() != 3 {
+		t.Fatalf("status=%d calls=%d body=%s", rec1.Code, calls.Load(), rec1.Body.String())
+	}
+	rec2 := httptest.NewRecorder()
+	srv.handleFrostWithdrawAvailability(rec2, httptest.NewRequest(http.MethodGet, "/api/frost/withdraw/availability?node=auto", nil))
+	if rec2.Code != http.StatusOK || calls.Load() != 3 {
+		t.Fatalf("expected cache hit: status=%d calls=%d", rec2.Code, calls.Load())
+	}
+
+	                                                                                       
+	var vaultWG sync.WaitGroup
+	vaultWG.Add(2)
+	var vaultOnce sync.Once
+	vaultDone := make(chan struct{})
+	waitVault := func() {
+		vaultWG.Done()
+		go func() {
+			vaultWG.Wait()
+			vaultOnce.Do(func() { close(vaultDone) })
+		}()
+		select {
+		case <-vaultDone:
+		case <-time.After(time.Second):
+			t.Errorf("vault list and funds did not execute in parallel")
+		}
+	}
+	var vaultCalls atomic.Int32
+	vaultSrv := newFrostWithdrawV2TestServer([]string{node}, func(req *http.Request) (*http.Response, error) {
+		vaultCalls.Add(1)
+		switch req.URL.Path {
+		case "/frost/vault/list":
+			waitVault()
+			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.FrostVaultStateList{States: []*pb.FrostVaultState{
+				{Chain: "base", VaultId: 0, Status: "ACTIVE"},
+			}})
+		case "/frost/vault/funds":
+			waitVault()
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"funds":[]}`)), Header: make(http.Header), Request: req}, nil
+		case "/frost/vault/config":
+			return frostWithdrawV2ProtoResponse(req, http.StatusOK, &pb.FrostVaultConfig{Chain: "base", EvmChainId: 8453})
+		default:
+			return nil, fmt.Errorf("unexpected path %s", req.URL.Path)
+		}
+	})
+	vaultSrv.readAPICache = newBoundedTTLCache[[]byte](128, 16<<20, 8)
+	vRec1 := httptest.NewRecorder()
+	vaultSrv.handleFrostVaults(vRec1, httptest.NewRequest(http.MethodGet, "/api/frost/vault/list?node="+node, nil))
+	if vRec1.Code != http.StatusOK || vaultCalls.Load() != 3 {
+		t.Fatalf("vaults status=%d calls=%d body=%s", vRec1.Code, vaultCalls.Load(), vRec1.Body.String())
+	}
+	vRec2 := httptest.NewRecorder()
+	vaultSrv.handleFrostVaults(vRec2, httptest.NewRequest(http.MethodGet, "/api/frost/vault/list?node="+node, nil))
+	if vRec2.Code != http.StatusOK || vaultCalls.Load() != 3 {
+		t.Fatalf("expected vaults cache hit: status=%d calls=%d", vRec2.Code, vaultCalls.Load())
 	}
 }

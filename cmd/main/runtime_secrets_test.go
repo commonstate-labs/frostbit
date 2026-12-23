@@ -73,14 +73,14 @@ func TestWipeBytes(t *testing.T) {
 }
 
 func TestLoadRuntimeSecretsRejectsPreloadedPrivateKey(t *testing.T) {
-	opts := runtimeOptions{KeystorePasswordFD: -1, KeyManager: testRuntimeKey(t, "01"), PrivateKeyFD: 3, ArbitragePrivateKeyFD: -1, FrostWrapKeyFD: -1}
+	opts := runtimeOptions{KeystorePasswordFD: -1, PQKeyFD: -1, PQKeystorePasswordFD: -1, KeyManager: testRuntimeKey(t, "01"), PrivateKeyFD: 3, ArbitragePrivateKeyFD: -1, FrostWrapKeyFD: -1}
 	if err := loadRuntimeSecrets(&opts); err == nil || !strings.Contains(err.Error(), "must only be loaded") {
 		t.Fatalf("preloaded private key error = %v", err)
 	}
 }
 
 func TestLoadRuntimeSecretsRejectsPreloadedArbitragePrivateKey(t *testing.T) {
-	opts := runtimeOptions{KeystorePasswordFD: -1,
+	opts := runtimeOptions{KeystorePasswordFD: -1, PQKeyFD: -1, PQKeystorePasswordFD: -1,
 		PrivateKeyFD:          3,
 		ArbitrageKeyManager:   testRuntimeKey(t, "01"),
 		ArbitragePrivateKeyFD: 4,

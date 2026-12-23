@@ -81,7 +81,7 @@ export function useOpenFuturePositions<T extends { status: string }>(options: Op
     timeout.restart()
     refreshSubscription('my_positions', {
       node: active.node, address: active.owner, status: 'OPEN',
-      offset: '0', limit: '500', request_id: active.id,
+      offset: '0', limit: '500', request_id: active.id, include_sessions: '1',
     }, receive)
   }
 

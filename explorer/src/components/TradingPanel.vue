@@ -4,14 +4,20 @@ import HistoryNotice from './HistoryNotice.vue'
 import { orderHistoryNotice, type OrderHistoryCoverage } from '../historySyncUi'
 import { ref, shallowRef, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import * as api from '../api'
 import { fetchAddress, fetchKLines } from '../api'
 import { useTradingAssetDirectory } from '../useTradingAssetDirectory'
 import { DEFAULT_FUTURE_LIVE_TRADE_LIMIT, mergeFutureTradeSnapshots, pruneFutureTradesCoveredByKLines } from '../futuresUi'
-import { subscribe, unsubscribe, useWebSocket } from '../useWebSocket'
+import { refreshSubscription, subscribe, unsubscribe, useWebSocket } from '../useWebSocket'
+import { useMarketPreview } from '../useMarketPreview'
+import MarketPreviewOrders from './MarketPreviewOrders.vue'
 import type { OrderBookData, TradeRecord, TokenBalance } from '../types'
 import type { MyOrderEntry, MarketListedAsset, MarketIdentity, TokenInfo } from '../api'
 import { local20WalletErrorMessage } from '../local20Wallet'
 import { sendWalletTransaction, wallet, walletAvailable } from '../walletStore'
+import { findLocalSessionByAddress, findLocalSessionForPair, sendSessionKeyTransaction, sessionKeyStore } from '../sessionKeyStore'
+import { isCanonicalSessionAddress } from '../dexAccountAddress'
+import type { SessionRecord } from '../v11Api'
 import { fmtAmt, fmtPairPrice, fmtPairPriceAdaptive, fmtPairPriceFixed, getKnownDecimals, toPairPriceRaw, toRawAmt } from '../utils'
 import { assetDisplayLabel, assetPairIdentityForKey, enrichAsset } from '../assetMetadata'
 import AssetPairIcon from './AssetPairIcon.vue'
@@ -55,7 +61,13 @@ const orderBook = ref<OrderBookData>({
 })
 const displayedDepth = 12
 const { connected: bookConnected } = useWebSocket()
+const preview = useMarketPreview(selectedNode, selectedPair, bookConnected, () => wallet.address)
+const { book: liveDepth, pending: pendingOrders } = preview
+const shownBook = computed(() => liveDepth.value ?? orderBook.value)
+const depthParams = () => ({ node: selectedNode.value, pair: selectedPair.value, optimistic: '1' })
+watch(liveDepth, scrollAsksToBottom)
 function clearOrderBook() {
+  preview.clearBook()
   orderBook.value = { bids: [], asks: [], pair: '', lastUpdate: '' }
 }
 watch(bookConnected, connected => { if (!connected) clearOrderBook() }, { flush: 'sync' })
@@ -90,7 +102,11 @@ function scrollAsksToBottom() {
 }
 
                                 
-const marketDiscoveryOpen = ref(true)
+const isMobileViewport = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 768px)').matches
+const marketDiscoveryOpen = ref(!isMobileViewport())
+const mobileView = ref<'trade' | 'chart'>('trade')
+const priceFlash = ref(false)
+let priceFlashTimer: ReturnType<typeof setTimeout> | undefined
 const marketView = ref<'hot' | 'search' | 'custom'>('hot')
 const listedAssets = shallowRef<MarketListedAsset[] | null>(null)
 const listedByID = computed(() => listedAssets.value && new Map(listedAssets.value.map(row => [row.asset_id, row])))
@@ -147,13 +163,14 @@ async function loadKLines() {
   }
 }
 
-function selectMarket(row: MarketIdentity, tokens: TokenInfo[]) {
+function selectMarket(row: MarketIdentity, tokens: TokenInfo[], userInitiated = false) {
   marketTokens.value = tokens.filter(t => t.address === row.base_token || t.address === row.quote_token)
   for (const token of marketTokens.value) enrichAsset(token)
   currentMarket.value = row
   selectedPair.value = row.pair
   customBaseToken.value = row.base_token
   customQuoteToken.value = row.quote_token
+  if (userInitiated || isMobileViewport()) marketDiscoveryOpen.value = false
 }
 
 async function selectCustomPair() {
@@ -188,6 +205,69 @@ const balancesLoading = ref(false)
 const balancesError = ref('')
 let balancesReqSeq = 0
 
+                                                             
+const chainSessionsByAddr = shallowRef<Record<string, SessionRecord>>({})
+let chainSessionsController: AbortController | undefined
+let chainSessionsReqSeq = 0
+
+async function loadChainSessions() {
+  chainSessionsController?.abort()
+  const fetchList = Object.prototype.hasOwnProperty.call(api, 'fetchSessionList') ? api.fetchSessionList : undefined
+  if (!selectedNode.value || !wallet.connected || !wallet.address || typeof fetchList !== 'function') {
+    chainSessionsByAddr.value = {}
+    return
+  }
+  const seq = ++chainSessionsReqSeq
+  const node = selectedNode.value
+  const owner = wallet.address
+  const controller = new AbortController()
+  chainSessionsController = controller
+  try {
+    const res = await fetchList(node, owner, controller.signal)
+    if (controller.signal.aborted || seq !== chainSessionsReqSeq || node !== selectedNode.value || owner !== wallet.address) return
+    const map: Record<string, SessionRecord> = {}
+    for (const s of res?.sessions || []) {
+      if (s?.session_address) map[s.session_address] = s
+    }
+    chainSessionsByAddr.value = map
+  } catch {                                                     }
+}
+
+function sessionTokenBalance(rec: SessionRecord | undefined, token: string): { balance: string; order_frozen: string } {
+  if (!rec?.balances?.length || !token) return { balance: '0', order_frozen: '0' }
+  const lower = token.toLowerCase()
+  const hit = rec.balances.find(b => b.token === token || b.token.toLowerCase() === lower)
+  return hit ? { balance: hit.balance || '0', order_frozen: hit.order_frozen || '0' } : { balance: '0', order_frozen: '0' }
+}
+
+function spotOrderOwnerKind(owner?: string): 'main' | 'session_local' | 'session_remote' {
+  if (!owner || !isCanonicalSessionAddress(owner)) return 'main'
+  return findLocalSessionByAddress(wallet.address, owner) ? 'session_local' : 'session_remote'
+}
+
+const activeSpotSession = computed(() =>
+  wallet.connected && selectedPair.value
+    ? findLocalSessionForPair(wallet.address, selectedPair.value, false)
+    : undefined,
+)
+const useSpotSession = computed(() => Boolean(activeSpotSession.value && sessionKeyStore.quickTradeEnabled))
+const activeSpotSessionRecord = computed(() =>
+  activeSpotSession.value ? chainSessionsByAddr.value[activeSpotSession.value.sessionAddress] : undefined,
+)
+const activeSpotSessionFbRaw = computed(() => {
+  try { return BigInt(sessionTokenBalance(activeSpotSessionRecord.value, FB_ASSET_ID).balance || '0') } catch { return 0n }
+})
+const spotSessionLowFbNotice = computed(() => {
+  if (!useSpotSession.value || !activeSpotSessionRecord.value) return ''
+  if (activeSpotSessionFbRaw.value < 1000n) {
+    return ui('快捷账户手续费 FB 不足（低于 0.00001 FB），请先前往「我的资产 → 免弹窗快捷交易」转入 FB。', 'Quick-trade gas FB is below 0.00001 FB. Fund FB in My Assets → One-Click Trading.')
+  }
+  if (activeSpotSessionFbRaw.value < 10_000n) {
+    return ui(`快捷账户手续费 FB 余额较低（${fmtAmt(activeSpotSessionFbRaw.value.toString(), FB_ASSET_ID)} FB），建议及时转入以免下单失败。`, `Quick-trade gas FB balance is low (${fmtAmt(activeSpotSessionFbRaw.value.toString(), FB_ASSET_ID)} FB). Consider funding more.`)
+  }
+  return ''
+})
+
 function getTokenBalance(token: string): TokenBalance | null {
   if (!token) return null
   return walletBalances.value[token] || walletBalances.value[token.toUpperCase()] || walletBalances.value[token.toLowerCase()] || null
@@ -200,8 +280,20 @@ const quoteAmountToken = computed(() => quoteToken.value || quoteSymbol.value)
 const orderPrecisionAvailable = computed(() => getKnownDecimals(baseAmountToken.value) !== undefined && getKnownDecimals(quoteAmountToken.value) !== undefined)
 const spendTokenLabel = computed(() => orderSide.value === 'BUY' ? quoteSymbol.value : baseSymbol.value)
 const spendAmountToken = computed(() => orderSide.value === 'BUY' ? quoteAmountToken.value : baseAmountToken.value)
-const spendBalanceRaw = computed(() => orderSide.value === 'BUY' ? (quoteBalance.value?.balance || '0') : (baseBalance.value?.balance || '0'))
-const orderFrozenRaw = computed(() => orderSide.value === 'BUY' ? (quoteBalance.value?.order_frozen_balance || '0') : (baseBalance.value?.order_frozen_balance || '0'))
+const spendBalanceRaw = computed(() => {
+  if (useSpotSession.value) {
+    const token = orderSide.value === 'BUY' ? quoteToken.value : baseToken.value
+    return sessionTokenBalance(activeSpotSessionRecord.value, token).balance
+  }
+  return orderSide.value === 'BUY' ? (quoteBalance.value?.balance || '0') : (baseBalance.value?.balance || '0')
+})
+const orderFrozenRaw = computed(() => {
+  if (useSpotSession.value) {
+    const token = orderSide.value === 'BUY' ? quoteToken.value : baseToken.value
+    return sessionTokenBalance(activeSpotSessionRecord.value, token).order_frozen
+  }
+  return orderSide.value === 'BUY' ? (quoteBalance.value?.order_frozen_balance || '0') : (baseBalance.value?.order_frozen_balance || '0')
+})
 
 function clearWalletBalances() {
   balancesReqSeq++
@@ -288,6 +380,7 @@ function mergeSpotTradeWindow(incoming: TradeRecord[]) {
 }
 
 function onOrderbookPush(data: any) {
+  if (preview.consume(data, () => refreshSubscription('orderbook', depthParams(), onOrderbookPush))) return
   if (!data || (data.node && selectedNode.value !== 'auto' && data.node !== selectedNode.value) || (data.pair && data.pair !== selectedPair.value)
     || (data.orderbook?.pair && data.orderbook.pair !== selectedPair.value)) return
   if (data.error) {
@@ -311,12 +404,13 @@ function onOrderbookPush(data: any) {
 function subscribeOrderbook() {
   if (!selectedNode.value || !selectedPair.value) return
   void loadKLines()
-  subscribe('orderbook', { node: selectedNode.value, pair: selectedPair.value }, onOrderbookPush)
+  subscribe('orderbook', depthParams(), onOrderbookPush)
   if (wallet.connected && wallet.address) loadMyOrders()
   if (wallet.connected && wallet.address) subscribeWalletBalances()
 }
 
 function onMyOrdersPush(data: any) {
+  if (preview.consume(data)) return
   if (data?.error) {
     myOrdersError.value = data.error
     myOrders.value = []
@@ -342,19 +436,29 @@ function loadMyOrders() {
   }
   myOrders.value = []
   myOrdersLoading.value = true
+  subscribeMyOrders()
+}
+
+function subscribeMyOrders() {
+  if (!wallet.connected || !wallet.address || !selectedNode.value || !selectedPair.value || pausedByVisibility) return
   subscribe('my_orders', {
     node: selectedNode.value, address: wallet.address,
     pair: selectedPair.value, status: myOrdersTab.value,
+    include_sessions: '1',
+    ...preview.orderParams(),
   }, onMyOrdersPush)
 }
 
 watch(myOrdersTab, loadMyOrders)
+watch(() => preview.tickets.value.join(), subscribeMyOrders)
 watch(() => wallet.address, () => {
   clearWalletBalances()
   loadMyOrders()
   subscribeWalletBalances()
   void loadWalletBalances()
+  void loadChainSessions()
 })
+watch([selectedNode, () => wallet.connected], () => { void loadChainSessions() }, { immediate: true })
 watch(selectedNode, () => {
   marketView.value = 'hot'
   listedAssets.value = null
@@ -419,6 +523,7 @@ onMounted(() => {
   if (selectedPair.value) subscribeOrderbook()
 })
 onUnmounted(() => {
+  chainSessionsController?.abort()
   clearVisibilityTimer()
   document.removeEventListener('visibilitychange', handleVisibilityChange)
   unsubscribe('orderbook', onOrderbookPush)
@@ -530,6 +635,9 @@ const orderValidation = computed(() => {
   if (orderAmountRaw.value <= 0n) return ui('请输入有效数量。', 'Enter a valid amount.')
   if (isMarketOrder.value && (marketFill.value.filled <= 0n || marketFill.value.quote <= 0n)) return ui('可见盘口无法报出有效成交金额。', 'Visible depth cannot quote a positive fill.')
   if (selectedSpendRaw.value > spendableRaw.value) return ui(`可用 ${spendTokenLabel.value} 不足，请减少数量或充值。`, `Insufficient ${spendTokenLabel.value}. Reduce amount or deposit more.`)
+  if (useSpotSession.value && activeSpotSessionRecord.value && activeSpotSessionFbRaw.value < BigInt(RUNTIME_FEE_RAW)) {
+    return ui('快捷账户手续费 FB 不足（低于 0.00001 FB），请先转入 FB。', 'Quick-trade gas FB is below 0.00001 FB. Fund FB first.')
+  }
   return ''
 })
 const marketBaseLabel = computed(() => `${fmtAmt(marketFill.value.filled, baseAmountToken.value)} ${baseSymbol.value}`)
@@ -574,6 +682,20 @@ const spotFeeRows = computed(() => [
 function setBestPrice() {
   const raw = orderSide.value === 'BUY' ? bestAskRaw.value : bestBidRaw.value
   if (raw) orderPrice.value = inputPrice(raw)
+}
+
+function fillPriceFromBook(raw: string | number | bigint | undefined) {
+  if (raw === undefined || raw === null || raw === '') return
+  orderType.value = 'limit'
+  orderPrice.value = inputPrice(raw)
+  priceFlash.value = true
+  if (priceFlashTimer) clearTimeout(priceFlashTimer)
+  priceFlashTimer = setTimeout(() => { priceFlash.value = false; priceFlashTimer = undefined }, 500)
+}
+
+function quickTradeFromChart(side: 'BUY' | 'SELL') {
+  orderSide.value = side
+  mobileView.value = 'trade'
 }
 
 function ensureOrderPriceForPercent(): bigint {
@@ -703,23 +825,41 @@ async function executeOrderSubmit() {
   orderStep.value = 'signing'
   orderResult.value = ''
   try {
-    await sendWalletTransaction(selectedNode.value, {
-      type: 'order',
-      side: orderSide.value,
-      pair: selectedPair.value,
-      baseToken: baseToken.value,
-      quoteToken: quoteToken.value,
-      ...(isMarketOrder.value ? { isMarket: true, maxSlippageBps: 0, price: '0' } : {
-        price: toPairPriceRaw(cleanNumberInput(orderPrice.value), baseAmountToken.value, quoteAmountToken.value),
-      }),
-      amount: toRawAmt(cleanNumberInput(orderAmount.value), baseAmountToken.value),
-    })
+    const rawAmount = toRawAmt(cleanNumberInput(orderAmount.value), baseAmountToken.value)
+    const rawPrice = isMarketOrder.value
+      ? '0'
+      : toPairPriceRaw(cleanNumberInput(orderPrice.value), baseAmountToken.value, quoteAmountToken.value)
+    if (useSpotSession.value && activeSpotSession.value) {
+      await preview.track(sendSessionKeyTransaction(selectedNode.value, activeSpotSession.value, {
+        kind: 'order',
+        op: 'ADD',
+        baseToken: baseToken.value,
+        quoteToken: quoteToken.value,
+        side: orderSide.value,
+        amount: rawAmount,
+        price: rawPrice,
+        isMarket: isMarketOrder.value,
+        maxSlippageBps: 0,
+      }))
+    } else {
+      await preview.track(sendWalletTransaction(selectedNode.value, {
+        type: 'order',
+        side: orderSide.value,
+        pair: selectedPair.value,
+        baseToken: baseToken.value,
+        quoteToken: quoteToken.value,
+        ...(isMarketOrder.value ? { isMarket: true, maxSlippageBps: 0, price: '0' } : {
+          price: rawPrice,
+        }),
+        amount: rawAmount,
+      }))
+    }
     orderStep.value = 'submitted'
     orderResultKind.value = 'success'
     orderResult.value = `${orderSide.value === 'BUY' ? t('trading.buyOrder') : t('trading.sellOrder')} ${t('trading.submitted')}`
     orderPrice.value = ''
     orderAmount.value = ''
-    setTimeout(() => { if (wallet.connected && wallet.address) { loadMyOrders(); loadWalletBalances() } }, 1500)
+    setTimeout(() => { if (wallet.connected && wallet.address) { loadMyOrders(); loadWalletBalances(); void loadChainSessions() } }, 1500)
   } catch (e: any) {
     orderStep.value = 'idle'
     orderResultKind.value = 'error'
@@ -745,15 +885,35 @@ async function cancelOrder(order: MyOrderEntry) {
   cancellingId.value = order.order_id
   cancelResult.value = ''
   try {
-    await sendWalletTransaction(selectedNode.value, {
-      type: 'order',
-      op: 'REMOVE',
-      opTargetId: order.order_id,
-      baseToken,
-      quoteToken,
-      side: order.side.toUpperCase(),
-    })
-    setTimeout(() => { loadMyOrders(); loadWalletBalances() }, 1500)
+                                                                                                                      
+    if (isCanonicalSessionAddress(order.owner)) {
+      const sess = findLocalSessionByAddress(wallet.address, order.owner)
+      if (!sess) {
+        cancelResult.value = ui(
+          '该挂单属于本页未载入的快捷账户，请前往「我的资产 → 免弹窗快捷交易」停用该账户（停用将自动撤单）。',
+          'This order belongs to a quick-trade account not loaded in this tab. Disable it in My Assets → One-Click Trading to cancel all orders automatically.',
+        )
+        return
+      }
+      await preview.track(sendSessionKeyTransaction(selectedNode.value, sess, {
+        kind: 'order',
+        op: 'REMOVE',
+        opTargetId: order.order_id,
+        baseToken,
+        quoteToken,
+        side: order.side.toUpperCase() === 'SELL' ? 'SELL' : 'BUY',
+      }))
+    } else {
+      await preview.track(sendWalletTransaction(selectedNode.value, {
+        type: 'order',
+        op: 'REMOVE',
+        opTargetId: order.order_id,
+        baseToken,
+        quoteToken,
+        side: order.side.toUpperCase(),
+      }))
+    }
+    setTimeout(() => { loadMyOrders(); loadWalletBalances(); void loadChainSessions() }, 1500)
   } catch (e: any) {
     cancelResult.value = local20WalletErrorMessage(e, locale.value === 'en')
   } finally {
@@ -858,7 +1018,12 @@ function cancelOrderById(orderId: string) {
       </div>
     </MarketDiscovery>
 
-    <div class="trading-core-grid">
+    <div class="mobile-trade-tabs" role="tablist">
+      <button type="button" role="tab" :aria-selected="mobileView === 'trade'" :class="['m-trade-tab', { active: mobileView === 'trade' }]" @click="mobileView = 'trade'">{{ t('trading.mobileTabs.trade') }}</button>
+      <button type="button" role="tab" :aria-selected="mobileView === 'chart'" :class="['m-trade-tab', { active: mobileView === 'chart' }]" @click="mobileView = 'chart'">{{ t('trading.mobileTabs.chart') }}</button>
+    </div>
+
+    <div class="trading-core-grid" :class="'m-view-' + mobileView">
       <section class="panel trade-history-premium">
         <div v-if="tradesError" class="error-notice">{{ tradesError }}</div>
         <KLineChart
@@ -875,15 +1040,19 @@ function cancelOrderById(orderId: string) {
           @cancel-order="cancelOrderById"
         />
       </section>
+      <div class="mobile-chart-cta">
+        <button type="button" class="m-cta-btn buy" @click="quickTradeFromChart('BUY')">{{ t('trading.mobileTabs.quickBuy') }}</button>
+        <button type="button" class="m-cta-btn sell" @click="quickTradeFromChart('SELL')">{{ t('trading.mobileTabs.quickSell') }}</button>
+      </div>
 
                                  
-      <section class="panel order-book-premium">
+      <section class="panel order-book-premium" :data-preview-height="liveDepth?.height" :data-pool-seq="liveDepth?.seq">
         <div class="section-header">
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" x2="12" y1="20" y2="10"/><line x1="18" x2="18" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="16"/></svg>
             <h3>{{ t('trading.orderLiquidity') }}</h3>
-            <div class="live-tag">{{ t('trading.live') }}</div>
+            <div class="live-tag" :class="{ 'preview-tag': liveDepth }">{{ liveDepth ? ui('预估 · 未确认', 'Preview · pending') : t('trading.live') }}</div>
             <div class="ob-controls">
-              <span class="ob-count">{{ (orderBook.bids || []).length + (orderBook.asks || []).length }} orders</span>
+              <span class="ob-count">{{ shownBook.bids.length + shownBook.asks.length }} {{ ui('档', 'levels') }}</span>
               <label for="spot-ob-price-precision">{{ t('trading.pricePrecision') }}</label>
               <select id="spot-ob-price-precision" v-model="orderBookPricePrecision">
                 <option v-for="option in pricePrecisionOptions" :key="option" :value="option">
@@ -903,10 +1072,10 @@ function cancelOrderById(orderId: string) {
 
                              
         <div ref="asksViewport" class="asks-viewport">
-          <div v-for="ask in (orderBook.asks || []).slice(0, displayedDepth).reverse()" :key="ask.price" class="ob-row ask">
-             <div class="row-bg" :style="{ width: (parseFloat(ask.total) / (parseFloat(orderBook.asks[orderBook.asks.length-1]?.total || '1')) * 100) + '%' }"></div>
+          <div v-for="ask in shownBook.asks.slice(0, displayedDepth).reverse()" :key="ask.price" class="ob-row ask" @click="fillPriceFromBook(ask.price)">
+             <div class="row-bg" :style="{ width: (parseFloat(ask.total) / (parseFloat(shownBook.asks[shownBook.asks.length-1]?.total || '1')) * 100) + '%' }"></div>
              <span class="price-val" :title="formatOrderBookPrice(ask.price)">{{ formatOrderBookPrice(ask.price) }}</span>
-             <span class="amount-val" :title="fmtAmt(ask.amount, baseAmountToken)">{{ fmtAmt(ask.amount, baseAmountToken) }}</span>
+             <span :key="ask.amount" class="amount-val" :title="fmtAmt(ask.amount, baseAmountToken)">{{ fmtAmt(ask.amount, baseAmountToken) }}</span>
              <span class="total-val" :title="fmtAmt(ask.total, quoteAmountToken)">{{ fmtAmt(ask.total, quoteAmountToken) }}</span>
              <div class="conf-stats">
                <span v-if="ask.confirmedCount" class="c-badge" :title="String(ask.confirmedCount)">✓{{ ask.confirmedCount }}</span>
@@ -915,16 +1084,17 @@ function cancelOrderById(orderId: string) {
         </div>
 
         <div class="spread-banner">
-          <div class="price-big">{{ formatOrderBookPrice(orderBook.asks[0]?.price) }}</div>
-          <div class="book-price-unit">{{ quoteSymbol }} / {{ baseSymbol }}</div>
+          <div class="price-big">{{ formatOrderBookPrice(shownBook.asks[0]?.price) }}</div>
+          <div v-if="liveDepth?.fills.length" class="book-price-unit preview-fill">{{ ui('预成交', 'Est. fill') }} {{ formatOrderBookPrice(liveDepth.fills[liveDepth.fills.length - 1].price) }}</div>
+          <div v-else class="book-price-unit">{{ quoteSymbol }} / {{ baseSymbol }}</div>
         </div>
 
                             
         <div class="bids-viewport">
-          <div v-for="bid in (orderBook.bids || []).slice(0, displayedDepth)" :key="bid.price" class="ob-row bid">
-             <div class="row-bg" :style="{ width: (parseFloat(bid.total) / (parseFloat(orderBook.bids[orderBook.bids.length-1]?.total || '1')) * 100) + '%' }"></div>
+          <div v-for="bid in shownBook.bids.slice(0, displayedDepth)" :key="bid.price" class="ob-row bid" @click="fillPriceFromBook(bid.price)">
+             <div class="row-bg" :style="{ width: (parseFloat(bid.total) / (parseFloat(shownBook.bids[shownBook.bids.length-1]?.total || '1')) * 100) + '%' }"></div>
              <span class="price-val" :title="formatOrderBookPrice(bid.price)">{{ formatOrderBookPrice(bid.price) }}</span>
-             <span class="amount-val" :title="fmtAmt(bid.amount, baseAmountToken)">{{ fmtAmt(bid.amount, baseAmountToken) }}</span>
+             <span :key="bid.amount" class="amount-val" :title="fmtAmt(bid.amount, baseAmountToken)">{{ fmtAmt(bid.amount, baseAmountToken) }}</span>
              <span class="total-val" :title="fmtAmt(bid.total, quoteAmountToken)">{{ fmtAmt(bid.total, quoteAmountToken) }}</span>
              <div class="conf-stats">
                <span v-if="bid.confirmedCount" class="c-badge" :title="String(bid.confirmedCount)">✓{{ bid.confirmedCount }}</span>
@@ -946,6 +1116,13 @@ function cancelOrderById(orderId: string) {
         </div>
 
         <MarketAssetIdentities v-if="currentMarket" :base="baseToken" :quote="quoteToken" :tokens="marketTokens" :listed="listedByID" />
+        <div v-if="activeSpotSession" class="session-quick-bar" data-testid="spot-session-bar">
+          <label class="session-quick-toggle">
+            <input v-model="sessionKeyStore.quickTradeEnabled" type="checkbox" />
+            <span>⚡ {{ ui('免弹窗快捷交易', 'One-Click Trading') }}</span>
+          </label>
+          <span class="session-quick-id" :title="activeSpotSession.sessionAddress">{{ ui('快捷账户', 'Quick-trade') }}</span>
+        </div>
         <OrderTypeSwitch v-model="orderType" :disabled="orderLoading" />
         <div v-if="!wallet.connected" class="order-notice">{{ t('trading.connectPrompt') }}</div>
         <template v-else>
@@ -955,23 +1132,28 @@ function cancelOrderById(orderId: string) {
             <button :class="['side-btn sell', { active: orderSide === 'SELL' }]" @click="orderSide = 'SELL'">SELL</button>
           </div>
 
-          <div class="balance-strip">
+          <div class="balance-strip" data-testid="spot-balance-strip">
             <div>
-              <span>{{ ui('可用', 'Available') }} {{ spendTokenLabel }}</span>
-              <b>{{ balancesLoading ? ui('读取中', 'Loading') : fmtAmt(spendBalanceRaw, spendAmountToken) }}</b>
+              <span>{{ useSpotSession ? ui('快捷可用', 'Quick-trade Available') : ui('可用', 'Available') }} {{ spendTokenLabel }}</span>
+              <b data-testid="spot-available-balance">{{ !useSpotSession && balancesLoading ? ui('读取中', 'Loading') : fmtAmt(spendBalanceRaw, spendAmountToken) }}</b>
             </div>
             <div>
               <span>{{ ui('挂单冻结', 'Frozen') }}</span>
               <b>{{ fmtAmt(orderFrozenRaw, spendAmountToken) }}</b>
             </div>
+            <div v-if="useSpotSession" data-testid="spot-session-fb-balance">
+              <span>{{ ui('手续费 (FB)', 'Gas (FB)') }}</span>
+              <b>{{ fmtAmt(activeSpotSessionFbRaw.toString(), FB_ASSET_ID) }}</b>
+            </div>
           </div>
+          <div v-if="spotSessionLowFbNotice" class="form-hint warn" data-testid="spot-session-low-fb">{{ spotSessionLowFbNotice }}</div>
           <div v-if="balancesError" class="form-hint error">{{ balancesError }}</div>
 
           <div class="order-fields">
             <div v-if="!isMarketOrder" class="o-field">
               <label>{{ t('trading.priceLabel') }}<span v-if="baseSymbol && quoteSymbol"> · {{ quoteSymbol }}/{{ baseSymbol }}</span></label>
               <div class="input-with-action">
-                <input v-model="orderPrice" type="number" min="0" step="any" class="o-input" placeholder="0.00" />
+                <input v-model="orderPrice" type="number" min="0" step="any" class="o-input" :class="{ 'price-flash': priceFlash }" placeholder="0.00" />
                 <button type="button" class="inline-mini-btn" @click="setBestPrice">{{ ui('盘口', 'Book') }}</button>
               </div>
             </div>
@@ -1046,6 +1228,7 @@ function cancelOrderById(orderId: string) {
           {{ orderLoading ? (orderStep === 'signing' ? ui('等待钱包签名...', 'Waiting for wallet signature...') : t('trading.submitting')) : (orderSide === 'BUY' ? t('trading.buy') : t('trading.sell')) + selectedPairDisplay }}
         </button>
         <div v-if="orderResult" class="order-result" :class="{ error: orderResultKind === 'error' }">{{ orderResult }}</div>
+        <MarketPreviewOrders :orders="pendingOrders" :base="baseToken" :quote="quoteToken" :base-label="baseSymbol" :quote-label="quoteSymbol" @select-tx="emit('selectTx', $event)" />
       </div>
     </section>
 
@@ -1086,15 +1269,20 @@ function cancelOrderById(orderId: string) {
           <div v-for="order in myOrders" :key="order.order_id" v-order-type="order" class="mo-row">
             <span :class="['mo-side', order.side]">{{ order.side.toUpperCase() }}</span>
             <span class="mo-mono" :title="orderKind(order) === 'unavailable' ? t('trading.myOrders.unavailableTip') : undefined">{{ t('trading.myOrders.' + orderKind(order)) }}</span>
-            <span class="mo-mono">{{ orderKind(order) === 'limit' ? fmtPairPrice(order.price, baseAmountToken, quoteAmountToken) : '—' }}</span>
-            <span class="mo-mono">{{ fmtAmt(order.amount, baseAmountToken) }}</span>
-            <span class="mo-mono">{{ fmtAmt(order.filled_base || '0', baseAmountToken) }}</span>
-            <span class="mo-mono">{{ order.create_height || '-' }}</span>
-            <span><span :class="['mo-status', 'st-' + order.status]">{{ order.status === 'open' && orderCoverage.open_orders_unverified ? ui('待核实', 'Unverified') : order.status }}</span></span>
-            <span class="mo-oid" :title="order.order_id" @click="copyOrderId(order.order_id)">
+            <span class="mo-mono" :data-label="t('trading.price')">{{ orderKind(order) === 'limit' ? fmtPairPrice(order.price, baseAmountToken, quoteAmountToken) : '—' }}</span>
+            <span class="mo-mono" :data-label="t('trading.amount')">{{ fmtAmt(order.amount, baseAmountToken) }}</span>
+            <span class="mo-mono" :data-label="t('trading.myOrders.filledCol')">{{ fmtAmt(order.filled_base || '0', baseAmountToken) }}</span>
+            <span class="mo-mono" :data-label="t('trading.myOrders.height')">{{ order.create_height || '-' }}</span>
+            <span>
+              <span :class="['mo-status', 'st-' + order.status]">{{ order.status === 'open' && orderCoverage.open_orders_unverified ? ui('待核实', 'Unverified') : order.status }}</span>
+              <span :class="['order-owner-tag', spotOrderOwnerKind(order.owner)]" data-testid="spot-order-owner-badge">
+                {{ spotOrderOwnerKind(order.owner) === 'session_local' ? ui('快捷交易 ⚡', 'One-Click ⚡') : spotOrderOwnerKind(order.owner) === 'session_remote' ? ui('快捷账户（本页未载入）', 'Quick-trade (Not in tab)') : ui('主钱包', 'Main Wallet') }}
+              </span>
+            </span>
+            <span class="mo-oid" :data-label="t('trading.myOrders.orderId')" :title="order.order_id" @click="copyOrderId(order.order_id)">
               {{ copiedOrderId === order.order_id ? '✓ ' + t('trading.myOrders.copied') : order.order_id.slice(0, 10) + '…' }}
             </span>
-            <button type="button" class="mo-tx" :title="order.order_id" @click="emit('selectTx', order.order_id)">{{ order.order_id.slice(0, 10) }}…</button>
+            <button type="button" class="mo-tx" :data-label="t('trading.myOrders.tx')" :title="order.order_id" @click="emit('selectTx', order.order_id)">{{ order.order_id.slice(0, 10) }}…</button>
             <span class="text-right">
               <button v-if="order.status === 'open' && !orderCoverage.open_orders_unverified" class="cancel-btn" :disabled="cancellingId === order.order_id" @click="cancelOrder(order)">
                 {{ cancellingId === order.order_id ? '…' : t('trading.myOrders.cancel') }}
@@ -1125,8 +1313,6 @@ function cancelOrderById(orderId: string) {
 </template>
 
 <style scoped>
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-
 .action-bar {
   display: flex; justify-content: flex-start; align-items: center; gap: 10px;
   background: rgba(13, 17, 23, 0.4);
@@ -1240,14 +1426,20 @@ function cancelOrderById(orderId: string) {
 .pair-combobox { position: relative; }
 .pair-display {
   display: flex; align-items: center; gap: 8px;
-  background: rgba(0, 0, 0, 0.2); border: 1px solid rgba(255, 255, 255, 0.05);
-  border-radius: 8px; padding: 6px 12px; cursor: pointer; transition: border-color 0.2s;
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.24), rgba(99, 102, 241, 0.34));
+  border: 1.5px solid #60a5fa;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35), 0 0 18px rgba(56, 189, 248, 0.38), 0 0 32px rgba(99, 102, 241, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  border-radius: 9px; padding: 6px 13px; cursor: pointer; transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
   width: 100%; font: inherit; text-align: left;
 }
-.pair-combobox.open .pair-display { border-color: rgba(99, 102, 241, 0.4); }
-.pair-display .icon { color: #6366f1; }
-.pair-current { color: #fff; font-size: 0.85rem; font-weight: 600; min-width: 80px; }
-.chevron { color: #64748b; transition: transform 0.2s; margin-left: auto; }
+.pair-display:hover, .pair-combobox.open .pair-display {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.36), rgba(129, 140, 248, 0.48));
+  border-color: #7dd3fc;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.45), 0 0 24px rgba(56, 189, 248, 0.55), 0 0 42px rgba(99, 102, 241, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+.pair-display .icon { color: #7dd3fc; }
+.pair-current { color: #fff; font-size: 0.88rem; font-weight: 700; min-width: 80px; text-shadow: 0 0 10px rgba(125, 211, 252, 0.45); }
+.chevron { color: #7dd3fc; transition: transform 0.2s; margin-left: auto; filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.6)); }
 .chevron.rotated { transform: rotate(180deg); }
 .custom-pair-builder {
   padding: 4px 2px 8px; margin-bottom: 8px; border-bottom: 1px solid rgba(255,255,255,0.06);
@@ -1326,9 +1518,6 @@ function cancelOrderById(orderId: string) {
   overflow-x: auto;
   scrollbar-width: thin;
 }
-@media (max-width: 720px) {
-  .my-orders-section .mo-table-header, .my-orders-section .mo-row { min-width: 690px; }
-}
 .my-orders-tabs { display: flex; gap: 0; background: rgba(0,0,0,0.3); border-radius: 10px; padding: 4px; margin-bottom: 16px; }
 .mo-tab { flex: 1; border: none; background: transparent; color: #64748b; padding: 7px; border-radius: 7px; font-size: 0.8rem; font-weight: 700; cursor: pointer; transition: all 0.2s; font-family: inherit; }
 .mo-tab.active { background: rgba(99,102,241,0.15); color: #818cf8; }
@@ -1366,5 +1555,12 @@ function cancelOrderById(orderId: string) {
 }
 .cancel-btn:hover:not(:disabled) { background: rgba(239,68,68,0.2); }
 .cancel-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.session-quick-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 8px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.35); font-size: 0.74rem; color: #6ee7b7; }
+.session-quick-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 600; }
+.session-quick-id { font-family: 'JetBrains Mono', monospace; font-size: 0.68rem; color: #a7f3d0; }
+.form-hint.warn { color: #fcd34d; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.32); padding: 6px 8px; border-radius: 7px; font-size: 0.74rem; }
+.order-owner-tag { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 0.64rem; font-weight: 700; margin-left: 4px; }
+.order-owner-tag.main { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.25); }
+.order-owner-tag.session_local { background: rgba(16, 185, 129, 0.15); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.38); }
+.order-owner-tag.session_remote { background: rgba(100, 116, 139, 0.2); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3); }
 </style>
-

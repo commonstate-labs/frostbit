@@ -45,7 +45,7 @@ function listFixture(overrides: Partial<MinerListResponse> = {}): MinerListRespo
 let app: App | undefined
 let root: HTMLDivElement
 async function flush() { for (let i = 0; i < 12; i++) { await Promise.resolve(); await nextTick() } }
-function setHash(hash: string) { history.replaceState(null, '', `http://localhost:3000/${hash}`); window.dispatchEvent(new Event('hashchange')) }
+function setHash(path: string) { history.replaceState(null, '', `http://localhost:3000${path.startsWith('/') ? path : '/' + path.replace(/^#/, '')}`); window.dispatchEvent(new PopStateEvent('popstate')) }
 async function mount(hash = '#miner_status', nodes = ['node-a', 'node-b']) {
   setHash(hash)
   root = document.createElement('div'); document.body.append(root)
@@ -79,7 +79,7 @@ describe('miners directory and detail panel', () => {
     expect(root.querySelectorAll('[data-testid="miner-list-row"]')).toHaveLength(2)
     expect(root.textContent).toContain('2 vault(s)')
     expect(root.textContent).toContain('Exiting (removed)')
-    expect(root.querySelector('[data-testid="become-miner-link"]')?.getAttribute('href')).toBe('#docs_center/node-mining-deploy-join')
+    expect(root.querySelector('[data-testid="become-miner-link"]')?.getAttribute('href')).toBe('/docs_center/node-mining-deploy-join')
     expect(root.querySelector('[data-testid="miner-cli-guide"]')).toBeNull()
     expect(root.textContent).not.toContain('sudo ./frostbit-node')
 
@@ -111,7 +111,7 @@ describe('miners directory and detail panel', () => {
     await input('miner-address', address)
     ;(root.querySelector('[data-testid="miner-search-submit"]') as HTMLButtonElement).click()
     window.dispatchEvent(new Event('hashchange')); await flush()
-    expect(window.location.hash).toBe(`#miner_status/${address}`)
+    expect(window.location.pathname).toBe(`/miner_status/${address}`)
     expect(mocks.fetchStatus).toHaveBeenCalledWith('node-a', address, { signal: expect.any(AbortSignal), txID: undefined })
     expect(root.querySelector('[data-testid="miner-stage"]')?.textContent).toBe('Mining exit confirmed')
     expect(root.querySelector('[data-testid="miner-locked"]')?.textContent).toContain('32')
@@ -121,7 +121,7 @@ describe('miners directory and detail panel', () => {
                                    
     ;(root.querySelector('[data-testid="back-to-list"]') as HTMLButtonElement).click()
     window.dispatchEvent(new Event('hashchange')); await flush()
-    expect(window.location.hash).toBe('#miner_status')
+    expect(window.location.pathname).toBe('/miner_status')
     expect(mocks.fetchList).toHaveBeenCalledTimes(2)
   })
 
@@ -134,7 +134,7 @@ describe('miners directory and detail panel', () => {
     }))
     await mount(`#miner_status/${address}?tx_id=${txID}`)
     expect(mocks.fetchStatus).toHaveBeenCalledWith('node-a', address, { signal: expect.any(AbortSignal), txID })
-    expect(root.querySelector('a[href="#dkg/btc/0"]')).not.toBeNull()
+    expect(root.querySelector('a[href="/dkg/btc/0"]')).not.toBeNull()
     expect(root.querySelector('[data-testid="miner-receipt"]')?.textContent).toContain('active DKG session')
 
                                        

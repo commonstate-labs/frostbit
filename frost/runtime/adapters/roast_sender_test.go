@@ -11,16 +11,23 @@ import (
 	"dex/frost/runtime/types"
 	"dex/frost/security"
 	"dex/pb"
+	"dex/txverify"
 	"dex/utils"
 )
 
-func testRoastIdentity(t testing.TB, privateKey string) *utils.KeyManager {
+type testRoastLocalIdentity struct{ *utils.KeyManager }
+
+func (i *testRoastLocalIdentity) SignAnyTx(tx *pb.AnyTx) (string, error) {
+	return txverify.SignWithKeyManager(tx, i.KeyManager)
+}
+
+func testRoastIdentity(t testing.TB, privateKey string) *testRoastLocalIdentity {
 	t.Helper()
 	identity := utils.NewKeyManager()
 	if err := identity.InitKey(privateKey); err != nil {
 		t.Fatalf("initialize fixture identity: %v", err)
 	}
-	return identity
+	return &testRoastLocalIdentity{KeyManager: identity}
 }
 
 type durableSequenceWriter struct {

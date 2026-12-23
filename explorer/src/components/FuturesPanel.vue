@@ -1,22 +1,30 @@
 <script setup lang="ts">
-import { FB_ASSET_ID, isAssetID } from '../../../shared/assetMetadata.mjs'
+import { FB_ASSET_ID, GENESIS_ASSET_METADATA, isAssetID } from '../../../shared/assetMetadata.mjs'
 import HistoryNotice from './HistoryNotice.vue'
 import { orderHistoryNotice, type OrderHistoryCoverage } from '../historySyncUi'
 import { ref, shallowRef, computed, nextTick, onMounted, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import * as api from '../api'
 import { fetchAddress, fetchClosedFuturePositionsPage, fetchKLines, fetchMarketOrientation, fetchTokens } from '../api'
 import { useTradingAssetDirectory } from '../useTradingAssetDirectory'
 import type { MarketListedAsset, MarketIdentity, TokenInfo } from '../api'
 import { local20WalletErrorMessage } from '../local20Wallet'
 import { sendWalletTransaction, wallet, walletAvailable } from '../walletStore'
-import { fmtAmt, fmtPairPrice, fmtPairPriceAdaptive, fmtPairPriceFixed, fmtSignedAmt, getKnownDecimals, toPairPriceRaw, toRawAmt } from '../utils'
+import { findLocalSessionByAddress, findLocalSessionForPair, sendSessionKeyTransaction, sessionKeyStore } from '../sessionKeyStore'
+import { isCanonicalSessionAddress } from '../dexAccountAddress'
+import type { OracleFeedHistoryPoint, OracleMarketView, SessionRecord } from '../v11Api'
+import type { OracleChartPoint } from '../blockChartOracleLine'
+import { fmtAmt, fmtPairPrice, fmtRawFixed, getKnownDecimals, pairPriceRawToDisplayRaw, PRICE_SCALE_DECIMALS, registerAssetDecimals, toPairPriceRaw, toRawAmt } from '../utils'
 import { assetDisplayLabel, assetPairDisplayLabel, assetPairIdentityForKey, enrichAsset, needsAssetIdentity } from '../assetMetadata'
 import { createSubscriptionTimeout, refreshSubscription, subscribe, unsubscribe, useWebSocket } from '../useWebSocket'
+import { useMarketPreview } from '../useMarketPreview'
+import MarketPreviewOrders from './MarketPreviewOrders.vue'
 import { useOpenFuturePositions } from '../useOpenFuturePositions'
 import { historySyncNotice, isCurrentClosedPositionResponse } from '../historySyncUi'
 import type { TokenBalance } from '../types'
 import {
   aggregateFutureOrders,
+  groupAggregatedFutureOrdersByLabel,
   mergeFutureKLineBuckets,
   mergeFuturePositionPages,
   mergeFutureTradeSnapshots,
@@ -26,6 +34,7 @@ import {
 import MarketDiscovery from './MarketDiscovery.vue'
 import MarketAssetIdentities from './MarketAssetIdentities.vue'
 import { marketAssetIdentity } from '../marketAssetIdentity'
+import AssetIcon from './AssetIcon.vue'
 import AssetPairIcon from './AssetPairIcon.vue'
 import TradingAssetPairPicker from './TradingAssetPairPicker.vue'
 import OrderTypeSwitch from './OrderTypeSwitch.vue'
@@ -61,8 +70,13 @@ const klineBuckets = ref<Record<string, any[]> | undefined>(undefined)
 let klineReqSeq = 0
 
                                 
+const isMobileViewport = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 768px)').matches
 const marketView = ref<'hot' | 'search' | 'custom'>('hot')
-const marketDiscoveryOpen = ref(true)
+const marketDiscoveryOpen = ref(!isMobileViewport())
+const mobileView = ref<'trade' | 'chart'>('trade')
+const mobileAccountTab = ref<'positions' | 'orders'>('positions')
+const priceFlash = ref(false)
+let priceFlashTimer: ReturnType<typeof setTimeout> | undefined
 const currentMarket = shallowRef<MarketIdentity | null>(null)
 const marketTokens = shallowRef<TokenInfo[]>([])
 const listedAssets = shallowRef<MarketListedAsset[] | null>(null)
@@ -161,13 +175,14 @@ async function loadKLines(node: string, pair: string) {
   } catch {                                                                    }
 }
 
-function selectMarket(row: MarketIdentity, tokens: TokenInfo[]) {
+function selectMarket(row: MarketIdentity, tokens: TokenInfo[], userInitiated = false) {
   marketTokens.value = tokens.filter(t => t.address === row.base_token || t.address === row.quote_token)
   for (const token of marketTokens.value) enrichAsset(token)
   currentMarket.value = row
   selectedPair.value = row.pair
   customBaseToken.value = row.base_token
   customQuoteToken.value = row.quote_token
+  if (userInitiated || isMobileViewport()) marketDiscoveryOpen.value = false
 }
 
 async function selectCustomPair() {
@@ -249,22 +264,53 @@ const fundingAvailabilityNotice = computed(() => ui(
 const orderbook = ref<OrderBookData>({ pair: '', bids: [], asks: [] })
 const recentTrades = ref<FutureTradeRecord[]>([])
 const asksViewport = ref<HTMLElement | null>(null)
+const PERP_DECIMALS = 3
 const pricePrecisionOptions = ['auto', '0', '1', '2', '3', '4', '5', '6', '7', '8']
-const storedPricePrecision = localStorage.getItem('dex.orderbook.pricePrecision') || 'auto'
-const orderBookPricePrecision = ref(pricePrecisionOptions.includes(storedPricePrecision) ? storedPricePrecision : 'auto')
+const storedPricePrecision = localStorage.getItem('dex.future.orderbook.pricePrecision') || String(PERP_DECIMALS)
+const orderBookPricePrecision = ref(pricePrecisionOptions.includes(storedPricePrecision) ? storedPricePrecision : String(PERP_DECIMALS))
 
 watch(orderBookPricePrecision, (value) => {
-  localStorage.setItem('dex.orderbook.pricePrecision', value)
+  localStorage.setItem('dex.future.orderbook.pricePrecision', value)
 })
 
 function pricePrecisionLabel(option: string): string {
   return option === 'auto' ? t('trading.precisionAuto') : t('trading.precisionDecimals', { n: option })
 }
 
+function fmtPerpAmt(raw: string | number | bigint | undefined | null, token?: string | number): string {
+  if (raw === undefined || raw === null) return '--'
+  const text = String(raw).trim()
+  if (!/^-?\d+$/.test(text)) return '--'
+  const decimals = typeof token === 'number' ? Math.max(0, Math.trunc(token))
+    : typeof token === 'string' ? getKnownDecimals(token) : 8
+  if (typeof token === 'string' && decimals === undefined) return `${text} raw`
+  const value = BigInt(text)
+  const out = fmtRawFixed((value < 0n ? -value : value).toString(), decimals ?? 8, PERP_DECIMALS)
+  return value < 0n && /[1-9]/.test(out) ? `-${out}` : out
+}
+
+function fmtPerpSignedAmt(raw: string | number | bigint | undefined | null, token?: string | number): string {
+  if (raw === undefined || raw === null) return '--'
+  const text = String(raw).trim()
+  if (!/^[+-]?\d+$/.test(text)) return '--'
+  const value = BigInt(text)
+  const mag = fmtPerpAmt(value < 0n ? -value : value, token)
+  if (value === 0n || !/[1-9]/.test(mag)) return mag
+  return `${value < 0n ? '-' : '+'}${mag}`
+}
+
+function fmtPerpPrice(raw: string | number | bigint | undefined | null, baseToken?: string | number, quoteToken?: string | number, digits = PERP_DECIMALS): string {
+  if (raw === undefined || raw === null) return '--'
+  const text = String(raw).trim()
+  if (!/^\d+$/.test(text)) return '--'
+  const displayRaw = pairPriceRawToDisplayRaw(text, baseToken, quoteToken)
+  if (!/^\d+$/.test(displayRaw)) return '--'
+  return fmtRawFixed(displayRaw, PRICE_SCALE_DECIMALS, digits)
+}
+
 function formatOrderBookPrice(raw: string | number | undefined | null): string {
-  if (orderBookPricePrecision.value === 'auto') return fmtPairPriceAdaptive(raw, baseAmountToken.value, quoteAmountToken.value)
-  if (raw === undefined || raw === null || String(raw).trim() === '') return '--'
-  return fmtPairPriceFixed(raw, baseAmountToken.value, quoteAmountToken.value, Number(orderBookPricePrecision.value))
+  const digits = orderBookPricePrecision.value === 'auto' ? PERP_DECIMALS : Number(orderBookPricePrecision.value)
+  return fmtPerpPrice(raw, baseAmountToken.value, quoteAmountToken.value, digits)
 }
 
 function scrollAsksToBottom() {
@@ -274,15 +320,27 @@ function scrollAsksToBottom() {
   })
 }
 
-                                                                                                
-const asksAgg = computed(() => aggregateFutureOrders(orderbook.value.asks || [], true).slice(0, 12))
-const bidsAgg = computed(() => aggregateFutureOrders(orderbook.value.bids || [], false).slice(0, 12))
+                                                                                                                                 
+const asksRawAgg = computed(() => aggregateFutureOrders(orderbook.value.asks || [], true))
+const bidsRawAgg = computed(() => aggregateFutureOrders(orderbook.value.bids || [], false))
+const asksAgg = computed(() => groupAggregatedFutureOrdersByLabel(asksRawAgg.value, formatOrderBookPrice).slice(0, 12))
+const bidsAgg = computed(() => groupAggregatedFutureOrdersByLabel(bidsRawAgg.value, formatOrderBookPrice).slice(0, 12))
 const marketError = ref('')
 const orderbookError = ref('')
 const tradesError = ref('')
 let activeFuturesPair = ''
 let activeFuturesNode = ''
 const { connected: futuresConnected } = useWebSocket()
+const preview = useMarketPreview(selectedNode, selectedPair, futuresConnected, () => wallet.address)
+const { book: liveDepth, pending: pendingOrders } = preview
+const depthParams = () => ({ node: selectedNode.value, pair: selectedPair.value, optimistic: '1' })
+const shownAsks = computed(() => liveDepth.value
+  ? groupAggregatedFutureOrdersByLabel(aggregateFutureOrders(liveDepth.value.asks, true), formatOrderBookPrice).slice(0, 12)
+  : asksAgg.value)
+const shownBids = computed(() => liveDepth.value
+  ? groupAggregatedFutureOrdersByLabel(aggregateFutureOrders(liveDepth.value.bids, false), formatOrderBookPrice).slice(0, 12)
+  : bidsAgg.value)
+watch(liveDepth, scrollAsksToBottom)
 
 const futuresSubscriptionTimeout = createSubscriptionTimeout(() => {
   if (!activeFuturesPair) return
@@ -299,6 +357,7 @@ function resetFuturesMarketData(pair = '') {
   market.value = emptyMarket(pair)
   hasValidMarket.value = false
   orderbook.value = { pair, bids: [], asks: [] }
+  preview.clearBook()
   recentTrades.value = []
   marketError.value = ''
   orderbookError.value = ''
@@ -318,6 +377,7 @@ interface FuturePosition {
   margin: string
   status: string
   open_height: number
+  fifo_seq?: number
   last_cumulative_funding?: string
                                                                                                       
   pending_funding?: string
@@ -337,6 +397,8 @@ interface FuturePosition {
   max_quantity?: string
   initial_margin?: string
   close_height?: number
+                                                                                       
+  session_status?: 'active' | 'closing' | string
 }
 const openPositions = useOpenFuturePositions<FuturePosition>({
   context: () => wallet.connected && wallet.address && selectedNode.value
@@ -407,11 +469,74 @@ const balancesLoading = ref(false)
 const balancesError = ref('')
 let balancesReqSeq = 0
 
+                                                                                                                   
+const chainSessionsByAddr = shallowRef<Record<string, SessionRecord>>({})
+let chainSessionsController: AbortController | undefined
+let chainSessionsReqSeq = 0
+
+async function loadChainSessions() {
+  chainSessionsController?.abort()
+  const fetchList = Object.prototype.hasOwnProperty.call(api, 'fetchSessionList') ? api.fetchSessionList : undefined
+  if (!selectedNode.value || !wallet.connected || !wallet.address || typeof fetchList !== 'function') {
+    chainSessionsByAddr.value = {}
+    return
+  }
+  const seq = ++chainSessionsReqSeq
+  const node = selectedNode.value
+  const owner = wallet.address
+  const controller = new AbortController()
+  chainSessionsController = controller
+  try {
+    const res = await fetchList(node, owner, controller.signal)
+    if (controller.signal.aborted || seq !== chainSessionsReqSeq || node !== selectedNode.value || owner !== wallet.address) return
+    const map: Record<string, SessionRecord> = {}
+    for (const s of res?.sessions || []) {
+      if (s?.session_address) map[s.session_address] = s
+    }
+    chainSessionsByAddr.value = map
+  } catch {                                                           }
+}
+
+function sessionTokenBalance(rec: SessionRecord | undefined, token: string): { balance: string; order_frozen: string } {
+  if (!rec?.balances?.length || !token) return { balance: '0', order_frozen: '0' }
+  const lower = token.toLowerCase()
+  const hit = rec.balances.find(b => b.token === token || b.token.toLowerCase() === lower)
+  return hit ? { balance: hit.balance || '0', order_frozen: hit.order_frozen || '0' } : { balance: '0', order_frozen: '0' }
+}
+
+const activeFutureSession = computed(() =>
+  wallet.connected && selectedPair.value
+    ? findLocalSessionForPair(wallet.address, selectedPair.value, true)
+    : undefined,
+)
+const useFutureSession = computed(() => Boolean(activeFutureSession.value && sessionKeyStore.quickTradeEnabled))
+const activeSessionChainRecord = computed(() =>
+  activeFutureSession.value ? chainSessionsByAddr.value[activeFutureSession.value.sessionAddress] : undefined,
+)
+const activeSessionQuoteBal = computed(() => sessionTokenBalance(activeSessionChainRecord.value, quoteToken.value))
+const activeSessionFbRaw = computed(() => {
+  try { return BigInt(sessionTokenBalance(activeSessionChainRecord.value, FB_ASSET_ID).balance || '0') } catch { return 0n }
+})
+const sessionLowFbNotice = computed(() => {
+  if (!useFutureSession.value || !activeSessionChainRecord.value) return ''
+  if (activeSessionFbRaw.value < 1000n) {
+    return ui('快捷账户手续费 FB 不足（低于 0.00001 FB），请先前往「我的资产 → 免弹窗快捷交易」转入 FB。', 'Quick-trade gas FB is below 0.00001 FB. Fund FB in My Assets → One-Click Trading.')
+  }
+  if (activeSessionFbRaw.value < 10_000n) {
+    return ui(`快捷账户手续费 FB 余额较低（${fmtAmt(activeSessionFbRaw.value.toString(), FB_ASSET_ID)} FB），建议及时转入以免下单失败。`, `Quick-trade gas FB balance is low (${fmtAmt(activeSessionFbRaw.value.toString(), FB_ASSET_ID)} FB). Consider funding more.`)
+  }
+  return ''
+})
+
                                                                               
                                                  
 const quoteBalance = computed(() => walletBalances.value[quoteToken.value])
-const quoteAvailableRaw = computed(() => quoteBalance.value?.balance || '0')
-const quoteFrozenRaw = computed(() => quoteBalance.value?.order_frozen_balance || '0')
+const quoteAvailableRaw = computed(() =>
+  useFutureSession.value ? activeSessionQuoteBal.value.balance : (quoteBalance.value?.balance || '0'),
+)
+const quoteFrozenRaw = computed(() =>
+  useFutureSession.value ? activeSessionQuoteBal.value.order_frozen : (quoteBalance.value?.order_frozen_balance || '0'),
+)
 
 function clearWalletBalances() {
   balancesReqSeq++
@@ -492,6 +617,28 @@ function maintenanceMarginRateBps(): bigint {
   return rate && rate > 0 ? BigInt(rate) : DEFAULT_MAINTENANCE_MARGIN_RATE_BPS
 }
 
+function maintenanceMarginRateBpsForPos(pos: FuturePosition): bigint {
+  const om = oracleMarketsByPair.value[pos.pair]
+  if (om && om.mm_rate_bps > 0) return BigInt(om.mm_rate_bps)
+  const mRate = market.value.maintenance_margin_rate_bps
+  if (pos.pair === market.value.pair && mRate && mRate > 0) return BigInt(mRate)
+  return DEFAULT_MAINTENANCE_MARGIN_RATE_BPS
+}
+
+function maxLeverageForPos(pos: FuturePosition): bigint {
+  const om = oracleMarketsByPair.value[pos.pair]
+  let maxLev = om && om.max_leverage > 0
+    ? BigInt(om.max_leverage)
+    : (pos.pair === market.value.pair && market.value.max_leverage && market.value.max_leverage > 0
+      ? BigInt(market.value.max_leverage)
+      : 100n)
+  if (isCanonicalSessionAddress(pos.owner)) {
+    const sessLev = chainSessionsByAddr.value[pos.owner]?.max_leverage ?? findLocalSessionByAddress(wallet.address, pos.owner)?.maxLeverage
+    if (sessLev && sessLev > 0 && BigInt(sessLev) < maxLev) maxLev = BigInt(sessLev)
+  }
+  return maxLev
+}
+
 function positionMarkPrice(pos: FuturePosition): string {
   if (pos.mark_price && pos.mark_price !== '0') return pos.mark_price
   return pos.pair === market.value.pair ? (market.value.mark_price || '0') : '0'
@@ -509,7 +656,7 @@ function calcLiquidationPrice(pos: FuturePosition): string {
       entryPriceRaw: entry,
       quantityRaw: qty,
       marginRaw: margin,
-      maintenanceMarginRateBps: maintenanceMarginRateBps(),
+      maintenanceMarginRateBps: maintenanceMarginRateBpsForPos(pos),
     }).toString()
   } catch { return '0' }
 }
@@ -534,7 +681,7 @@ function calcPositionHealthBps(pos: FuturePosition): number {
     if (qty <= 0n || mark <= 0n || margin <= 0n) return 0
     const notional = (qty * mark) / PRICE_SCALE
     if (notional <= 0n) return 0
-    const mm = notional * maintenanceMarginRateBps() / BPS
+    const mm = notional * maintenanceMarginRateBpsForPos(pos) / BPS
     if (mm <= 0n) return 0
     const bps = Number((margin * BPS) / mm)
     return Math.max(0, bps)
@@ -571,7 +718,7 @@ function formatPercentFromBps(bps: number): string {
 }
 
 function formatSignedQuoteAmount(raw: string | undefined, token?: string | number): string {
-  return fmtSignedAmt(raw, token)
+  return fmtPerpSignedAmt(raw, token)
 }
 
 function formatPositionQuote(pos: FuturePosition, raw: string | undefined): string { return formatSignedQuoteAmount(raw, posQuoteToken(pos)) }
@@ -748,9 +895,9 @@ function predictedFundingDiag(pos: FuturePosition): string {
   const baseSym = pairTokenMeta(pos.pair).baseSymbol
   const quoteSym = posQuoteSymbol(pos)
   const sideText = pos.side === 'LONG' ? ui('多头', 'Long') : ui('空头', 'Short')
-  const qtyText = `${fmtAmt(pos.quantity, base)} ${baseSym}`.trim()
+  const qtyText = `${fmtPerpAmt(pos.quantity, base)} ${baseSym}`.trim()
   const markText = formatPositionPrice(pos, positionMarkPrice(pos))
-  const notionalText = `${fmtAmt(notional, quote)} ${quoteSym}`.trim()
+  const notionalText = `${fmtPerpAmt(notional, quote)} ${quoteSym}`.trim()
   const rateText = formatBps(market.value.funding_rate_bps)
   const nextHeight = market.value.next_funding_height ?? '--'
   const predText = `${formatPositionQuote(pos, calcPredictedNextFunding(pos))} ${quoteSym}`.trim()
@@ -769,21 +916,29 @@ function predictedFundingDiag(pos: FuturePosition): string {
 function calcMaxRemovable(pos: FuturePosition): string {
   try {
     const margin = BigInt(pos.margin)
-    const riskMargin = BigInt(pos.effective_margin || pos.margin)
+    const rawEff = BigInt(pos.effective_margin || pos.margin)
+    const riskMargin = rawEff < margin ? rawEff : margin
     const qty = BigInt(pos.quantity)
     const entry = BigInt(pos.entry_price)
     const mark = BigInt(positionMarkPrice(pos))
-    if (qty <= 0n || mark <= 0n || margin <= 0n) return '0'
+    if (qty <= 0n || mark <= 0n || margin <= 0n || riskMargin <= 0n) return '0'
 
     const notional = (qty * mark) / PRICE_SCALE
     const pnl = pos.side === 'LONG' ? (qty * (mark - entry)) / PRICE_SCALE : (qty * (entry - mark)) / PRICE_SCALE
-    const mm = notional * maintenanceMarginRateBps() / BPS
+    const mm = notional * maintenanceMarginRateBpsForPos(pos) / BPS
 
-                                                                             
-                                                                  
-    const limit1 = margin - 1n
+                                                                                     
+                                                                          
+                                                                                     
+    const maxLev = maxLeverageForPos(pos)
+    const reqEntry = calcRequiredMarginRaw(qty, entry, maxLev)
+    const reqMark = calcRequiredMarginRaw(qty, mark, maxLev)
+    const minMarginByLev = reqEntry > reqMark ? reqEntry : reqMark
+    const limit1 = riskMargin - 1n
     const limit2 = riskMargin + pnl - mm - 1n
+    const limitLev = riskMargin > minMarginByLev ? riskMargin - minMarginByLev : 0n
     let max = limit1 < limit2 ? limit1 : limit2
+    if (limitLev < max) max = limitLev
     if (max < 0n) max = 0n
     return max.toString()
   } catch { return '0' }
@@ -821,15 +976,15 @@ watch(() => props.defaultNode, (val) => {
   if (val && val !== selectedNode.value) selectedNode.value = val
 }, { immediate: true })
 
-const formatPrice = (v: string) => fmtPairPriceAdaptive(v, baseAmountToken.value, quoteAmountToken.value)
+const formatPrice = (v: string) => fmtPerpPrice(v, baseAmountToken.value, quoteAmountToken.value)
 
 function formatPositionPrice(pos: FuturePosition, raw: string | undefined): string {
-  return fmtPairPriceAdaptive(raw, posBaseToken(pos), posQuoteToken(pos))
+  return fmtPerpPrice(raw, posBaseToken(pos), posQuoteToken(pos))
 }
 
 function formatPositionAmount(raw: string | undefined, token: string): string {
   if (raw === undefined || raw === null || !/^\d+$/.test(raw.trim())) return '--'
-  return fmtAmt(raw, token)
+  return fmtPerpAmt(raw, token)
 }
 
 const formatBps = (v?: string) => {
@@ -901,6 +1056,7 @@ function validMarket(payload: any, pair: string): payload is MarketInfo {
 function onFuturesPush(data: any) {
   const expectedPair = activeFuturesPair
   if (!expectedPair || activeFuturesNode !== selectedNode.value || expectedPair !== selectedPair.value) return
+  if (preview.consume(data, () => refreshSubscription('futures', depthParams(), onFuturesPush))) return
   if (!data || typeof data !== 'object') return
 
   const invalidResponse = ui('永续行情响应无效', 'Invalid futures market response')
@@ -930,9 +1086,17 @@ function onFuturesPush(data: any) {
   } else if (data.market?.error) {
     marketError.value = responseError(data.market, invalidResponse)
   } else if (validMarket(data.market, expectedPair)) {
+    const nextSpot = data.market.spot_price
     market.value = data.market
     hasValidMarket.value = true
     marketError.value = ''
+    if (nextSpot !== lastObservedSpotPrice) {
+      const hadPrev = lastObservedSpotPrice !== ''
+      lastObservedSpotPrice = nextSpot
+      if (hadPrev && currentOracleFeedId.value && Date.now() - lastOracleHistoryFetchAt >= ORACLE_HISTORY_THROTTLE_MS) {
+        void loadOracleFeedHistory(selectedNode.value, currentOracleFeedId.value)
+      }
+    }
   } else {
     marketError.value = invalidResponse
   }
@@ -990,7 +1154,7 @@ function subscribeFutures() {
   loading.value = true
   void loadKLines(node, pair)
   futuresSubscriptionTimeout.restart()
-  subscribe('futures', { node, pair }, onFuturesPush)
+  subscribe('futures', depthParams(), onFuturesPush)
   if (wallet.connected && wallet.address) {
     loadMyPositions()
     loadFutureMyOrders()
@@ -1010,7 +1174,8 @@ function refreshFutures() {
   tradesError.value = ''
   loading.value = true
   futuresSubscriptionTimeout.restart()
-  refreshSubscription('futures', { node, pair }, onFuturesPush)
+  refreshSubscription('futures', depthParams(), onFuturesPush)
+  if (currentOracleFeedId.value) void loadOracleFeedHistory(node, currentOracleFeedId.value)
 }
 
 watch(futuresConnected, ready => {
@@ -1032,6 +1197,7 @@ watch(futuresConnected, ready => {
 }, { flush: 'sync' })
 
 function onMyFutureOrdersPush(data: any) {
+  if (preview.consume(data)) return
   if (data?.error) {
     myOrdersError.value = data.error
     myOrders.value = []
@@ -1057,13 +1223,21 @@ function loadFutureMyOrders() {
   }
   myOrders.value = []
   myOrdersLoading.value = true
+  subscribeMyOrders()
+}
+
+function subscribeMyOrders() {
+  if (!wallet.connected || !wallet.address || !selectedNode.value || !selectedPair.value || pausedByVisibility) return
   subscribe('my_future_orders', {
     node: selectedNode.value, address: wallet.address,
     pair: selectedPair.value, status: myOrdersTab.value,
+    include_sessions: '1',
+    ...preview.orderParams(),
   }, onMyFutureOrdersPush)
 }
 
 watch(myOrdersTab, loadFutureMyOrders)
+watch(() => preview.tickets.value.join(), subscribeMyOrders)
 watch(() => wallet.address, () => {
   clearWalletBalances()
   marginModal.value.show = false
@@ -1071,7 +1245,9 @@ watch(() => wallet.address, () => {
   loadClosedPositions()
   subscribeWalletBalances()
   void loadWalletBalances()
+  void loadChainSessions()
 })
+watch([selectedNode, () => wallet.connected], () => { void loadChainSessions() }, { immediate: true })
 watch(selectedNode, subscribeWalletBalances)
 watch([selectedNode, selectedPair], loadWalletBalances)
 
@@ -1252,12 +1428,15 @@ function loadMyPositions() {
 }
 
 function openMarginModal(mode: 'add' | 'remove', posId: string, pair: string) {
+  const pos = myPositions.value.find(p => p.position_id === posId)
+  const kind = pos ? positionOwnerKind(pos) : 'main'
+  if (kind === 'session_remote') return
+  if (kind === 'closing' && mode === 'remove') return
   marginModal.value = { show: true, mode, posId, pair }
   marginAmount.value = ''
   marginResult.value = ''
   marginResultKind.value = 'success'
   if (mode === 'remove') {
-    const pos = myPositions.value.find(p => p.position_id === posId)
     maxRemovable.value = pos ? calcMaxRemovable(pos) : '0'
   }
 }
@@ -1267,22 +1446,187 @@ function marginQuoteToken(): string | number {
   return pos ? posQuoteToken(pos) : pairTokenMeta(marginModal.value.pair).quoteToken
 }
 
+const oracleMarketsByPair = shallowRef<Record<string, OracleMarketView>>({})
+const oracleMarketList = computed<OracleMarketView[]>(() => Object.values(oracleMarketsByPair.value))
+const ethDaiGenesis = GENESIS_ASSET_METADATA.find(a => a.metadata.icon_asset === 'ETH.DAI')!
+const ethDaiToken: TokenInfo = { address: ethDaiGenesis.address, type: 'bridged', native_chain: ethDaiGenesis.native_chain, native_contract: ethDaiGenesis.native_contract, ...ethDaiGenesis.metadata }
+function oracleBaseTokenInfo(code: string): TokenInfo {
+  return { address: code, type: 'oracle', symbol: code, name: code, decimals: 8, metadata: { version: 1, name: code, symbol: code, decimals: 8 } }
+}
+let oracleStatusController: AbortController | undefined
+
+async function loadOracleStatus(node: string) {
+  oracleStatusController?.abort()
+  const loadMarkets = Object.prototype.hasOwnProperty.call(api, 'fetchOracleMarkets') ? api.fetchOracleMarkets : undefined
+  if (!node || typeof loadMarkets !== 'function') {
+    oracleMarketsByPair.value = {}
+    return
+  }
+  const controller = new AbortController()
+  oracleStatusController = controller
+  try {
+    const mkts = await loadMarkets(node, controller.signal).catch(() => null)
+    if (controller.signal.aborted) return
+    if (mkts && Array.isArray(mkts.markets)) {
+      const map: Record<string, OracleMarketView> = {}
+      for (const m of mkts.markets) {
+        if (m?.pair) {
+          map[m.pair] = m
+          if (m.base_code && !isAssetID(m.base_code)) registerAssetDecimals(m.base_code, 8, true)
+        }
+      }
+      oracleMarketsByPair.value = map
+                                                                                                                     
+      const fbDaiPair = `${FB_ASSET_ID}_${ethDaiGenesis.address}`
+      const active = mkts.markets.filter(m => m?.pair && !String(m.status || '').includes('DELISTED'))
+      if (active.length > 0 && (!selectedPair.value || selectedPair.value === fbDaiPair)) {
+        const preferred = active.find(m => m.base_code === 'BTC') || active[0]
+        selectMarket({ pair: preferred.pair, base_token: preferred.base_code, quote_token: preferred.quote_token }, [oracleBaseTokenInfo(preferred.base_code), ethDaiToken])
+      }
+    }
+  } catch {                                         }
+}
+
+watch(selectedNode, node => { void loadOracleStatus(node) }, { immediate: true })
+onUnmounted(() => {
+  oracleStatusController?.abort()
+  oracleHistoryController?.abort()
+})
+
+const currentOracleMarket = computed(() => selectedPair.value ? oracleMarketsByPair.value[selectedPair.value] : undefined)
+const currentOracleFeedId = computed(() => currentOracleMarket.value?.feed_id || '')
+const oracleFeedHistory = shallowRef<OracleFeedHistoryPoint[]>([])
+const ORACLE_HISTORY_THROTTLE_MS = 10_000
+let oracleHistoryController: AbortController | undefined
+let oracleHistoryReqSeq = 0
+let lastOracleHistoryFetchAt = 0
+let lastObservedSpotPrice = ''
+
+async function loadOracleFeedHistory(node: string, feedId: string) {
+  const fetchHistory = Object.prototype.hasOwnProperty.call(api, 'fetchOracleFeedHistory')
+    ? api.fetchOracleFeedHistory
+    : undefined
+  if (!node || !feedId || typeof fetchHistory !== 'function') return
+  oracleHistoryController?.abort()
+  const controller = new AbortController()
+  oracleHistoryController = controller
+  const seq = ++oracleHistoryReqSeq
+  lastOracleHistoryFetchAt = Date.now()
+  try {
+    const resp = await fetchHistory(node, feedId, 200, controller.signal)
+    if (controller.signal.aborted || seq !== oracleHistoryReqSeq || node !== selectedNode.value || feedId !== currentOracleFeedId.value) return
+    if (Array.isArray(resp?.points)) oracleFeedHistory.value = resp.points
+  } catch {                                                           }
+}
+
+watch([selectedNode, currentOracleFeedId], ([node, feedId]) => {
+  oracleHistoryController?.abort()
+  oracleHistoryReqSeq++
+  oracleFeedHistory.value = []
+  lastObservedSpotPrice = ''
+  lastOracleHistoryFetchAt = 0
+  if (node && feedId) void loadOracleFeedHistory(node, feedId)
+}, { immediate: true })
+
+const oracleChartPoints = computed<OracleChartPoint[]>(() => {
+  const raw = oracleFeedHistory.value
+  if (!raw.length) return []
+  const base = baseAmountToken.value
+  const quote = quoteAmountToken.value
+  const out: OracleChartPoint[] = []
+  for (const pt of raw) {
+    if (!pt?.valid || !(pt.height > 0)) continue
+    const price = rawPriceToChartNumber(pt.price_wad, base, quote)
+    if (price > 0) out.push({ round: pt.round, height: pt.height, price })
+  }
+  return out
+})
+const isEthDaiSettled = computed(() =>
+  currentOracleMarket.value?.quote_token === '0x0000000000000000000000016b175474e89094c44da98b954eedeac495271d0f'
+  || quoteToken.value === '0x0000000000000000000000016b175474e89094c44da98b954eedeac495271d0f',
+)
+
+function oracleStatusBadge(status?: string): { label: string; cls: string } {
+  const s = (status || '').replace(/^ORACLE_MARKET_/, '')
+  if (s === 'ACTIVE') return { label: 'ACTIVE', cls: 'ok' }
+  if (s === 'REDUCE_ONLY') return { label: ui('REDUCE_ONLY 仅减仓', 'REDUCE_ONLY'), cls: 'warn' }
+  if (s === 'SETTLED' || s === 'DELISTED') return { label: s, cls: 'danger' }
+  return { label: s || 'ACTIVE', cls: 'ok' }
+}
+
+function oracleProtectionLabel(reason?: string): string {
+  const r = (reason || '').replace(/^ORACLE_PROTECT_/, '')
+  const map: Record<string, [string, string]> = {
+    COLD_START: ['冷启动保护', 'Cold start protection'],
+    FEED_STALE: ['预言机报价过期', 'Oracle feed stale'],
+    FEED_DISAGREEMENT: ['验证者报价分歧', 'Feed disagreement'],
+    THIN_BOOK_CLOSED: ['休市薄盘熔断', 'Thin-book halt (closed)'],
+    MARKET_HALTED: ['治理停牌熔断', 'Governance halt'],
+  }
+  const pair = map[r]
+  return pair ? ui(pair[0], pair[1]) : r
+}
+
+type PositionOwnerKind = 'main' | 'session_local' | 'session_remote' | 'closing'
+type OrderOwnerKind = 'main' | 'session_local' | 'session_remote'
+
+function positionOwnerKind(pos: FuturePosition): PositionOwnerKind {
+  if (!isCanonicalSessionAddress(pos.owner)) return 'main'
+  if (pos.session_status === 'closing' || chainSessionsByAddr.value[pos.owner]?.status === 'closing') return 'closing'
+  return findLocalSessionByAddress(wallet.address, pos.owner) ? 'session_local' : 'session_remote'
+}
+
+function orderOwnerKind(owner?: string): OrderOwnerKind {
+  if (!owner || !isCanonicalSessionAddress(owner)) return 'main'
+  return findLocalSessionByAddress(wallet.address, owner) ? 'session_local' : 'session_remote'
+}
+
+const marginModalPosKind = computed<PositionOwnerKind>(() => {
+  const pos = myPositions.value.find(p => p.position_id === marginModal.value.posId)
+  return pos ? positionOwnerKind(pos) : 'main'
+})
+
 async function closePosition(pos: FuturePosition): Promise<boolean> {
   if (!wallet.connected || !walletAvailable()) return false
+  const kind = positionOwnerKind(pos)
+  if (kind === 'session_remote') {
+    closeResult.value = ui(
+      '该仓位属于本页未载入的快捷账户，请前往「我的资产 → 免弹窗快捷交易」停用后，再由主钱包接管平仓。',
+      'This position belongs to a quick-trade account not loaded in this tab. Disable it in My Assets → One-Click Trading to close with your main wallet.',
+    )
+    return false
+  }
   const oppSide = pos.side === 'LONG' ? 'SELL' : 'BUY'
   const mark = positionMarkPrice(pos) !== '0' ? positionMarkPrice(pos) : '1'
   try {
-    await sendWalletTransaction(selectedNode.value, {
-      type: 'future_order',
-      side: oppSide,
-      pair: pos.pair,
-      price: mark,
-      amount: pos.quantity,
-      leverage: '1',
-      isMarket: true,
-      isClose: true,
-      closePositionId: pos.position_id,
-    })
+    if (kind === 'session_local') {
+      const sess = findLocalSessionByAddress(wallet.address, pos.owner)
+      if (!sess) return false
+      await preview.track(sendSessionKeyTransaction(selectedNode.value, sess, {
+        kind: 'future_order',
+        pair: pos.pair,
+        side: oppSide,
+        quantity: pos.quantity,
+        price: mark,
+        leverage: 1,
+        isMarket: true,
+        isClose: true,
+        closePositionId: pos.position_id,
+      }))
+    } else {
+                                                                           
+      await preview.track(sendWalletTransaction(selectedNode.value, {
+        type: 'future_order',
+        side: oppSide,
+        pair: pos.pair,
+        price: mark,
+        amount: pos.quantity,
+        leverage: '1',
+        isMarket: true,
+        isClose: true,
+        closePositionId: pos.position_id,
+      }))
+    }
     return true
   } catch (e: any) {
     closeResult.value = transactionError(e)
@@ -1319,7 +1663,7 @@ async function handleClose(pos: FuturePosition) {
   closeResult.value = ''
   const ok = await closePosition(pos)
   closingId.value = ''
-  if (ok) setTimeout(() => { loadMyPositions(); loadWalletBalances() }, 1500)
+  if (ok) setTimeout(() => { loadMyPositions(); loadWalletBalances(); void loadChainSessions() }, 1500)
 }
 onUnmounted(clearPendingClose)
 
@@ -1331,11 +1675,27 @@ async function cancelFutureOrder(order: FutureMyOrder) {
   cancellingOrderId.value = order.order_id
   cancelOrderResult.value = ''
   try {
-    await sendWalletTransaction(selectedNode.value, {
-      type: 'future_order_cancel',
-      orderId: order.order_id,
-    })
-    setTimeout(() => { loadFutureMyOrders(); loadWalletBalances() }, 1500)
+                                                                                                                      
+    if (isCanonicalSessionAddress(order.owner)) {
+      const sess = findLocalSessionByAddress(wallet.address, order.owner)
+      if (!sess) {
+        cancelOrderResult.value = ui(
+          '该挂单属于本页未载入的快捷账户，请前往「我的资产 → 免弹窗快捷交易」停用该账户（停用将自动撤单）。',
+          'This order belongs to a quick-trade account not loaded in this tab. Disable it in My Assets → One-Click Trading to cancel all orders automatically.',
+        )
+        return
+      }
+      await preview.track(sendSessionKeyTransaction(selectedNode.value, sess, {
+        kind: 'future_order_cancel',
+        orderId: order.order_id,
+      }))
+    } else {
+      await preview.track(sendWalletTransaction(selectedNode.value, {
+        type: 'future_order_cancel',
+        orderId: order.order_id,
+      }))
+    }
+    setTimeout(() => { loadFutureMyOrders(); loadWalletBalances(); void loadChainSessions() }, 1500)
   } catch (e: any) {
     cancelOrderResult.value = transactionError(e)
   } finally {
@@ -1349,13 +1709,19 @@ function cancelFutureOrderById(orderId: string) {
 }
 
 async function handleCloseAll() {
-  if (!myPositions.value.length) return
-  if (!confirm(t('futures.positions.confirmCloseAll', { n: myPositions.value.length }))) return
+  const closeable = myPositions.value.filter(p => positionOwnerKind(p) !== 'session_remote')
+  if (!closeable.length) {
+    if (myPositions.value.length) {
+      closeResult.value = ui('当前仓位均属于本页未载入的快捷账户，请前往「我的资产 → 免弹窗快捷交易」停用后由主钱包接管平仓。', 'All positions belong to quick-trade accounts not loaded in this tab. Disable them in My Assets → One-Click Trading first.')
+    }
+    return
+  }
+  if (!confirm(t('futures.positions.confirmCloseAll', { n: closeable.length }))) return
   const owner = wallet.address
   const node = selectedNode.value
   closeAllLoading.value = true
   closeResult.value = ''
-  for (const pos of myPositions.value.slice()) {
+  for (const pos of closeable) {
     if (wallet.address !== owner || selectedNode.value !== node) break
     closingId.value = pos.position_id
     const accepted = await closePosition(pos)
@@ -1363,23 +1729,39 @@ async function handleCloseAll() {
   }
   closingId.value = ''
   closeAllLoading.value = false
-  setTimeout(() => { loadMyPositions(); loadWalletBalances() }, 1500)
+  setTimeout(() => { loadMyPositions(); loadWalletBalances(); void loadChainSessions() }, 1500)
 }
 
 async function submitMargin() {
   if (!wallet.connected || !walletAvailable() || !marginAmount.value) return
+  const pos = myPositions.value.find(p => p.position_id === marginModal.value.posId)
+  const kind = pos ? positionOwnerKind(pos) : 'main'
+  if (kind === 'session_remote') return
+  if (kind === 'closing' && marginModal.value.mode === 'remove') return
   marginLoading.value = true
   marginResult.value = ''
   try {
-    const txType = marginModal.value.mode === 'add' ? 'future_add_margin' : 'future_remove_margin'
-    await sendWalletTransaction(selectedNode.value, {
-      type: txType,
-      positionId: marginModal.value.posId,
-      amount: toRawAmt(cleanNumberInput(marginAmount.value), marginQuoteToken()),
-    })
+    const rawAmt = toRawAmt(cleanNumberInput(marginAmount.value), marginQuoteToken())
+    if (kind === 'session_local' && pos) {
+      const sess = findLocalSessionByAddress(wallet.address, pos.owner)
+      if (!sess) throw new Error(ui('本页未载入快捷交易密钥。', 'Quick-trade key not loaded in this tab.'))
+      await sendSessionKeyTransaction(selectedNode.value, sess, {
+        kind: marginModal.value.mode === 'add' ? 'future_add_margin' : 'future_remove_margin',
+        positionId: marginModal.value.posId,
+        amount: rawAmt,
+      })
+    } else {
+                                                                                        
+      const txType = marginModal.value.mode === 'add' ? 'future_add_margin' : 'future_remove_margin'
+      await sendWalletTransaction(selectedNode.value, {
+        type: txType,
+        positionId: marginModal.value.posId,
+        amount: rawAmt,
+      })
+    }
     marginResultKind.value = 'success'
     marginResult.value = `${marginModal.value.mode === 'add' ? t('futures.margin.add') : t('futures.margin.remove')} ${t('trading.submitted')}`
-    setTimeout(() => { loadMyPositions(); loadWalletBalances(); marginModal.value.show = false }, 1500)
+    setTimeout(() => { loadMyPositions(); loadWalletBalances(); void loadChainSessions(); marginModal.value.show = false }, 1500)
   } catch (e: any) {
     marginResultKind.value = 'error'
     marginResult.value = transactionError(e)
@@ -1425,14 +1807,16 @@ function handleVisibilityChange() {
       activeFuturesPair = pair
       loading.value = true
       futuresSubscriptionTimeout.restart()
-      subscribe('futures', { node, pair }, onFuturesPush)
+      subscribe('futures', depthParams(), onFuturesPush)
       void loadKLines(node, pair)
+      if (currentOracleFeedId.value) void loadOracleFeedHistory(node, currentOracleFeedId.value)
     }
     if (wallet.connected && wallet.address) {
       if (node) {
         openPositions.refresh()
         loadFutureMyOrders()
         subscribeWalletBalances()
+        void loadChainSessions()
       }
       if (closedPositionsOwner === wallet.address && activeClosedPositionsRequest) {
         subscribeClosedPositionsLive(wallet.address, false)
@@ -1463,6 +1847,12 @@ watch(selectedNode, async (node, previous, onCleanup) => {
   customQuoteToken.value = ''
   marketView.value = 'hot'
   const remembered = pairAssets(storedFuturesPair())
+  if (node && remembered && !isAssetID(remembered.base) && isAssetID(remembered.quote)) {
+    registerAssetDecimals(remembered.base, 8, true)
+    selectMarket({ pair: `${remembered.base}_${remembered.quote}`, base_token: remembered.base, quote_token: remembered.quote }, [oracleBaseTokenInfo(remembered.base), ethDaiToken])
+    restoringPair.value = false
+    return
+  }
   restoringPair.value = Boolean(node && remembered)
   if (!node || !remembered) return
   const controller = new AbortController()
@@ -1478,6 +1868,7 @@ watch(selectedNode, async (node, previous, onCleanup) => {
 }, { immediate: true })
 
 onUnmounted(() => {
+  chainSessionsController?.abort()
   clearVisibilityTimer()
   document.removeEventListener('visibilitychange', handleVisibilityChange)
   stopFuturesSubscription()
@@ -1540,8 +1931,8 @@ function normalizedLeverage(): bigint {
   return BigInt(Math.max(1, Math.min(maxLev, Number.isFinite(n) ? n : 1)))
 }
 
-const bestAskRaw = computed(() => asksAgg.value[0]?.price || '')
-const bestBidRaw = computed(() => bidsAgg.value[0]?.price || '')
+const bestAskRaw = computed(() => asksRawAgg.value[0]?.price || '')
+const bestBidRaw = computed(() => bidsRawAgg.value[0]?.price || '')
 const orderPriceRaw = computed(() => parsePositivePriceRaw(orderPrice.value))
 const orderAmountRaw = computed(() => parsePositiveRaw(orderAmount.value, baseAmountToken.value))
 const showOrderEstimate = computed(() => orderAmountRaw.value > 0n && (isMarketOrder.value || orderPriceRaw.value > 0n))
@@ -1581,7 +1972,7 @@ const limitPriceWarningText = computed(() => {
   return t(key, {
     deviation: dev.deviationText,
     source: t(`trading.priceGuard.source.${dev.reference.source}`),
-    refPrice: `${fmtPairPriceAdaptive(dev.reference.priceRaw, baseAmountToken.value, quoteAmountToken.value)} ${quoteSymbol.value}`.trim(),
+    refPrice: `${fmtPerpPrice(dev.reference.priceRaw, baseAmountToken.value, quoteAmountToken.value)} ${quoteSymbol.value}`.trim(),
   })
 })
 const marketMarkRaw = computed(() => {
@@ -1590,7 +1981,7 @@ const marketMarkRaw = computed(() => {
 })
 const opposingLevels = computed(() => {
   if (!futuresConnected.value || loading.value || orderbookError.value || orderbook.value.pair !== selectedPair.value || activeFuturesNode !== selectedNode.value) return []
-  return orderSide.value === 'BUY' ? asksAgg.value : bidsAgg.value
+  return orderSide.value === 'BUY' ? asksRawAgg.value : bidsRawAgg.value
 })
 const marketFill = computed(() => estimateMarketFill(opposingLevels.value, orderAmountRaw.value))
 const orderNotionalRaw = computed(() => {
@@ -1608,8 +1999,31 @@ const orderValidation = computed(() => {
   if (!walletAvailable()) return ui('钱包不可用，请重新连接。', 'Wallet is unavailable. Reconnect and retry.')
   if (!selectedPair.value) return ui('请先选择交易对。', 'Select a trading pair first.')
   if (!orderPrecisionAvailable.value) return ui('资产精度未配置，暂不能下单。', 'Asset precision is not configured. Orders are unavailable.')
-  if (selectedMarketSnapshot.value && BigInt(selectedMarketSnapshot.value.spot_price) === 0n) {
-    return ui('该交易对需要先有有效的现货成交价，才能提交合约委托。', 'A valid spot trade price is required before placing a perpetual order for this pair.')
+  const om = currentOracleMarket.value
+  if (om) {
+    const st = (om.status || '').replace(/^ORACLE_MARKET_/, '').toUpperCase()
+    if (st === 'SETTLED' || st === 'DELISTED') {
+      return ui('该市场已结算或下架，已停止委托（仍可撤单与追加保证金）。', 'This market is settled or delisted; new orders are disabled (cancel and add margin remain available).')
+    }
+    if (st === 'REDUCE_ONLY') {
+      return ui('该市场处于仅减仓（REDUCE_ONLY）模式，禁止开新仓（仍可平仓、撤单与追加保证金）。', 'This market is in REDUCE_ONLY mode; new orders are disabled (close, cancel, and add margin remain available).')
+    }
+    if (om.halted_by_gov) {
+      return ui('该市场已由治理熔断停牌，暂禁新委托（仍可撤单与追加保证金）。', 'This market is halted by governance; new orders are disabled (cancel and add margin remain available).')
+    }
+    const prot = (om.protection || '').replace(/^ORACLE_PROTECT_/, '').toUpperCase()
+    if (prot && prot !== 'NONE') {
+      return ui(`市场处于保护态（${oracleProtectionLabel(om.protection)}），暂禁新委托（仍可撤单与追加保证金）。`, `Market is in protection mode (${oracleProtectionLabel(om.protection)}); new orders are disabled (cancel and add margin remain available).`)
+    }
+  }
+  if (selectedMarketSnapshot.value) {
+    const spot = BigInt(selectedMarketSnapshot.value.spot_price || '0')
+    const mark = BigInt(selectedMarketSnapshot.value.mark_price || '0')
+    if (om ? (spot <= 0n && mark <= 0n) : spot === 0n) {
+      return om
+        ? ui('该预言机市场暂无有效的参考价格（标记价/指数价），暂不能下单。', 'A valid mark or index price is required before placing an order for this oracle market.')
+        : ui('该交易对需要先有有效的现货成交价，才能提交合约委托。', 'A valid spot trade price is required before placing a perpetual order for this pair.')
+    }
   }
   if (isMarketOrder.value) {
     if (marketMarkRaw.value <= 0n) return ui('当前交易对暂无有效标记价。', 'A valid mark price is unavailable for this market.')
@@ -1620,9 +2034,23 @@ const orderValidation = computed(() => {
     return ui('按标记价计算，委托金额低于报价资产的一个最小单位。', 'At the mark price, the order value is below one quote-asset base unit.')
   }
   if (!hasEnoughMargin.value) return ui(`可用 ${quoteSymbol.value} 不足，请减少数量、降低杠杆占用或充值。`, `Insufficient ${quoteSymbol.value}. Reduce amount or deposit more.`)
+  if (useFutureSession.value && activeSessionChainRecord.value && activeSessionFbRaw.value < BigInt(RUNTIME_FEE_RAW)) {
+    return ui('快捷账户手续费 FB 不足（低于 0.00001 FB），请先转入 FB。', 'Quick-trade gas FB is below 0.00001 FB. Fund FB first.')
+  }
+  if (isIsolatedMultiPosMode.value && sameSideOpenCount.value >= MAX_OPEN_POSITIONS_PER_MARKET) {
+    return ui(`当前市场同方向独立仓位已达 ${MAX_OPEN_POSITIONS_PER_MARKET} 笔上限，请先平仓后再开新仓。`, `Open position limit (${MAX_OPEN_POSITIONS_PER_MARKET}) reached for this side. Close a position first.`)
+  }
   return ''
 })
 
+const MAX_OPEN_POSITIONS_PER_MARKET = 100
+const isIsolatedMultiPosMode = computed(() =>
+  Boolean(currentOracleMarket.value) || isEthDaiSettled.value || myPositions.value.some(p => (p.fifo_seq ?? 0) > 0),
+)
+const sameSideOpenCount = computed(() => {
+  const targetSide = orderSide.value === 'BUY' ? 'LONG' : 'SHORT'
+  return myPositions.value.filter(p => p.pair === selectedPair.value && p.side === targetSide).length
+})
 const sameSideExistingPos = computed(() => {
   const targetSide = orderSide.value === 'BUY' ? 'LONG' : 'SHORT'
   return myPositions.value.find(p => p.pair === selectedPair.value && p.side === targetSide)
@@ -1636,7 +2064,7 @@ const estimatedLiqPrice = computed(() => {
     if (price <= 0n || lev <= 0n) return '0'
     const effQty = qty > 0n ? qty : PRICE_SCALE
     const addMargin = qty > 0n ? calcRequiredMarginRaw(qty, price, lev) : calcRequiredMarginRaw(PRICE_SCALE, price, lev)
-    const existing = qty > 0n ? sameSideExistingPos.value : undefined
+    const existing = !isIsolatedMultiPosMode.value && qty > 0n ? sameSideExistingPos.value : undefined
     const projected = existing
       ? mergeProjectedPosition({
           existingQtyRaw: BigInt(existing.quantity || '0'),
@@ -1677,8 +2105,11 @@ const futureFeePreview = computed(() => previewFutureOrderFee({
 const futureChartPriceLines = computed<ChartPriceLine[]>(() => {
   if (!wallet.connected || !selectedPair.value) return []
   const lines: ChartPriceLine[] = []
+  let renderedPositions = 0
   for (const pos of myPositions.value) {
     if (pos.pair !== selectedPair.value) continue
+    if (renderedPositions >= 10) break
+    renderedPositions++
     const isLong = pos.side === 'LONG'
     const entryNum = rawPriceToChartNumber(pos.entry_price, baseAmountToken.value, quoteAmountToken.value)
     if (entryNum > 0) {
@@ -1686,7 +2117,7 @@ const futureChartPriceLines = computed<ChartPriceLine[]>(() => {
         id: `fut-entry-${pos.position_id}`,
         kind: 'entry',
         price: entryNum,
-        label: `${isLong ? ui('多仓均价', 'Long Entry') : ui('空仓均价', 'Short Entry')} ${fmtAmt(pos.quantity, baseAmountToken.value)}`,
+        label: `${isLong ? ui('多仓均价', 'Long Entry') : ui('空仓均价', 'Short Entry')} ${fmtPerpAmt(pos.quantity, baseAmountToken.value)}`,
         priceText: formatPrice(pos.entry_price),
         color: isLong ? '#22c55e' : '#f97316',
         dashed: false,
@@ -1716,7 +2147,7 @@ const futureChartPriceLines = computed<ChartPriceLine[]>(() => {
         id: `fut-order-${o.order_id}`,
         kind: 'order',
         price: priceNum,
-        label: `${isBuy ? ui('买单', 'Bid') : ui('卖单', 'Ask')} ${fmtAmt(o.amount, baseAmountToken.value)}`,
+        label: `${isBuy ? ui('买单', 'Bid') : ui('卖单', 'Ask')} ${fmtPerpAmt(o.amount, baseAmountToken.value)}`,
         priceText: formatPrice(o.price),
         color: isBuy ? '#10b981' : '#f43f5e',
         dashed: true,
@@ -1730,9 +2161,9 @@ const futureChartPriceLines = computed<ChartPriceLine[]>(() => {
 
 const orderSummaryRows = computed(() => [
   { label: ui('方向', 'Side'), value: `${orderSide.value === 'BUY' ? ui('开多', 'Long') : ui('开空', 'Short')} ${selectedPairDisplay.value}`.trim() },
-  { label: ui('数量', 'Amount'), value: `${orderAmount.value || '--'} ${baseSymbol.value}` },
+  { label: ui('数量', 'Amount'), value: `${orderPrecisionAvailable.value && orderAmountRaw.value > 0n ? fmtPerpAmt(orderAmountRaw.value, baseAmountToken.value) : (orderAmount.value || '--')} ${baseSymbol.value}` },
   ...(isMarketOrder.value ? [
-    { label: ui('可见盘口预计成交量', 'Est. fill at visible depth'), value: orderPrecisionAvailable.value ? `${fmtAmt(marketFill.value.filled.toString(), baseAmountToken.value)} ${baseSymbol.value}` : '--' },
+    { label: ui('可见盘口预计成交量', 'Est. fill at visible depth'), value: orderPrecisionAvailable.value ? `${fmtPerpAmt(marketFill.value.filled, baseAmountToken.value)} ${baseSymbol.value}` : '--' },
     { label: ui('预计成交均价', 'Est. average fill price'), value: marketFill.value.filled > 0n ? `${formatPrice(marketFill.value.averagePrice.toString())} ${quoteSymbol.value}` : '--' },
   ] : []),
   { label: isMarketOrder.value ? ui('预计成交金额', 'Est. fill value') : ui('名义价值', 'Notional'), value: formatQuoteFee(orderNotionalRaw.value) },
@@ -1747,7 +2178,7 @@ function calcBps(raw: bigint, bps: bigint): bigint {
 
 function formatQuoteFee(raw: bigint): string {
   if (!orderPrecisionAvailable.value) return '--'
-  return `${fmtAmt(raw.toString(), quoteAmountToken.value)} ${quoteSymbol.value}`
+  return `${fmtPerpAmt(raw, quoteAmountToken.value)} ${quoteSymbol.value}`
 }
 
 const runtimeFeeLabel = computed(() => ui(`${RUNTIME_FEE_RAW} 最小单位 (${fmtAmt(RUNTIME_FEE_RAW, FB_ASSET_ID)} FB)`, `${RUNTIME_FEE_RAW} min-unit (${fmtAmt(RUNTIME_FEE_RAW, FB_ASSET_ID)} FB)`))
@@ -1816,6 +2247,20 @@ const futureFeeRows = computed(() => {
 function setBestPrice() {
   const raw = orderSide.value === 'BUY' ? bestAskRaw.value : bestBidRaw.value
   if (raw) orderPrice.value = inputPrice(raw)
+}
+
+function fillPriceFromBook(raw: string | number | bigint | undefined) {
+  if (raw === undefined || raw === null || raw === '') return
+  orderType.value = 'limit'
+  orderPrice.value = inputPrice(raw)
+  priceFlash.value = true
+  if (priceFlashTimer) clearTimeout(priceFlashTimer)
+  priceFlashTimer = setTimeout(() => { priceFlash.value = false; priceFlashTimer = undefined }, 500)
+}
+
+function quickTradeFromChart(side: 'BUY' | 'SELL') {
+  orderSide.value = side
+  mobileView.value = 'trade'
 }
 
 function fallbackFuturePriceRaw(): string {
@@ -1905,13 +2350,13 @@ async function submitOrder() {
       side: orderSide.value,
       orderType: orderType.value,
       priceRaw: orderPriceRaw.value,
-      priceDisplay: fmtPairPriceAdaptive(orderPriceRaw.value, baseAmountToken.value, quoteAmountToken.value),
+      priceDisplay: fmtPerpPrice(orderPriceRaw.value, baseAmountToken.value, quoteAmountToken.value),
       amountRaw: orderAmountRaw.value,
-      amountDisplay: fmtAmt(orderAmountRaw.value, baseAmountToken.value),
+      amountDisplay: fmtPerpAmt(orderAmountRaw.value, baseAmountToken.value),
       leverage: normalizedLeverage().toString(),
       baseSymbol: baseSymbol.value,
       quoteSymbol: quoteSymbol.value,
-      refPriceDisplay: fmtPairPriceAdaptive(dev.reference.priceRaw, baseAmountToken.value, quoteAmountToken.value),
+      refPriceDisplay: fmtPerpPrice(dev.reference.priceRaw, baseAmountToken.value, quoteAmountToken.value),
       refSource: dev.reference.source,
       deviationText: dev.deviationText,
     }
@@ -1947,24 +2392,47 @@ async function executeOrderSubmit() {
   orderStep.value = 'signing'
   orderResult.value = ''
   try {
-    await sendWalletTransaction(selectedNode.value, {
-      type: 'future_order',
-      side: orderSide.value,
-      pair: selectedPair.value,
-      baseToken: baseToken.value,
-      quoteToken: quoteToken.value,
-      ...(isMarketOrder.value
-        ? { price: '0', isMarket: true }
-        : { price: toPairPriceRaw(cleanNumberInput(orderPrice.value), baseAmountToken.value, quoteAmountToken.value) }),
-      amount: toRawAmt(cleanNumberInput(orderAmount.value), baseAmountToken.value),
-      leverage: normalizedLeverage().toString(),
-    })
+    const levNum = normalizedLeverage()
+    const rawQty = toRawAmt(cleanNumberInput(orderAmount.value), baseAmountToken.value)
+    const rawPrice = isMarketOrder.value
+      ? '0'
+      : toPairPriceRaw(cleanNumberInput(orderPrice.value), baseAmountToken.value, quoteAmountToken.value)
+    if (useFutureSession.value && activeFutureSession.value) {
+      if (levNum > BigInt(activeFutureSession.value.maxLeverage)) {
+        throw new Error(ui(
+          `当前快捷交易最高允许 ${activeFutureSession.value.maxLeverage}x 杠杆，请调低杠杆或关闭免弹窗快捷交易。`,
+          `One-click trading max leverage is ${activeFutureSession.value.maxLeverage}x. Lower leverage or disable One-Click Trading.`,
+        ))
+      }
+      await preview.track(sendSessionKeyTransaction(selectedNode.value, activeFutureSession.value, {
+        kind: 'future_order',
+        pair: selectedPair.value,
+        side: orderSide.value,
+        quantity: rawQty,
+        price: rawPrice,
+        leverage: Number(levNum),
+        isMarket: isMarketOrder.value,
+      }))
+    } else {
+      await preview.track(sendWalletTransaction(selectedNode.value, {
+        type: 'future_order',
+        side: orderSide.value,
+        pair: selectedPair.value,
+        baseToken: baseToken.value,
+        quoteToken: quoteToken.value,
+        ...(isMarketOrder.value
+          ? { price: '0', isMarket: true }
+          : { price: rawPrice }),
+        amount: rawQty,
+        leverage: levNum.toString(),
+      }))
+    }
     orderStep.value = 'submitted'
     orderResultKind.value = 'success'
     orderResult.value = `${orderSide.value === 'BUY' ? t('trading.buy') : t('trading.sell')} ${t('trading.submitted')}`
     orderPrice.value = ''
     orderAmount.value = ''
-    setTimeout(() => { if (wallet.connected && wallet.address) { loadMyPositions(); loadFutureMyOrders(); loadWalletBalances() } }, 1500)
+    setTimeout(() => { if (wallet.connected && wallet.address) { loadMyPositions(); loadFutureMyOrders(); loadWalletBalances(); void loadChainSessions() } }, 1500)
   } catch (e: any) {
     orderStep.value = 'idle'
     orderResultKind.value = 'error'
@@ -1990,7 +2458,8 @@ async function executeOrderSubmit() {
           <div class="pair-combobox" :class="{ open: marketDiscoveryOpen }">
             <button type="button" class="pair-display" aria-controls="future-market-discovery"
               :aria-expanded="marketDiscoveryOpen" @click="marketDiscoveryOpen = !marketDiscoveryOpen">
-              <AssetPairIcon aria-hidden="true" :pair="selectedPair" :base="baseAmountToken" :quote="quoteAmountToken" :size="22" />
+              <AssetIcon v-if="isEthDaiSettled" aria-hidden="true" :asset="baseAmountToken" :size="22" />
+              <AssetPairIcon v-else aria-hidden="true" :pair="selectedPair" :base="baseAmountToken" :quote="quoteAmountToken" :size="22" />
               <span class="pair-current" :title="selectedPair">{{ selectedPair ? selectedPairDisplay : t('trading.selectPair') }}</span>
               <svg class="chevron" :class="{ rotated: marketDiscoveryOpen }" aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
             </button>
@@ -2024,7 +2493,7 @@ async function executeOrderSubmit() {
         </span>
         <span class="mi-item" :title="t('futures.insuranceFundTip', { quote: quoteSymbol || '--' })">
           <span class="mi-label">{{ t('futures.insuranceFund') }}</span>
-          <span class="mi-val insurance">{{ hasValidMarket ? fmtAmt(market.insurance_fund, quoteAmountToken) : '--' }}</span>
+          <span class="mi-val insurance">{{ hasValidMarket ? fmtPerpAmt(market.insurance_fund, quoteAmountToken) : '--' }}</span>
         </span>
       </div>
 
@@ -2033,10 +2502,10 @@ async function executeOrderSubmit() {
       </button>
     </header>
 
-    <MarketDiscovery kind="future" id="future-market-discovery" :auto-select="!restoringPair" v-show="marketDiscoveryOpen" :key="selectedNode" v-model="marketView" :node="selectedNode" :selected-pair="selectedPair" :selected-tokens="marketTokens"
+    <MarketDiscovery kind="future" id="future-market-discovery" :auto-select="!restoringPair" v-show="marketDiscoveryOpen" :key="selectedNode" v-model="marketView" :node="selectedNode" :selected-pair="selectedPair" :selected-tokens="marketTokens" :oracle-markets="oracleMarketList"
       @listed="listedAssets = $event" @select="selectMarket">
       <div class="custom-pair-builder">
-        <p class="custom-pair-hint">{{ ui('选择两种资产。新合约需要对应的现货市场已有有效成交价。', 'Select two assets. A new perpetual market requires a valid trade price on the corresponding spot market.') }}</p>
+        <p class="custom-pair-hint">{{ ui('选择已上线的永续市场。v1.1 起已关闭无许可永续建市，新增市场须经链上治理批准。', 'Select a listed perpetual market. Permissionless perpetual market creation is disabled in v1.1; new markets require on-chain governance approval.') }}</p>
         <TradingAssetPairPicker :node="selectedNode"
           v-model:base="customBaseToken"
           v-model:quote="customQuoteToken"
@@ -2059,10 +2528,33 @@ async function executeOrderSubmit() {
       </div>
     </MarketDiscovery>
 
+    <div v-if="currentOracleMarket || isEthDaiSettled" class="oracle-status-strip" data-testid="futures-oracle-strip">
+      <span v-if="isEthDaiSettled" class="oracle-chip info" data-testid="eth-dai-settlement-badge">
+        {{ ui('ETH.DAI 统一结算', 'ETH.DAI Settled') }}
+      </span>
+      <span v-if="currentOracleMarket" :class="['oracle-chip', oracleStatusBadge(currentOracleMarket.status).cls]" data-testid="oracle-market-status-badge">
+        {{ oracleStatusBadge(currentOracleMarket.status).label }}
+      </span>
+      <span v-if="currentOracleMarket && currentOracleMarket.session_mode === 'ORACLE_SESSION_SCHEDULED_CLOSED'" class="oracle-chip warn" data-testid="oracle-session-mode-badge">
+        {{ ui('休市 · 内部定价', 'Closed · Internal Pricing') }}
+      </span>
+      <span v-else-if="currentOracleMarket && currentOracleMarket.session_mode === 'ORACLE_SESSION_REOPEN_CONFIRM'" class="oracle-chip warn" data-testid="oracle-session-mode-badge">
+        {{ ui('复市观察窗', 'Reopen Confirm') }}
+      </span>
+      <span v-if="currentOracleMarket && (currentOracleMarket.halted_by_gov || (currentOracleMarket.protection && currentOracleMarket.protection !== 'ORACLE_PROTECT_NONE'))" class="oracle-chip danger" data-testid="oracle-protection-badge">
+        ⚠ {{ currentOracleMarket.halted_by_gov ? ui('治理熔断停牌', 'Gov Halted') : oracleProtectionLabel(currentOracleMarket.protection) }}
+      </span>
+    </div>
+
     <div v-if="marketError" class="error-notice">{{ marketError }}</div>
     <div v-if="hasValidMarket && !hasUsableFuturePrice" class="funding-availability-notice" role="status">{{ fundingAvailabilityNotice }}</div>
 
-    <div class="trading-core-grid">
+    <div class="mobile-trade-tabs" role="tablist">
+      <button type="button" role="tab" :aria-selected="mobileView === 'trade'" :class="['m-trade-tab', { active: mobileView === 'trade' }]" @click="mobileView = 'trade'">{{ t('trading.mobileTabs.trade') }}</button>
+      <button type="button" role="tab" :aria-selected="mobileView === 'chart'" :class="['m-trade-tab', { active: mobileView === 'chart' }]" @click="mobileView = 'chart'">{{ t('trading.mobileTabs.chart') }}</button>
+    </div>
+
+    <div class="trading-core-grid" :class="['m-view-' + mobileView, wallet.connected ? 'm-acc-' + mobileAccountTab : '']">
       <section class="panel trade-history-premium">
         <div v-if="tradesError" class="error-notice">{{ tradesError }}</div>
         <KLineChart
@@ -2073,21 +2565,28 @@ async function executeOrderSubmit() {
           :subtitle="ui('永续全网 K 线', 'Futures Market K-line')"
           :base-token="baseAmountToken"
           :quote-token="quoteAmountToken"
+          :price-decimals="PERP_DECIMALS"
+          :volume-decimals="PERP_DECIMALS"
           :empty-text="t('trading.waitingActivity')"
           :kline-buckets="klineBuckets"
           :price-lines="futureChartPriceLines"
+          :oracle-points="oracleChartPoints"
           @cancel-order="cancelFutureOrderById"
         />
       </section>
+      <div class="mobile-chart-cta">
+        <button type="button" class="m-cta-btn buy" @click="quickTradeFromChart('BUY')">{{ t('trading.mobileTabs.quickLong') }}</button>
+        <button type="button" class="m-cta-btn sell" @click="quickTradeFromChart('SELL')">{{ t('trading.mobileTabs.quickShort') }}</button>
+      </div>
 
                                  
-      <section class="panel order-book-premium">
+      <section class="panel order-book-premium" :data-preview-height="liveDepth?.height" :data-pool-seq="liveDepth?.seq">
         <div class="section-header">
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" x2="12" y1="20" y2="10"/><line x1="18" x2="18" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="16"/></svg>
             <h3>{{ t('trading.orderLiquidity') }}</h3>
-            <div class="live-tag">{{ t('trading.live') }}</div>
+            <div class="live-tag" :class="{ 'preview-tag': liveDepth }">{{ liveDepth ? ui('预估 · 未确认', 'Preview · pending') : t('trading.live') }}</div>
             <div class="ob-controls">
-              <span class="ob-count">{{ orderbook.bids.length + orderbook.asks.length }} orders</span>
+              <span class="ob-count">{{ (liveDepth ?? orderbook).bids.length + (liveDepth ?? orderbook).asks.length }} {{ ui('档', 'levels') }}</span>
               <label for="future-ob-price-precision">{{ t('trading.pricePrecision') }}</label>
               <select id="future-ob-price-precision" v-model="orderBookPricePrecision">
                 <option v-for="option in pricePrecisionOptions" :key="option" :value="option">
@@ -2108,31 +2607,32 @@ async function executeOrderSubmit() {
 
                              
         <div ref="asksViewport" class="asks-viewport">
-          <div v-for="(ask, i) in [...asksAgg].reverse()" :key="'a'+i+ask.price" class="ob-row ask">
-             <div class="row-bg" :style="{ width: (parseFloat(ask.total) / (parseFloat(asksAgg[asksAgg.length-1]?.total || '1')) * 100) + '%' }"></div>
+          <div v-for="ask in [...shownAsks].reverse()" :key="ask.price" class="ob-row ask" @click="fillPriceFromBook(ask.price)">
+             <div class="row-bg" :style="{ width: (parseFloat(ask.total) / (parseFloat(shownAsks[shownAsks.length-1]?.total || '1')) * 100) + '%' }"></div>
              <span class="price-val" :title="formatOrderBookPrice(ask.price)">{{ formatOrderBookPrice(ask.price) }}</span>
-             <span class="amount-val" :title="fmtAmt(ask.amount, baseAmountToken)">{{ fmtAmt(ask.amount, baseAmountToken) }}</span>
-             <span class="total-val" :title="fmtAmt(ask.total, baseAmountToken)">{{ fmtAmt(ask.total, baseAmountToken) }}</span>
+             <span :key="ask.amount" class="amount-val" :title="fmtPerpAmt(ask.amount, baseAmountToken)">{{ fmtPerpAmt(ask.amount, baseAmountToken) }}</span>
+             <span class="total-val" :title="fmtPerpAmt(ask.total, baseAmountToken)">{{ fmtPerpAmt(ask.total, baseAmountToken) }}</span>
              <div class="conf-stats">
-               <span v-if="ask.count > 1" class="c-badge" :title="String(ask.count)">✓{{ ask.count }}</span>
+               <span v-if="!liveDepth && ask.count > 1" class="c-badge" :title="String(ask.count)">✓{{ ask.count }}</span>
              </div>
           </div>
         </div>
 
         <div class="spread-banner">
-          <div class="price-big">{{ formatOrderBookPrice(asksAgg[0]?.price) }}</div>
-          <div class="usd-approx">≈$ {{ formatOrderBookPrice(asksAgg[0]?.price) }}</div>
+          <div class="price-big">{{ formatOrderBookPrice(shownAsks[0]?.price) }}</div>
+          <div v-if="liveDepth?.fills.length" class="usd-approx preview-fill">{{ ui('预成交', 'Est. fill') }} {{ formatOrderBookPrice(liveDepth.fills[liveDepth.fills.length - 1].price) }}</div>
+          <div v-else class="usd-approx">≈$ {{ formatOrderBookPrice(shownAsks[0]?.price) }}</div>
         </div>
 
                             
         <div class="bids-viewport">
-          <div v-for="(bid, i) in bidsAgg" :key="'b'+i+bid.price" class="ob-row bid">
-             <div class="row-bg" :style="{ width: (parseFloat(bid.total) / (parseFloat(bidsAgg[bidsAgg.length-1]?.total || '1')) * 100) + '%' }"></div>
+          <div v-for="bid in shownBids" :key="bid.price" class="ob-row bid" @click="fillPriceFromBook(bid.price)">
+             <div class="row-bg" :style="{ width: (parseFloat(bid.total) / (parseFloat(shownBids[shownBids.length-1]?.total || '1')) * 100) + '%' }"></div>
              <span class="price-val" :title="formatOrderBookPrice(bid.price)">{{ formatOrderBookPrice(bid.price) }}</span>
-             <span class="amount-val" :title="fmtAmt(bid.amount, baseAmountToken)">{{ fmtAmt(bid.amount, baseAmountToken) }}</span>
-             <span class="total-val" :title="fmtAmt(bid.total, baseAmountToken)">{{ fmtAmt(bid.total, baseAmountToken) }}</span>
+             <span :key="bid.amount" class="amount-val" :title="fmtPerpAmt(bid.amount, baseAmountToken)">{{ fmtPerpAmt(bid.amount, baseAmountToken) }}</span>
+             <span class="total-val" :title="fmtPerpAmt(bid.total, baseAmountToken)">{{ fmtPerpAmt(bid.total, baseAmountToken) }}</span>
              <div class="conf-stats">
-               <span v-if="bid.count > 1" class="c-badge" :title="String(bid.count)">✓{{ bid.count }}</span>
+               <span v-if="!liveDepth && bid.count > 1" class="c-badge" :title="String(bid.count)">✓{{ bid.count }}</span>
              </div>
           </div>
         </div>
@@ -2151,6 +2651,13 @@ async function executeOrderSubmit() {
         </div>
 
         <MarketAssetIdentities v-if="currentMarket" :base="baseToken" :quote="quoteToken" :tokens="marketTokens" :listed="listedByID" />
+        <div v-if="activeFutureSession" class="session-quick-bar" data-testid="future-session-bar">
+          <label class="session-quick-toggle">
+            <input v-model="sessionKeyStore.quickTradeEnabled" type="checkbox" />
+            <span>⚡ {{ ui('免弹窗快捷交易', 'One-Click Trading') }} (≤{{ activeFutureSession.maxLeverage }}x)</span>
+          </label>
+          <span class="session-quick-id" :title="activeFutureSession.sessionAddress">{{ ui('快捷账户', 'Quick-trade') }}</span>
+        </div>
         <OrderTypeSwitch v-model="orderType" :disabled="orderLoading" />
         <div v-if="!wallet.connected" class="order-notice">{{ t('trading.connectPrompt') }}</div>
         <template v-else>
@@ -2160,23 +2667,28 @@ async function executeOrderSubmit() {
             <button :class="['side-btn sell', { active: orderSide === 'SELL' }]" @click="orderSide = 'SELL'">SELL</button>
           </div>
 
-          <div class="balance-strip">
+          <div class="balance-strip" data-testid="future-balance-strip">
             <div>
-              <span>{{ ui('可用保证金', 'Available Margin') }} {{ quoteSymbol }}</span>
-              <b>{{ balancesLoading ? ui('读取中', 'Loading') : fmtAmt(quoteAvailableRaw, quoteAmountToken) }}</b>
+              <span>{{ useFutureSession ? ui('快捷可用保证金', 'Quick-trade Available') : ui('可用保证金', 'Available Margin') }} {{ quoteSymbol }}</span>
+              <b data-testid="future-available-margin">{{ !useFutureSession && balancesLoading ? ui('读取中', 'Loading') : fmtPerpAmt(quoteAvailableRaw, quoteAmountToken) }}</b>
             </div>
             <div>
               <span>{{ ui('挂单冻结', 'Frozen') }}</span>
-              <b>{{ fmtAmt(quoteFrozenRaw, quoteAmountToken) }}</b>
+              <b>{{ fmtPerpAmt(quoteFrozenRaw, quoteAmountToken) }}</b>
+            </div>
+            <div v-if="useFutureSession" data-testid="future-session-fb-balance">
+              <span>{{ ui('手续费 (FB)', 'Gas (FB)') }}</span>
+              <b>{{ fmtAmt(activeSessionFbRaw.toString(), FB_ASSET_ID) }}</b>
             </div>
           </div>
+          <div v-if="sessionLowFbNotice" class="form-hint warn" data-testid="future-session-low-fb">{{ sessionLowFbNotice }}</div>
           <div v-if="balancesError" class="form-hint error">{{ balancesError }}</div>
 
           <div class="order-fields">
             <div v-if="!isMarketOrder" class="o-field price-field">
               <label>{{ t('trading.priceLabel') }}<span v-if="baseSymbol && quoteSymbol"> · {{ quoteSymbol }}/{{ baseSymbol }}</span></label>
               <div class="input-with-action">
-                <input v-model="orderPrice" type="number" min="0" step="any" class="o-input" placeholder="0.00" />
+                <input v-model="orderPrice" type="number" min="0" step="any" class="o-input" :class="{ 'price-flash': priceFlash }" placeholder="0.00" />
                 <button type="button" class="inline-mini-btn" @click="setBestPrice">{{ ui('盘口', 'Book') }}</button>
               </div>
             </div>
@@ -2236,7 +2748,7 @@ async function executeOrderSubmit() {
           :class="{ 'is-danger': estimatedLiqDistanceBps !== null && Math.abs(estimatedLiqDistanceBps) <= 200 }"
           data-testid="future-liq-preview"
         >
-          <span>{{ sameSideExistingPos && orderAmountRaw > 0n ? ui('预估强平价（含现有仓位）', 'Est. Liq (merged)') : ui('预估强平价', 'Est. Liq Price') }}</span>
+          <span>{{ isIsolatedMultiPosMode ? ui('预估强平价（独立逐仓）', 'Est. Liq (Isolated)') : (sameSideExistingPos && orderAmountRaw > 0n ? ui('预估强平价（含现有仓位）', 'Est. Liq (merged)') : ui('预估强平价', 'Est. Liq Price')) }}</span>
           <b>
             {{ formatPrice(estimatedLiqPrice) }} {{ quoteSymbol }}
             <template v-if="estimatedLiqDistanceBps !== null">({{ estimatedLiqDistanceBps >= 0 ? '+' : '' }}{{ (estimatedLiqDistanceBps / 100).toFixed(2) }}%)</template>
@@ -2250,15 +2762,15 @@ async function executeOrderSubmit() {
         >
           <template v-if="futureFeePreview.role === 'maker'">
             <span>{{ ui('挂单 Maker 0% 费率 · 成交倒赚 +0.03%', 'Maker 0% fee · Earn +0.03% rebate') }}</span>
-            <b v-if="futureFeePreview.amountRaw !== null && orderPrecisionAvailable">+{{ fmtAmt(futureFeePreview.amountRaw.toString(), futureFeePreview.assetToken) }} {{ futureFeePreview.assetSymbol }}</b>
+            <b v-if="futureFeePreview.amountRaw !== null && orderPrecisionAvailable">+{{ fmtPerpAmt(futureFeePreview.amountRaw, futureFeePreview.assetToken) }} {{ futureFeePreview.assetSymbol }}</b>
           </template>
           <template v-else-if="futureFeePreview.role === 'taker_crossing'">
             <span>{{ ui('当前价穿盘口将立即吃单（0.05%），挂入盘口内可倒赚 +0.03%', 'Crosses book (0.05% taker); rest on book to earn +0.03%') }}</span>
-            <b v-if="futureFeePreview.amountRaw !== null && orderPrecisionAvailable">−{{ fmtAmt(futureFeePreview.amountRaw.toString(), futureFeePreview.assetToken) }} {{ futureFeePreview.assetSymbol }}</b>
+            <b v-if="futureFeePreview.amountRaw !== null && orderPrecisionAvailable">−{{ fmtPerpAmt(futureFeePreview.amountRaw, futureFeePreview.assetToken) }} {{ futureFeePreview.assetSymbol }}</b>
           </template>
           <template v-else>
             <span>{{ ui('市价吃单 Taker 0.05%（改用限价挂单可倒赚 +0.03%）', 'Market Taker 0.05% (use Limit Maker to earn +0.03%)') }}</span>
-            <b v-if="futureFeePreview.amountRaw !== null && orderPrecisionAvailable">−{{ fmtAmt(futureFeePreview.amountRaw.toString(), futureFeePreview.assetToken) }} {{ futureFeePreview.assetSymbol }}</b>
+            <b v-if="futureFeePreview.amountRaw !== null && orderPrecisionAvailable">−{{ fmtPerpAmt(futureFeePreview.amountRaw, futureFeePreview.assetToken) }} {{ futureFeePreview.assetSymbol }}</b>
           </template>
         </div>
         <div v-if="orderValidation" class="form-hint error">{{ orderValidation }}</div>
@@ -2271,10 +2783,19 @@ async function executeOrderSubmit() {
           {{ orderLoading ? (orderStep === 'signing' ? ui('等待钱包签名...', 'Waiting for wallet signature...') : t('trading.submitting')) : (orderSide === 'BUY' ? t('trading.buy') : t('trading.sell')) + selectedPairDisplay }}
         </button>
         <div v-if="orderResult" class="order-result" :class="{ error: orderResultKind === 'error' }">{{ orderResult }}</div>
+        <MarketPreviewOrders :orders="pendingOrders" :base="baseToken" :quote="quoteToken" :base-label="baseSymbol" :quote-label="quoteSymbol" @select-tx="emit('selectTx', $event)" />
       </div>
     </section>
 
                                                
+    <div v-if="wallet.connected" class="mobile-account-tabs" role="tablist">
+      <button type="button" role="tab" :aria-selected="mobileAccountTab === 'positions'" :class="['m-trade-tab', { active: mobileAccountTab === 'positions' }]" @click="mobileAccountTab = 'positions'">
+        {{ t('trading.mobileTabs.positions') }}<span v-if="myPositions.length"> ({{ myPositions.length }})</span>
+      </button>
+      <button type="button" role="tab" :aria-selected="mobileAccountTab === 'orders'" :class="['m-trade-tab', { active: mobileAccountTab === 'orders' }]" @click="mobileAccountTab = 'orders'">
+        {{ t('trading.mobileTabs.orders') }}<span v-if="myOrders.length"> ({{ myOrders.length }})</span>
+      </button>
+    </div>
     <div class="bottom-grid">
     <section v-if="wallet.connected" class="panel positions-section">
       <div class="section-header">
@@ -2304,10 +2825,20 @@ async function executeOrderSubmit() {
         <div v-for="pos in myPositions" :key="pos.position_id" class="pos-card">
           <div class="pos-card-head">
             <span :class="['pos-side-tag', pos.side.toLowerCase()]">{{ pos.side === 'LONG' ? t('futures.long') : t('futures.short') }}</span>
-            <AssetPairIcon :pair="pos.pair" :base="posBaseToken(pos)" :quote="posQuoteToken(pos)" :size="22" />
+            <AssetIcon v-if="posQuoteToken(pos) === ethDaiGenesis.address" :asset="posBaseToken(pos)" :size="22" />
+            <AssetPairIcon v-else :pair="pos.pair" :base="posBaseToken(pos)" :quote="posQuoteToken(pos)" :size="22" />
             <span class="pos-card-pair" :title="pos.pair">{{ posPairDisplay(pos) }}</span>
             <span class="pos-card-chip">{{ t('futures.positions.perpetual') }}</span>
-            <span class="pos-card-chip">{{ t('futures.positions.cross') }} {{ calcEffectiveLeverage(pos) }}</span>
+            <span v-if="(pos.fifo_seq ?? 0) > 0" class="pos-card-chip">{{ ui(`独立逐仓 #${pos.fifo_seq}`, `Isolated #${pos.fifo_seq}`) }} {{ calcEffectiveLeverage(pos) }}</span>
+            <span v-else class="pos-card-chip">{{ t('futures.positions.cross') }} {{ calcEffectiveLeverage(pos) }}</span>
+            <span :class="['pos-owner-badge', positionOwnerKind(pos)]" data-testid="pos-owner-badge">
+              {{
+                positionOwnerKind(pos) === 'closing' ? ui('主钱包接管平仓', 'Main Wallet Takeover')
+                : positionOwnerKind(pos) === 'session_local' ? ui('快捷交易 ⚡', 'One-Click ⚡')
+                : positionOwnerKind(pos) === 'session_remote' ? ui('快捷账户（本页未载入）', 'Quick-trade (Not in tab)')
+                : ui('主钱包', 'Main Wallet')
+              }}
+            </span>
           </div>
 
           <div class="pos-card-row pos-card-row-2">
@@ -2324,11 +2855,11 @@ async function executeOrderSubmit() {
           <div class="pos-card-row pos-card-row-3">
             <div class="pos-cell">
               <div class="pos-cell-label">{{ t('futures.positions.qty') }}</div>
-              <div class="pos-cell-value">{{ fmtAmt(pos.quantity, posBaseToken(pos)) }}</div>
+              <div class="pos-cell-value">{{ fmtPerpAmt(pos.quantity, posBaseToken(pos)) }}</div>
             </div>
             <div class="pos-cell">
               <div class="pos-cell-label">{{ t('futures.positions.margin') }} ({{ posQuoteSymbol(pos) }})</div>
-              <div class="pos-cell-value pos-margin-val">{{ fmtAmt(pos.margin, posQuoteToken(pos)) }}</div>
+              <div class="pos-cell-value pos-margin-val">{{ fmtPerpAmt(pos.margin, posQuoteToken(pos)) }}</div>
             </div>
             <div class="pos-cell">
               <div class="pos-cell-label">{{ t('futures.positions.openHeight') }}</div>
@@ -2379,17 +2910,20 @@ async function executeOrderSubmit() {
           </div>
 
           <div class="pos-card-actions">
-            <button class="pos-action-btn add" @click="openMarginModal('add', pos.position_id, pos.pair)">+ {{ t('futures.margin.add') }}</button>
-            <button class="pos-action-btn remove" @click="openMarginModal('remove', pos.position_id, pos.pair)">− {{ t('futures.margin.remove') }}</button>
+            <button class="pos-action-btn add" :disabled="positionOwnerKind(pos) === 'session_remote'" @click="openMarginModal('add', pos.position_id, pos.pair)">+ {{ t('futures.margin.add') }}</button>
+            <button v-if="positionOwnerKind(pos) !== 'closing'" class="pos-action-btn remove" :disabled="positionOwnerKind(pos) === 'session_remote'" @click="openMarginModal('remove', pos.position_id, pos.pair)">− {{ t('futures.margin.remove') }}</button>
             <div v-if="pendingClosePosId === pos.position_id" class="pos-close-inline">
               <button type="button" class="pos-close-confirm-btn" :disabled="closingId === pos.position_id || closeAllLoading" @click="handleClose(pos)">
                 {{ ui('确认市价全平', 'Confirm Market Close') }}{{ closeEstimateText(pos) ? ` (${closeEstimateText(pos)})` : '' }}
               </button>
               <button type="button" class="pos-close-cancel-btn" @click="clearPendingClose">{{ ui('取消', 'Cancel') }}</button>
             </div>
-            <button v-else type="button" class="pos-action-btn close" :disabled="closingId === pos.position_id || closeAllLoading" @click="requestInlineClose(pos)">
+            <button v-else type="button" class="pos-action-btn close" :disabled="closingId === pos.position_id || closeAllLoading || positionOwnerKind(pos) === 'session_remote'" @click="requestInlineClose(pos)">
               {{ closingId === pos.position_id ? t('futures.positions.closing') : ui('市价全平', 'Market Close') }}
             </button>
+          </div>
+          <div v-if="positionOwnerKind(pos) === 'session_remote'" class="pos-remote-hint" data-testid="pos-remote-hint">
+            {{ ui('本页未载入该快捷账户：请前往「我的资产 → 免弹窗快捷交易」停用后，即可由主钱包接管平仓或补保证金。', 'Quick-trade account not loaded in this tab: disable it in My Assets → One-Click Trading to close or add margin with your main wallet.') }}
           </div>
         </div>
         <div v-if="!positionsLoading && !positionsError && myPositions.length === 0" class="empty-trades">{{ t('futures.positions.noPositions') }}</div>
@@ -2400,7 +2934,8 @@ async function executeOrderSubmit() {
           <div class="pos-card-head">
             <span :class="['pos-side-tag', pos.side.toLowerCase()]">{{ closedSideLabel(pos) }}</span>
             <MetricHelp :label="closedSideLabel(pos)" :tip="closedSideTip(pos)" />
-            <AssetPairIcon :pair="pos.pair" :base="posBaseToken(pos)" :quote="posQuoteToken(pos)" :size="22" />
+            <AssetIcon v-if="posQuoteToken(pos) === ethDaiGenesis.address" :asset="posBaseToken(pos)" :size="22" />
+            <AssetPairIcon v-else :pair="pos.pair" :base="posBaseToken(pos)" :quote="posQuoteToken(pos)" :size="22" />
             <span class="pos-card-pair" :title="pos.pair">{{ posPairDisplay(pos) }}</span>
             <MetricHelp :label="posPairDisplay(pos)" :tip="t('futures.positions.pairTip')" />
             <span class="pos-card-chip">{{ t('futures.positions.perpetual') }}</span>
@@ -2538,8 +3073,11 @@ async function executeOrderSubmit() {
           <div class="margin-dialog">
             <h4>{{ marginModal.mode === 'add' ? t('futures.margin.add') : t('futures.margin.remove') }}</h4>
             <p class="margin-pos-id">Position: {{ marginModal.posId.slice(0,12) }}…</p>
+            <p v-if="marginModalPosKind === 'closing'" class="margin-closing-note">
+              {{ ui('主钱包接管模式：本次追加保证金将直接从主钱包扣除。', 'Main wallet takeover: this margin top-up will be funded from your main wallet.') }}
+            </p>
             <div v-if="marginModal.mode === 'remove'" class="max-row">
-              <span class="max-label">{{ t('futures.margin.maxRemovable') }} <b>{{ fmtAmt(maxRemovable, marginQuoteToken()) }}</b></span>
+              <span class="max-label">{{ t('futures.margin.maxRemovable') }} <b>{{ fmtPerpAmt(maxRemovable, marginQuoteToken()) }}</b></span>
               <button class="max-btn" @click="marginAmount = inputAmount(maxRemovable, marginQuoteToken())">MAX</button>
             </div>
             <input v-model="marginAmount" type="number" min="0" step="any" class="o-input" placeholder="Amount" />
@@ -2590,20 +3128,23 @@ async function executeOrderSubmit() {
           <div v-for="order in myOrders" :key="order.order_id" v-order-type="order" class="mo-row">
             <span :class="['mo-side', order.side]">{{ order.side.toUpperCase() }}</span>
             <span class="mo-mono" :title="orderKind(order) === 'unavailable' ? t('trading.myOrders.unavailableTip') : undefined">{{ orderKind(order) === 'system' ? '—' : t('trading.myOrders.' + orderKind(order)) }}</span>
-            <span class="mo-mono">{{ orderKind(order) === 'limit' || orderKind(order) === 'system' ? formatPrice(order.price) : '—' }}</span>
-            <span class="mo-mono">{{ fmtAmt(order.amount, baseAmountToken) }}</span>
-            <span class="mo-mono">{{ fmtAmt(order.filled_base || '0', baseAmountToken) }}</span>
-            <span class="leverage-badge">{{ order.leverage }}x</span>
-            <span class="mo-mono">{{ order.create_height || '-' }}</span>
+            <span class="mo-mono" :data-label="t('trading.price')">{{ orderKind(order) === 'limit' || orderKind(order) === 'system' ? formatPrice(order.price) : '—' }}</span>
+            <span class="mo-mono" :data-label="t('trading.amount')">{{ fmtPerpAmt(order.amount, baseAmountToken) }}</span>
+            <span class="mo-mono" :data-label="t('trading.myOrders.filledCol')">{{ fmtPerpAmt(order.filled_base || '0', baseAmountToken) }}</span>
+            <span class="leverage-badge" :data-label="t('trading.myOrders.lev')">{{ order.leverage }}x</span>
+            <span class="mo-mono" :data-label="t('trading.myOrders.height')">{{ order.create_height || '-' }}</span>
             <span>
               <span :class="['mo-status', 'st-' + order.status]">{{ order.status === 'open' && orderCoverage.open_orders_unverified ? ui('待核实', 'Unverified') : order.status }}</span>
               <span v-if="order.is_close && order.status !== 'closed' && order.status !== 'liquidated'" class="close-badge">CLOSE</span>
+              <span :class="['order-owner-tag', orderOwnerKind(order.owner)]" data-testid="future-order-owner-badge">
+                {{ orderOwnerKind(order.owner) === 'session_local' ? ui('快捷交易 ⚡', 'One-Click ⚡') : orderOwnerKind(order.owner) === 'session_remote' ? ui('快捷账户（本页未载入）', 'Quick-trade (Not in tab)') : ui('主钱包', 'Main Wallet') }}
+              </span>
             </span>
-            <span class="mo-oid" :title="order.order_id" @click="copyOrderId(order.order_id)">
+            <span class="mo-oid" :data-label="t('trading.myOrders.orderId')" :title="order.order_id" @click="copyOrderId(order.order_id)">
               {{ copiedOrderId === order.order_id ? '✓ ' + t('trading.myOrders.copied') : order.order_id.slice(0, 10) + '…' }}
             </span>
-            <span v-if="orderKind(order) === 'system'" class="mo-mono">{{ t('trading.myOrders.system') }}</span>
-            <button v-else type="button" class="mo-tx" :title="order.order_id" @click="emit('selectTx', order.order_id)">{{ order.order_id.slice(0, 10) }}…</button>
+            <span v-if="orderKind(order) === 'system'" class="mo-mono" :data-label="t('trading.myOrders.tx')">{{ t('trading.myOrders.system') }}</span>
+            <button v-else type="button" class="mo-tx" :data-label="t('trading.myOrders.tx')" :title="order.order_id" @click="emit('selectTx', order.order_id)">{{ order.order_id.slice(0, 10) }}…</button>
             <span class="text-right">
               <button v-if="order.status === 'open' && !orderCoverage.open_orders_unverified && !order.is_close" class="cancel-btn" :disabled="cancellingOrderId === order.order_id" @click="cancelFutureOrder(order)">
                 {{ cancellingOrderId === order.order_id ? '…' : t('trading.myOrders.cancel') }}
@@ -2636,8 +3177,6 @@ async function executeOrderSubmit() {
 </template>
 
 <style scoped>
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-
 .action-bar {
   display: flex; justify-content: flex-start; align-items: center; gap: 10px;
   background: rgba(13, 17, 23, 0.4);
@@ -2785,14 +3324,20 @@ async function executeOrderSubmit() {
 .pair-combobox { position: relative; }
 .pair-display {
   display: flex; align-items: center; gap: 8px;
-  background: rgba(0, 0, 0, 0.2); border: 1px solid rgba(255, 255, 255, 0.05);
-  border-radius: 8px; padding: 6px 12px; cursor: pointer; transition: border-color 0.2s;
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.24), rgba(99, 102, 241, 0.34));
+  border: 1.5px solid #60a5fa;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35), 0 0 18px rgba(56, 189, 248, 0.38), 0 0 32px rgba(99, 102, 241, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  border-radius: 9px; padding: 6px 13px; cursor: pointer; transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
   width: 100%; font: inherit; text-align: left;
 }
-.pair-combobox.open .pair-display { border-color: rgba(99, 102, 241, 0.4); }
-.pair-display .icon { color: #6366f1; }
-.pair-current { color: #fff; font-size: 0.85rem; font-weight: 600; min-width: 80px; }
-.chevron { color: #64748b; transition: transform 0.2s; margin-left: auto; }
+.pair-display:hover, .pair-combobox.open .pair-display {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.36), rgba(129, 140, 248, 0.48));
+  border-color: #7dd3fc;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.45), 0 0 24px rgba(56, 189, 248, 0.55), 0 0 42px rgba(99, 102, 241, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+.pair-display .icon { color: #7dd3fc; }
+.pair-current { color: #fff; font-size: 0.88rem; font-weight: 700; min-width: 80px; text-shadow: 0 0 10px rgba(125, 211, 252, 0.45); }
+.chevron { color: #7dd3fc; transition: transform 0.2s; margin-left: auto; filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.6)); }
 .chevron.rotated { transform: rotate(180deg); }
 
 .custom-pair-builder {
@@ -2910,7 +3455,7 @@ async function executeOrderSubmit() {
                                
 .positions-section { }
 .pos-list {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
   gap: 14px; padding-top: 10px;
 }
 .pos-card {
@@ -3016,18 +3561,59 @@ async function executeOrderSubmit() {
 }
 .cancel-btn:hover:not(:disabled) { background: rgba(239,68,68,0.2); }
 .cancel-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+@media (max-width: 768px) {
+  .market-inline { scrollbar-width: none; }
+  .market-inline::-webkit-scrollbar { display: none; }
+  .pos-list { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .pos-card { padding: 12px; gap: 10px; }
+  .pos-big { font-size: 1.05rem; }
+  .pos-tabs { margin-left: 0; }
+  .risk-head, .risk-meta { flex-wrap: wrap; gap: 4px 10px; }
+  .pos-card-actions { flex-wrap: wrap; }
+  .pos-action-btn { min-height: 38px; padding: 8px 10px; }
+  .pos-close-inline { flex: 1 1 100%; justify-content: flex-end; }
+  .pos-close-confirm-btn, .pos-close-cancel-btn { min-height: 34px; padding: 6px 10px; }
+}
+@media (max-width: 420px) {
+  .pos-card-closed .pos-card-row-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.oracle-status-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 10px; background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(148, 163, 184, 0.16); font-size: 0.75rem; }
+.oracle-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-weight: 700; letter-spacing: 0.02em; }
+.oracle-chip small { font-weight: 500; opacity: 0.85; font-family: 'JetBrains Mono', monospace; }
+.oracle-chip.ok { background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.38); color: #6ee7b7; }
+.oracle-chip.info { background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.36); color: #7dd3fc; }
+.oracle-chip.warn { background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.42); color: #fcd34d; }
+.oracle-chip.danger { background: rgba(239, 68, 68, 0.16); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; }
+.session-quick-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 8px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.35); font-size: 0.74rem; color: #6ee7b7; }
+.session-quick-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 600; }
+.session-quick-id { font-family: 'JetBrains Mono', monospace; font-size: 0.68rem; color: #a7f3d0; }
+.form-hint.warn { color: #fcd34d; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.32); padding: 6px 8px; border-radius: 7px; font-size: 0.74rem; }
+.pos-owner-badge, .order-owner-tag { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 0.66rem; font-weight: 700; margin-left: 4px; }
+.pos-owner-badge.main, .order-owner-tag.main { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.25); }
+.pos-owner-badge.session_local, .order-owner-tag.session_local { background: rgba(16, 185, 129, 0.15); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.38); }
+.pos-owner-badge.session_remote, .order-owner-tag.session_remote { background: rgba(100, 116, 139, 0.2); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3); }
+.pos-owner-badge.closing { background: rgba(249, 115, 22, 0.18); color: #fdba74; border: 1px solid rgba(249, 115, 22, 0.5); }
+.pos-remote-hint { margin-top: 6px; padding: 6px 8px; border-radius: 6px; font-size: 0.72rem; color: #fcd34d; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3); }
+.pos-action-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.margin-closing-note { margin: 0; font-size: 0.76rem; color: #fdba74; background: rgba(249, 115, 22, 0.12); border: 1px solid rgba(249, 115, 22, 0.35); padding: 6px 10px; border-radius: 8px; }
 </style>
 
 <style>
                                                        
 .margin-overlay {
-  position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
+  position: fixed; inset: 0; padding: 12px; box-sizing: border-box;
   background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; z-index: 9999;
 }
 .margin-dialog {
   background: #0f172a; border: 1px solid rgba(99,102,241,0.2); border-radius: 16px;
-  padding: 28px; min-width: 340px; display: flex; flex-direction: column; gap: 14px;
+  padding: 28px; width: min(380px, 100%); min-width: 0; max-height: 90dvh; overflow-y: auto; box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 14px;
   box-shadow: 0 20px 60px rgba(0,0,0,0.5);
+}
+@media (max-width: 768px) {
+  .margin-dialog { padding: 18px; }
+  .margin-dialog .o-input { font-size: 16px; min-height: 44px; }
+  .submit-margin-btn { min-height: 44px; }
 }
 .margin-dialog h4 { margin: 0; color: #fff; font-size: 1.1rem; font-weight: 800; }
 .margin-pos-id { margin: 0; font-size: 0.75rem; color: #64748b; font-family: 'JetBrains Mono', monospace; }
