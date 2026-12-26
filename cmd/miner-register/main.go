@@ -82,6 +82,9 @@ func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "status" || os.Args[1] == "exit") {
 		os.Exit(lifecycleMain(os.Args[1:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "add-stake" {
+		os.Exit(addStakeMain(os.Args[1:]))
+	}
 	if len(os.Args) > 1 && isGovCommand(os.Args[1]) {
 		os.Exit(govMain(os.Args[1:]))
 	}

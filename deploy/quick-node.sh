@@ -27,6 +27,7 @@ Usage:
     [--container-network publish|host]
 
   sudo ./frostbit-node register --confirm-ready [--resubmit-unresolved]
+  sudo ./frostbit-node add-stake --amount <raw> [--resubmit-unresolved] [--wait=2m] [--json]
   sudo ./frostbit-node status [--json] [--watch] [--wait=2m] [--tx-id=0x...]
   sudo ./frostbit-node exit [--json] [--wait=2m]
 
@@ -480,6 +481,71 @@ command_register() {
         ${quick_resubmit_arg:+$quick_resubmit_arg}
 }
 
+validate_positive_uint64() {
+    case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
+    [ "${#1}" -le 20 ] || return 1
+    if [ "${#1}" -eq 20 ]; then
+        awk -v v="$1" 'BEGIN { exit (("x" v) <= "x18446744073709551615" ? 0 : 1) }' >/dev/null 2>&1 || return 1
+    fi
+    return 0
+}
+
+command_add_stake() {
+    quick_amount=
+    quick_resubmit=0
+    quick_json=0
+    quick_wait=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --amount)
+                [ -z "$quick_amount" ] && [ "$#" -ge 2 ] || usage
+                quick_amount=$2
+                shift 2
+                ;;
+            --amount=*)
+                [ -z "$quick_amount" ] || usage
+                quick_amount=${1#--amount=}
+                shift
+                ;;
+            --resubmit-unresolved) quick_resubmit=1; shift ;;
+            --json) quick_json=1; shift ;;
+            --wait=*)
+                [ -z "$quick_wait" ] || usage
+                quick_wait=${1#--wait=}
+                [ -n "$quick_wait" ] || usage
+                shift
+                ;;
+            *) usage ;;
+        esac
+    done
+    validate_positive_uint64 "$quick_amount" || die '--amount must be a canonical positive integer fitting in uint64'
+    docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1 || die 'frostbit-node container does not exist'
+    [ "$(docker inspect --format '{{.State.Status}}' "$CONTAINER_NAME")" = running ] || die 'frostbit-node is not running'
+    quick_address=$(docker inspect --format '{{index .Config.Labels "org.frostbit.miner-address"}}' "$CONTAINER_NAME")
+    is_canonical_account_address "$quick_address" || die 'container has no canonical miner identity'
+    quick_chain=$(docker inspect --format '{{index .Config.Labels "org.frostbit.chain-id"}}' "$CONTAINER_NAME")
+    case "$quick_chain" in ''|*[!0-9]*|0) die 'container has no valid chain ID' ;; esac
+    quick_state_dir="$STATE_ROOT/$quick_address"
+    quick_image_id=$(read_metadata "$quick_state_dir/image_id")
+    [ "$quick_image_id" = "$(docker inspect --format '{{.Image}}' "$CONTAINER_NAME")" ] && \
+        [ "$quick_image_id" = "$(docker inspect --format '{{index .Config.Labels "org.frostbit.image-id"}}' "$CONTAINER_NAME")" ] || \
+        die 'container image no longer matches the recorded deployment intent'
+    [ -d "$quick_state_dir/attempt" ] && [ ! -L "$quick_state_dir/attempt" ] || die 'lifecycle journal directory is unavailable'
+    quick_secret_dir="$SECRET_ROOT/$quick_address"
+    validate_secret_file "$quick_secret_dir/private_key"
+    prepare_local_cli_config
+    set -- add-stake "--address=$quick_address" "--expected-chain-id=$quick_chain" "--amount=$quick_amount"
+    [ "$quick_resubmit" -eq 0 ] || set -- "$@" --resubmit-unresolved
+    [ "$quick_json" -eq 0 ] || set -- "$@" --json
+    [ -z "$quick_wait" ] || set -- "$@" "--wait=$quick_wait"
+    docker run --rm --name "frostbit-miner-add-stake-$quick_address" \
+        --network "container:$CONTAINER_NAME" \
+        --mount "type=bind,src=$quick_cli_config,dst=/run/miner/miner-cli.json,readonly" \
+        --mount "type=bind,src=$quick_secret_dir/private_key,dst=/run/secrets/dex-miner/private_key,readonly" \
+        --mount "type=bind,src=$quick_state_dir/attempt,dst=/state" \
+        "$quick_image_id" "$@"
+}
+
 command_lifecycle() {
     quick_mode=$1
     shift
@@ -547,6 +613,7 @@ shift
 case "$quick_command" in
     up) command_up "$@" ;;
     register) command_register "$@" ;;
+    add-stake) command_add_stake "$@" ;;
     status|exit) command_lifecycle "$quick_command" "$@" ;;
     -h|--help|help) usage ;;
     *) usage ;;

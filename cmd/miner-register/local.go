@@ -39,11 +39,13 @@ func loadLocalOptions(o *lifecycleOptions) error {
 	}
 	if o.stateFile == "" {
 		name := "exit.json"
-		if o.command == "register" {
+		switch o.command {
+		case "register":
 			name = "registration.json"
-		}
-		if o.command == "update-endpoint" {
+		case "update-endpoint":
 			name = "endpoint-update.json"
+		case "add-stake":
+			name = "add-stake.json"
 		}
 		o.stateFile = filepath.Join(m.StateDir, name)
 	}

@@ -21,7 +21,7 @@ fail() {
 
 mode=node
 case "${1:-}" in
-    check-config|identity|config|node|register|update-endpoint|status|exit)
+    check-config|identity|config|node|register|update-endpoint|add-stake|status|exit)
         mode=$1
         shift
         ;;
@@ -41,7 +41,7 @@ reject_managed_secret_flags() {
 }
 
 case "$mode" in
-    status|exit)
+    status|exit|add-stake)
         reject_managed_secret_flags "$@"
         for lifecycle_arg in "$@"; do
             case "$lifecycle_arg" in
@@ -56,6 +56,9 @@ case "$mode" in
         [ -f "$private_key_file" ] && [ -r "$private_key_file" ] || \
             fail "private key secret file is unavailable"
         exec 3<"$private_key_file"
+        if [ "$mode" = add-stake ]; then
+            exec "$register_bin" add-stake "$@" --config="$miner_cli_config" --private-key-fd=3 --state-file=/state/add-stake.json
+        fi
         exec "$register_bin" exit "$@" --config="$miner_cli_config" --private-key-fd=3 --state-file=/state/exit.json
         ;;
     check-config)
