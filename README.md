@@ -153,6 +153,13 @@ sudo ./frostbit-node register --confirm-ready
 
 The Linux bundle includes `explorer`, `explorer_web/dist/`, and the standalone `pq-wallet` CLI. Connect MetaMask or OKX Wallet from the Explorer wallet menu (Session Keys stay in browser `sessionStorage`; Explorer provides read-only views for `pq1...` addresses without browser PQ key custody). Use `./pq-wallet` to manage `ML-DSA-65` (`pq1...`) accounts locally; when registering a `pq1...` miner, pass `--secp-key-file` (or `--secp-key-hex`) so the companion `secp256k1` transport key is preserved. See the [Explorer Backend guide](https://frostbit.io/#docs_center/explorer-backend) and the [Wallet guide](https://frostbit.io/#docs_center/wallet-setup).
 
+## AI Agent Skills
+
+Ready-to-use `SKILL.md` guides live under [`skills/`](skills/) for Antigravity, Claude Code, Codex, and other `SKILL.md`-compatible agents:
+
+- [`skills/frostbit-node-ops/SKILL.md`](skills/frostbit-node-ops/SKILL.md) — `v1.1.1+` download/verify, encrypted `node-key` keystore, `latejoin` setup, `miner-register` (`register`, `add-stake`, `exit`, `gov-*`), and public health APIs.
+- [`skills/frostbit-agent-trading/SKILL.md`](skills/frostbit-agent-trading/SKILL.md) — public read-only market/oracle/buyback/bridge APIs, least-privilege escrowed Session Keys (`session:<32-hex>`), and `pq-wallet` (`pq1...` / `ML-DSA-65`) workflows.
+
 ## Develop from source
 
 Use Go 1.27.5 and Node.js 22. Run `bash scripts/verify-public.sh` from the source root to build and test. To create a separate development network, see `go run ./cmd/network-init --help`. See the [publication and deployment guide](https://github.com/commonstate-labs/frostbit/blob/main/deploy/PUBLICATION.md).

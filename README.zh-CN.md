@@ -153,6 +153,13 @@ sudo ./frostbit-node register --confirm-ready
 
 Linux 发布包带有 `explorer`、`explorer_web/dist/` 和独立命令行钱包 `pq-wallet`。在 Explorer 钱包菜单中选择 MetaMask 或 OKX 钱包进行连接（Session Key 仅驻留浏览器 `sessionStorage`；Explorer 对 `pq1...` 地址仅提供只读展示与查询，不托管浏览器 PQ 私钥）。使用 `./pq-wallet` 在本地管理 `ML-DSA-65`（`pq1...`）账户；注册 `pq1...` 矿工时务必传入 `--secp-key-file`（或 `--secp-key-hex`）保存配套的 `secp256k1` 传输密钥。详见[运行 Explorer 后端](https://frostbit.io/#docs_center/explorer-backend)和[连接与使用钱包](https://frostbit.io/#docs_center/wallet-setup)。
 
+## AI Agent 技能包
+
+仓库顶层 [`skills/`](skills/) 提供符合通用 `SKILL.md` 规范的技能文件，可直接被 Antigravity、Claude Code、Codex 等 AI Agent 加载使用：
+
+- [`skills/frostbit-node-ops/SKILL.md`](skills/frostbit-node-ops/SKILL.md) — `v1.1.1+` 下载与校验、`node-key` 加密 keystore、`latejoin` 节点运维、`miner-register`（注册 / `add-stake` / 退出 / 治理投票）及公开监控接口。
+- [`skills/frostbit-agent-trading/SKILL.md`](skills/frostbit-agent-trading/SKILL.md) — 只读行情/预言机/回购/跨链公开 API、最小权限受限 Session Key 托管交易（`session:<32-hex>`）与 `pq-wallet`（`pq1...` / `ML-DSA-65`）用法。
+
 ## 从源码开发
 
 使用 Go 1.27.5 和 Node.js 22。在源码根目录运行 `bash scripts/verify-public.sh` 完成构建与测试。创建独立开发网络可用 `go run ./cmd/network-init --help` 查看参数。部署边界见[发布与部署说明](https://github.com/commonstate-labs/frostbit/blob/main/deploy/PUBLICATION.md)。
