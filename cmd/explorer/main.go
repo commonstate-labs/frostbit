@@ -76,6 +76,7 @@ type server struct {
 	minerListCache          *boundedTTLCache[[]byte]
 	minerListCacheOnce      sync.Once
 	minerVersions           *minerVersionProber
+	minerLocations          *minerLocations
 	minerIndexCache         *boundedTTLCache[*minerIndexSnapshot]
 	minerIndexCacheOnce     sync.Once
 	minerIndexEpoch         atomic.Uint64
@@ -872,6 +873,7 @@ func main() {
 	timeout := flag.Duration("timeout", 3*time.Second, "Per-request timeout")
 	submitTimeout := flag.Duration("submit-timeout", 12*time.Second, "Transaction submission timeout")
 	dataDir := flag.String("data-dir", "./explorer_data", "Path to explorer index database")
+	minerGeoDB := flag.String("miner-geoip-db", "", "Path to DB-IP City Lite MMDB (default <data-dir>/dbip-city-lite.mmdb)")
 	syncNode := flag.String("sync-node", "", "Node to sync blocks from; empty selects the first resolved node")
 	syncInterval := flag.Duration("sync-interval", 5*time.Second, "Block sync interval")
 	syncMaxBlocks := flag.Int("sync-max-blocks", syncer.DefaultMaxBlocksPerSync, "Max blocks Explorer indexes per sync round; <=0 restores the finite default")
@@ -1117,6 +1119,15 @@ func main() {
 		walletDeployment: walletDeployment,
 	}
 	defer srv.recentBlocks.stopLocalReads()
+	if *minerGeoDB == "" {
+		*minerGeoDB = filepath.Join(*dataDir, "dbip-city-lite.mmdb")
+	}
+	if locations, err := openMinerLocations(*minerGeoDB); err != nil {
+		log.Printf("Miner IP locations disabled: %v", err)
+	} else {
+		defer locations.Close()
+		srv.minerLocations = locations
+	}
 	minerVersions := newMinerVersionProber(srv.invalidateMinerListCache)
 	if len(defaultNodes) > 0 {
 		minerVersions.SetWarmupFetcher(srv.fetchWarmupMinerVersions)

@@ -308,6 +308,22 @@ export async function fetchMyWitnessRequests(node: string, witness: string): Pro
   return resp.json()
 }
 
+export interface WitnessConfig {
+  consensus_threshold?: number
+  voting_period_blocks?: number
+  vote_grace_period_blocks?: number
+  challenge_period_blocks?: number
+  arbitration_period_blocks?: number
+  arbitration_timing_profile?: string
+  selection_beacon_depth?: number
+  beacon_mix_blocks?: number
+}
+
+                                                                         
+export async function fetchWitnessConfig(node: string, signal?: AbortSignal): Promise<WitnessConfig> {
+  return readCheckedJSON<WitnessConfig>(await apiFetch(`/api/witness/config?node=${encodeURIComponent(node)}`, { signal }))
+}
+
                         
 export async function fetchWitnessList(node: string): Promise<WitnessInfo[]> {
   const resp = await apiFetch(`/api/witness/list?node=${encodeURIComponent(node)}`)

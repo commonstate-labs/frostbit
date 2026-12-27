@@ -13,6 +13,7 @@ vi.mock('./components/Local20WalletConnector.vue', () => ({ __esModule: true, de
 vi.mock('./components/NetworkStatusPanel.vue', () => ({ __esModule: true, default: { template: '<div />' } }))
 vi.mock('./components/BridgeProgressCapsule.vue', () => ({ __esModule: true, default: { template: '<span />' } }))
 vi.mock('./components/TradingPanel.vue', () => ({ __esModule: true, default: { template: '<div data-testid="trading-stub" />' } }))
+vi.mock('./components/FuturesPanel.vue', () => ({ __esModule: true, default: { template: '<div data-testid="futures-stub" />' } }))
 vi.mock('./components/BridgePanel.vue', () => ({ __esModule: true, default: { template: '<div data-testid="bridge-stub" />' } }))
 vi.mock('./components/MyAssetsPanel.vue', () => ({ __esModule: true, default: { template: '<div data-testid="assets-stub" />' } }))
 vi.mock('./components/SearchPanel.vue', () => ({ __esModule: true, default: { template: '<div data-testid="search-stub" />' } }))

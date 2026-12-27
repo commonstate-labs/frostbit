@@ -110,6 +110,25 @@ describe('static SEO documentation generator', () => {
     expect(fs.readFileSync(path.join(tmp, 'docs/economic-model/index.html'), 'utf8')).toContain('href="/docs/node-mining-sandwich-arbitrage/"')
     expect(fs.readFileSync(path.join(tmp, 'zh/docs/economic-model/index.html'), 'utf8')).toContain('href="/zh/docs/node-mining-sandwich-arbitrage/"')
 
+                                                                                                
+    const publicDir = path.resolve(HERE, '..', 'public')
+    for (const lang of ['en', 'zh'] as const) {
+      const prefix = lang === 'en' ? 'docs' : 'zh/docs'
+      let imgCount = 0
+      for (const doc of getLocalizedDocs(lang)) {
+        const html = fs.readFileSync(path.join(tmp, `${prefix}/${doc.id}/index.html`), 'utf8')
+        for (const sec of doc.sections) {
+          for (const img of (sec as { images?: { src: string; alt: string }[] }).images || []) {
+            imgCount++
+            expect(fs.existsSync(path.join(publicDir, img.src.replace(/^\//, ''))), `Missing ${img.src}`).toBe(true)
+            expect(html).toContain(`<img src="${img.src}"`)
+            expect(html).toContain('class="doc-figure"')
+          }
+        }
+      }
+      expect(imgCount).toBe(18)
+    }
+
                                                                                      
     const zhIndex = fs.readFileSync(path.join(tmp, 'zh/index.html'), 'utf8')
     expect(zhIndex).toContain('<meta name="robots" content="noindex, follow">')

@@ -896,3 +896,46 @@ func TestPeerGateTxBatchScalesTrustedBulkWithoutRaisingUntrustedCap(t *testing.T
 		pg.Stop()
 	}
 }
+
+func TestPeerGateTrustedAllowsTxAndTxBatch(t *testing.T) {
+	cfg := config.DefaultPeerGateConfig()
+	cfg.TrustedRPS = 500
+	cfg.TrustedBurst = 500
+	cfg.UnknownRPS = 0.1
+	cfg.UnknownBurst = 1
+	pg := NewPeerGate(cfg, logs.NewNodeLogger("pg-tx-trusted-test", 0))
+	defer pg.Stop()
+
+	pg.promote("198.51.100.1", "0xtrusted")
+	txHandler := pg.Middleware("/tx", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	batchHandler := pg.Middleware("/txbatch", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	hit := func(ip, path string) int {
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader([]byte("x")))
+		req.RemoteAddr = ip + ":19000"
+		rr := httptest.NewRecorder()
+		if path == "/tx" {
+			txHandler(rr, req)
+		} else {
+			batchHandler(rr, req)
+		}
+		return rr.Code
+	}
+	for i := 0; i < 20; i++ {
+		if code := hit("198.51.100.1", "/tx"); code != http.StatusOK {
+			t.Fatalf("trusted /tx #%d = %d, want 200", i, code)
+		}
+		if code := hit("198.51.100.1", "/txbatch"); code != http.StatusOK {
+			t.Fatalf("trusted /txbatch #%d = %d, want 200", i, code)
+		}
+	}
+	if code := hit("198.51.100.99", "/tx"); code != http.StatusOK {
+		t.Fatalf("untrusted /tx #1 = %d, want 200", code)
+	}
+	if code := hit("198.51.100.99", "/txbatch"); code != http.StatusTooManyRequests {
+		t.Fatalf("untrusted /txbatch #2 = %d, want 429", code)
+	}
+}

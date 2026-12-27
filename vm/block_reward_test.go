@@ -379,7 +379,7 @@ func TestMainnet51025ZeroBlockRewardConservationAndEmptyBlock(t *testing.T) {
 		if err := proto.Unmarshal(rawRec, &rec); err != nil {
 			t.Fatal(err)
 		}
-		if rec.BlockReward != "0" || rec.TotalFees != fee || rec.MinerReward != "501" || rec.OtherMinersReward != "500" {
+		if rec.BlockReward != "0" || rec.TotalFees != fee || rec.MinerReward != "101" || rec.OtherMinersReward != "900" {
 			t.Fatalf("unexpected block reward record: %+v", &rec)
 		}
 	})
@@ -406,4 +406,48 @@ func TestMainnet51025ZeroBlockRewardConservationAndEmptyBlock(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSplitBlockRewardAtBoundaries(t *testing.T) {
+	huge, _ := new(big.Int).SetString("11579208923731619542357098500868790785326998466564056403945758400791312963993", 10)
+	cases := []struct {
+		name               string
+		chainID, height    uint64
+		total              *big.Int
+		others             int
+		wantP, wantO, want *big.Int
+	}{
+		{"prod_pre_h", protocol.ProductionChainID, 244999, big.NewInt(100_000_000), 2, big.NewInt(50_000_000), big.NewInt(50_000_000), big.NewInt(25_000_000)},
+		{"prod_at_h", protocol.ProductionChainID, 245000, big.NewInt(100_000_000), 2, big.NewInt(10_000_000), big.NewInt(90_000_000), big.NewInt(45_000_000)},
+		{"prod_post_h_odd", protocol.ProductionChainID, 245001, big.NewInt(1001), 2, big.NewInt(101), big.NewInt(900), big.NewInt(450)},
+		{"prod_h0_fallback", protocol.ProductionChainID, 0, big.NewInt(100), 2, big.NewInt(50), big.NewInt(50), big.NewInt(25)},
+		{"prod_max_uint64", protocol.ProductionChainID, math.MaxUint64, big.NewInt(1003), 2, big.NewInt(101), big.NewInt(902), big.NewInt(451)},
+		{"prod_no_others", protocol.ProductionChainID, 245000, big.NewInt(100_000_000), 0, big.NewInt(100_000_000), big.NewInt(0), nil},
+		{"prod_per_miner_zero", protocol.ProductionChainID, 245000, big.NewInt(11), 10, big.NewInt(11), big.NewInt(0), nil},
+		{"prod_zero_total", protocol.ProductionChainID, 245000, big.NewInt(0), 2, big.NewInt(0), big.NewInt(0), nil},
+		{"prod_neg_total", protocol.ProductionChainID, 245000, big.NewInt(-10), 2, big.NewInt(0), big.NewInt(0), nil},
+		{"local20_h0", protocol.Local20ChainID, 0, big.NewInt(100), 2, big.NewInt(50), big.NewInt(50), big.NewInt(25)},
+		{"local20_h1", protocol.Local20ChainID, 1, big.NewInt(100), 2, big.NewInt(10), big.NewInt(90), big.NewInt(45)},
+		{"dev_51520_iso", 51520, 245000, big.NewInt(100), 2, big.NewInt(50), big.NewInt(50), big.NewInt(25)},
+		{"zero_chain_iso", 0, 245000, big.NewInt(100), 2, big.NewInt(50), big.NewInt(50), big.NewInt(25)},
+		{"other_chain_iso", 99999, 245000, big.NewInt(100), 2, big.NewInt(50), big.NewInt(50), big.NewInt(25)},
+	}
+	for _, tc := range cases {
+		p, o, per := SplitBlockRewardAt(tc.total, tc.others, tc.chainID, tc.height)
+		if p.Cmp(tc.wantP) != 0 || o.Cmp(tc.wantO) != 0 {
+			t.Fatalf("%s: got (%s,%s) want (%s,%s)", tc.name, p, o, tc.wantP, tc.wantO)
+		}
+		if (tc.want == nil) != (per == nil) || (per != nil && per.Cmp(tc.want) != 0) {
+			t.Fatalf("%s: perMiner=%v want %v", tc.name, per, tc.want)
+		}
+	}
+	                                    
+	p, o, per := SplitBlockRewardAt(huge, 7, protocol.ProductionChainID, 245000)
+	wantOTarget := new(big.Int).Quo(new(big.Int).Mul(huge, big.NewInt(9)), big.NewInt(10))
+	wantPer := new(big.Int).Div(wantOTarget, big.NewInt(7))
+	wantO := new(big.Int).Mul(wantPer, big.NewInt(7))
+	wantP := new(big.Int).Sub(huge, wantO)
+	if p.Cmp(wantP) != 0 || o.Cmp(wantO) != 0 || per.Cmp(wantPer) != 0 || new(big.Int).Add(p, o).Cmp(huge) != 0 {
+		t.Fatalf("huge split mismatch: got=(%s,%s,%s) want=(%s,%s,%s)", p, o, per, wantP, wantO, wantPer)
+	}
 }

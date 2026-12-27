@@ -113,6 +113,22 @@ export type MinerListEarnings =
       totals: Record<string, string>
     }
 
+export interface MinerCity {
+  country_code: string
+  city: string
+  lat: number
+  lon: number
+  count: number
+}
+
+export interface MinerDistribution {
+  observed_height: string
+  total: number
+  unknown: number
+  countries: Record<string, number>
+  cities?: MinerCity[]
+}
+
 export interface MinerListResponse {
   schema_version: number
   chain_id: string
@@ -128,6 +144,69 @@ export interface MinerListResponse {
   has_more: boolean
   scan_truncated: boolean
   error?: string
+}
+
+function validDistribution(data: MinerDistribution): boolean {
+  if (!data || !uint(data.observed_height) || data.observed_height.length > 20
+    || data.observed_height === '0' || BigInt(data.observed_height) > 0xffffffffffffffffn
+    || !Number.isSafeInteger(data.total) || data.total < 0 || data.total > 3200
+    || !Number.isSafeInteger(data.unknown) || data.unknown < 0 || data.unknown > data.total
+    || !data.countries || typeof data.countries !== 'object' || Array.isArray(data.countries)) return false
+  let sum = data.unknown
+                                                                         
+  for (const [code, count] of Object.entries(data.countries)) {
+    if (!/^[A-Z]{2}$/.test(code) || code === 'ZZ' || !Number.isSafeInteger(count) || count < 1 || count > data.total) return false
+    sum += count
+  }
+  return sum === data.total
+}
+
+function validCities({ cities, countries, total }: MinerDistribution): boolean {
+  if (!Array.isArray(cities) || cities.length > total) return false
+  const utf8 = new TextEncoder()
+  const counts: Record<string, number> = {}
+  for (const point of cities) {
+    if (!point || typeof point.country_code !== 'string' || !Object.prototype.hasOwnProperty.call(countries, point.country_code)
+      || typeof point.city !== 'string' || point.city.length > 128 || utf8.encode(point.city).length > 128
+      || /\p{Cc}/u.test(point.city) || !/\p{L}/u.test(point.city) || /^(unknown|n\/a)$/i.test(point.city.trim())
+      || !Number.isFinite(point.lat) || Math.abs(point.lat) > 90 || !Number.isInteger(point.lat * 10)
+      || !Number.isFinite(point.lon) || Math.abs(point.lon) > 180 || !Number.isInteger(point.lon * 10)
+      || (point.lat === 0 && point.lon === 0) || !Number.isSafeInteger(point.count) || point.count < 1) return false
+    const code = point.country_code
+    counts[code] = (counts[code] || 0) + point.count
+    if (counts[code] > countries[code]) return false
+  }
+  return true
+}
+
+export async function fetchMinerDistribution(node: string, options: { signal?: AbortSignal } = {}): Promise<MinerDistribution> {
+  const query = new URLSearchParams({ node })
+  const response = await fetch(`${baseHttp()}/api/miner/distribution?${query}`, { signal: options.signal, cache: 'no-store' })
+  if (!response.ok) throw new Error(`Miner distribution unavailable (${response.status})`)
+  const reader = response.body?.getReader()
+  if (!reader) throw new Error('Missing miner distribution')
+  const decoder = new TextDecoder()
+  const parts: string[] = []
+  let bytes = 0
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      bytes += value.byteLength
+      if (bytes > 1024 * 1024) {
+        await reader.cancel()
+        throw new Error('Miner distribution response is too large')
+      }
+      parts.push(decoder.decode(value, { stream: true }))
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  parts.push(decoder.decode())
+  const data: MinerDistribution = JSON.parse(parts.join(''))
+  if (!validDistribution(data)) throw new Error('Invalid miner distribution')
+  if (data.cities !== undefined && !validCities(data)) delete data.cities
+  return data
 }
 
 function validateMinerListEarnings(raw: unknown, items: MinerListItem[]): boolean {

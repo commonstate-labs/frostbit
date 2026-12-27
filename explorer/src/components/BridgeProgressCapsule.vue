@@ -7,6 +7,7 @@ import {
   isBridgeTaskActive, isBridgeTaskTerminal, setBridgeCapsuleExpanded,
   type BridgeTask,
 } from '../bridgeTaskStore'
+import { bridgeDepositStatusHref } from '../bridgeRechargeRoute'
 
 const emit = defineEmits<{ navigate: [hash: string] }>()
 const { locale } = useI18n()
@@ -49,7 +50,13 @@ function phasePercent(task: BridgeTask): number {
 
 function targetHash(task: BridgeTask): string {
   if (task.kind === 'withdraw') return task.withdrawId ? `/withdraw/${encodeURIComponent(task.withdrawId)}` : '/bridge'
-  return '/bridge'
+  return bridgeDepositStatusHref({
+    requestId: task.witnessRequestId,
+    chain: task.chain,
+    nativeTxHash: task.nativeTxHash,
+    depositEventIndex: task.depositEventIndex,
+    nativeVout: task.nativeVout,
+  })
 }
 
 function openTask(task: BridgeTask) {

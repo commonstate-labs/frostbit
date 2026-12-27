@@ -17,7 +17,7 @@ describe('History SPA routing helpers', () => {
     for (const ok of [
       '/overview', '/trading', '/assets', '/protocol', '/protocol/oracle',
       '/docs_center', '/docs_center/wallet-setup', '/dkg', '/dkg/btc/1',
-      '/bridge', '/bridge/recharge/ETH.USDT', '/bridge/withdraw/BTC',
+      '/bridge', '/bridge/deposit', '/bridge/recharge/ETH.USDT', '/bridge/withdraw/BTC',
       '/search', '/search/tx/0xabc', '/miner_status/0xabc', '/campaigns/genesis',
       '/tx/0xabc', '/asset/ETH.DAI', '/holders/ETH.DAI', '/address/0xabc',
     ]) expect(isSpaRoutePath(ok), ok).toBe(true)
@@ -25,7 +25,7 @@ describe('History SPA routing helpers', () => {
     for (const bad of [
       '/', '/assets/', '/assets/app.js', '/api/status', '/docs', '/docs/', '/docs/wallet-setup/',
       '/zh/docs/', '/trading/', '/trading/extra', '//trading', '/tx', '/tx/a/b', '/tx/..',
-      '/bridge/invalid/BTC', '/dkg/btc', '/search/other/1', '/docs_center/a/b', '/missing.js',
+      '/bridge/invalid/BTC', '/bridge/deposit/extra', '/dkg/btc', '/search/other/1', '/docs_center/a/b', '/missing.js',
     ]) expect(isSpaRoutePath(bad), bad).toBe(false)
   })
 

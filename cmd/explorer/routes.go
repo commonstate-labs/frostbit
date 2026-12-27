@@ -14,6 +14,7 @@ func registerExplorerPublicRoutes(mux *http.ServeMux, srv *server, hub *wsHub) {
 	mux.HandleFunc("/api/address", srv.handleAddress)
 	mux.HandleFunc("/api/miner/status", srv.handleMinerLifecycle)
 	mux.HandleFunc("/api/miner/list", srv.handleMinerList)
+	mux.HandleFunc("/api/miner/distribution", srv.handleMinerDistribution)
 	mux.HandleFunc("/api/miner/earnings", srv.handleMinerEarnings)
 	mux.HandleFunc("/api/txhistory", srv.handleTxHistory)
 	mux.HandleFunc("/api/sync/status", srv.handleSyncStatus)

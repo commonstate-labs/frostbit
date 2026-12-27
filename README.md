@@ -8,7 +8,7 @@ FrostBit is a fully decentralized blockchain and on-chain trading system. It fea
 
 ## Run a node & mine
 
-[v1.1](https://github.com/commonstate-labs/frostbit/releases/tag/v1.1.0) provides a native Linux `amd64` bundle (`dex-v1.1.0-linux-amd64.zip`) with the frozen mainnet (`Chain ID 51025`) runtime config pre-bundled, plus a standalone `dex-node-v1.1.0-linux-amd64` binary for in-place upgrades and the `pq-wallet` CLI for native post-quantum (`pq1...` / `ML-DSA-65`) accounts. This release activates the v1.1 protocol bundle on mainnet at height `H = 200,000`: native `pq1...` post-quantum addresses (preserving existing `0x` compatibility), restricted Session Key escrow sub-accounts (`session:<32-hex>`), a batched multi-source price oracle and governance-gated perpetual markets (`ETH.DAI` Quanto settlement, 33 `ACTIVE` markets / 192 keyless public sources, per-block settlement, scheduled-closed pause with Yahoo fallback, and multi-position isolated margin with FIFO closing and a 100-position cap), and real-time FB buyback-and-burn. Existing `v1.0.5` nodes should upgrade to `v1.1` (`v1.1.0`) before height `200,000` (also replace `miner-register` from the bundle); earlier scheduled mainnet milestones remain at `H = 100,000` (EVM/TVM V4 vault activation), `H = 103,680` (Epoch 6 churn quota `2 -> 4` and BLS12-381 Phase A), and `H = 120,000` (BLS12-381 consensus/CertChain V4 cutover). For Docker quick start, obtain the image digest separately from the target network.
+[v1.1.1](https://github.com/commonstate-labs/frostbit/releases/tag/v1.1.1) provides a native Linux `amd64` bundle (`dex-v1.1.1-linux-amd64.zip`) with the frozen mainnet (`Chain ID 51025`) runtime config pre-bundled, plus a standalone `dex-node-v1.1.1-linux-amd64` binary for in-place upgrades and the `pq-wallet` CLI for native post-quantum (`pq1...` / `ML-DSA-65`) accounts. This release activates the v1.1 protocol bundle on mainnet at height `H = 200,000`: native `pq1...` post-quantum addresses (preserving existing `0x` compatibility), restricted Session Key escrow sub-accounts (`session:<32-hex>`), a batched multi-source price oracle and governance-gated perpetual markets (`ETH.DAI` Quanto settlement, 33 `ACTIVE` markets / 192 keyless public sources, per-block settlement, scheduled-closed pause with Yahoo fallback, and multi-position isolated margin with FIFO closing and a 100-position cap), and real-time FB buyback-and-burn. Starting at mainnet height `H = 245,000`, `v1.1.1` switches block rewards (base reward + distributable runtime fees) and slashing dividends from `50%/50%` to **`10%` proposer / `90%` shared equally by other active miners** (with rounding remainder to the proposer), adds `miner-register add-stake`, the Explorer deposit status page (`/bridge/deposit`), global miner distribution map, and consensus/P2P/oracle reliability fixes. **Existing `v1.1.0` nodes must upgrade to `v1.1.1` before height `245,000`** (also replace `miner-register` from the bundle); earlier scheduled mainnet milestones remain at `H = 100,000` (EVM/TVM V4 vault activation), `H = 103,680` (Epoch 6 churn quota `2 -> 4` and BLS12-381 Phase A), and `H = 120,000` (BLS12-381 consensus/CertChain V4 cutover). For Docker quick start, obtain the image digest separately from the target network.
 
 ### Requirements
 
@@ -21,17 +21,17 @@ FrostBit is a fully decentralized blockchain and on-chain trading system. It fea
 1. **Download and extract the release archive**
 
 ```bash
-curl -fLO https://github.com/commonstate-labs/frostbit/releases/download/v1.1.0/dex-v1.1.0-linux-amd64.zip
-unzip dex-v1.1.0-linux-amd64.zip
+curl -fLO https://github.com/commonstate-labs/frostbit/releases/download/v1.1.1/dex-v1.1.1-linux-amd64.zip
+unzip dex-v1.1.1-linux-amd64.zip
 # Or without unzip installed:
-# python3 -m zipfile -e dex-v1.1.0-linux-amd64.zip .
+# python3 -m zipfile -e dex-v1.1.1-linux-amd64.zip .
 cd dex
 chmod +x dex explorer frost-ceremony miner-register node-key pq-wallet start-dex-node frostbit-node
 ```
 
 2. **Validate the mainnet configuration (`Chain ID 51025`)**
 
-`dex-v1.1.0-linux-amd64.zip` already includes the frozen public FrostBit mainnet (`Chain ID 51025`) five-file configuration under `./config/runtime/` (`config.json`, `genesis.json`, `frost_default.json`, `witness_default.json`, and `peers.json`). Create `./logs` and run the offline preflight checks (if you are starting from a template bundle without bundled config, copy the five files from [`config/env/prod/`](config/env/prod/) into `./config/runtime/` and remove `CONFIGURATION_REQUIRED` first):
+`dex-v1.1.1-linux-amd64.zip` already includes the frozen public FrostBit mainnet (`Chain ID 51025`) five-file configuration under `./config/runtime/` (`config.json`, `genesis.json`, `frost_default.json`, `witness_default.json`, and `peers.json`). Create `./logs` and run the offline preflight checks (if you are starting from a template bundle without bundled config, copy the five files from [`config/env/prod/`](config/env/prod/) into `./config/runtime/` and remove `CONFIGURATION_REQUIRED` first):
 
 ```bash
 mkdir -p ./logs

@@ -13,6 +13,8 @@ import { toRawAmt } from '../../utils'
 import { assetMetadata, saveAssetMetadata } from '../../assetMetadata'
 import type { WitnessRequest } from '../../types'
 import { formatRechargeStageProgress } from '../../rechargeStageProgress'
+import { bridgeDepositStatusHref } from '../../bridgeRechargeRoute'
+import { setLiveDepositSession } from '../../depositStatus'
 import { upsertBridgeTask } from '../../bridgeTaskStore'
 import ExternalWalletSelector from './ExternalWalletSelector.vue'
 
@@ -22,10 +24,11 @@ export interface DepositTrackingState {
   credited: boolean
 }
 
-const props = defineProps<{ info: DepositAddressResponse; chain: string; receiver: string; token: string; amount: string; node: string; submittedId: string; currentHeight?: number }>()
+const props = defineProps<{ info: DepositAddressResponse; chain: string; receiver: string; token: string; amount: string; node: string; submittedId: string; currentHeight?: number; compactPending?: boolean }>()
 const emit = defineEmits<{
   (event: 'proof', proof: DepositProof | null): void
   (event: 'tracked', state: DepositTrackingState): void
+  (event: 'open-status', href: string): void
 }>()
 const { t } = useI18n()
 const busy = ref(false)
@@ -158,6 +161,13 @@ const primaryButtonLabel = computed(() => {
 })
 const canCheckDexStatus = computed(() => Boolean(pending.value?.dexRequestID || (!recoveryBlocked.value && (pending.value?.eventIndex !== undefined || proofReady.value))))
 const activeDexRequestID = computed(() => pending.value?.dexRequestID || trackedRequestID.value)
+const statusPageHref = computed(() => pending.value ? bridgeDepositStatusHref({
+  requestId: activeDexRequestID.value || undefined,
+  chain: activeDexRequestID.value ? undefined : props.chain,
+  nativeTxHash: activeDexRequestID.value ? undefined : pending.value.hash,
+  depositEventIndex: activeDexRequestID.value ? undefined : pending.value.eventIndex,
+  node: props.node,
+}) : bridgeDepositStatusHref({ chain: props.chain, node: props.node }))
 const detectedRawAmount = computed(() => {
   if (!detectedMetadata.value) return ''
   try { return toRawAmt(props.amount, detectedMetadata.value.decimals) } catch { return '' }
@@ -389,6 +399,7 @@ async function pollExternalTransaction(connection: ExternalWalletConnection, sav
     const proof = await externalWalletGateway.deposit.readProof(connection, saved)
     if (!externalMonitorCurrent(generation, saved, context)) return
     saved.eventIndex = proof.eventIndex
+    if (proof.blockNumber !== undefined) saved.blockNumber = proof.blockNumber
     try { save() } catch {                                                             }
     proofReady.value = true
     externalTransactionState.value = 'complete'
@@ -456,8 +467,8 @@ watch([identity, () => props.info], () => {
     } else if (saved.eventIndex !== undefined && active) {
       externalTransactionState.value = 'complete'
       proofReady.value = true
-      emit('proof', { intent, hash: saved.hash, eventIndex: saved.eventIndex, amount: intent.amount })
-      startDexTracker(active, saved.eventIndex, identity.value, 0)
+      emit('proof', { intent, hash: saved.hash, eventIndex: saved.eventIndex, amount: intent.amount, ...(saved.blockNumber !== undefined ? { blockNumber: saved.blockNumber } : {}) })
+      if (!props.compactPending) startDexTracker(active, saved.eventIndex, identity.value, 0)
     } else {
       externalTransactionState.value = 'pending'
     }
@@ -635,7 +646,29 @@ async function send() {
     }
     if (disposed || context !== identity.value) return
     const active = pending.value
-    if (active) startExternalMonitor(connection, active, context)
+    if (active) {
+      if (wallet.address) {
+        upsertBridgeTask({
+          id: `dep-${intent.chain}-${saved.hash}`,
+          kind: 'deposit',
+          chain: intent.chain,
+          nativeTxHash: saved.hash,
+          amountText: props.amount.trim() ? `${props.amount.trim()} ${metadata.symbol || intent.chain}` : undefined,
+          phase: 'ext_pending',
+        }, { expectedOwner: wallet.address })
+      }
+      setLiveDepositSession({
+        chain: intent.chain,
+        txHash: saved.hash,
+        connection,
+        pending: saved,
+        assetLabel: metadata.symbol || intent.chain,
+        amountDisplay: props.amount.trim() || undefined,
+        startedAtMs: Date.now(),
+      })
+      emit('open-status', bridgeDepositStatusHref({ chain: intent.chain, nativeTxHash: saved.hash, node: props.node }))
+      if (!props.compactPending) startExternalMonitor(connection, active, context)
+    }
   } catch (cause) { if (!disposed) error.value = errorMessage(cause) }
   finally { busy.value = false; fbStep.value = 'idle' }
 }
@@ -768,6 +801,25 @@ async function retryDexRequest() {
       </div>
       <p class="deposit-hint">{{ t('depositFlow.hint') }}</p>
     </template>
+    <template v-else-if="compactPending">
+      <div class="compact-pending-bar" data-testid="compact-pending-deposit">
+        <p class="sent-notice">
+          {{ credited
+            ? t('depositFlow.compactPendingCredited', { chain: chain.toUpperCase(), hash: shortTxHash(pending.hash) })
+            : (externalTransactionState === 'failed' || dexTrackState === 'rejected')
+              ? t('depositFlow.compactPendingFailed', { chain: chain.toUpperCase(), hash: shortTxHash(pending.hash) })
+              : t('depositFlow.compactPending', { chain: chain.toUpperCase(), hash: shortTxHash(pending.hash) }) }}
+        </p>
+        <a :href="statusPageHref" class="status-page-link" data-testid="deposit-status-page-link">{{ t('depositStatus.openStatusPage') }} →</a>
+      </div>
+      <details class="compact-archive-details">
+        <summary>{{ t('depositFlow.compactMoreActions') }}</summary>
+        <div class="new-payment-box compact">
+          <p class="subtle-note">{{ t('depositFlow.anotherPayment') }}</p>
+          <button type="button" class="secondary-btn" :disabled="busy" @click="startNew">{{ t('depositFlow.archiveAndNew') }}</button>
+        </div>
+      </details>
+    </template>
     <template v-else>
       <ExternalWalletSelector v-model="externalWalletID" :kind="externalWalletKind" :disabled="busy || monitoringExternalTransaction" />
       <p class="sent-notice">{{ t('depositFlow.sent') }}</p>
@@ -794,6 +846,7 @@ async function retryDexRequest() {
       <p v-if="finalityEtaHint && proofReady && !pending.dexRequestID && (dexTrackState === 'waiting' || dexTrackState === 'paused' || !dexStatus)" class="dex-track-note" data-testid="dex-finality-eta">{{ finalityEtaHint }}</p>
       <p v-if="trackedStageHint" class="dex-stage-hint" data-testid="dex-stage-hint">{{ trackedStageHint }}</p>
       <div class="pending-actions">
+        <a :href="statusPageHref" class="status-page-link" data-testid="deposit-status-page-link">{{ t('depositStatus.openStatusPage') }}</a>
         <button v-if="!pending.dexRequestID && !proofReady" type="button" :disabled="busy || monitoringExternalTransaction || recoveryBlocked" @click="refresh">{{ busy ? t('bridge.fetching') : t('depositFlow.refresh') }}</button>
         <button v-if="canCheckDexStatus" type="button" :disabled="busy" @click="checkDexStatus">{{ t('depositFlow.checkDex') }}</button>
         <button v-if="retryAllowed" type="button" :disabled="busy || recoveryBlocked" @click="retryDexRequest">{{ t('depositFlow.retryDex') }}</button>
@@ -838,6 +891,14 @@ async function retryDexRequest() {
 .account-deposit button.secondary-btn { background: rgba(148, 163, 184, 0.1); border-color: rgba(148, 163, 184, 0.28); color: #cbd5e1; font-size: 12px; font-weight: 500; padding: 7px 12px; }
 .account-deposit button:disabled { opacity: 0.45; cursor: not-allowed; }
 .pending-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.status-page-link { display: inline-flex; align-items: center; padding: 9px 14px; border: 1px solid rgba(56, 189, 248, 0.45); border-radius: 9px; background: rgba(56, 189, 248, 0.14); color: #7dd3fc; font-weight: 600; text-decoration: none; font-size: 13px; }
+.status-page-link:hover { background: rgba(56, 189, 248, 0.22); }
+.compact-pending-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; }
+.compact-pending-bar .sent-notice { flex: 1 1 220px; font-size: 13px; }
+.compact-archive-details { margin-top: 2px; font-size: 12px; color: #94a3b8; }
+.compact-archive-details > summary { cursor: pointer; user-select: none; }
+.compact-archive-details > summary:hover { color: #cbd5e1; }
+.new-payment-box.compact { margin-top: 8px; border-top: 0; padding-top: 0; }
 .new-payment-box { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid rgba(148, 163, 184, 0.14); }
 .subtle-note { font-size: 11.5px; color: #94a3b8; }
 .account-deposit .error { color: #f87171; }

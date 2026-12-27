@@ -134,6 +134,32 @@ func independentSplitHalf(total *big.Int, otherMiners int) (proposer, otherTotal
 	return new(big.Int).Add(baseProposer, rem), ot, pm
 }
 
+func independentOtherShareAt(chainID, height uint64) (num, den int64) {
+	if (chainID == 51025 && height >= 245000) || (chainID == 50120 && height >= 1) {
+		return 9, 10
+	}
+	return 1, 2
+}
+
+func independentSplitAt(total *big.Int, otherMiners int, chainID, height uint64) (proposer, otherTotal, perMiner *big.Int) {
+	if total == nil || total.Sign() <= 0 {
+		return new(big.Int), new(big.Int), new(big.Int)
+	}
+	num, den := independentOtherShareAt(chainID, height)
+	otherTarget := new(big.Int).Quo(new(big.Int).Mul(total, big.NewInt(num)), big.NewInt(den))
+	baseProposer := new(big.Int).Sub(total, otherTarget)
+	if otherMiners <= 0 || otherTarget.Sign() == 0 {
+		return new(big.Int).Add(baseProposer, otherTarget), new(big.Int), new(big.Int)
+	}
+	pm := new(big.Int).Quo(otherTarget, big.NewInt(int64(otherMiners)))
+	if pm.Sign() == 0 {
+		return new(big.Int).Add(baseProposer, otherTarget), new(big.Int), new(big.Int)
+	}
+	ot := new(big.Int).Mul(pm, big.NewInt(int64(otherMiners)))
+	rem := new(big.Int).Sub(otherTarget, ot)
+	return new(big.Int).Add(baseProposer, rem), ot, pm
+}
+
 type formalSupplyChainEnv struct {
 	manager  *db.Manager
 	exec     *Executor
@@ -554,13 +580,150 @@ func TestFormalMainnet51025SupplySplitBlockRewardMatrix(t *testing.T) {
 	}
 }
 
+                                                                                             
+                                                                                           
+func TestFormalMainnet51025SupplySplitBlockRewardAtMatrix(t *testing.T) {
+	cases := []struct {
+		chainID uint64
+		heights []uint64
+		wantAct uint64
+	}{
+		{protocol.ProductionChainID, []uint64{0, 1, 244_999, 245_000, 245_001, math.MaxUint64}, 245_000},
+		{protocol.Local20ChainID, []uint64{0, 1, 244_999, 245_000}, 1},
+		{51520, []uint64{0, 1, 244_999, 245_000, math.MaxUint64}, 0},
+		{0, []uint64{0, 1, 245_000, math.MaxUint64}, 0},
+		{99999, []uint64{0, 1, 245_000, math.MaxUint64}, 0},
+	}
+	u64Plus := func(add int64) *big.Int {
+		v := new(big.Int).SetUint64(math.MaxUint64)
+		return v.Add(v, big.NewInt(add))
+	}
+	u128Plus17 := new(big.Int).Add(new(big.Int).Lsh(big.NewInt(1), 128), big.NewInt(17))
+	ten30Plus7 := new(big.Int).Add(new(big.Int).Exp(big.NewInt(10), big.NewInt(30), nil), big.NewInt(7))
+	totals := []*big.Int{
+		nil, big.NewInt(-1), big.NewInt(0),
+		big.NewInt(1), big.NewInt(2), big.NewInt(9), big.NewInt(10), big.NewInt(11),
+		big.NewInt(19), big.NewInt(99), big.NewInt(100), big.NewInt(101),
+		big.NewInt(1000), big.NewInt(1001), big.NewInt(1003),
+		big.NewInt(100_000_000), big.NewInt(100_001_001),
+		u64Plus(1), u64Plus(2), u64Plus(10), u128Plus17, ten30Plus7,
+	}
+	miners := []int{0, 1, 2, 3, 4, 5, 19, 100}
+
+	for _, tc := range cases {
+		if got := protocol.BlockRewardSplitActivationHeight(tc.chainID); got != tc.wantAct {
+			t.Fatalf("INV-SPLIT-5 chain=%d activation=%d want=%d", tc.chainID, got, tc.wantAct)
+		}
+		for _, h := range tc.heights {
+			wantNum, wantDen := independentOtherShareAt(tc.chainID, h)
+			wantActive := wantNum == 9
+			if got := protocol.BlockRewardSplit1090Active(tc.chainID, h); got != wantActive {
+				t.Fatalf("INV-SPLIT-1/5 chain=%d h=%d active=%v want=%v", tc.chainID, h, got, wantActive)
+			}
+			gotNum, gotDen := protocol.OtherMinersRewardShareAt(tc.chainID, h)
+			if int64(gotNum) != wantNum || int64(gotDen) != wantDen {
+				t.Fatalf("INV-SPLIT-1/5 chain=%d h=%d share=%d/%d want=%d/%d", tc.chainID, h, gotNum, gotDen, wantNum, wantDen)
+			}
+			for _, tot := range totals {
+				for _, m := range miners {
+					p, o, per := SplitBlockRewardAt(tot, m, tc.chainID, h)
+					if tot == nil || tot.Sign() <= 0 {
+						if p.Sign() != 0 || o.Sign() != 0 || per != nil {
+							t.Fatalf("INV-SPLIT-2 non-positive total chain=%d h=%d tot=%v m=%d got=(%s,%s,%v)", tc.chainID, h, tot, m, p, o, per)
+						}
+						continue
+					}
+					wantP, wantO, wantPer := independentSplitAt(tot, m, tc.chainID, h)
+					gotPer := new(big.Int)
+					if per != nil {
+						gotPer = per
+					}
+					if p.Cmp(wantP) != 0 || o.Cmp(wantO) != 0 || gotPer.Cmp(wantPer) != 0 {
+						t.Fatalf("INV-SPLIT-2 mismatch chain=%d h=%d tot=%s m=%d got=(%s,%s,%s) want=(%s,%s,%s)",
+							tc.chainID, h, tot, m, p, o, gotPer, wantP, wantO, wantPer)
+					}
+					if new(big.Int).Add(p, o).Cmp(tot) != 0 {
+						t.Fatalf("INV-SPLIT-2 sum != total chain=%d h=%d tot=%s m=%d", tc.chainID, h, tot, m)
+					}
+					if new(big.Int).Mul(gotPer, big.NewInt(int64(m))).Cmp(o) != 0 {
+						t.Fatalf("INV-SPLIT-2 otherTotal != perMiner*m chain=%d h=%d tot=%s m=%d", tc.chainID, h, tot, m)
+					}
+				}
+			}
+		}
+	}
+}
+
+                                                                                         
+                                                                                                           
+func TestFormalMainnet51025SupplySplit1090RealExecutor(t *testing.T) {
+	cases := []struct {
+		name         string
+		chainID      uint64
+		height       uint64
+		wantBlockP   int64
+		wantBlockO   int64
+		wantSlashP   int64
+		wantSlashO   int64
+	}{
+		{"prod-51025-h244999-50-50", protocol.ProductionChainID, 244_999, 50_000_501, 25_000_250, 503, 250},
+		{"prod-51025-h245000-10-90", protocol.ProductionChainID, 245_000, 10_000_101, 45_000_450, 101, 451},
+		{"local20-50120-h1-10-90", protocol.Local20ChainID, 1, 100_000_101, 450_000_450, 101, 451},
+		{"dev-51520-h245000-50-50", 51520, 245_000, 500_000_501, 250_000_250, 503, 250},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newFormalSupplyChainEnv(t, tc.chainID, 2)
+			propBefore := env.readFBBalance(t, env.proposer)
+			p0Before := env.readFBBalance(t, env.peers[0])
+			p1Before := env.readFBBalance(t, env.peers[1])
+
+			env.commitBlock(t, tc.height, true, 1001)
+			propDelta := new(big.Int).Sub(env.readFBBalance(t, env.proposer), propBefore)
+			p0Delta := new(big.Int).Sub(env.readFBBalance(t, env.peers[0]), p0Before)
+			p1Delta := new(big.Int).Sub(env.readFBBalance(t, env.peers[1]), p1Before)
+			if propDelta.Cmp(big.NewInt(tc.wantBlockP)) != 0 ||
+				p0Delta.Cmp(big.NewInt(tc.wantBlockO)) != 0 ||
+				p1Delta.Cmp(big.NewInt(tc.wantBlockO)) != 0 {
+				t.Fatalf("INV-SPLIT-1/5 executor payout mismatch chain=%d h=%d got=(%s,%s,%s) want=(%d,%d,%d)",
+					tc.chainID, tc.height, propDelta, p0Delta, p1Delta, tc.wantBlockP, tc.wantBlockO, tc.wantBlockO)
+			}
+
+			                                                                                      
+			sv := NewStateView(env.manager.Get, nil)
+			readBal := func(addr string) *big.Int {
+				b, err := getBalanceStrict(sv, addr, assetid.FB)
+				if err != nil {
+					t.Fatalf("getBalanceStrict %s: %v", addr, err)
+				}
+				v, err := ParseBalance(b.Balance)
+				if err != nil {
+					t.Fatalf("ParseBalance %s: %v", addr, err)
+				}
+				return v
+			}
+			spBefore, s0Before, s1Before := readBal(env.proposer), readBal(env.peers[0]), readBal(env.peers[1])
+			env.exec.distributeSlashedFB(&pb.Block{Header: &pb.BlockHeader{Height: tc.height, Miner: env.proposer}}, big.NewInt(1003), nil, sv)
+			spDelta := new(big.Int).Sub(readBal(env.proposer), spBefore)
+			s0Delta := new(big.Int).Sub(readBal(env.peers[0]), s0Before)
+			s1Delta := new(big.Int).Sub(readBal(env.peers[1]), s1Before)
+			if spDelta.Cmp(big.NewInt(tc.wantSlashP)) != 0 ||
+				s0Delta.Cmp(big.NewInt(tc.wantSlashO)) != 0 ||
+				s1Delta.Cmp(big.NewInt(tc.wantSlashO)) != 0 {
+				t.Fatalf("INV-SPLIT-4 slash payout mismatch chain=%d h=%d got=(%s,%s,%s) want=(%d,%d,%d)",
+					tc.chainID, tc.height, spDelta, s0Delta, s1Delta, tc.wantSlashP, tc.wantSlashO, tc.wantSlashO)
+			}
+		})
+	}
+}
+
                                                                                                      
                                                                            
 func TestFormalMainnet51025SupplyRealExecutorConservationAndBurnImmunity(t *testing.T) {
 	env := newFormalSupplyChainEnv(t, protocol.ProductionChainID, 2)
 	var cumulativeMined uint64
 
-	                                                                        
+	                                                                                            
 	{
 		supplyBefore := env.readFBTotalSupply(t)
 		propBefore := env.readFBBalance(t, env.proposer)
@@ -574,12 +737,12 @@ func TestFormalMainnet51025SupplyRealExecutorConservationAndBurnImmunity(t *test
 		if supplyDelta.Cmp(big.NewInt(100_000_000)) != 0 {
 			t.Fatalf("h=25M supplyDelta=%s want 100000000", supplyDelta)
 		}
-		                                                                                                                                  
+		                                                                                                                                       
 		propDelta := new(big.Int).Sub(env.readFBBalance(t, env.proposer), propBefore)
 		p0Delta := new(big.Int).Sub(env.readFBBalance(t, env.peers[0]), p0Before)
 		p1Delta := new(big.Int).Sub(env.readFBBalance(t, env.peers[1]), p1Before)
-		if propDelta.Cmp(big.NewInt(50_000_501)) != 0 || p0Delta.Cmp(big.NewInt(25_000_250)) != 0 || p1Delta.Cmp(big.NewInt(25_000_250)) != 0 {
-			t.Fatalf("h=25M payout mismatch prop=%s p0=%s p1=%s", propDelta, p0Delta, p1Delta)
+		if propDelta.Cmp(big.NewInt(10_000_101)) != 0 || p0Delta.Cmp(big.NewInt(45_000_450)) != 0 || p1Delta.Cmp(big.NewInt(45_000_450)) != 0 {
+			t.Fatalf("h=25M payout mismatch prop=%s p0=%s p1=%s (want 10000101/45000450/45000450)", propDelta, p0Delta, p1Delta)
 		}
 		if env.readFBBalance(t, RuntimeFeePoolAccount).Sign() != 0 {
 			t.Fatalf("h=25M fee pool not drained: %s", env.readFBBalance(t, RuntimeFeePoolAccount))
@@ -605,8 +768,8 @@ func TestFormalMainnet51025SupplyRealExecutorConservationAndBurnImmunity(t *test
 	                                                                                                               
 	env.burnFromSender(t, 25_000_002, 500_000_000)
 
-	                                                                                                                                      
-	                                                             
+	                                                                                                            
+	                                                                                                            
 	{
 		supplyBefore := env.readFBTotalSupply(t)
 		poolBefore := env.readFBBalance(t, RuntimeFeePoolAccount)
@@ -629,8 +792,8 @@ func TestFormalMainnet51025SupplyRealExecutorConservationAndBurnImmunity(t *test
 		propDelta := new(big.Int).Sub(env.readFBBalance(t, env.proposer), propBefore)
 		p0Delta := new(big.Int).Sub(env.readFBBalance(t, env.peers[0]), p0Before)
 		p1Delta := new(big.Int).Sub(env.readFBBalance(t, env.peers[1]), p1Before)
-		if propDelta.Cmp(big.NewInt(503)) != 0 || p0Delta.Cmp(big.NewInt(250)) != 0 || p1Delta.Cmp(big.NewInt(250)) != 0 {
-			t.Fatalf("I5 zero-reward fee payout mismatch prop=%s p0=%s p1=%s (want 503/250/250)", propDelta, p0Delta, p1Delta)
+		if propDelta.Cmp(big.NewInt(101)) != 0 || p0Delta.Cmp(big.NewInt(451)) != 0 || p1Delta.Cmp(big.NewInt(451)) != 0 {
+			t.Fatalf("I5 zero-reward fee payout mismatch prop=%s p0=%s p1=%s (want 101/451/451)", propDelta, p0Delta, p1Delta)
 		}
 		if cumulativeMined > protocol.ProductionMiningSupplyCapRaw {
 			t.Fatalf("I3 cumulativeMined=%d exceeded cap", cumulativeMined)
@@ -657,7 +820,7 @@ func TestFormalMainnet51025SupplyRealExecutorConservationAndBurnImmunity(t *test
 }
 
                                                                                              
-                                                                                        
+                                                                                          
 func TestFormalMainnet51025SupplyITFDifferential(t *testing.T) {
 	pattern := strings.TrimSpace(os.Getenv(formalMainnet51025SupplyITFEnv))
 	if pattern == "" {
@@ -675,11 +838,12 @@ func TestFormalMainnet51025SupplyITFDifferential(t *testing.T) {
 		t.Fatalf("expected 18 ITF states (init + 17 edges), got %d", len(trace.States))
 	}
 
-	                                                                               
-	                                                                                          
+	                                                                                              
+	                                                                           
+	                                                                  
 	prodHeightForModel := map[int64]uint64{
 		1:  1,
-		2:  25_000_000,
+		2:  244_999,
 		3:  25_000_001,
 		4:  50_000_000,
 		5:  50_000_001,
@@ -690,13 +854,13 @@ func TestFormalMainnet51025SupplyITFDifferential(t *testing.T) {
 		10: 675_000_002,
 		11: 675_000_003,
 	}
-	                                                                                
+	                                                                                                      
+	                                                                                                        
 	otherMinersByEdge := map[int64]int{
-		5: 2, 6: 3, 7: 3, 8: 0, 10: 0, 11: 2, 12: 2, 13: 1, 15: 2, 16: 2, 17: 0,
+		5: 2, 6: 3, 7: 2, 8: 0, 10: 0, 11: 2, 12: 2, 13: 1, 15: 2, 16: 2, 17: 0,
 	}
 
 	env := newFormalSupplyChainEnv(t, protocol.ProductionChainID, 3)
-	ratio := decimal.NewFromFloat(0.5)
 	prev := decodeFormalSupplyState(t, trace.States[0])
 	blockEdgesChecked := 0
 
@@ -738,17 +902,20 @@ func TestFormalMainnet51025SupplyITFDifferential(t *testing.T) {
 				t.Fatalf("edge %d missing otherMinersCount mapping", edge)
 			}
 
-			                                                                                    
+			                                                                                     
+			if (modelH >= 3) != (prodH >= protocol.ProductionBlockRewardSplit1090ActivationHeight) {
+				t.Fatalf("edge %d split polarity mismatch: modelH=%d prodH=%d", edge, modelH, prodH)
+			}
 			modelReward := cur.LastBlockReward
 			modelFees := cur.LastDistFees
 			modelTot := big.NewInt(modelReward + modelFees)
 			hasMiner := cur.CumulativeMined > prev.CumulativeMined ||
 				modelReward > 0 || modelFees > 0 || (modelH >= 9 && edge != 17)
 			if hasMiner && modelTot.Sign() > 0 {
-				gotP, gotO, gotPer := SplitBlockReward(modelTot, otherCount, ratio)
+				gotP, gotO, gotPer := SplitBlockRewardAt(modelTot, otherCount, protocol.ProductionChainID, prodH)
 				if gotP.Int64() != cur.LastProposerReward || gotO.Int64() != cur.LastOtherMinersTotal {
-					t.Fatalf("edge %d SplitBlockReward(%s,%d)=(%s,%s) != model(%d,%d)",
-						edge, modelTot, otherCount, gotP, gotO, cur.LastProposerReward, cur.LastOtherMinersTotal)
+					t.Fatalf("edge %d SplitBlockRewardAt(%s,%d,51025,%d)=(%s,%s) != model(%d,%d)",
+						edge, modelTot, otherCount, prodH, gotP, gotO, cur.LastProposerReward, cur.LastOtherMinersTotal)
 				}
 				gotPerVal := int64(0)
 				if gotPer != nil {
@@ -778,6 +945,11 @@ func TestFormalMainnet51025SupplyITFDifferential(t *testing.T) {
 
 			supplyBefore := env.readFBTotalSupply(t)
 			poolBefore := env.readFBBalance(t, RuntimeFeePoolAccount)
+			propBefore := env.readFBBalance(t, env.proposer)
+			peerBefore := make([]*big.Int, len(env.peers))
+			for j, peer := range env.peers {
+				peerBefore[j] = env.readFBBalance(t, peer)
+			}
 			res := env.commitBlock(t, prodH, hasMiner, prodFee)
 
 			expectedSupplyDelta := uint64(0)
@@ -787,6 +959,17 @@ func TestFormalMainnet51025SupplyITFDifferential(t *testing.T) {
 			gotSupplyDelta := new(big.Int).Sub(env.readFBTotalSupply(t), supplyBefore)
 			if gotSupplyDelta.Cmp(new(big.Int).SetUint64(expectedSupplyDelta)) != 0 {
 				t.Fatalf("edge %d prodH=%d supplyDelta=%s want=%d", edge, prodH, gotSupplyDelta, expectedSupplyDelta)
+			}
+			if hasMiner {
+				wantP, _, wantPer := independentSplitAt(new(big.Int).SetUint64(wantProdReward+prodFee), len(env.peers), protocol.ProductionChainID, prodH)
+				if gotP := new(big.Int).Sub(env.readFBBalance(t, env.proposer), propBefore); gotP.Cmp(wantP) != 0 {
+					t.Fatalf("edge %d prodH=%d proposerDelta=%s want=%s", edge, prodH, gotP, wantP)
+				}
+				for j, peer := range env.peers {
+					if gotPeer := new(big.Int).Sub(env.readFBBalance(t, peer), peerBefore[j]); gotPeer.Cmp(wantPer) != 0 {
+						t.Fatalf("edge %d prodH=%d peer[%d]Delta=%s want=%s", edge, prodH, j, gotPeer, wantPer)
+					}
+				}
 			}
 			if expectedSupplyDelta == 0 {
 				for _, wop := range res.Diff {

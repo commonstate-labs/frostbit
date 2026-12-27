@@ -7,7 +7,7 @@ export type AppTab =
 
 export type ProtocolSection = 'buyback' | 'oracle' | 'governance'
 
-export const DEFAULT_TAB: AppTab = 'docs_center'
+export const DEFAULT_TAB: AppTab = 'trading'
 
 export const VALID_TABS: ReadonlySet<AppTab> = new Set<AppTab>([
   'overview', 'miner_status', 'search', 'trading', 'campaigns', 'withdrawals', 'recharges', 'dkg',
@@ -52,6 +52,7 @@ export function formatPageTitle(params: {
   tradingSubTab: 'spot' | 'futures'
   protocolSection?: ProtocolSection
   detailRoute: DetailRoute | null
+  depositStatus?: boolean
   docTitle?: string
   locale: string
   t: (key: string) => string
@@ -62,6 +63,7 @@ export function formatPageTitle(params: {
     const shortId = params.detailRoute.valid ? formatDetailShortId(params.detailRoute.kind, params.detailRoute.id) : ''
     return shortId ? `${label} ${shortId} · ${BRAND}` : `${label} · ${BRAND}`
   }
+  if (params.depositStatus) return `${isEn ? 'Deposit Status' : '充值状态'} · ${BRAND}`
   if (params.tab === 'trading') {
     const sub = params.tradingSubTab === 'futures' ? (isEn ? 'Perpetual' : '永续合约') : (isEn ? 'Spot' : '现货')
     return `${sub} · ${BRAND}`

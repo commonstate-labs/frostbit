@@ -67,16 +67,7 @@ func CalculateBlockRewardForChain(chainID, height uint64) *big.Int {
 	return CalculateBlockReward(height, DefaultBlockRewardParams)
 }
 
-func SplitBlockReward(totalReward *big.Int, otherMinersCount int, ratio decimal.Decimal) (proposerReward, otherMinersTotal, perMiner *big.Int) {
-	if totalReward == nil || totalReward.Sign() <= 0 {
-		return new(big.Int), new(big.Int), nil
-	}
-	var otherTarget *big.Int
-	if ratio.Equal(halfBlockRewardRatio) {
-		otherTarget = new(big.Int).Rsh(totalReward, 1)
-	} else {
-		otherTarget = decimal.NewFromBigInt(totalReward, 0).Mul(ratio).BigInt()
-	}
+func splitBlockRewardByTarget(totalReward *big.Int, otherMinersCount int, otherTarget *big.Int) (proposerReward, otherMinersTotal, perMiner *big.Int) {
 	if otherTarget.Sign() < 0 {
 		otherTarget = new(big.Int)
 	}
@@ -98,6 +89,35 @@ func SplitBlockReward(totalReward *big.Int, otherMinersCount int, ratio decimal.
 	remainder := new(big.Int).Sub(otherTarget, otherMinersTotal) // safe-math-ok: 每人份额先向下取整，分配总额不超过 otherTarget
 	proposerReward.Add(proposerReward, remainder)
 	return proposerReward, otherMinersTotal, perMiner
+}
+
+func SplitBlockReward(totalReward *big.Int, otherMinersCount int, ratio decimal.Decimal) (proposerReward, otherMinersTotal, perMiner *big.Int) {
+	if totalReward == nil || totalReward.Sign() <= 0 {
+		return new(big.Int), new(big.Int), nil
+	}
+	var otherTarget *big.Int
+	if ratio.Equal(halfBlockRewardRatio) {
+		otherTarget = new(big.Int).Rsh(totalReward, 1)
+	} else {
+		otherTarget = decimal.NewFromBigInt(totalReward, 0).Mul(ratio).BigInt()
+	}
+	return splitBlockRewardByTarget(totalReward, otherMinersCount, otherTarget)
+}
+
+                                                                                                  
+func SplitBlockRewardAt(totalReward *big.Int, otherMinersCount int, chainID, height uint64) (proposerReward, otherMinersTotal, perMiner *big.Int) {
+	if totalReward == nil || totalReward.Sign() <= 0 {
+		return new(big.Int), new(big.Int), nil
+	}
+	num, den := protocol.OtherMinersRewardShareAt(chainID, height)
+	var otherTarget *big.Int
+	if num == 1 && den == 2 {
+		otherTarget = new(big.Int).Rsh(totalReward, 1)
+	} else {
+		otherTarget = new(big.Int).Mul(totalReward, new(big.Int).SetUint64(num)) // safe-math-ok: big.Int 无溢出，num/den 为编译期正整数
+		otherTarget.Quo(otherTarget, new(big.Int).SetUint64(den))
+	}
+	return splitBlockRewardByTarget(totalReward, otherMinersCount, otherTarget)
 }
 
                                                                                    

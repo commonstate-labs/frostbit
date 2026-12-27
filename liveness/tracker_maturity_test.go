@@ -120,6 +120,27 @@ func TestTopUpsMatureIndependentlyAndSurviveReload(t *testing.T) {
 	}
 }
 
+func TestCappedActiveMaturedStake(t *testing.T) {
+	cases := []struct {
+		name string
+		m    *MinerInfo
+		want uint64
+	}{
+		{"nil", nil, 0},
+		{"probation", &MinerInfo{State: StateProbation, Stake: 100, MaturedStake: 100}, 0},
+		{"frozen", &MinerInfo{State: StateFrozen, Stake: 100, MaturedStake: 100}, 0},
+		{"zero_matured", &MinerInfo{State: StateActive, Stake: 100, MaturedStake: 0}, 0},
+		{"zero_stake_keeps_matured", &MinerInfo{State: StateActive, Stake: 0, MaturedStake: 80}, 80},
+		{"normal", &MinerInfo{State: StateActive, Stake: 100, MaturedStake: 60}, 60},
+		{"capped_to_stake", &MinerInfo{State: StateActive, Stake: 100, MaturedStake: 150}, 100},
+	}
+	for _, tc := range cases {
+		if got := CappedActiveMaturedStake(tc.m); got != tc.want {
+			t.Fatalf("%s: got %d want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestStakeDecreaseConsumesPendingBeforeMatured(t *testing.T) {
 	cfg := defaultTestCfg()
 	tr := NewTrackerWithVaultMaturity(cfg, 5)

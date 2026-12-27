@@ -465,7 +465,7 @@ func (pg *PeerGate) Middleware(path string, next http.HandlerFunc) http.HandlerF
 		                                                                                    
 		                                                                                  
 		                                                                                        
-		if trusted && isConsensus {
+		if trusted && (isConsensus || path == "/tx" || path == "/txbatch") {
 			if !pg.allowTrusted(ip) {
 				http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
 				return

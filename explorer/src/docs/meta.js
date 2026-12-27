@@ -1,4 +1,4 @@
-export const DOCS_LAST_UPDATED = '2026-11-22'
+export const DOCS_LAST_UPDATED = '2026-12-27'
 export const HOME_LAST_UPDATED = '2026-12-04'
 
 export const DOC_PUBLIC_ADDRESSES = Object.freeze({
@@ -264,6 +264,12 @@ export function docToMarkdown(doc, lang) {
 
   for (const section of doc.sections) {
     lines.push(`${'#'.repeat(section.level ?? 2)} ${section.heading}`, '')
+    if (section.images?.length) {
+      for (const img of section.images) {
+        lines.push(`![${img.alt}](${img.src})`, '')
+        if (img.caption) lines.push(`*${img.caption}*`, '')
+      }
+    }
     if (section.body) lines.push(section.body, '')
     if (section.bullets?.length) lines.push(...section.bullets.map((bullet) => `- ${bullet}`), '')
     if (section.code) lines.push(`\`\`\`${codeLanguage(section.codeLabel)}`, section.code, '```', '')

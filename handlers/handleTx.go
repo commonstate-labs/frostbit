@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"dex/config"
+	"dex/logs"
 	"dex/pb"
 	"dex/queryevents"
 	"dex/txpool"
@@ -110,7 +111,7 @@ func (hm *HandlerManager) HandleTxBatch(w http.ResponseWriter, r *http.Request) 
 	}
 
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	queued := 0
+	queued, rejected := 0, 0
 	for _, tx := range batch.Transactions {
 		if tx == nil {
 			continue
@@ -122,20 +123,30 @@ func (hm *HandlerManager) HandleTxBatch(w http.ResponseWriter, r *http.Request) 
 			}
 		})
 		if err != nil {
-			status := http.StatusInternalServerError
 			errStr := err.Error()
 			if errors.Is(err, txpool.ErrSyncCatchUpBackpressure) || strings.Contains(errStr, "txpool queue is full") || strings.Contains(errStr, "txpool pending is full") {
-				status = http.StatusTooManyRequests
+				http.Error(w, fmt.Sprintf("Failed to submit tx batch: queued=%d err=%v", queued, err), http.StatusTooManyRequests)
+				return
 			}
-			http.Error(w, fmt.Sprintf("Failed to submit tx batch: queued=%d err=%v", queued, err), status)
+			                                                                                                      
+			if errors.Is(err, txpool.ErrPendingAdmission) || errors.Is(err, txpool.ErrExecutionGuardExpired) {
+				rejected++
+				continue
+			}
+			http.Error(w, fmt.Sprintf("Failed to submit tx batch: queued=%d err=%v", queued, err), http.StatusInternalServerError)
 			return
 		}
 		queued++
 	}
+	info := fmt.Sprintf("Tx batch received: %d", queued)
+	if rejected > 0 {
+		info = fmt.Sprintf("Tx batch received: %d rejected: %d", queued, rejected)
+		logs.Debug("[HandleTxBatch] skipped rejected txs from=%s queued=%d rejected=%d", host, queued, rejected)
+	}
 
 	resProto := &pb.StatusResponse{
 		Status: "ok",
-		Info:   fmt.Sprintf("Tx batch received: %d", queued),
+		Info:   info,
 	}
 	resBytes, _ := proto.Marshal(resProto)
 	w.Header().Set("Content-Type", "application/x-protobuf")

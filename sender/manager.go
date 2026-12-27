@@ -245,7 +245,7 @@ func (sm *SenderManager) BroadcastTx(tx *pb.AnyTx) {
 	if sm == nil || tx == nil {
 		return
 	}
-	if shouldBroadcastTxOnControlPlane(tx) {
+	if tx.GetOracleReportTx() != nil || shouldBroadcastTxOnControlPlane(tx) {
 		sm.broadcastControlPlaneTx(tx)
 		return
 	}
@@ -264,13 +264,18 @@ func shouldBroadcastTxOnControlPlane(tx *pb.AnyTx) bool {
 	}
 }
 
-const controlPlaneTxPeerLimit = 1024
+                                                                                                                                
+const controlPlaneSelfFanout = 20
 
 func (sm *SenderManager) broadcastControlPlaneTx(tx *pb.AnyTx) {
-	if sm == nil || tx == nil {
+	if sm == nil || tx == nil || sm.SendQueue == nil {
 		return
 	}
-	ips, err := sm.getRandomGossipIPs(controlPlaneTxPeerLimit)
+	if sm.address == "" || tx.GetBase().GetFromAddress() != sm.address {
+		sm.enqueueTxGossip(tx, nil)
+		return
+	}
+	ips, err := sm.getRandomGossipIPs(controlPlaneSelfFanout)
 	if err != nil {
 		logs.Error("broadcastControlPlaneTx: failed to get gossip peers: %v", err)
 		return
@@ -288,7 +293,7 @@ func (sm *SenderManager) broadcastControlPlaneTx(tx *pb.AnyTx) {
 			Target:      ip,
 			Message:     data,
 			RetryCount:  0,
-			MaxRetries:  sm.controlMaxRetries(2),
+			MaxRetries:  0,
 			SendFunc:    doSendTx,
 			Priority:    PriorityControl,
 			NodeAddress: sm.address,

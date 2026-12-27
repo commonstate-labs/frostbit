@@ -6,10 +6,12 @@ import (
 	"dex/db"
 	frostruntime "dex/frost/runtime"
 	"dex/keys"
+	"dex/liveness"
 	"dex/pb"
 	"dex/protocol"
 	"dex/rent"
 	statedb "dex/stateDB"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -22,7 +24,11 @@ import (
 
 var ErrPendingAdmission = errors.New("txpool admission rejected")
 
-const guardianAdmissionBucket = "__frost_guardian__"
+const (
+	guardianAdmissionBucket        = "__frost_guardian__"
+	oracleAdmissionFutureRounds    = uint64(3)                                             
+	oracleMaxPendingRoundsPerOwner = 4                                                                                
+)
 
                                                                                                          
 type pendingAdmission struct {
@@ -36,20 +42,36 @@ type pendingAdmission struct {
 	lastBroadcast     time.Time
 	accountNonce      bool
 	localProtocol     bool
+	oracleReport      bool
+	oracleRound       uint64
+	certSign          bool
+	certHeight        uint64
 	guardianIntentKey string
 }
 
 type pendingAccount struct {
-	txs     map[string]*pendingAdmission
-	nonces  map[uint64]string
-	fees    big.Int
-	bytes   int64
-	version uint64
+	txs          map[string]*pendingAdmission
+	nonces       map[uint64]string
+	oracleRounds map[uint64]string                                                     
+	certCount    int
+	fees         big.Int
+	bytes        int64
+	version      uint64
+}
+
+type txpoolOracleMetaCache struct {
+	valid    bool
+	chainID  uint64
+	height   uint64
+	interval uint64
 }
 
 type admissionState struct {
-	nonce   uint64
-	balance *big.Int
+	nonce           uint64
+	balance         *big.Int
+	isMiner         bool
+	minerIndex      uint32
+	minerIndexValid bool
 }
 
 type txpoolGovCache struct {
@@ -171,6 +193,9 @@ func (p *TxPool) readAdmissionState(owner string) (admissionState, error) {
 			return state, err
 		}
 		state.nonce = account.Nonce
+		state.isMiner = account.IsMiner
+		state.minerIndex = uint32(account.Index)
+		state.minerIndexValid = uint64(state.minerIndex) == account.Index
 	}
 	raw, err = p.dbManager.Get(keys.KeyBalance(owner, assetid.FB))
 	if err != nil && !errors.Is(err, pebble.ErrNotFound) && !errors.Is(err, statedb.ErrNotFound) {
@@ -261,6 +286,13 @@ func (p *TxPool) admitPendingLocked(tx *pb.AnyTx, state admissionState, now time
 		}
 		entry = &pendingAdmission{owner: base.FromAddress, nonce: base.Nonce, fee: fee, bytes: int64(proto.Size(tx)), expires: now.Add(p.cfg.TxPool.TxExpirationTime), lastBroadcast: now, accountNonce: pb.TxRequiresAccountNonce(tx)}
 		entry.localProtocol = !entry.accountNonce && p.address != "" && base.FromAddress == p.address
+		if rtx := tx.GetOracleReportTx(); rtx != nil {
+			entry.oracleReport = true
+			entry.oracleRound = rtx.Round
+		}
+		if csTx := tx.GetCertSignTx(); csTx != nil {
+			entry.certSign, entry.certHeight = true, csTx.CheckpointHeight
+		}
 		if entry.accountNonce && (base.Nonce < state.nonce || base.Nonce-state.nonce > p.cfg.TxPool.MaxFutureNonceGap || base.Nonce == ^uint64(0)) {
 			return nil, fmt.Errorf("%w: nonce outside pending window", ErrPendingAdmission)
 		}
@@ -286,6 +318,15 @@ func (p *TxPool) admitPendingLocked(tx *pb.AnyTx, state admissionState, now time
 		if entry.accountNonce {
 			if _, exists := account.nonces[entry.nonce]; exists {
 				return nil, fmt.Errorf("%w: account nonce already pending", ErrPendingAdmission)
+			}
+		}
+		if entry.oracleReport && account.oracleRounds != nil {
+			if _, exists := account.oracleRounds[entry.oracleRound]; exists {
+				return nil, fmt.Errorf("%w: oracle report round already pending", ErrPendingAdmission)
+			}
+			                                                                                   
+			if len(account.oracleRounds) >= oracleMaxPendingRoundsPerOwner {
+				return nil, fmt.Errorf("%w: oracle report pending window full", ErrPendingAdmission)
 			}
 		}
 		if !entry.localProtocol && (len(account.txs) >= p.cfg.TxPool.MaxPendingPerAccount || entry.bytes > p.cfg.TxPool.MaxPendingAccountBytes-account.bytes) {
@@ -323,6 +364,15 @@ func (p *TxPool) trackAdmissionLocked(txID string, entry *pendingAdmission) {
 	account.version++
 	if entry.accountNonce {
 		account.nonces[entry.nonce] = txID
+	}
+	if entry.oracleReport {
+		if account.oracleRounds == nil {
+			account.oracleRounds = make(map[uint64]string, oracleMaxPendingRoundsPerOwner)
+		}
+		account.oracleRounds[entry.oracleRound] = txID
+	}
+	if entry.certSign {
+		account.certCount++
 	}
 	account.fees.Add(&account.fees, entry.fee)
 	account.bytes += entry.bytes
@@ -367,6 +417,12 @@ func (p *TxPool) removePendingLocked(txID string) {
 	if entry.accountNonce {
 		delete(account.nonces, entry.nonce)
 	}
+	if entry.oracleReport && account.oracleRounds != nil && account.oracleRounds[entry.oracleRound] == txID {
+		delete(account.oracleRounds, entry.oracleRound)
+	}
+	if entry.certSign {
+		account.certCount--
+	}
 	account.fees.Sub(&account.fees, entry.fee)
 	account.bytes -= entry.bytes
 	if len(account.txs) == 0 {
@@ -374,8 +430,12 @@ func (p *TxPool) removePendingLocked(txID string) {
 	}
 }
 
+func oracleRoundOutOfWindow(round, expected uint64) bool {
+	return round < expected || round-expected > oracleAdmissionFutureRounds
+}
+
                                                                                              
-func (p *TxPool) prunePendingAccount(owner string, state admissionState, now time.Time) {
+func (p *TxPool) prunePendingAccount(owner string, state admissionState, now time.Time, oracleRoundReady bool, expectedOracleRound uint64) {
 	p.mu.RLock()
 	account := p.pendingAccounts[owner]
 	if account == nil {
@@ -395,6 +455,12 @@ func (p *TxPool) prunePendingAccount(owner string, state admissionState, now tim
 		if a.localProtocol != b.localProtocol {
 			return a.localProtocol
 		}
+		if a.oracleReport != b.oracleReport {
+			return a.oracleReport
+		}
+		if a.oracleReport && a.oracleRound != b.oracleRound {
+			return a.oracleRound < b.oracleRound
+		}
 		if a.nonce != b.nonce {
 			return a.nonce < b.nonce
 		}
@@ -403,7 +469,10 @@ func (p *TxPool) prunePendingAccount(owner string, state admissionState, now tim
 	fees := new(big.Int)
 	for _, id := range ids {
 		entry := entries[id]
-		invalid := !now.Before(entry.expires) || (entry.accountNonce && (entry.nonce < state.nonce || entry.nonce-state.nonce > p.cfg.TxPool.MaxFutureNonceGap))
+		invalid := !now.Before(entry.expires) ||
+			(entry.accountNonce && (entry.nonce < state.nonce || entry.nonce-state.nonce > p.cfg.TxPool.MaxFutureNonceGap)) ||
+			(entry.oracleReport && oracleRoundReady && oracleRoundOutOfWindow(entry.oracleRound, expectedOracleRound)) ||
+			(entry.certSign && p.isCertCheckpointCertified(entry.certHeight))
 		if entry.guardianIntentKey != "" {
 			if p.isGuardianSignatureCommitted(entry.guardianIntentKey) {
 				invalid = true
@@ -446,18 +515,91 @@ func (p *TxPool) prunePendingAccount(owner string, state admissionState, now tim
 
                                                                                                               
 func (p *TxPool) OracleRoundInterval(chainID uint64) uint64 {
-	if p != nil && p.dbManager != nil {
-		if raw, err := p.dbManager.Get(keys.KeyOracleMeta()); err == nil && len(raw) > 0 {
+	return p.oracleRoundIntervalAt(chainID, p.nextAdmissionHeight())
+}
+
+                                                                                                                                      
+func (p *TxPool) oracleRoundIntervalAt(chainID, height uint64) uint64 {
+	def := protocol.ProductionOracleRoundIntervalBlocks
+	if chainID == protocol.Local20ChainID {
+		def = protocol.Local20OracleRoundIntervalBlocks
+	}
+	if p == nil || p.dbManager == nil {
+		return def
+	}
+	p.govCacheMu.RLock()
+	if p.oracleMetaCache.valid && p.oracleMetaCache.chainID == chainID && p.oracleMetaCache.height == height {
+		iv := p.oracleMetaCache.interval
+		p.govCacheMu.RUnlock()
+		return iv
+	}
+	p.govCacheMu.RUnlock()
+
+	iv := def
+	cacheable := false
+	raw, err := p.dbManager.Get(keys.KeyOracleMeta())
+	if err == nil {
+		cacheable = true
+		if len(raw) > 0 {
 			var cfg pb.OracleGlobalConfig
 			if proto.Unmarshal(raw, &cfg) == nil && cfg.RoundIntervalBlocks > 0 {
-				return cfg.RoundIntervalBlocks
+				iv = cfg.RoundIntervalBlocks
 			}
 		}
+	} else if errors.Is(err, pebble.ErrNotFound) || errors.Is(err, statedb.ErrNotFound) {
+		cacheable = true
 	}
-	if chainID == protocol.Local20ChainID {
-		return protocol.Local20OracleRoundIntervalBlocks
+	if cacheable {
+		p.govCacheMu.Lock()
+		p.oracleMetaCache = txpoolOracleMetaCache{valid: true, chainID: chainID, height: height, interval: iv}
+		p.govCacheMu.Unlock()
 	}
-	return protocol.ProductionOracleRoundIntervalBlocks
+	return iv
+}
+
+func (p *TxPool) expectedOracleRoundAt(chainID uint64) (uint64, bool) {
+	if p == nil || p.dbManager == nil || chainID == 0 {
+		return 0, false
+	}
+	nextHeight := p.nextAdmissionHeight()
+	if !protocol.V11Active(chainID, nextHeight) {
+		return 0, false
+	}
+	return protocol.OracleRoundForHeight(nextHeight, p.oracleRoundIntervalAt(chainID, nextHeight)), true
+}
+
+func (p *TxPool) isOracleReportStale(anyTx *pb.AnyTx) bool {
+	rtx := anyTx.GetOracleReportTx()
+	if rtx == nil {
+		return false
+	}
+	expected, ok := p.expectedOracleRoundAt(rtx.GetBase().GetChainId())
+	return ok && rtx.Round < expected
+}
+
+                                                                                                                             
+func (p *TxPool) verifyOracleReportMiner(owner string, state admissionState) error {
+	if !state.isMiner || !state.minerIndexValid {
+		return fmt.Errorf("%w: oracle reporter is not a miner", ErrPendingAdmission)
+	}
+	raw, err := p.dbManager.Get(keys.KeyLivenessMiner(state.minerIndex))
+	if err != nil {
+		if errors.Is(err, pebble.ErrNotFound) || errors.Is(err, statedb.ErrNotFound) {
+			return fmt.Errorf("%w: oracle reporter liveness record not found", ErrPendingAdmission)
+		}
+		return err
+	}
+	if len(raw) == 0 {
+		return fmt.Errorf("%w: oracle reporter liveness record empty", ErrPendingAdmission)
+	}
+	var info liveness.MinerInfo
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return fmt.Errorf("%w: decode oracle reporter liveness record: %v", ErrPendingAdmission, err)
+	}
+	if info.Address != owner || liveness.CappedActiveMaturedStake(&info) == 0 {
+		return fmt.Errorf("%w: oracle reporter must be Active with positive MaturedStake", ErrPendingAdmission)
+	}
+	return nil
 }
 
                                                                                                                                                
@@ -474,12 +616,12 @@ func (p *TxPool) verifyOracleReportAdmission(anyTx *pb.AnyTx) error {
 	if !protocol.V11Active(chainID, nextHeight) {
 		return fmt.Errorf("%w: v1.1 oracle report is not active", ErrPendingAdmission)
 	}
-	expected := protocol.OracleRoundForHeight(nextHeight, p.OracleRoundInterval(chainID))
+	expected := protocol.OracleRoundForHeight(nextHeight, p.oracleRoundIntervalAt(chainID, nextHeight))
 	if rtx.Round < expected {
 		return fmt.Errorf("%w: stale oracle report round %d < expected %d", ErrPendingAdmission, rtx.Round, expected)
 	}
-	if rtx.Round > expected+1 {
-		return fmt.Errorf("%w: future oracle report round %d > expected %d+1", ErrPendingAdmission, rtx.Round, expected)
+	if rtx.Round-expected > oracleAdmissionFutureRounds {
+		return fmt.Errorf("%w: future oracle report round %d > expected %d+%d", ErrPendingAdmission, rtx.Round, expected, oracleAdmissionFutureRounds)
 	}
 	return nil
 }
@@ -526,6 +668,41 @@ func (p *TxPool) verifyGuardianSignatureAdmission(anyTx *pb.AnyTx, guardianTx *p
 		return fmt.Errorf("%w: %v", ErrPendingAdmission, err)
 	}
 	return nil
+}
+
+func (p *TxPool) refreshLastAssembledCert() {
+	if p == nil || p.dbManager == nil {
+		return
+	}
+	raw, err := p.dbManager.Get(keys.KeyCertGlobal())
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var g pb.CertGlobalState
+	if proto.Unmarshal(raw, &g) != nil || g.LastAssembledCert == 0 {
+		return
+	}
+	for {
+		cur := p.lastAssembledCert.Load()
+		if g.LastAssembledCert <= cur || p.lastAssembledCert.CompareAndSwap(cur, g.LastAssembledCert) {
+			return
+		}
+	}
+}
+
+                                                                                                                                            
+func (p *TxPool) isCertCheckpointCertified(cpHeight uint64) bool {
+	if p == nil || cpHeight == 0 {
+		return false
+	}
+	if p.lastAssembledCert.Load() >= cpHeight {
+		return true
+	}
+	if p.dbManager == nil {
+		return false
+	}
+	raw, err := p.dbManager.Get(keys.KeyCertCertificate(cpHeight))
+	return err == nil && len(raw) > 0
 }
 
 func (p *TxPool) isGuardianSignatureCommitted(stateKey string) bool {
@@ -602,7 +779,7 @@ func (p *TxPool) tryMarkPendingRebroadcast(txID string, now time.Time, cooldown 
 	return true
 }
 
-func (p *TxPool) nextStalledRebroadcastTx(owner string, nextNonce uint64, now time.Time) *pb.AnyTx {
+func (p *TxPool) nextStalledRebroadcastTx(owner string, nextNonce uint64, now time.Time, oracleRoundReady bool, expectedOracleRound uint64) *pb.AnyTx {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	account := p.pendingAccounts[owner]
@@ -618,7 +795,15 @@ func (p *TxPool) nextStalledRebroadcastTx(owner string, nextNonce uint64, now ti
 			if entry.accountNonce || !now.Before(entry.expires) || (!entry.lastBroadcast.IsZero() && now.Sub(entry.lastBroadcast) < pendingRebroadcastInterval) {
 				continue
 			}
-			if chosen == nil || id < chosenID {
+			if entry.certSign && entry.certHeight <= p.lastAssembledCert.Load() {
+				continue
+			}
+			if entry.oracleReport && oracleRoundReady && oracleRoundOutOfWindow(entry.oracleRound, expectedOracleRound) {
+				continue
+			}
+			if chosen == nil ||
+				(entry.oracleReport && chosen.oracleReport && entry.oracleRound < chosen.oracleRound) ||
+				((!entry.oracleReport || !chosen.oracleReport || entry.oracleRound == chosen.oracleRound) && id < chosenID) {
 				chosenID, chosen = id, entry
 			}
 		}
@@ -639,8 +824,18 @@ func (p *TxPool) maintainPending(now time.Time) {
 	p.mu.RLock()
 	rebroadcast := p.rebroadcast
 	owners := make([]string, 0, len(p.pendingAccounts))
-	for owner := range p.pendingAccounts {
+	hasOracle := make(map[string]bool)
+	hasCertSign := false
+	for owner, acc := range p.pendingAccounts {
 		owners = append(owners, owner)
+		if acc != nil {
+			if len(acc.oracleRounds) > 0 {
+				hasOracle[owner] = true
+			}
+			if acc.certCount > 0 {
+				hasCertSign = true
+			}
+		}
 	}
 	p.mu.RUnlock()
 	sort.Strings(owners)
@@ -649,15 +844,27 @@ func (p *TxPool) maintainPending(now time.Time) {
 		p.maintenanceCursor = 0
 		return
 	}
+	if hasCertSign {
+		p.refreshLastAssembledCert()
+	}
+	var oracleRoundReady bool
+	var expectedOracleRound uint64
+	if len(hasOracle) > 0 {
+		expectedOracleRound, oracleRoundReady = p.expectedOracleRoundAt(pb.GetDefaultChainID())
+	}
 	canRebroadcast := rebroadcast != nil && (p.syncPressure == nil || !p.syncPressure.SyncPressureState().CatchUp)
 	count := min(64, len(owners))
 	for i := 0; i < count; i++ {
 		owner := owners[(p.maintenanceCursor+i)%len(owners)]
 		state, err := p.readAdmissionState(owner)
 		if err == nil {
-			p.prunePendingAccount(owner, state, now)
+			ownerOracleReady := oracleRoundReady && hasOracle[owner]
+			p.prunePendingAccount(owner, state, now, ownerOracleReady, expectedOracleRound)
 			if canRebroadcast {
-				if tx := p.nextStalledRebroadcastTx(owner, state.nonce, now); tx != nil {
+				if tx := p.nextStalledRebroadcastTx(owner, state.nonce, now, ownerOracleReady, expectedOracleRound); tx != nil {
+					if cs := tx.GetCertSignTx(); cs != nil && p.isCertCheckpointCertified(cs.CheckpointHeight) {
+						continue
+					}
 					rebroadcast(tx)
 				}
 			}

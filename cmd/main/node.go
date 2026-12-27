@@ -237,10 +237,10 @@ func handleCertDigestReadyWithSigner(
 	}
 	if err := submitTx(anyTx); err != nil {
 		logs.Debug("[CertChain] Auto-submit CertSignTx failed: %v", err)
-	} else {
-		logs.Info("[CertChain] Auto-submitted CertSignTx for checkpoint %d (signer=%d)", cpHeight, signerIndex)
+		return
 	}
-	                                                                                                
+	logs.Info("[CertChain] Auto-submitted CertSignTx for checkpoint %d (signer=%d)", cpHeight, signerIndex)
+	                                                                                                  
 	if broadcastTx != nil {
 		broadcastTx(anyTx)
 	}

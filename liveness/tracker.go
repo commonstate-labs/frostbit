@@ -966,6 +966,17 @@ func (t *Tracker) IsActiveOrProbation(address string) bool {
 	return m != nil && (m.State == StateActive || m.State == StateProbation)
 }
 
+                                                                                                                                
+func CappedActiveMaturedStake(m *MinerInfo) uint64 {
+	if m == nil || m.State != StateActive || m.MaturedStake == 0 {
+		return 0
+	}
+	if m.Stake > 0 && m.MaturedStake > m.Stake {
+		return m.Stake
+	}
+	return m.MaturedStake
+}
+
                                                                                                 
 func (t *Tracker) IsRegistered(address string) bool {
 	t.mu.RLock()

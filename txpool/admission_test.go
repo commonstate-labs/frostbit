@@ -9,6 +9,7 @@ import (
 	"dex/config"
 	"dex/db"
 	"dex/keys"
+	"dex/liveness"
 	"dex/logs"
 	"dex/pb"
 	"dex/protocol"
@@ -468,7 +469,7 @@ func TestAdmissionPruneDoesNotUseFeeSnapshotAfterConcurrentRemoval(t *testing.T)
 	lock.Lock()
 	held := true
 	done := make(chan struct{})
-	go func() { pool.prunePendingAccount(identity.Address, state, time.Now()); close(done) }()
+	go func() { pool.prunePendingAccount(identity.Address, state, time.Now(), false, 0); close(done) }()
 	defer func() {
 		if held {
 			lock.Unlock()
@@ -565,12 +566,12 @@ func TestVerifyOracleReportAdmission(t *testing.T) {
 	if err := pool.verifyOracleReportAdmission(makeTx(protocol.ProductionChainID, actH-1)); !errors.Is(err, ErrPendingAdmission) {
 		t.Fatalf("stale round err=%v, want ErrPendingAdmission", err)
 	}
-	for _, r := range []uint64{actH, actH + 1} {
+	for _, r := range []uint64{actH, actH + 1, actH + 2, actH + 3} {
 		if err := pool.verifyOracleReportAdmission(makeTx(protocol.ProductionChainID, r)); err != nil {
 			t.Fatalf("round %d rejected: %v", r, err)
 		}
 	}
-	if err := pool.verifyOracleReportAdmission(makeTx(protocol.ProductionChainID, actH+2)); !errors.Is(err, ErrPendingAdmission) {
+	if err := pool.verifyOracleReportAdmission(makeTx(protocol.ProductionChainID, actH+4)); !errors.Is(err, ErrPendingAdmission) {
 		t.Fatalf("future round err=%v, want ErrPendingAdmission", err)
 	}
 
@@ -583,13 +584,219 @@ func TestVerifyOracleReportAdmission(t *testing.T) {
 	if err := pool.verifyOracleReportAdmission(makeTx(protocol.Local20ChainID, 3)); !errors.Is(err, ErrPendingAdmission) {
 		t.Fatalf("interval=6 stale round err=%v, want ErrPendingAdmission", err)
 	}
-	if err := pool.verifyOracleReportAdmission(makeTx(protocol.Local20ChainID, 4)); err != nil {
-		t.Fatalf("interval=6 expected round rejected: %v", err)
+	for _, r := range []uint64{4, 5, 6, 7} {
+		if err := pool.verifyOracleReportAdmission(makeTx(protocol.Local20ChainID, r)); err != nil {
+			t.Fatalf("interval=6 round %d rejected: %v", r, err)
+		}
 	}
-	if err := pool.verifyOracleReportAdmission(makeTx(protocol.Local20ChainID, 5)); err != nil {
-		t.Fatalf("interval=6 +1 round rejected: %v", err)
+	if err := pool.verifyOracleReportAdmission(makeTx(protocol.Local20ChainID, 8)); !errors.Is(err, ErrPendingAdmission) {
+		t.Fatalf("interval=6 +4 round err=%v, want ErrPendingAdmission", err)
 	}
-	if err := pool.verifyOracleReportAdmission(makeTx(protocol.Local20ChainID, 6)); !errors.Is(err, ErrPendingAdmission) {
-		t.Fatalf("interval=6 +2 round err=%v, want ErrPendingAdmission", err)
+}
+
+type prodOracleAdmissionValidator struct{}
+
+func (prodOracleAdmissionValidator) CheckAnyTx(tx *pb.AnyTx) error {
+	return txverify.Verify(tx, protocol.ProductionChainID)
+}
+
+func TestOracleReportWindowDedupePruneAndRebroadcast(t *testing.T) {
+	prev := pb.GetDefaultChainID()
+	pb.SetDefaultChainID(protocol.ProductionChainID)
+	t.Cleanup(func() { pb.SetDefaultChainID(prev) })
+
+	key := utils.NewKeyManager()
+	if err := key.InitKeyRandom(); err != nil {
+		t.Fatal(err)
+	}
+	addr := key.GetAddress()
+	pool := newAdmissionPool(t, nil, addr)
+	pool.validator = prodOracleAdmissionValidator{}
+	setAdmissionAccount(t, pool, addr, 0, "10000000000")
+	accRaw, _ := proto.Marshal(&pb.Account{Address: addr, IsMiner: true, Index: 0})
+	pool.dbManager.EnqueueSet(keys.KeyAccount(addr), string(accRaw))
+	minerRaw, _ := json.Marshal(&liveness.MinerInfo{Address: addr, State: liveness.StateActive, Stake: 3_200_000_000, MaturedStake: 3_200_000_000})
+	pool.dbManager.EnqueueSet(keys.KeyLivenessMiner(0), string(minerRaw))
+	if err := pool.dbManager.ForceFlush(); err != nil {
+		t.Fatal(err)
+	}
+
+	setHeight := func(h uint64) {
+		pool.dbManager.EnqueueSet(keys.KeyLatestHeight(), fmt.Sprint(h))
+		if err := pool.dbManager.ForceFlush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signReport := func(round uint64) *pb.AnyTx {
+		tx := &pb.AnyTx{Content: &pb.AnyTx_OracleReportTx{OracleReportTx: &pb.OracleReportTx{
+			Base:  &pb.BaseMessage{FromAddress: addr, ChainId: protocol.ProductionChainID, Fee: fmt.Sprint(protocol.MinRuntimeFeeRaw)},
+			Round: round,
+		}}}
+		if _, err := txverify.SignWithSigner(tx, key); err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+
+	const actH = protocol.ProductionV11ActivationHeight
+	setHeight(actH - 1)                                  
+
+	if got := pendingAnyTxPriority(signReport(actH)); got != 1 {
+		t.Fatalf("OracleReportTx pending priority=%d want 1", got)
+	}
+	                                        
+	normalKey := utils.NewKeyManager()
+	if err := normalKey.InitKeyRandom(); err != nil {
+		t.Fatal(err)
+	}
+	normalAddr := normalKey.GetAddress()
+	setAdmissionAccount(t, pool, normalAddr, 0, "10000000000")
+	normal := &pb.AnyTx{Content: &pb.AnyTx_Transaction{Transaction: &pb.Transaction{
+		Base:         &pb.BaseMessage{FromAddress: normalAddr, ChainId: protocol.ProductionChainID, Fee: fmt.Sprint(protocol.MinRuntimeFeeRaw), Nonce: 0},
+		To:           "0x0000000000000000000000000000000000000002",
+		TokenAddress: assetid.FB,
+		Amount:       "1",
+	}}}
+	if _, err := txverify.SignWithSigner(normal, normalKey); err != nil {
+		t.Fatal(err)
+	}
+	if added, err := pool.storeAnyTx(normal); err != nil || !added {
+		t.Fatalf("store normal tx: added=%v err=%v", added, err)
+	}
+	pool.mu.RLock()
+	if pool.pendingAccounts[normalAddr].oracleRounds != nil {
+		pool.mu.RUnlock()
+		t.Fatal("ordinary account must not allocate oracleRounds")
+	}
+	pool.mu.RUnlock()
+
+	                                                                                    
+	var txs [4]*pb.AnyTx
+	for i := 0; i < 4; i++ {
+		txs[i] = signReport(actH + uint64(i))
+		if added, err := pool.storeAnyTx(txs[i]); err != nil || !added {
+			t.Fatalf("store report round +%d: added=%v err=%v", i, added, err)
+		}
+	}
+	dupSameRound := signReport(actH)
+	dupSameRound.GetOracleReportTx().Quotes = []*pb.OracleFeedQuote{{FeedId: "CRYPTO_BTC_USDT", PriceWad: "1"}}
+	if _, err := txverify.SignWithSigner(dupSameRound, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.storeAnyTx(dupSameRound); !errors.Is(err, ErrPendingAdmission) {
+		t.Fatalf("duplicate round err=%v, want ErrPendingAdmission", err)
+	}
+
+	                                                                                                                         
+	setHeight(actH)                     
+	                                                                        
+	rebroadcastHits := 0
+	if err := pool.SubmitTx(txs[0], "127.0.0.1", func(string) { rebroadcastHits++ }); err != nil {
+		t.Fatalf("dup stale SubmitTx err=%v", err)
+	}
+	if rebroadcastHits != 0 {
+		t.Fatalf("stale duplicate SubmitTx triggered %d rebroadcasts, want 0", rebroadcastHits)
+	}
+	r4 := signReport(actH + 4)
+	if _, err := pool.storeAnyTx(r4); !errors.Is(err, ErrPendingAdmission) {
+		t.Fatalf("5th pending report (even localProtocol) err=%v, want ErrPendingAdmission", err)
+	}
+
+	                                                                          
+	var rebroadcasted []uint64
+	pool.SetRebroadcast(func(tx *pb.AnyTx) {
+		if r := tx.GetOracleReportTx(); r != nil {
+			rebroadcasted = append(rebroadcasted, r.Round)
+		}
+	})
+	past := time.Now().Add(pendingRebroadcastInterval + time.Second)
+	pool.maintainPending(past)
+	if pool.HasTransaction(txs[0].GetTxId()) {
+		t.Fatal("stale oracle report actH must be pruned by maintainPending")
+	}
+	if !pool.HasTransaction(txs[1].GetTxId()) || !pool.HasTransaction(txs[3].GetTxId()) {
+		t.Fatal("in-window oracle reports must remain pending")
+	}
+	if len(rebroadcasted) != 1 || rebroadcasted[0] != actH+1 {
+		t.Fatalf("rebroadcasted=%v, want [%d]", rebroadcasted, actH+1)
+	}
+
+	                                                                                                            
+	meta, err := proto.Marshal(&pb.OracleGlobalConfig{RoundIntervalBlocks: 6, ConfigVersion: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.dbManager.EnqueueSet(keys.KeyOracleMeta(), string(meta))
+	setHeight(actH + 1)                                                      
+	pool.maintainPending(past.Add(time.Second))
+	for i := 1; i < 4; i++ {
+		if pool.HasTransaction(txs[i].GetTxId()) {
+			t.Fatalf("above-window oracle report +%d must be pruned after interval increase", i)
+		}
+	}
+}
+
+func TestOracleReportMinerEligibility(t *testing.T) {
+	prev := pb.GetDefaultChainID()
+	pb.SetDefaultChainID(protocol.ProductionChainID)
+	t.Cleanup(func() { pb.SetDefaultChainID(prev) })
+
+	key := utils.NewKeyManager()
+	if err := key.InitKeyRandom(); err != nil {
+		t.Fatal(err)
+	}
+	addr := key.GetAddress()
+	pool := newAdmissionPool(t, nil, addr)
+	pool.validator = prodOracleAdmissionValidator{}
+	const actH = protocol.ProductionV11ActivationHeight
+	pool.dbManager.EnqueueSet(keys.KeyLatestHeight(), fmt.Sprint(actH-1))
+	balRaw, _ := proto.Marshal(&pb.TokenBalanceRecord{Address: addr, Token: assetid.FB, Balance: &pb.TokenBalance{Balance: "10000000000"}})
+	pool.dbManager.EnqueueSet(keys.KeyBalance(addr, assetid.FB), string(balRaw))
+
+	writeState := func(acc *pb.Account, info *liveness.MinerInfo) {
+		raw, _ := proto.Marshal(acc)
+		pool.dbManager.EnqueueSet(keys.KeyAccount(addr), string(raw))
+		if info != nil {
+			mr, _ := json.Marshal(info)
+			pool.dbManager.EnqueueSet(keys.KeyLivenessMiner(uint32(acc.Index)), string(mr))
+		} else {
+			pool.dbManager.EnqueueDelete(keys.KeyLivenessMiner(uint32(acc.Index)))
+		}
+		if err := pool.dbManager.ForceFlush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeRep := func(round uint64) *pb.AnyTx {
+		tx := &pb.AnyTx{Content: &pb.AnyTx_OracleReportTx{OracleReportTx: &pb.OracleReportTx{
+			Base:  &pb.BaseMessage{FromAddress: addr, ChainId: protocol.ProductionChainID, Fee: fmt.Sprint(protocol.MinRuntimeFeeRaw)},
+			Round: round,
+		}}}
+		if _, err := txverify.SignWithSigner(tx, key); err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+
+	cases := []struct {
+		name string
+		acc  *pb.Account
+		info *liveness.MinerInfo
+	}{
+		{"not_miner", &pb.Account{Address: addr, IsMiner: false}, nil},
+		{"missing_liveness", &pb.Account{Address: addr, IsMiner: true, Index: 1}, nil},
+		{"probation", &pb.Account{Address: addr, IsMiner: true, Index: 1}, &liveness.MinerInfo{Address: addr, State: liveness.StateProbation, Stake: 100, MaturedStake: 100}},
+		{"immature_active", &pb.Account{Address: addr, IsMiner: true, Index: 1}, &liveness.MinerInfo{Address: addr, State: liveness.StateActive, Stake: 100, MaturedStake: 0}},
+		{"addr_mismatch", &pb.Account{Address: addr, IsMiner: true, Index: 1}, &liveness.MinerInfo{Address: "0xother", State: liveness.StateActive, Stake: 100, MaturedStake: 100}},
+	}
+	for i, tc := range cases {
+		writeState(tc.acc, tc.info)
+		if _, err := pool.storeAnyTx(makeRep(actH + uint64(i%3))); !errors.Is(err, ErrPendingAdmission) {
+			t.Fatalf("%s: err=%v, want ErrPendingAdmission", tc.name, err)
+		}
+	}
+	                              
+	writeState(&pb.Account{Address: addr, IsMiner: true, Index: 1}, &liveness.MinerInfo{Address: addr, State: liveness.StateActive, Stake: 100, MaturedStake: 100})
+	if added, err := pool.storeAnyTx(makeRep(actH)); err != nil || !added {
+		t.Fatalf("eligible active matured miner rejected: added=%v err=%v", added, err)
 	}
 }

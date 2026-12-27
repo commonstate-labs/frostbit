@@ -75,12 +75,14 @@ type TxPool struct {
 
 	                                                                   
 	emergency       *lifecycle.EmergencyStop
-	syncPressure    interfaces.SyncPressureReader
-	rebroadcast     func(*pb.AnyTx)
-	finalizedHeight atomic.Uint64
+	syncPressure      interfaces.SyncPressureReader
+	rebroadcast       func(*pb.AnyTx)
+	finalizedHeight   atomic.Uint64
+	lastAssembledCert atomic.Uint64
 
-	govCacheMu sync.RWMutex
-	govCache   txpoolGovCache
+	govCacheMu      sync.RWMutex
+	govCache        txpoolGovCache
+	oracleMetaCache txpoolOracleMetaCache
 }
 
 const (
@@ -236,6 +238,12 @@ func (tp *TxPool) submitTx(anyTx *pb.AnyTx, fromIP string, onAdded OnTxAddedCall
 	                                                                   
 	                                                                          
 	if txID != "" && tp.HasTransaction(txID) {
+		if anyTx.GetCertSignTx() != nil ||
+			anyTx.GetFrostGuardianSignatureTx() != nil ||
+			anyTx.GetOracleReportTx() != nil ||
+			(tp.syncPressure != nil && tp.syncPressure.SyncPressureState().CatchUp) {
+			return false, nil
+		}
 		if onAdded != nil && tp.tryMarkPendingRebroadcast(txID, time.Now(), pendingRetryRebroadcastCooldown) {
 			onAdded(txID)
 		}
@@ -406,6 +414,8 @@ func pendingAnyTxPriority(anyTx *pb.AnyTx) int {
 		*pb.AnyTx_FrostGuardianSignatureTx,
 		*pb.AnyTx_CertSignTx:
 		return 0
+	case *pb.AnyTx_OracleReportTx:
+		return 1
 	default:
 		return 100
 	}
@@ -497,6 +507,9 @@ func (tp *TxPool) insertPending(anyTx *pb.AnyTx) (bool, error) {
 	if tp.isTxApplied(txID) {
 		return false, tp.CacheAnyTx(anyTx)
 	}
+	if csTx := anyTx.GetCertSignTx(); csTx != nil && tp.isCertCheckpointCertified(csTx.CheckpointHeight) {
+		return false, fmt.Errorf("%w: checkpoint %d already certified", ErrPendingAdmission, csTx.CheckpointHeight)
+	}
 	if guardianTx := anyTx.GetFrostGuardianSignatureTx(); guardianTx != nil {
 		if err := tp.verifyGuardianSignatureAdmission(anyTx, guardianTx); err != nil {
 			return false, err
@@ -515,6 +528,11 @@ func (tp *TxPool) insertPending(anyTx *pb.AnyTx) (bool, error) {
 	state, err := tp.readAdmissionState(anyTx.GetBase().FromAddress)
 	if err != nil {
 		return false, err
+	}
+	if anyTx.GetOracleReportTx() != nil {
+		if err := tp.verifyOracleReportMiner(anyTx.GetBase().FromAddress, state); err != nil {
+			return false, err
+		}
 	}
 	tp.mu.Lock()
 	defer tp.mu.Unlock()

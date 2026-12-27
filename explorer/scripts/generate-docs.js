@@ -135,6 +135,10 @@ h3{margin:22px 0 10px;color:#e2e8f0;font-size:16px;line-height:1.4}
 p{margin:0 0 14px}ul,ol{margin:0 0 16px;padding-left:22px}li{margin:6px 0}
 .lead{margin:0 0 20px;padding:12px 16px;border-left:3px solid #22d3ee;background:rgba(8,145,178,.09);border-radius:0 8px 8px 0;color:#e2e8f0;font-size:15px}
 .table-wrap{overflow-x:auto;margin:14px 0 20px;border:1px solid var(--border);border-radius:10px;background:var(--panel)}
+.doc-figure{margin:16px 0 22px;padding:8px;border:1px solid var(--border);border-radius:12px;background:#070d1a}
+.doc-figure a{display:block;border-radius:8px;overflow:hidden}
+.doc-figure img{display:block;width:100%;height:auto;border-radius:8px}
+.doc-figure figcaption{margin-top:8px;padding:0 4px;color:var(--muted);font-size:12.5px;line-height:1.5;text-align:center}
 table{width:100%;border-collapse:collapse;font-size:13.5px}th,td{padding:9px 12px;text-align:left;border-bottom:1px solid rgba(148,163,184,.14);vertical-align:top}th{background:rgba(15,23,42,.9);color:var(--heading);font-weight:700}tr:last-child td{border-bottom:0}
 .code-block{margin:14px 0 20px;border:1px solid var(--border);border-radius:10px;background:#070d1a;overflow:hidden}
 .code-head{display:flex;justify-content:space-between;align-items:center;padding:7px 12px;border-bottom:1px solid var(--border);background:rgba(15,23,42,.85);font-size:12px;color:var(--muted)}
@@ -563,6 +567,13 @@ function renderArticlePage(lang, doc, tree, docsById, order, indexInOrder, sideb
       const hid = slugifyHeading(sec.heading, usedIds)
       toc.push({ level, id: hid, text: sec.heading })
       const parts = [`<h${level} id="${hid}">${renderInline(sec.heading, lang, validIds)}</h${level}>`]
+      if (sec.images?.length) {
+        for (const img of sec.images) {
+          parts.push(
+            `<figure class="doc-figure"><a href="${escHtml(img.src)}" target="_blank" rel="noopener"><img src="${escHtml(img.src)}" alt="${escHtml(img.alt)}" loading="lazy"></a>${img.caption ? `<figcaption>${renderInline(img.caption, lang, validIds)}</figcaption>` : ''}</figure>`,
+          )
+        }
+      }
       if (sec.body) parts.push(renderMarkdownBody(sec.body, lang, validIds))
       if (sec.bullets?.length) {
         parts.push(`<ul>${sec.bullets.map((b) => `<li>${renderInline(b, lang, validIds)}</li>`).join('')}</ul>`)

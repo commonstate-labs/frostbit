@@ -621,7 +621,7 @@ func (x *Executor) processLivenessHooks(b *pb.Block, sv StateView) (*pb.FrostAct
 
 	                               
 	                                                         
-	                                                                                                                          
+	                                                                                                                                                                                        
 	                                                                                                                                     
 	  
 	                                                                                                     
@@ -1040,7 +1040,7 @@ func (x *Executor) applyLivenessSlashes(b *pb.Block, events []iface.LivenessSlas
 
                                                                          
                                                  
-                                                                                                      
+                                                                                                                                                                                                                    
                                                        
   
                                                                                                      
@@ -1096,10 +1096,11 @@ func (x *Executor) distributeSlashedFB(b *pb.Block, slashedTotal *big.Int, slash
 	                                                                       
 	                                                                         
 	                                                               
-	proposerTotal, _, perMiner := SplitBlockReward(
+	proposerTotal, _, perMiner := SplitBlockRewardAt(
 		slashedTotal,
 		len(otherHots),
-		DefaultBlockRewardParams.OtherMinersRatio,
+		x.networkChainID,
+		b.Header.Height,
 	)
 
 	                                                                                                       

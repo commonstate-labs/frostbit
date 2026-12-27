@@ -5,11 +5,12 @@ import { createI18n } from 'vue-i18n'
 import ExplorerApp from './App.vue'
 import en from './locales/en'
 
-const mocks = vi.hoisted(() => ({ nodes: vi.fn(), preconnect: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), status: vi.fn(), list: vi.fn(), unexpectedFetch: vi.fn() }))
+const mocks = vi.hoisted(() => ({ nodes: vi.fn(), preconnect: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), status: vi.fn(), list: vi.fn(), distribution: vi.fn(), unexpectedFetch: vi.fn() }))
 vi.mock('./api', async original => ({ ...(await original<object>()), fetchNodes: mocks.nodes }))
-vi.mock('./minerLifecycle', async original => ({ ...(await original<object>()), fetchMinerLifecycle: mocks.status, fetchMinerList: mocks.list }))
+vi.mock('./minerLifecycle', async original => ({ ...(await original<object>()), fetchMinerLifecycle: mocks.status, fetchMinerList: mocks.list, fetchMinerDistribution: mocks.distribution }))
 vi.mock('./useWebSocket', () => ({ preconnect: mocks.preconnect, subscribe: mocks.subscribe, unsubscribe: mocks.unsubscribe }))
 vi.mock('./components/Local20WalletConnector.vue', () => ({ __esModule: true, default: { template: '<span />' } }))
+vi.mock('./components/FuturesPanel.vue', () => ({ __esModule: true, default: { template: '<div data-testid="futures-panel" />' } }))
 vi.mock('./components/DocsCenterPanel.vue', () => ({
   __esModule: true,
   default: {
@@ -32,6 +33,7 @@ beforeEach(() => {
   localStorage.clear()
   mocks.nodes.mockResolvedValue({ nodes: Array.from({ length: 22 }, (_, i) => `node-${i}:6000`), count: 22, base_port: 6000 })
   mocks.status.mockRejectedValue(new Error('status fixture unavailable'))
+  mocks.distribution.mockResolvedValue({ observed_height: '10', total: 1, countries: { DE: 1 }, unknown: 0 })
   mocks.list.mockResolvedValue({ schema_version: 1, chain_id: '50120', node_address: `0x${'1'.repeat(40)}`, observed_height: '10', observed_block_id: 'b-10', consistent: true, state: 'all', items: [], has_more: false, scan_truncated: false })
   mocks.unexpectedFetch.mockRejectedValue(new Error('Unexpected extra request'))
   vi.stubGlobal('fetch', mocks.unexpectedFetch)
@@ -49,6 +51,8 @@ describe('public network and miner navigation', () => {
     expect(calls[0][1].nodes).toHaveLength(6)
     expect(calls[0][1].include_block).toBe(false)
     expect(root.textContent).toContain('View miners')
+    expect(root.querySelector('[data-testid="miner-distribution"]')).not.toBeNull()
+    expect(mocks.distribution).toHaveBeenCalledExactlyOnceWith('node-0:6000', { signal: expect.any(AbortSignal) })
     const minerNav = root.querySelector('.nav-btn[aria-label="Miners & validator status"]')
     expect(minerNav?.textContent?.trim()).toBe('Miners')
     expect(minerNav?.getAttribute('title')).toBe('Miners & validator status')
@@ -61,6 +65,8 @@ describe('public network and miner navigation', () => {
     await vi.waitFor(() => expect(root.querySelector('[data-testid="miner-status"]')).not.toBeNull())
     await flush()
     expect(mocks.list).toHaveBeenCalledTimes(1)
+    expect(mocks.distribution).not.toHaveBeenCalled()
+    expect(root.querySelector('[data-testid="miner-distribution"]')).toBeNull()
     expect(mocks.preconnect).not.toHaveBeenCalled()
     expect(mocks.subscribe).not.toHaveBeenCalled()
     expect(mocks.unexpectedFetch).not.toHaveBeenCalled()
@@ -72,23 +78,24 @@ describe('public network and miner navigation', () => {
     await vi.waitFor(() => expect(root.querySelector('[data-testid="network-status"]')).not.toBeNull())
     route('#miner_status')
     await vi.waitFor(() => expect(root.querySelector('[data-testid="miner-status"]')).not.toBeNull())
+    expect(mocks.distribution).toHaveBeenCalledTimes(1)
     expect(mocks.unsubscribe).toHaveBeenCalledWith('summary', expect.any(Function))
     expect(mocks.unexpectedFetch).not.toHaveBeenCalled()
   })
 
-  it.each(['', '#', '#unknown'])('defaults bare or invalid root entry (%s) to docs_center even with legacy localStorage tab', async initialHash => {
+  it.each(['', '#', '#unknown'])('defaults bare or invalid root entry (%s) to perpetual trading even with legacy localStorage tab', async initialHash => {
     localStorage.setItem('dex_explorer_active_tab', 'assets')
     await mount(initialHash)
-    await vi.waitFor(() => expect(root.querySelector('[data-testid="docs-center"]')).not.toBeNull())
+    await vi.waitFor(() => expect(root.querySelector('[data-testid="futures-panel"]')).not.toBeNull())
     await flush()
-    expect(window.location.pathname).toBe('/docs_center')
-    expect(document.title).toBe('Introduction · Docs · FrostBit')
+    expect(window.location.pathname).toBe('/trading')
+    expect(document.title).toBe('Perpetual · FrostBit')
     expect(mocks.preconnect).not.toHaveBeenCalled()
     expect(mocks.subscribe).not.toHaveBeenCalled()
     expect(mocks.unexpectedFetch).not.toHaveBeenCalled()
   })
 
-  it('preserves docs subpath on load and resets to docs_center when hash is cleared in-page without persisting tab', async () => {
+  it('preserves docs subpath on load and resets to perpetual trading when hash is cleared in-page without persisting tab', async () => {
     await mount('#docs_center/wallet-setup')
     await vi.waitFor(() => expect(root.querySelector('[data-testid="docs-center"]')).not.toBeNull())
     await flush()
@@ -102,8 +109,9 @@ describe('public network and miner navigation', () => {
     expect(localStorage.getItem('dex_explorer_active_tab')).toBeNull()
 
     route('')
-    await vi.waitFor(() => expect(root.querySelector('[data-testid="docs-center"]')).not.toBeNull())
-    expect(window.location.pathname).toBe('/docs_center')
+    await vi.waitFor(() => expect(root.querySelector('[data-testid="futures-panel"]')).not.toBeNull())
+    expect(window.location.pathname).toBe('/trading')
+    expect(document.title).toBe('Perpetual · FrostBit')
   })
 
   it('keeps 16 primary nav buttons, highlights More for docs_center, and syncs #protocol sub-routes', async () => {

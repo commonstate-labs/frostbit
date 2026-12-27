@@ -76,3 +76,46 @@ func TestProductionBlockRewardMonotonicAcrossAllEpochBoundaries(t *testing.T) {
 		prev = rStart
 	}
 }
+
+func TestBlockRewardSplit1090ActivationAndIsolation(t *testing.T) {
+	if got := BlockRewardSplitActivationHeight(ProductionChainID); got != 245000 {
+		t.Fatalf("51025 activation=%d want 245000", got)
+	}
+	if got := BlockRewardSplitActivationHeight(Local20ChainID); got != 1 {
+		t.Fatalf("50120 activation=%d want 1", got)
+	}
+	for _, cid := range []uint64{0, 1, 51520, 99999} {
+		if got := BlockRewardSplitActivationHeight(cid); got != 0 {
+			t.Fatalf("chain=%d activation=%d want 0", cid, got)
+		}
+	}
+	cases := []struct {
+		chainID, height, wantNum, wantDen uint64
+		wantActive                        bool
+	}{
+		{ProductionChainID, 0, 1, 2, false},
+		{ProductionChainID, 1, 1, 2, false},
+		{ProductionChainID, 244999, 1, 2, false},
+		{ProductionChainID, 245000, 9, 10, true},
+		{ProductionChainID, 245001, 9, 10, true},
+		{ProductionChainID, math.MaxUint64, 9, 10, true},
+		{Local20ChainID, 0, 1, 2, false},
+		{Local20ChainID, 1, 9, 10, true},
+		{Local20ChainID, 245000, 9, 10, true},
+		{51520, 0, 1, 2, false},
+		{51520, 1, 1, 2, false},
+		{51520, 245000, 1, 2, false},
+		{51520, math.MaxUint64, 1, 2, false},
+		{0, 245000, 1, 2, false},
+		{99999, 245000, 1, 2, false},
+	}
+	for _, tc := range cases {
+		if got := BlockRewardSplit1090Active(tc.chainID, tc.height); got != tc.wantActive {
+			t.Fatalf("chain=%d h=%d active=%v want %v", tc.chainID, tc.height, got, tc.wantActive)
+		}
+		num, den := OtherMinersRewardShareAt(tc.chainID, tc.height)
+		if num != tc.wantNum || den != tc.wantDen {
+			t.Fatalf("chain=%d h=%d share=%d/%d want %d/%d", tc.chainID, tc.height, num, den, tc.wantNum, tc.wantDen)
+		}
+	}
+}

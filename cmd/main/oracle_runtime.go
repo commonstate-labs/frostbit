@@ -58,6 +58,14 @@ func startNodeOracleReporter(
 		oracleSigner = reporter.NewSecp256k1Signer(node.Address, node.KeyManager)
 	}
 
+	oracleEligible := func() bool {
+		if livenessTracker == nil {
+			return true
+		}
+		m := livenessTracker.GetMinerByAddress(node.Address)
+		return m != nil && m.Address == node.Address && liveness.CappedActiveMaturedStake(m) > 0
+	}
+
 	rep, err := reporter.NewReporter(reporter.Config{
 		Signer:           oracleSigner,
 		Fetcher:          fetcher,
@@ -67,8 +75,8 @@ func startNodeOracleReporter(
 		PrefetchMaxAge:   15 * time.Second,
 		MaxConcurrency:   cfg.MaxConcurrency,
 		RoundProvider: func() (uint64, uint64, uint64, bool) {
-			height := node.ConsensusManager.GetCurrentHeight()
-			if !protocol.V11Active(chainID, height) || (livenessTracker != nil && !livenessTracker.IsActive(node.Address)) {
+			height := max(node.ConsensusManager.GetCurrentHeight(), node.DBManager.GetCurrentHeight())
+			if !protocol.V11Active(chainID, height) || !oracleEligible() {
 				return 0, 0, 0, false
 			}
 			metaRaw, err := node.DBManager.Get(keys.KeyOracleMeta())
@@ -82,11 +90,8 @@ func startNodeOracleReporter(
 			return protocol.OracleRoundForHeight(height+1, gcfg.RoundIntervalBlocks), gcfg.ConfigVersion, gcfg.RoundIntervalBlocks, true
 		},
 		SnapshotProvider: func(_ context.Context) (*reporter.RegistrySnapshot, error) {
-			height := node.ConsensusManager.GetCurrentHeight()
-			if !protocol.V11Active(chainID, height) {
-				return nil, nil
-			}
-			if livenessTracker != nil && !livenessTracker.IsActive(node.Address) {
+			height := max(node.ConsensusManager.GetCurrentHeight(), node.DBManager.GetCurrentHeight())
+			if !protocol.V11Active(chainID, height) || !oracleEligible() {
 				return nil, nil
 			}
 			metaRaw, err := node.DBManager.Get(keys.KeyOracleMeta())

@@ -358,15 +358,58 @@ export async function connectExternalWallet(call: Pick<ValidatedWithdrawCall, 'k
   return { ...initial, account: await requestedAccount(initial) }
 }
 
+const EVM_MAINNET_PARAMS: Record<string, { chainId: string; chainName: string; nativeCurrency: { name: string; symbol: string; decimals: number }; rpcUrls: string[]; blockExplorerUrls: string[] }> = {
+  '0x1': { chainId: '0x1', chainName: 'Ethereum Mainnet', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: ['https://ethereum-rpc.publicnode.com'], blockExplorerUrls: ['https://etherscan.io'] },
+  '0x38': { chainId: '0x38', chainName: 'BNB Smart Chain', nativeCurrency: { name: 'BNB', symbol: 'BNB', decimals: 18 }, rpcUrls: ['https://bsc-dataseed.binance.org'], blockExplorerUrls: ['https://bscscan.com'] },
+  '0x2105': { chainId: '0x2105', chainName: 'Base', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: ['https://mainnet.base.org'], blockExplorerUrls: ['https://basescan.org'] },
+  '0xa4b1': { chainId: '0xa4b1', chainName: 'Arbitrum One', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: ['https://arb1.arbitrum.io/rpc'], blockExplorerUrls: ['https://arbiscan.io'] },
+}
+const EVM_SWITCH_POLL_RETRIES = 10
+const EVM_SWITCH_POLL_INTERVAL_MS = 150
+
+function providerErrorCode(error: unknown): number {
+  const obj = record(error)
+  const data = record(obj?.data)
+  const orig = record(data?.originalError)
+  return Number(orig?.code ?? data?.code ?? obj?.code ?? 0)
+}
+
+function parseEVMChainID(value: unknown): bigint | null {
+  return typeof value === 'string' && /^0x[\da-f]+$/i.test(value) ? BigInt(value) : null
+}
+
                                                                                        
 export async function selectExternalWalletNetwork(connection: ExternalWalletConnection, chainID: string): Promise<void> {
-  const expected = toQuantity(unsignedInteger(chainID, 'chain ID', true))
+  const target = unsignedInteger(chainID, 'chain ID', true)
+  const expected = toQuantity(target)
   if (connection.kind === 'evm') {
-    const current = await connection.provider.request({ method: 'eth_chainId' })
-    if (typeof current !== 'string') throw new Error('Wallet network is unavailable')
-    if (BigInt(current) !== BigInt(expected)) await connection.provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: expected }] })
-    const after = await connection.provider.request({ method: 'eth_chainId' })
-    if (typeof after !== 'string' || BigInt(after) !== BigInt(expected)) throw new Error('Wallet is on the wrong network')
+    const current = parseEVMChainID(await connection.provider.request({ method: 'eth_chainId' }))
+    if (current === null) throw new Error('Wallet network is unavailable')
+    const switched = current !== target
+    if (switched) {
+      try {
+        await connection.provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: expected }] })
+      } catch (error) {
+        const addParams = EVM_MAINNET_PARAMS[expected]
+        if (providerErrorCode(error) !== 4902 || !addParams) throw error
+        await connection.provider.request({ method: 'wallet_addEthereumChain', params: [addParams] })
+        if (parseEVMChainID(await connection.provider.request({ method: 'eth_chainId' })) !== target) {
+          await connection.provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: expected }] })
+        }
+      }
+    }
+    let after = parseEVMChainID(await connection.provider.request({ method: 'eth_chainId' }))
+    if (after === null) throw new Error('Wallet network is unavailable')
+    for (let attempt = 0; switched && after !== target && attempt < EVM_SWITCH_POLL_RETRIES; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, EVM_SWITCH_POLL_INTERVAL_MS))
+      after = parseEVMChainID(await connection.provider.request({ method: 'eth_chainId' }))
+      if (after === null) throw new Error('Wallet network is unavailable')
+    }
+    if (after !== target) {
+      const targetName = EVM_MAINNET_PARAMS[expected]?.chainName
+      const targetLabel = targetName ? `${targetName} (${expected})` : `chain ${target} (${expected})`
+      throw new Error(`${connection.walletName || 'Wallet'} is on chain ${after} (${toQuantity(after)}), expected ${targetLabel}. No transaction was sent.`)
+    }
   } else {
     if (hasVerifiedTronNetwork(connection, chainID)) return
                                                                            

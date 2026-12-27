@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { DetailRoute } from '../detailRoutes'
 import { detailRouteHref, navigateToDetail } from '../detailRoutes'
+import { bridgeDepositStatusHref } from '../bridgeRechargeRoute'
 import { navigateTo } from '../route'
 import { openTxModal } from '../txModal'
 import type { AccountInfo, BlockInfo } from '../types'
@@ -73,6 +74,7 @@ function openAddress(id: string) { navigateToDetail('address', id, props.node) }
     <header class="detail-toolbar">
       <a :href="resolvedBackHash">← {{ backLabel }}</a>
       <strong>{{ labels[route.kind] }}</strong>
+      <a v-if="route.kind === 'recharge' && route.valid" :href="bridgeDepositStatusHref({ requestId: route.id, node })" data-testid="recharge-status-link">{{ zh ? '查看充值进度与预计到账' : 'Track status & ETA' }}</a>
       <a :href="detailRouteHref(route.kind, route.id, node)" data-tx-standalone :title="zh ? '本页链接' : 'Permalink'">↗</a>
     </header>
     <p v-if="routeError || error" class="detail-error" role="alert">{{ routeError || error }}</p>

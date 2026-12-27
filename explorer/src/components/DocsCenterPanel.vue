@@ -78,6 +78,7 @@ const searchInput = ref<HTMLInputElement | null>(null)
 const mobileTreeOpen = ref(false)
 const reader = ref<HTMLElement | null>(null)
 const linkMessage = ref('')
+const zoomedImage = ref<{ src: string; alt: string } | null>(null)
 const teamAddrOpen = ref(false)
 const teamAddrCopied = ref(false)
 const { orderbookLaunchAddress, incentivePoolAddress, teamPublicAddresses } = DOC_PUBLIC_ADDRESSES
@@ -132,6 +133,11 @@ async function openDoc(id: string) {
 function onReaderClick(event: MouseEvent) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   const target = event.target instanceof Element ? event.target : (event.target as Node | null)?.parentElement
+  if (target instanceof HTMLImageElement && target.closest('.md-editor-preview')) {
+    event.preventDefault()
+    zoomedImage.value = { src: target.currentSrc || target.src, alt: target.alt }
+    return
+  }
   const anchor = target?.closest<HTMLAnchorElement>('a[href]')
   if (!anchor || anchor.closest('h1, h2, h3, h4, h5, h6') || anchor.hasAttribute('download')) return
   const href = anchor.getAttribute('href') || ''
@@ -149,14 +155,22 @@ async function openMobileSearch() {
 }
 
 function onDocKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && mobileTreeOpen.value) mobileTreeOpen.value = false
+  if (event.key !== 'Escape') return
+  if (zoomedImage.value) zoomedImage.value = null
+  else if (mobileTreeOpen.value) mobileTreeOpen.value = false
 }
 
 watch(mobileTreeOpen, (isOpen) => {
   if (typeof document === 'undefined') return
   document.body.classList.toggle('docs-tree-scroll-lock', isOpen)
   if (isOpen) document.addEventListener('keydown', onDocKeydown)
-  else document.removeEventListener('keydown', onDocKeydown)
+  else if (!zoomedImage.value) document.removeEventListener('keydown', onDocKeydown)
+})
+
+watch(zoomedImage, (img) => {
+  if (typeof document === 'undefined') return
+  if (img) document.addEventListener('keydown', onDocKeydown)
+  else if (!mobileTreeOpen.value) document.removeEventListener('keydown', onDocKeydown)
 })
 
 async function copyArticleLink() {
@@ -399,6 +413,20 @@ function rowPadding(depth: number) {
         :catalog-max-depth="3"
       />
     </aside>
+
+    <div
+      v-if="zoomedImage"
+      class="doc-lightbox"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="zoomedImage.alt || (isEnglish ? 'Screenshot preview' : '截图预览')"
+      @click.self="zoomedImage = null"
+    >
+      <button type="button" class="doc-lightbox-close" :aria-label="isEnglish ? 'Close preview' : '关闭预览'" @click="zoomedImage = null">
+        <X :size="20" aria-hidden="true" />
+      </button>
+      <img :src="zoomedImage.src" :alt="zoomedImage.alt" />
+    </div>
   </div>
 </template>
 
@@ -648,6 +676,68 @@ function rowPadding(depth: number) {
 .doc-reader :deep(.md-editor-preview pre) {
   border: 1px solid rgba(148, 163, 184, 0.18);
   border-radius: 10px;
+}
+
+.doc-reader :deep(.md-editor-preview img) {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 14px 0 6px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 10px;
+  background: #070d1a;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  cursor: zoom-in;
+}
+
+.doc-reader :deep(.md-editor-preview p:has(> img) + p > em) {
+  display: block;
+  margin-top: -2px;
+  color: #94a3b8;
+  font-size: 12.5px;
+  font-style: normal;
+  text-align: center;
+}
+
+.doc-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(2, 6, 23, 0.9);
+  backdrop-filter: blur(8px);
+}
+
+.doc-lightbox img {
+  max-width: min(96vw, 1520px);
+  max-height: 92vh;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 10px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.75);
+}
+
+.doc-lightbox-close {
+  position: fixed;
+  top: 16px;
+  right: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+  cursor: pointer;
+}
+
+.doc-lightbox-close:hover {
+  border-color: #22d3ee;
+  color: #67e8f9;
 }
 
 .team-addr-pop-wrap {

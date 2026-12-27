@@ -16,7 +16,39 @@ const (
 	                                                                                        
 	                                                                                                   
 	ProductionLifetimeMiningSupplyRaw uint64 = 4_999_999_700_000_000
+
+	                                                                                            
+	                                                                           
+	ProductionBlockRewardSplit1090ActivationHeight uint64 = 245000
+	                                                                                                   
+	Local20BlockRewardSplit1090ActivationHeight uint64 = 1
 )
+
+                                                                                                              
+func BlockRewardSplitActivationHeight(chainID uint64) uint64 {
+	switch chainID {
+	case ProductionChainID:
+		return ProductionBlockRewardSplit1090ActivationHeight
+	case Local20ChainID:
+		return Local20BlockRewardSplit1090ActivationHeight
+	default:
+		return 0
+	}
+}
+
+                                                                                              
+func BlockRewardSplit1090Active(chainID, height uint64) bool {
+	h := BlockRewardSplitActivationHeight(chainID)
+	return h > 0 && height >= h
+}
+
+                                                                                                             
+func OtherMinersRewardShareAt(chainID, height uint64) (num, den uint64) {
+	if BlockRewardSplit1090Active(chainID, height) {
+		return 9, 10
+	}
+	return 1, 2
+}
 
                                                                                                       
                                                                                                           

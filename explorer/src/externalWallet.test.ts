@@ -515,3 +515,75 @@ describe('TRON wallet contract calls', () => {
     expect(trx.sendRawTransaction).not.toHaveBeenCalled()
   })
 })
+
+describe('EVM automatic network switching', () => {
+  it.each([
+    { chainID: '1', hex: '0x1', name: 'Ethereum Mainnet', err: { code: 4902 } },
+    { chainID: '56', hex: '0x38', name: 'BNB Smart Chain', err: { data: { code: 4902 } } },
+    { chainID: '8453', hex: '0x2105', name: 'Base', err: { data: { originalError: { code: 4902 } } } },
+    { chainID: '42161', hex: '0xa4b1', name: 'Arbitrum One', err: { code: 4902 }, autoSwitchOnAdd: true },
+  ])('adds missing $name ($hex) on 4902 and finishes switching', async ({ chainID, hex, name, err, autoSwitchOnAdd }) => {
+    let current = '0xc751'
+    let added = false
+    const request = vi.fn(async ({ method, params }) => {
+      if (method === 'eth_chainId') return current
+      if (method === 'wallet_switchEthereumChain') {
+        if (!added) throw err
+        current = params[0].chainId
+        return null
+      }
+      if (method === 'wallet_addEthereumChain') {
+        expect(params[0]).toMatchObject({ chainId: hex, chainName: name })
+        added = true
+        if (autoSwitchOnAdd) current = hex
+        return null
+      }
+      throw new Error(`Unexpected ${method}`)
+    })
+    const connection: ExternalWalletConnection = { kind: 'evm', provider: { request }, account: payer, legacy: false, walletName: 'OKX Wallet' }
+    await expect(selectExternalWalletNetwork(connection, chainID)).resolves.toBeUndefined()
+    expect(request.mock.calls.filter(([c]) => c.method === 'wallet_addEthereumChain')).toHaveLength(1)
+    expect(request.mock.calls.filter(([c]) => c.method === 'wallet_switchEthereumChain')).toHaveLength(autoSwitchOnAdd ? 1 : 2)
+  })
+
+  it.each([
+    { chainID: '31337', err: { code: 4902 } },
+    { chainID: '1', err: { code: 4001, message: 'User rejected' } },
+  ])('rethrows 4902 for unknown chain or user rejection without adding ($chainID)', async ({ chainID, err }) => {
+    const request = vi.fn(async ({ method }) => {
+      if (method === 'eth_chainId') return '0xc751'
+      if (method === 'wallet_switchEthereumChain') throw err
+      throw new Error(`Unexpected ${method}`)
+    })
+    const connection: ExternalWalletConnection = { kind: 'evm', provider: { request }, account: payer, legacy: false }
+    await expect(selectExternalWalletNetwork(connection, chainID)).rejects.toBe(err)
+    expect(request.mock.calls.some(([c]) => c.method === 'wallet_addEthereumChain')).toBe(false)
+  })
+
+  it('waits briefly when eth_chainId lags after switch and fails closed when stuck on wrong chain', async () => {
+    vi.useFakeTimers()
+    try {
+      let reads = 0
+      const laggingRequest = vi.fn(async ({ method }) => {
+        if (method === 'eth_chainId') return ++reads < 4 ? '0xc751' : '0x1'
+        if (method === 'wallet_switchEthereumChain') return null
+        throw new Error(`Unexpected ${method}`)
+      })
+      const ok = selectExternalWalletNetwork({ kind: 'evm', provider: { request: laggingRequest }, account: payer, legacy: false, walletName: 'MetaMask' }, '1')
+      await vi.runAllTimersAsync()
+      await expect(ok).resolves.toBeUndefined()
+
+      const stuckRequest = vi.fn(async ({ method }) => {
+        if (method === 'eth_chainId') return '0xc751'
+        if (method === 'wallet_switchEthereumChain') return null
+        throw new Error(`Unexpected ${method}`)
+      })
+      const failed = selectExternalWalletNetwork({ kind: 'evm', provider: { request: stuckRequest }, account: payer, legacy: false, walletName: 'MetaMask' }, '1')
+      const assertion = expect(failed).rejects.toThrow('MetaMask is on chain 51025 (0xc751), expected Ethereum Mainnet (0x1). No transaction was sent.')
+      await vi.runAllTimersAsync()
+      await assertion
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

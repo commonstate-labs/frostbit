@@ -188,16 +188,6 @@ func govVoteBitmapSet(bm []byte, idx int) {
 	bm[idx>>3] |= byte(1 << (uint(idx) & 7))
 }
 
-func cappedGovMaturedStake(m *liveness.MinerInfo) uint64 {
-	if m == nil || m.State != liveness.StateActive || m.MaturedStake == 0 {
-		return 0
-	}
-	if m.Stake > 0 && m.MaturedStake > m.Stake {
-		return m.Stake
-	}
-	return m.MaturedStake
-}
-
 func loadGovMeta(sv StateView) (*pb.GovMeta, error) {
 	raw, exists, err := sv.Get(keys.KeyGovMeta())
 	if err != nil {
@@ -289,7 +279,7 @@ func loadActiveMinerInfoByAddr(sv StateView, addr string) (*liveness.MinerInfo, 
 	if err := json.Unmarshal(mRaw, &info); err != nil {
 		return nil, fmt.Errorf("decode proposer liveness record: %w", err)
 	}
-	if info.Address != addr || cappedGovMaturedStake(&info) == 0 {
+	if info.Address != addr || liveness.CappedActiveMaturedStake(&info) == 0 {
 		return nil, fmt.Errorf("proposer must be an Active miner with positive MaturedStake")
 	}
 	return &info, nil
@@ -318,7 +308,7 @@ func buildGovActiveSnapshot(sv StateView, v11Active bool) ([]govSnapshotEntry, *
 			if err := json.Unmarshal(pair.Value, &info); err != nil {
 				return nil, nil, fmt.Errorf("decode liveness miner %s: %w", pair.Key, err)
 			}
-			stake := cappedGovMaturedStake(&info)
+			stake := liveness.CappedActiveMaturedStake(&info)
 			if stake == 0 {
 				continue
 			}

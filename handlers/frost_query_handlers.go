@@ -2574,6 +2574,10 @@ func (hm *HandlerManager) HandleWitnessConfig(w http.ResponseWriter, r *http.Req
 	}
 	resp := map[string]any{
 		"consensus_threshold":             wc.ConsensusThreshold,
+		"voting_period_blocks":            wc.VotingPeriodBlocks,
+		"challenge_period_blocks":         wc.ChallengePeriodBlocks,
+		"selection_beacon_depth":          wc.SelectionBeaconDepth,
+		"beacon_mix_blocks":               wc.BeaconMixBlocks,
 		"unstake_lock_blocks":             wc.UnstakeLockBlocks,
 		"arbitration_period_blocks":       wc.ArbitrationPeriodBlocks,
 		"arbitration_timing_profile":      wc.ArbitrationTimingProfile,

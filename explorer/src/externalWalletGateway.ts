@@ -4,6 +4,7 @@ import {
   readDepositProof,
   readDepositTokenDecimals,
   readDepositTokenMetadata,
+  readExternalFinalityProgress,
   verifyDepositVault,
 } from './deposit'
 import { externalWalletCore } from './externalWallet'
@@ -41,5 +42,6 @@ export const externalWalletGateway = {
     checkBalances: checkDepositBalances,
     approveToken: approveDepositToken,
     readProof: readDepositProof,
+    readFinalityProgress: readExternalFinalityProgress,
   },
 } as const

@@ -8,7 +8,7 @@ FrostBit 是一个完全去中心化的区块链与链上交易系统，特点�
 
 ## 启动节点与挖矿
 
-[v1.1](https://github.com/commonstate-labs/frostbit/releases/tag/v1.1.0) 提供 Linux `amd64` 原生发布包（`dex-v1.1.0-linux-amd64.zip`，已内置主网 `Chain ID 51025` 五件套运行配置）、用于原地升级的单体二进制 `dex-node-v1.1.0-linux-amd64`，以及原生抗量子账户（`pq1...` / `ML-DSA-65`）命令行钱包 `pq-wallet`。本版本将在主网高度 `H = 200,000` 激活 v1.1 四合一协议升级：原生抗量子 `pq1...` 地址（兼容保留现有 `0x`）、受限 Session Key 托管子账本（`session:<32-hex>`）、批量多源价格预言机与治理准入永续市场（`ETH.DAI` Quanto 结算、33 个 `ACTIVE` 市场 / 192 免 Key 公开源、每块结算、休市停采与 Yahoo 兜底、多仓位独立逐仓 FIFO 平仓与 100 仓上限）以及 FB 实时自动回购销毁。建议现有 `v1.0.5` 节点在高度 `200,000` 之前升级至 `v1.1`（`v1.1.0`）并同步替换新版 `miner-register`；此前主网排期节点保持为 `H = 100,000`（EVM/TVM V4 金库激活）、`H = 103,680`（Epoch 6 转正配额 `2 → 4` 与 BLS12-381 Phase A）与 `H = 120,000`（BLS12-381 共识/CertChain V4 切流）。Docker 快速部署需另外取得目标网络的镜像摘要。
+[v1.1.1](https://github.com/commonstate-labs/frostbit/releases/tag/v1.1.1) 提供 Linux `amd64` 原生发布包（`dex-v1.1.1-linux-amd64.zip`，已内置主网 `Chain ID 51025` 五件套运行配置）、用于原地升级的单体二进制 `dex-node-v1.1.1-linux-amd64`，以及原生抗量子账户（`pq1...` / `ML-DSA-65`）命令行钱包 `pq-wallet`。本版本将在主网高度 `H = 200,000` 激活 v1.1 四合一协议升级：原生抗量子 `pq1...` 地址（兼容保留现有 `0x`）、受限 Session Key 托管子账本（`session:<32-hex>`）、批量多源价格预言机与治理准入永续市场（`ETH.DAI` Quanto 结算、33 个 `ACTIVE` 市场 / 192 免 Key 公开源、每块结算、休市停采与 Yahoo 兜底、多仓位独立逐仓 FIFO 平仓与 100 仓上限）以及 FB 实时自动回购销毁。`v1.1.1` 将在主网高度 `H = 245,000` 把出块奖励（基础奖励 + 可分配运行费）与罚没分红由 `50%/50%` 切换为 **出块者 `10%` / 其他活跃矿工平分 `90%`**（取整余数归出块者），并包含 `miner-register add-stake` 追加质押、Explorer 独立充值状态页（`/bridge/deposit`）、全网矿工地理分布地图及共识/P2P/预言机稳定性修复。**现有 `v1.1.0` 节点须在高度 `245,000` 之前升级至 `v1.1.1`**（并同步替换新版 `miner-register`）；此前主网排期节点保持为 `H = 100,000`（EVM/TVM V4 金库激活）、`H = 103,680`（Epoch 6 转正配额 `2 → 4` 与 BLS12-381 Phase A）与 `H = 120,000`（BLS12-381 共识/CertChain V4 切流）。Docker 快速部署需另外取得目标网络的镜像摘要。
 
 ### 硬件与质押要求
 
@@ -21,17 +21,17 @@ FrostBit 是一个完全去中心化的区块链与链上交易系统，特点�
 1. **下载并解压发布包**
 
 ```bash
-curl -fLO https://github.com/commonstate-labs/frostbit/releases/download/v1.1.0/dex-v1.1.0-linux-amd64.zip
-unzip dex-v1.1.0-linux-amd64.zip
+curl -fLO https://github.com/commonstate-labs/frostbit/releases/download/v1.1.1/dex-v1.1.1-linux-amd64.zip
+unzip dex-v1.1.1-linux-amd64.zip
 # 若系统未安装 unzip，可直接用 python3 解压：
-# python3 -m zipfile -e dex-v1.1.0-linux-amd64.zip .
+# python3 -m zipfile -e dex-v1.1.1-linux-amd64.zip .
 cd dex
 chmod +x dex explorer frost-ceremony miner-register node-key pq-wallet start-dex-node frostbit-node
 ```
 
 2. **校验主网公开配置（`Chain ID 51025`）并做离线预检**
 
-`dex-v1.1.0-linux-amd64.zip` 已在 `./config/runtime/` 目录内置冻结后的 FrostBit 主网（`Chain ID 51025`）公开 5 件套配置（`config.json`、`genesis.json`、`frost_default.json`、`witness_default.json`、`peers.json`）。创建 `./logs` 并执行离线预检即可（若使用未内置配置的模板包，请先从本仓库 [`config/env/prod/`](config/env/prod/) 获取这 5 个文件放入 `./config/runtime/` 并删除 `CONFIGURATION_REQUIRED`）：
+`dex-v1.1.1-linux-amd64.zip` 已在 `./config/runtime/` 目录内置冻结后的 FrostBit 主网（`Chain ID 51025`）公开 5 件套配置（`config.json`、`genesis.json`、`frost_default.json`、`witness_default.json`、`peers.json`）。创建 `./logs` 并执行离线预检即可（若使用未内置配置的模板包，请先从本仓库 [`config/env/prod/`](config/env/prod/) 获取这 5 个文件放入 `./config/runtime/` 并删除 `CONFIGURATION_REQUIRED`）：
 
 ```bash
 mkdir -p ./logs

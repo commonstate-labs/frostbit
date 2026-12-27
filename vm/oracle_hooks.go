@@ -54,7 +54,7 @@ func collectActiveValidatorWeightsForOracle(sv StateView) (map[string]uint64, ui
 			if err := json.Unmarshal(pair.Value, &info); err != nil {
 				return nil, 0, fmt.Errorf("decode liveness miner %s: %w", pair.Key, err)
 			}
-			stake := cappedGovMaturedStake(&info)
+			stake := liveness.CappedActiveMaturedStake(&info)
 			if stake == 0 || info.Address == "" {
 				continue
 			}

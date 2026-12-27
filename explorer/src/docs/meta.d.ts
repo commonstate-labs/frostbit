@@ -1,10 +1,17 @@
 export type DocLang = 'en' | 'zh'
 
+export type DocImage = {
+  src: string
+  alt: string
+  caption?: string
+}
+
 export type DocSection = {
   heading: string
   level?: 2 | 3
   body?: string
   bullets?: string[]
+  images?: DocImage[]
   code?: string
   codeLabel?: string
 }

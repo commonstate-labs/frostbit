@@ -470,3 +470,33 @@ func TestPQMinerSignsAllOnChainTxPathsWithMLDSA65(t *testing.T) {
 		verifyPQTx(ft.name, ft.tx)
 	}
 }
+
+func TestHandleCertDigestReadySkipsBroadcastOnSubmitError(t *testing.T) {
+	km := testRuntimeKey(t, testPrivateKeyForIndex(11))
+	addr := km.GetAddress()
+	pub := km.GetBLS12381PublicKeyBytes()
+	digest := bytes.Repeat([]byte{0x55}, 32)
+	getMiner := func(h uint64, a string) ([]byte, uint32, bool) {
+		if h == protocol.ProductionV11ActivationHeight && a == addr {
+			return pub, 1, true
+		}
+		return nil, 0, false
+	}
+
+	bcast := 0
+	handleCertDigestReady(protocol.ProductionChainID, addr, protocol.ProductionV11ActivationHeight, digest, 1, true, getMiner, km,
+		func(*pb.AnyTx) error { return errors.New("already certified") },
+		func(*pb.AnyTx) { bcast++ },
+	)
+	if bcast != 0 {
+		t.Fatalf("expected no broadcast on submit failure, got %d", bcast)
+	}
+
+	handleCertDigestReady(protocol.ProductionChainID, addr, protocol.ProductionV11ActivationHeight, digest, 1, true, getMiner, km,
+		func(*pb.AnyTx) error { return nil },
+		func(*pb.AnyTx) { bcast++ },
+	)
+	if bcast != 1 {
+		t.Fatalf("expected 1 broadcast on submit success, got %d", bcast)
+	}
+}

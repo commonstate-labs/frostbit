@@ -494,6 +494,8 @@ func proposalTxPriority(anyTx *pb.AnyTx) int {
 		*pb.AnyTx_FrostGuardianSignatureTx,
 		*pb.AnyTx_CertSignTx:
 		return 0
+	case *pb.AnyTx_OracleReportTx:
+		return 1
 	default:
 		return 100
 	}

@@ -22,7 +22,7 @@ export function isSpaRoutePath(pathname: string): boolean {
   if (hasUnsafeSegment(segs)) return false
   if (SINGLE_SUB_TABS.has(first)) return segs.length === 1
   if (DETAIL_KINDS.has(first as never)) return segs.length === 1
-  if (first === 'bridge') return segs.length === 2 && (segs[0] === 'recharge' || segs[0] === 'withdraw')
+  if (first === 'bridge') return (segs.length === 1 && segs[0] === 'deposit') || (segs.length === 2 && (segs[0] === 'recharge' || segs[0] === 'withdraw'))
   if (first === 'dkg') return segs.length === 2
   if (first === 'search') return segs.length === 2 && segs[0] === 'tx'
   return false

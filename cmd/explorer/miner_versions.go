@@ -372,18 +372,6 @@ func (p *minerVersionProber) runWarmupRound() error {
 	})
 }
 
-type warmupMinerListPage struct {
-	Consistent bool   `json:"consistent"`
-	Error      string `json:"error"`
-	HasMore    bool   `json:"has_more"`
-	NextCursor string `json:"next_cursor"`
-	Items      []struct {
-		Address  string `json:"address"`
-		State    string `json:"state"`
-		Endpoint string `json:"endpoint"`
-	} `json:"items"`
-}
-
 func (s *server) fetchWarmupMinerVersions(ctx context.Context, emit func(address, endpoint string) bool) error {
 	candidates := s.orderedStickyNodes("", explorerHealthHeightLag, minerVersionWarmupMaxNodeAttempts)
 	if len(candidates) == 0 {
@@ -403,7 +391,7 @@ func (s *server) fetchWarmupMinerVersions(ctx context.Context, emit func(address
 		cursor, scanned := "", 0
 		failedFirstPage := false
 		for page := 0; page < minerVersionWarmupMaxPages && scanned < minerVersionWarmupMaxItems; page++ {
-			res, err := s.fetchWarmupMinerListPage(ctx, node, cursor, pageTimeout)
+			res, err := s.fetchMinerListPage(ctx, node, cursor, pageTimeout, true)
 			if err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -439,7 +427,7 @@ func (s *server) fetchWarmupMinerVersions(ctx context.Context, emit func(address
 					return errMinerVersionWarmupQueueFull
 				}
 			}
-			if !res.HasMore || res.NextCursor == "" || page+1 >= minerVersionWarmupMaxPages || scanned >= minerVersionWarmupMaxItems {
+			if res.HasMore == nil || !*res.HasMore || res.NextCursor == "" || page+1 >= minerVersionWarmupMaxPages || scanned >= minerVersionWarmupMaxItems {
 				return nil
 			}
 			if _, err := minerlifecycle.DecodeListCursor("all", res.NextCursor); err != nil {
@@ -461,7 +449,7 @@ func (s *server) fetchWarmupMinerVersions(ctx context.Context, emit func(address
 	return errMinerVersionWarmupNoNode
 }
 
-func (s *server) fetchWarmupMinerListPage(ctx context.Context, node, cursor string, pageTimeout time.Duration) (warmupMinerListPage, error) {
+func (s *server) fetchMinerListPage(ctx context.Context, node, cursor string, pageTimeout time.Duration, retryInconsistent bool) (minerListPage, error) {
 	params := url.Values{"state": {"all"}, "limit": {strconv.Itoa(minerlifecycle.MaxListLimit)}}
 	if cursor != "" {
 		params.Set("cursor", cursor)
@@ -472,37 +460,40 @@ func (s *server) fetchWarmupMinerListPage(ctx context.Context, node, cursor stri
 		req, err := http.NewRequestWithContext(pageCtx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			cancel()
-			return warmupMinerListPage{}, err
+			return minerListPage{}, err
 		}
 		resp, err := s.nodeDo(req)
 		if err != nil {
 			cancel()
-			return warmupMinerListPage{}, err
+			return minerListPage{}, err
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, minerListMaxBodyBytes+1))
 		_ = resp.Body.Close()
 		cancel()
 		if readErr != nil || len(raw) > minerListMaxBodyBytes || resp.StatusCode != http.StatusOK {
-			return warmupMinerListPage{}, errors.New("miner list warmup upstream error")
+			return minerListPage{}, errors.New("miner list upstream error")
 		}
-		var parsed warmupMinerListPage
+		var parsed minerListPage
 		if err := json.Unmarshal(raw, &parsed); err != nil || parsed.Error != "" {
-			return warmupMinerListPage{}, errors.New("miner list warmup invalid payload")
+			return minerListPage{}, errors.New("miner list invalid payload")
 		}
 		if parsed.Consistent {
 			return parsed, nil
+		}
+		if !retryInconsistent {
+			break
 		}
 		if attempt == 0 {
 			timer := time.NewTimer(minerVersionWarmupConsistencyRetry)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return warmupMinerListPage{}, ctx.Err()
+				return minerListPage{}, ctx.Err()
 			case <-timer.C:
 			}
 		}
 	}
-	return warmupMinerListPage{}, errors.New("miner list warmup inconsistent snapshot")
+	return minerListPage{}, errors.New("miner list inconsistent snapshot")
 }
 
 func (p *minerVersionProber) runWorker() {

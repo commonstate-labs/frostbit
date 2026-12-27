@@ -4,9 +4,13 @@ import { createApp, h, nextTick, reactive, type App } from 'vue'
 import { createI18n } from 'vue-i18n'
 import NetworkStatusPanel from './components/NetworkStatusPanel.vue'
 import { explorerStore } from './explorerStore'
-const mocks = vi.hoisted(() => ({ subscribe: vi.fn(), unsubscribe: vi.fn(), status: vi.fn() }))
+const mocks = vi.hoisted(() => ({ subscribe: vi.fn(), unsubscribe: vi.fn(), status: vi.fn(), distribution: vi.fn() }))
 vi.mock('./useWebSocket', () => ({ subscribe: mocks.subscribe, unsubscribe: mocks.unsubscribe }))
-vi.mock('./minerLifecycle', () => ({ fetchMinerLifecycle: mocks.status }))
+vi.mock('./minerLifecycle', () => ({ fetchMinerLifecycle: mocks.status, fetchMinerDistribution: mocks.distribution }))
+vi.mock('./components/MinerDistributionMap.vue', () => ({ default: {
+  props: ['distribution', 'loading'],
+  template: '<div data-testid="distribution" :data-loading="loading">{{ distribution?.total }}</div>',
+} }))
 let app: App | undefined
 let root: HTMLDivElement
 const props = reactive({ nodes: [] as string[], loading: false })
@@ -22,6 +26,7 @@ async function mount(count: number) {
 beforeEach(() => {
   vi.useFakeTimers()
   mocks.subscribe.mockReset(); mocks.unsubscribe.mockReset(); mocks.status.mockReset().mockResolvedValue(status())
+  mocks.distribution.mockReset().mockResolvedValue({ observed_height: '100', total: 20, unknown: 1, countries: { DE: 19 } })
   explorerStore.current = ''
 })
 afterEach(() => { app?.unmount(); app = undefined; root?.remove(); vi.useRealTimers(); vi.restoreAllMocks() })
@@ -39,8 +44,65 @@ describe('public network status', () => {
       expect(mocks.subscribe.mock.calls[mocks.subscribe.mock.calls.length - 1]?.[1].nodes).toEqual(['node-6:6000'])
       expect(root.querySelectorAll('[data-testid="network-node-row"]')).toHaveLength(1)
       expect(mocks.status).toHaveBeenCalledTimes(1)                                                          
+      expect(mocks.distribution).toHaveBeenCalledTimes(1)
       expect(root.querySelector('[data-testid="network-exiting"]')?.textContent).toBe('3')
     }
+  })
+  it('loads the map once per three minutes independently of status polls and non-reference nodes', async () => {
+    await mount(0)
+    expect(mocks.distribution).not.toHaveBeenCalled()
+    props.nodes = ['first', 'second']; await flush()
+    expect(mocks.distribution).toHaveBeenCalledExactlyOnceWith('first', { signal: expect.any(AbortSignal) })
+    expect(root.querySelector('.network-metrics + .network-distribution + .sources-panel')).not.toBeNull()
+    props.nodes = ['first', 'third']; await flush()
+    await vi.advanceTimersByTimeAsync(179_999)
+    expect(mocks.distribution).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocks.distribution).toHaveBeenCalledTimes(2)
+    app!.unmount(); app = undefined
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(mocks.distribution).toHaveBeenCalledTimes(2)
+  })
+  it('retries the map independently after 30 seconds while keeping metrics and sources visible', async () => {
+    mocks.distribution.mockRejectedValueOnce(new Error('No distribution'))
+    await mount(7)
+    const map = root.querySelector('[data-testid="distribution"]')!
+    expect(map.getAttribute('data-loading')).toBe('false')
+    expect(map.textContent).toBe('')
+    expect(root.querySelector('[data-testid="network-active"]')?.textContent).toBe('18')
+    expect(root.querySelectorAll('[data-testid="network-node-row"]')).toHaveLength(6)
+    expect(root.querySelector('.network-notice')).toBeNull()
+    await vi.advanceTimersByTimeAsync(29_999)
+    expect(mocks.distribution).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(map.textContent).toBe('20')
+  })
+  it('cancels in-flight map requests on source changes, hiding and disposal, ignoring stale results', async () => {
+    const pending: Array<{ signal: AbortSignal; resolve: (data: unknown) => void }> = []
+    mocks.distribution.mockImplementation((_node, { signal }) => new Promise(resolve => pending.push({ signal, resolve })))
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    await mount(7)
+    const map = root.querySelector('[data-testid="distribution"]')!
+    expect(map.getAttribute('data-loading')).toBe('true')
+    props.nodes = ['replacement']; await flush()
+    expect(pending[0].signal.aborted).toBe(true)
+    expect(mocks.distribution).toHaveBeenLastCalledWith('replacement', { signal: pending[1].signal })
+    explorerStore.current = 'https://another.example'; await flush()
+    expect(pending[1].signal.aborted).toBe(true)
+    visibility.mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange')); await flush()
+    expect(pending[2].signal.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(190_000)
+    expect(mocks.distribution).toHaveBeenCalledTimes(3)
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange')); await flush()
+    pending[3].resolve({ total: 12 })
+    pending[0].resolve({ total: 99 })
+    await flush()
+    expect(map.textContent).toBe('12')
+    await vi.advanceTimersByTimeAsync(180_000)
+    app!.unmount(); app = undefined
+    expect(pending[4].signal.aborted).toBe(true)
   })
   it('keeps chain miner counts distinct from data sources and preserves large heights', async () => {
     await mount(20)
@@ -113,6 +175,7 @@ describe('public network status', () => {
     expect(root.querySelector('tbody a')?.getAttribute('href')).toContain('/block/98?')
     expect(mocks.status).toHaveBeenCalledTimes(2)
     expect(mocks.subscribe).toHaveBeenCalledTimes(2)
+    expect(mocks.distribution).toHaveBeenCalledTimes(1)
     expect(mocks.subscribe.mock.calls[1][1].nodes).toHaveLength(6)
     expect(mocks.subscribe.mock.calls[1][1].include_block).toBe(false)
   })

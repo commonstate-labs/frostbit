@@ -3,8 +3,16 @@ package txpool
 import (
 	"dex/lifecycle"
 	"dex/pb"
+	"errors"
 	"fmt"
 	"log"
+	"sync/atomic"
+	"time"
+)
+
+var (
+	lastOracleRejectLogUnix atomic.Int64
+	oracleRejectDropped     atomic.Int64
 )
 
                      
@@ -113,6 +121,20 @@ func (tq *txPoolQueue) handleAddTx(incoming *pb.AnyTx, ip string, onAdded OnTxAd
 	         
 	isNew, err := tq.pool.storeAnyTx(incoming)
 	if err != nil {
+		if errors.Is(err, ErrPendingAdmission) && incoming.GetOracleReportTx() != nil {
+			tq.pool.Logger.Debug("[TxPoolQueue] oracle tx=%s dropped: %v", txID, err)
+			n := oracleRejectDropped.Add(1)
+			nowUnix := time.Now().Unix()
+			prev := lastOracleRejectLogUnix.Load()
+			if nowUnix-prev >= 5 && lastOracleRejectLogUnix.CompareAndSwap(prev, nowUnix) {
+				dropped := oracleRejectDropped.Swap(0)
+				if dropped == 0 {
+					dropped = n
+				}
+				tq.pool.Logger.Warn("[TxPoolQueue] dropped %d stale/invalid oracle report txs in last window (latest: %v)", dropped, err)
+			}
+			return err
+		}
 		tq.pool.Logger.Warn("[TxPoolQueue] tx=%s dropped: store fail: %v", txID, err)
 		return err
 	}

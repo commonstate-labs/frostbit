@@ -298,8 +298,8 @@ describe('documentation navigation', () => {
       history.replaceState(null, '', `/docs_center/${c.docId}`)
       window.dispatchEvent(new PopStateEvent('popstate'))
       for (const [locale, expected, dateText] of [
-        ['zh', c.zh, '文档更新于 2026-11-22'],
-        ['en', c.en, 'Documentation updated 2026-11-22'],
+        ['zh', c.zh, '文档更新于 2026-12-27'],
+        ['en', c.en, 'Documentation updated 2026-12-27'],
       ] as const) {
         i18n.global.locale.value = locale
         await flush()

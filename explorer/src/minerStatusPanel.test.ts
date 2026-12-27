@@ -6,11 +6,12 @@ import MinerStatusPanel from './components/MinerStatusPanel.vue'
 import { explorerStore } from './explorerStore'
 import { formatMinerFB, type MinerLifecycleStatus, type MinerListResponse } from './minerLifecycle'
 
-const mocks = vi.hoisted(() => ({ fetchStatus: vi.fn(), fetchList: vi.fn(), earnings: vi.fn() }))
+const mocks = vi.hoisted(() => ({ fetchStatus: vi.fn(), fetchList: vi.fn(), earnings: vi.fn(), distribution: vi.fn() }))
 vi.mock('./minerLifecycle', async original => ({
   ...(await original<object>()),
   fetchMinerLifecycle: mocks.fetchStatus,
   fetchMinerList: mocks.fetchList,
+  fetchMinerDistribution: mocks.distribution,
 }))
 vi.mock('./minerEarnings', async original => ({ ...(await original<object>()), fetchMinerEarnings: mocks.earnings }))
 
@@ -62,6 +63,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   mocks.fetchStatus.mockReset(); mocks.fetchStatus.mockResolvedValue(statusFixture())
   mocks.fetchList.mockReset(); mocks.fetchList.mockResolvedValue(listFixture())
+  mocks.distribution.mockReset()
   mocks.earnings.mockReset(); mocks.earnings.mockRejectedValue(new Error('Index not ready'))
   explorerStore.current = ''
 })
@@ -123,6 +125,7 @@ describe('miners directory and detail panel', () => {
     window.dispatchEvent(new Event('hashchange')); await flush()
     expect(window.location.pathname).toBe('/miner_status')
     expect(mocks.fetchList).toHaveBeenCalledTimes(2)
+    expect(mocks.distribution).not.toHaveBeenCalled()
   })
 
   it('renders custody duties, failed receipt, visibility pause, and invalid sub-route safely', async () => {

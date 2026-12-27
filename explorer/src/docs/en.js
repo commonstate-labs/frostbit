@@ -57,7 +57,7 @@ export const englishDocs = [
       },
       {
         heading: 'Consensus rewards',
-        body: 'Node miners lock stake, run nodes, and participate in consensus. When a block becomes final, the protocol pools its newly issued base reward in FB, determined by block height, with its distributable runtime fees. Roughly half goes to the proposer. The other eligible active miners share the rest equally, with any rounding remainder going to the proposer. If no other miner qualifies, the proposer receives the full amount. See [Token Allocation](#docs_center/token-allocation) for supply caps and emission schedules.',
+        body: 'Node miners lock stake, run nodes, and participate in consensus. When a block becomes final, the protocol pools its newly issued base reward in FB, determined by block height, with its distributable runtime fees. Starting at mainnet #245,000 (previously 50%/50%), 10% goes to the proposer and 90% is shared equally by the other eligible active miners, with any rounding remainder going to the proposer (slashing dividends follow the same rule). If no other miner qualifies, the proposer receives the full amount. See [Token Allocation](#docs_center/token-allocation) for supply caps and emission schedules.',
         bullets: [
           'Rewards go to the miner’s registered reward address. The proposer also receives the 0.01% proposer share of spot trading fees (taker fee minus maker rebate, at least 1 min-unit whenever taker fee > 0) in the assets collected. Miners pay for hardware, bandwidth, and operations, and prolonged downtime can put their stake at risk. [Consensus and block rewards](#docs_center/node-mining-consensus-rewards)',
         ],
@@ -304,6 +304,13 @@ export const englishDocs = [
     sections: [
       {
         heading: 'Check before submitting',
+        images: [
+          {
+            src: '/docs-images/en/spot-order.png',
+            alt: 'Spot order guide: STEP 1 open top Spot / Perp tab, STEP 2 select Spot and pair, STEP 3 choose Limit/Market and BUY/SELL, STEP 4 enter price and size, STEP 5 verify rebate and submit',
+            caption: 'Five-step spot order flow: start from the top Spot / Perp tab, pick pair and side, enter price and size, and verify the +0.04% maker rebate.',
+          },
+        ],
         bullets: [
           'In BTC / ETH.USDT, quantity is BTC and the quoted payment asset is ETH.USDT. Assets from another chain, such as BNB.USDT, are separate balances.',
           'Select buy or sell, enter limit price and quantity, and review notional value, fees, available funds, and the FB runtime fee.',
@@ -321,6 +328,13 @@ export const englishDocs = [
       },
       {
         heading: 'Verify after submission',
+        images: [
+          {
+            src: '/docs-images/en/spot-verify.png',
+            alt: 'Spot verification guide: STEP 1 open top Spot / Perp tab, STEP 2 check order book liquidity, STEP 3 inspect available and frozen balances, STEP 4 switch Open/Filled/All tabs, STEP 5 verify Order ID and TX',
+            caption: 'After submitting, check frozen funds separately from lost balances and reconcile fills in My Orders.',
+          },
+        ],
         bullets: [
           'Use transaction details to check final success or failure, and order details for cumulative fills, remaining quantity, and order state.',
           'If available funds fall without a full fill, inspect frozen order funds. Do not place another order simply to refresh the display.',
@@ -342,6 +356,13 @@ export const englishDocs = [
     sections: [
       {
         heading: 'Orders and reservations',
+        images: [
+          {
+            src: '/docs-images/en/futures-order.png',
+            alt: 'Perpetual order guide: STEP 1 open top Spot / Perp tab, STEP 2 select Perpetual and BTC / ETH.DAI, STEP 3 pick BUY/SELL, STEP 4 enter price, size, and leverage, STEP 5 submit after checking margin',
+            caption: 'Five-step perpetual order flow: start from the top Spot / Perp tab, select Perpetual, set side, price, size, and leverage.',
+          },
+        ],
         bullets: [
           'Choose the pair and BUY / SELL direction, enter price, quantity, and leverage, and review available quote-asset margin and all fees.',
           'Unfilled opening orders reserve frozen funds; executed portions fund position margin. Cancelling a remaining order does not close the position created by its fills.',
@@ -358,6 +379,13 @@ export const englishDocs = [
       },
       {
         heading: 'Closing and partial execution',
+        images: [
+          {
+            src: '/docs-images/en/futures-positions.png',
+            alt: 'Perpetual positions and orders guide: STEP 1 open top Spot / Perp tab, STEP 2 switch to Perpetual, STEP 3 separate available margin and frozen orders, STEP 4 Open and Closed tabs, STEP 5 My Orders tab',
+            caption: 'Track open positions, closed PnL, and unfilled opening orders separately.',
+          },
+        ],
         bullets: [
           'The current position-card “Close” action submits a market close for the entire remaining position. “Close All” submits requests for multiple positions in sequence; it does not guarantee simultaneous or equal-price execution.',
           'If a request to close 0.01 BTC only fills 0.004 BTC, inspect the remaining 0.006 BTC position and order. A submitted close request does not prove the position is zero.',
@@ -379,7 +407,16 @@ export const englishDocs = [
       { name: 'Miner focus', value: 'Watch periodic funding application, liquidation work, and block-time impact' },
     ],
     sections: [
-      { heading: 'How it affects a position', bullets: ['The sign of the rate determines which side pays.', 'Settlement is based on open position size and the applicable rate.', 'Pending funding affects effective margin only after the protocol-defined settlement logic.'] },
+      {
+        heading: 'How it affects a position',
+        images: [
+          {
+            src: '/docs-images/en/futures-funding.png',
+            alt: 'Funding rate full-page guide: STEP 1 open top Spot / Perp tab, STEP 2 mark vs spot price, STEP 3 last settled rate and height, STEP 4 predicted next rate and height, STEP 5 insurance fund',
+            caption: 'Perpetual funding metrics bar (full page): start from the top Spot / Perp tab; mark-to-spot divergence drives periodic funding (default 10 blocks).',
+          },
+        ],
+        bullets: ['The sign of the rate determines which side pays.', 'Settlement is based on open position size and the applicable rate.', 'Pending funding affects effective margin only after the protocol-defined settlement logic.'] },
       { heading: 'Display versus settlement', body: 'The page may show an estimate for the current window. Use settled funding and position details for the authoritative amount.' },
     ],
   },
@@ -395,7 +432,16 @@ export const englishDocs = [
       { name: 'Miner action', value: 'Watch liquidation hooks, insurance-fund accounting, and conservation audits' },
     ],
     sections: [
-      { heading: 'Warning signals', bullets: ['Mark price approaches the liquidation price.', 'Margin ratio deteriorates or available margin becomes small.', 'Large pending funding or fast market movement increases risk.'] },
+      {
+        heading: 'Warning signals',
+        images: [
+          {
+            src: '/docs-images/en/futures-risk.png',
+            alt: 'Liquidation risk guide: STEP 1 open top Spot / Perp tab, STEP 2 monitor mark price, STEP 3 watch insurance fund and ADL cap, STEP 4 manage leverage, STEP 5 review Closed positions for ADL profit',
+            caption: 'Key liquidation and ADL indicators: track mark price, insurance fund, and leverage before reaching the threshold.',
+          },
+        ],
+        bullets: ['Mark price approaches the liquidation price.', 'Margin ratio deteriorates or available margin becomes small.', 'Large pending funding or fast market movement increases risk.'] },
       { heading: 'Risk reduction', body: 'Reduce position size, add margin when supported, or close the position before the risk threshold is reached. Liquidation can execute across multiple price levels.' },
       {
         heading: 'Insurance-covered deleveraging and ADL',
@@ -420,7 +466,22 @@ export const englishDocs = [
       { name: 'Important', value: 'Actual execution and final receipts take precedence over estimates' },
     ],
     sections: [
-      { heading: 'User verification', body: 'The final fee is determined from actual fills, not only from the submitted order. Use transaction, trade, fee, and referral history to verify every charge, discount, and rebate.' },
+      {
+        heading: 'User verification',
+        images: [
+          {
+            src: '/docs-images/en/fees-referral.png',
+            alt: 'Referral and fee history guide: STEP 1 open top Account tab, STEP 2 copy invite link for 20% rebate, STEP 3 bind referrer for 10% discount, STEP 4 inspect fee and rebate tabs',
+            caption: 'Open the top Account tab to manage invite links and verify actual fill fees and rebates.',
+          },
+          {
+            src: '/docs-images/en/futures-fee-detail.png',
+            alt: 'Perpetual fee breakdown: under Spot / Perp → Perpetual expand Fee Details to verify runtime fee, taker 0.05%, maker rebate +0.03%, and referral split',
+            caption: 'Expand Fee Details inside Spot / Perp → Perpetual to verify runtime fees, maker rebates, and referral splits.',
+          },
+        ],
+        body: 'The final fee is determined from actual fills, not only from the submitted order. Use transaction, trade, fee, and referral history to verify every charge, discount, and rebate.',
+      },
     ],
   },
   {
@@ -448,6 +509,13 @@ export const englishDocs = [
       },
       {
         heading: 'BTC: obtain the current address before paying',
+        images: [
+          {
+            src: '/docs-images/en/deposit-btc.png',
+            alt: 'BTC deposit full-page guide: STEP 1 open top Bridge tab, STEP 2 select Deposit, STEP 3 pick BTC, STEP 4 verify DEX receiver address, STEP 5 fetch dedicated BTC deposit address before sending, STEP 6 optional FB gas top-up',
+            caption: 'Full BTC deposit page: open Bridge → Deposit, pick BTC, and verify your 0x receiver before fetching the deposit address (wait if policy loading / FROST result unavailable appears).',
+          },
+        ],
         bullets: [
           'Select BTC, enter the DEX recipient, and click “Get Deposit Address”. Send to the complete BTC address returned for this request, not the displayed Vault public key or an old address.',
           'If the page confirms a registered watch, review its expiry and allow confirmation time so the transaction is mined before expiry. The operator verifies the UTXO, submits the DEX credit request, pays its fees, and locks its bond automatically. The submitter reward belongs to the operator, not the BTC payer.',
@@ -458,6 +526,13 @@ export const englishDocs = [
       },
       {
         heading: 'Account chains: use the contract deposit action',
+        images: [
+          {
+            src: '/docs-images/en/deposit-account.png',
+            alt: 'Account-chain deposit full-page guide: STEP 1 open top Bridge tab, STEP 2 select Deposit, STEP 3 pick asset or contract address, STEP 4 verify DEX receiver, STEP 5 connect wallet and deposit via contract, STEP 6 expand manual fallback',
+            caption: 'Full account-chain deposit page: open Bridge → Deposit and never transfer directly to a Vault.',
+          },
+        ],
         bullets: [
           'For Ethereum, BNB Chain, Base, Arbitrum, or TRON, select source network and asset. For a token outside the catalog, choose Contract Address and enter the exact contract, then click “Prepare safe deposit”.',
           'Enter the quantity and select the external wallet. For contract tokens, connect and identify the token first; verify symbol, decimals, and raw amount. Restore metadata reads and review changes rather than guessing 8 or 18 decimals.',
@@ -520,6 +595,18 @@ export const englishDocs = [
       },
       {
         heading: 'Step 1: DEX request and signing',
+        images: [
+          {
+            src: '/docs-images/en/withdraw-step1.png',
+            alt: 'Full-page withdrawal guide: STEP 1 open top Bridge tab, STEP 2 switch to Withdraw, STEP 3 pick asset, STEP 4 check balance, STEP 5 enter fixed destination, STEP 6 enter amount and reward, STEP 7 submit request, STEP 8 claim after SIGNED, STEP 9 resume by ID',
+            caption: 'Complete withdrawal page (click to zoom): open Bridge → Withdraw for Step 1 request, Step 2 external claim, and Resume a withdrawal.',
+          },
+          {
+            src: '/docs-images/en/withdraw-monitor.png',
+            alt: 'Withdrawal monitor full-page guide: STEP 1 open top Withdrawals tab, STEP 2 filter by chain or refresh, STEP 3 QUEUED batching, STEP 4 SIGNING jobs, STEP 5 DEX signed requests requiring external claim or broadcast',
+            caption: 'Open the top Withdrawals tab to track queue and signing progress. DEX signed does not prove external delivery.',
+          },
+        ],
         bullets: [
           'Wait for final execution of the DEX request. Success deducts the requested amount and creates the withdrawal record. Keep both its DEX transaction ID and withdrawal ID.',
           'QUEUED means waiting. If the request needs an active Vault, balance, or BTC UTXOs, inspect the withdrawal monitor for the reason and progress.',
@@ -581,6 +668,13 @@ export const englishDocs = [
     sections: [
       {
         heading: 'What is a vault?',
+        images: [
+          {
+            src: '/docs-images/en/vault-overview.png',
+            alt: 'Vault DKG full-page overview: STEP 1 open top Vault DKG tab, STEP 2 pick a chain vault, STEP 3 review vault funds and inflows, STEP 4 view DKG lifecycle diagram',
+            caption: 'Open the top Vault DKG tab to inspect active vaults across all six chains, real balances, and DKG stages.',
+          },
+        ],
         bullets: [
           'BTC vaults use a Taproot script to verify the operator and Guardian signatures. The vault contracts on Ethereum, BNB Chain, Base, Arbitrum, and TRON verify each signature separately.',
           'Real assets from deposits enter a vault. The DEX records the corresponding cross-chain balance only after deposit finalization, and later pays withdrawals from an eligible vault.',
@@ -590,6 +684,13 @@ export const englishDocs = [
       },
       {
         heading: 'Operator committee and Guardian responsibilities',
+        images: [
+          {
+            src: '/docs-images/en/vault-keys.png',
+            alt: 'Vault dual-signature full-page guide: STEP 1 open top Vault DKG tab, STEP 2 select BTC Vault #0, STEP 3 operator committee threshold public key, STEP 4 fixed Guardian public key, STEP 5 View details links to original requests',
+            caption: 'Full vault details page (click to zoom): both the operator committee threshold key and fixed Guardian key must authorize withdrawals and handovers.',
+          },
+        ],
         body: 'Operator committee members each hold one key share and combine enough shares to produce the operator signature. The fixed Guardian independently verifies and signs the same request with a separate key. Withdrawals and handovers require both authorizations. See Protocol → Vault DKG for both public keys.',
       },
       {
@@ -643,6 +744,18 @@ export const englishDocs = [
     sections: [
       {
         heading: 'Read the stage before acting',
+        images: [
+          {
+            src: '/docs-images/en/bridge-history.png',
+            alt: 'Bridge history full-page guide: STEP 1 open top Bridge tab, STEP 2 switch to History, STEP 3 refresh status, STEP 4 inspect ID, height, and SUCCEED state, STEP 5 paginate records',
+            caption: 'Open Bridge → History to check your wallet’s deposit and withdrawal records.',
+          },
+          {
+            src: '/docs-images/en/recharge-track.png',
+            alt: 'Recharge witness tracking full-page guide: STEP 1 open top Witness tab, STEP 2 filter by chain and status, STEP 3 expand a row, STEP 4 review the 4-stage evidence trail, STEP 5 copy external tx hash',
+            caption: 'Open the top Witness tab and expand any request to follow submission, voting, challenge window, and finalization.',
+          },
+        ],
         body: '| Display | Meaning | Next step |\n| --- | --- | --- |\n| External deposit complete / event found | Payment or evidence is available; DEX credit is not yet guaranteed | Confirm a witness request exists and inspect it |\n| Selection / voting / challenge window | Deposit verification continues | Check deadline height and disputes |\n| RECHARGE_FINALIZED | Final DEX credit | Reconcile account and asset activity |\n| QUEUED / SIGNING | DEX withdrawal queue or signing | Check Vault, planning, or signing progress |\n| SIGNED | A signed withdrawal result exists | Claim on the account chain; check BTC broadcast and confirmations |\n| External unchecked / RPC unavailable | Execution evidence is unavailable | Connect the correct wallet and retain the original hash |\n| External unclaimed / pending | Completion has not been observed | Check whether another device submitted it before retrying |\n| Vault confirms successful execution | The contract confirms execution of this request | Inspect the external record and fixed recipient |\n| CANCELLED | DEX cancellation succeeded | Check the refund; do not claim |',
       },
       {
@@ -655,6 +768,13 @@ export const englishDocs = [
       },
       {
         heading: 'Find original requests and BTC outputs by Vault',
+        images: [
+          {
+            src: '/docs-images/en/btc-utxos.png',
+            alt: 'BTC vault UTXO full-page guide: STEP 1 open top Vault DKG tab, STEP 2 select BTC vault #0, STEP 3 review DEX registered unspent UTXOs, STEP 4 expand Outpoint for txid:vout',
+            caption: 'Open Vault DKG → BTC Vault #0 and expand Outpoint to inspect the exact txid:vout.',
+          },
+        ],
         bullets: [
           'In Protocol → Vault DKG, select the network and Vault, then expand Vault Requests. Choose View details under Witness Requests or Withdraw Requests to open the original DEX request in a new tab with the selected miner node.',
           'For a BTC Vault, DEX registered UTXOs shows custody addresses, amounts, sources, and reservation status. Expand Outpoint for txid:vout. Copy an address or open it in mempool.space where the network supports a link.',
@@ -918,7 +1038,17 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
         'When a deposit finishes without arbitration, settlement distributes its prepaid witness fee and releases this case’s duties and reservations; it does not slash witnesses.',
       ] },
       { heading: 'Challenges' },
-      { heading: 'Funding and admission', level: 3, bullets: [
+      {
+        heading: 'Funding and admission',
+        level: 3,
+        images: [
+          {
+            src: '/docs-images/en/recharge-arbitration.png',
+            alt: 'Deposit challenge and arbitration full-page guide: STEP 1 open top Witness tab, STEP 2 witness roster overview, STEP 3 expand arbitration rules, STEP 4 compare rejected and completed vote counts',
+            caption: 'Open the top Witness tab and expand Arbitration Rules to review the three ordinary rounds, four-member final court, and vote outcomes.',
+          },
+        ],
+        bullets: [
         'Contribute only while the deposit remains in its public challenge period and the case is still fundraising. An admitted case cannot accept more contributions, and a finalized deposit cannot be challenged again.',
         'Find the request in its public challenge window under Deposit Witness, connect the DEX wallet, and review the contribution amount. The challenge button refreshes the quote and submits a contribution with a built-in reason; it has no custom reason or evidence-attachment field. Check the debit before signing and retain verifiable external evidence separately.',
         'The threshold is max(10 FB, 10% of this case’s original witness reserves), using the frozen original-stage snapshot rather than later registration stake changes. Follow the original request to verify the contribution transaction and challenge state.',
@@ -1179,8 +1309,8 @@ MINER_ENDPOINT='YOUR_PUBLIC_IPV4:19000'
     title: 'Consensus, Blocks, and Rewards',
     summary: 'An active miner participates in consensus and proposes a block when eligible. Not producing a recent block is not itself a failure; continuous correct participation is what matters.',
     params: [
-      { name: 'Producer share', value: 'Currently 50% of the block reward goes to that block producer' },
-      { name: 'Active-miner share', value: 'The remaining 50% is shared equally by other active miners' },
+      { name: 'Producer share', value: '10% of the block reward (plus distributable runtime fees) and any rounding remainder go to the block producer (effective at mainnet #245,000; previously 50%)' },
+      { name: 'Active-miner share', value: 'The remaining 90% is shared equally by other active miners (effective at mainnet #245,000; previously 50%; slashing dividends follow the same rule)' },
       { name: 'Source of truth', value: 'Use on-chain block reward records and account activity' },
     ],
     sections: [

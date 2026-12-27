@@ -102,7 +102,7 @@ func isExplorerSPARoute(p string) bool {
 	}
 	switch first {
 	case "bridge":
-		return len(segs) == 2 && (segs[0] == "recharge" || segs[0] == "withdraw")
+		return (len(segs) == 1 && segs[0] == "deposit") || (len(segs) == 2 && (segs[0] == "recharge" || segs[0] == "withdraw"))
 	case "dkg":
 		return len(segs) == 2
 	case "search":

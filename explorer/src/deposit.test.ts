@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { encodeBytes32String, Interface, ZeroAddress, toBeHex } from 'ethers'
-import { approveDepositToken, buildDepositIntent, canonicalDepositHash, DEPOSIT_INTERFACE, depositCall, depositRequestFields, readDepositProof, readDepositTokenMetadata, validateDepositReceipt, verifyDepositVault, type DepositIntent } from './deposit'
+import { approveDepositToken, buildDepositIntent, canonicalDepositHash, checkDepositBalances, DEPOSIT_INTERFACE, depositCall, depositRequestFields, readDepositProof, readDepositTokenMetadata, validateDepositReceipt, verifyDepositVault, type DepositIntent } from './deposit'
 import { isCanonicalDexAccountAddress, normalizeDexAccountAddress } from './dexAccountAddress'
 import { claimTronBase58, normalizeClaimAddress } from './withdrawClaim'
 import type { DepositAddressResponse } from './api'
@@ -191,5 +191,27 @@ describe('vault deployment preflight', () => {
     expect(depositCall({ ...v4Intent, token: ZeroAddress })).toMatchObject({ vaultAddress: v4Vault, method: 'depositNative(string)', value: '250' })
     const v4Proof = validateDepositReceipt(v4Intent, hash, { transactionHash: hash, status: '0x1', logs: [depositLog({ emitter: v4Vault, vault: v4Vault, amount: '250' })] })
     expect(depositRequestFields(v4Proof)).toMatchObject({ vaultId: 1, depositProtocol: 2, amount: '250' })
+  })
+})
+
+describe('deposit balance preflight', () => {
+  const erc20 = new Interface(['function balanceOf(address owner) view returns (uint256)'])
+  it('encodes and decodes ERC20 balanceOf for sufficient, insufficient, and malformed responses', async () => {
+    let tokenBal = toBeHex(150n, 32)
+    const request = vi.fn(async ({ method, params }) => {
+      if (method === 'eth_chainId') return '0x1'
+      if (method === 'eth_getBalance') return toBeHex(1000n)
+      if (method === 'eth_call') {
+        expect(params[0]).toEqual({ from: payer, to: token, data: erc20.encodeFunctionData('balanceOf', [payer]) })
+        return tokenBal
+      }
+      throw new Error(`Unexpected ${method}`)
+    })
+    const connection: ExternalWalletConnection = { kind: 'evm', account: payer, provider: { request }, legacy: false }
+    await expect(checkDepositBalances(connection, { chainID: '1', nativeRequiredRaw: 500n, token, tokenRequiredRaw: 150n })).resolves.toBeUndefined()
+    tokenBal = toBeHex(149n, 32)
+    await expect(checkDepositBalances(connection, { chainID: '1', nativeRequiredRaw: 500n, token, tokenRequiredRaw: 150n })).rejects.toThrow('INSUFFICIENT_TOKEN_BALANCE')
+    tokenBal = '0x'
+    await expect(checkDepositBalances(connection, { chainID: '1', nativeRequiredRaw: 0n, token, tokenRequiredRaw: 150n })).rejects.toThrow('Token balance is unavailable')
   })
 })

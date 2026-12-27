@@ -529,6 +529,37 @@ describe('deposit payment recovery', () => {
     props.receiver = ''; await flush()
     expect(button(root, 'Connect external').disabled).toBe(true)
   })
+
+  it('uses minimal pending view and emits open-status without inline polling when compactPending is set', async () => {
+    const opened: string[] = []
+    localStorage.setItem(storageKey, JSON.stringify({
+      intent: { protocol: 2, chain: 'ETH', chainID: '1', dexChainID: '51015', vault: `0x${'22'.repeat(20)}`, vaultID: 7, token: `0x${'00'.repeat(20)}`, receiver, amount: '1000000000000000000' },
+      hash,
+      eventIndex: 2,
+    }))
+    const root = document.createElement('div')
+    app = createApp({ render: () => h(AccountDepositPanel, { info: { vault_id: 7, key_epoch: 0, vault_pubkey: '', deposit_address: '', script_pubkey: '', vault_address: `0x${'22'.repeat(20)}`, dex_chain_id: '51015', evm_chain_id: 1, deposit_version: 2 }, chain: 'ETH', receiver, token: '', amount: '1', node: 'node-1', submittedId: '', compactPending: true, onOpenStatus: (href: string) => opened.push(href) }) })
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en } })); app.mount(root)
+    await flush()
+    expect(mocks.requests).not.toHaveBeenCalled()
+    expect(root.querySelector('[data-testid="compact-pending-deposit"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="deposit-status-page-link"]')?.getAttribute('href')).toBe(`/bridge/deposit?chain=ETH&tx=${hash}&idx=2&node=node-1`)
+    expect(root.querySelector('[data-testid="external-transaction-status"]')).toBeNull()
+    expect(root.querySelector('[data-testid="dex-finality-eta"]')).toBeNull()
+    expect(root.querySelector('[data-testid="dex-stage-hint"]')).toBeNull()
+    expect(root.querySelector('.pending-summary')).toBeNull()
+    expect(root.querySelector<HTMLDetailsElement>('.compact-archive-details')?.open).toBe(false)
+
+                                                                                   
+    localStorage.clear()
+    app.unmount()
+    app = createApp({ render: () => h(AccountDepositPanel, { info: { vault_id: 7, key_epoch: 0, vault_pubkey: '', deposit_address: '', script_pubkey: '', vault_address: `0x${'22'.repeat(20)}`, dex_chain_id: '51015', evm_chain_id: 1, deposit_version: 2 }, chain: 'ETH', receiver, token: '', amount: '1', node: 'node-1', submittedId: '', compactPending: true, onOpenStatus: (href: string) => opened.push(href) }) })
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en } })); app.mount(root)
+    await flush()
+    button(root, 'Connect external').click(); await flush()
+    expect(opened).toEqual([`/bridge/deposit?chain=ETH&tx=${hash}&node=node-1`])
+    expect(mocks.read).not.toHaveBeenCalled()
+  })
 })
 
 describe('inline FB buy + deposit chaining', () => {

@@ -8,6 +8,8 @@ import { fetchDepositAddress, fetchFrostWithdrawAvailability, fetchRechargeRewar
 import { btcBudgetFields, type BTCIsolationPolicy } from '../btcIsolation'
 import { RECHARGE_ECONOMICS_LAUNCH_V1, type AccountInfo, type FrostWithdrawChainAvailability, type RechargeRewardAttribution, type RechargeRewardResponse, type TxRecord, type WithdrawResult, type WitnessRequest } from '../types'
 import { upsertBridgeTask } from '../bridgeTaskStore'
+import { bridgeDepositStatusHref } from '../bridgeRechargeRoute'
+import { navigateTo } from '../route'
 import { evaluateWithdrawRentImpact } from '../rentWarning'
 import { local20WalletActionFeeRaw } from '../local20WalletActions'
 import { fmtAmt, toRawAmt } from '../utils'
@@ -689,6 +691,14 @@ function bridgeIconAsset(tx: BridgeHistoryRecord) {
   return tx.bridge_asset || tx.bridge_chain || ''
 }
 
+function onHistoryRowClick(tx: BridgeHistoryRecord) {
+  if (tx.tx_type === 'WitnessRequest') {
+    navigateTo(bridgeDepositStatusHref({ requestId: tx.tx_id, node: props.node }))
+    return
+  }
+  emit('select-tx', tx.tx_id)
+}
+
 function sameAddress(left?: string, right?: string) {
   return Boolean(left?.trim() && right?.trim() && left.trim().toLowerCase() === right.trim().toLowerCase())
 }
@@ -1118,6 +1128,7 @@ async function submitRecharge() {
         nativeTxHash: proof?.hash || rNativeTxHash.value,
         phase: 'witnessing',
       }, { expectedOwner: owner })
+      navigateTo(bridgeDepositStatusHref({ requestId: String(res.txId), node }))
     }
     rResult.value = t('bridge.depositBroadcast') + (res?.txId ? t('bridge.txIdSuffix', { id: res.txId }) : '')
     rNativeTxHash.value = ''
@@ -1271,6 +1282,7 @@ async function submitWithdraw() {
           <p class="bp-sub">{{ t('bridge.subtitle') }}</p>
         </div>
       </div>
+      <a :href="bridgeDepositStatusHref({ node })" class="refresh-btn bp-status-entry" data-testid="bridge-deposit-status-entry">{{ t('depositStatus.openStatusShort') }}</a>
     </header>
 
     <div class="mode-tabs">
@@ -1382,7 +1394,7 @@ async function submitWithdraw() {
           <button type="button" class="refresh-btn" data-testid="retry-prepare-btn" @click="prepareAccountVault(true)">{{ t('bridge.retryPrepare') }}</button>
         </div>
 
-        <AccountDepositPanel v-if="depositInfo" :info="depositInfo" :chain="rChain" :receiver="depositReceiver" :token="rNativeContract" :amount="rAmount" :node="node" :submitted-id="routedRequestID" :current-height="withdrawCurrentHeight" @proof="receiveDepositProof" @tracked="receiveTrackedDeposit" />
+        <AccountDepositPanel v-if="depositInfo" :info="depositInfo" :chain="rChain" :receiver="depositReceiver" :token="rNativeContract" :amount="rAmount" :node="node" :submitted-id="routedRequestID" :current-height="withdrawCurrentHeight" compact-pending @proof="receiveDepositProof" @tracked="receiveTrackedDeposit" @open-status="navigateTo" />
 
         <div class="recharge-footer">
           <details v-if="depositInfo" class="recharge-advanced" data-testid="recharge-advanced">
@@ -1459,6 +1471,7 @@ async function submitWithdraw() {
           <p class="vault-hint">
             {{ depositInfo.watch_registered ? `${t('bridge.vaultTransferAutoHint', { chain: rChain })} ${t('bridge.btcAutoSummary')}` : t('bridge.vaultTransferHint', { chain: rChain }) }}
           </p>
+          <a :href="bridgeDepositStatusHref({ chain: 'BTC', node })" class="btc-status-link" data-testid="btc-deposit-status-link">{{ t('depositStatus.openStatusPage') }} →</a>
 
           <details class="recharge-advanced nested" data-testid="btc-verify-advanced">
             <summary>{{ t('bridge.btcVerifyAdvancedTitle') }}</summary>
@@ -1658,7 +1671,7 @@ async function submitWithdraw() {
           v-for="tx in historyTxs"
           :key="tx.tx_id"
           class="history-row"
-          @click="emit('select-tx', tx.tx_id)"
+          @click="onHistoryRowClick(tx)"
         >
           <span :class="['dir-pill', bridgeDirClass(tx.tx_type)]">{{ bridgeDirLabel(tx.tx_type) }}</span>
           <code class="mono hist-txid" :data-label="t('bridge.historyLabel.tx')" :title="tx.tx_id">{{ shortHash(tx.tx_id, 8) }}</code>
@@ -1669,11 +1682,12 @@ async function submitWithdraw() {
           </span>
           <code class="mono hist-peer" :data-label="t('bridge.historyLabel.peer')" :title="bridgePeer(tx)">{{ shortHash(bridgePeer(tx), 6) }}</code>
           <span :class="['status-chip', bridgeStatusClass(bridgeDisplayStatus(tx))]">{{ bridgeStatusLabel(bridgeDisplayStatus(tx)) }}</span>
-          <div v-if="tx.tx_type === 'WitnessRequest'" class="history-recharge-reward" @click.stop>
+          <div v-if="tx.tx_type === 'WitnessRequest'" class="history-recharge-reward">
             <p v-if="tx.bridge_gross_amount">{{ t('bridge.rewardGross') }}: {{ formatAssetAmount(tx.bridge_gross_amount, tx.bridge_asset || '') }} {{ assetDisplayLabel(tx.bridge_asset) }}</p>
             <p v-if="rechargeStageHint(tx)" class="history-recharge-stage" data-testid="history-recharge-stage">{{ rechargeStageHint(tx) }}</p>
             <RechargeRewardSummary v-if="tx.bridge_reward" :reward="tx.bridge_reward" />
             <p v-else>{{ rechargeRewardStatus(tx) }}</p>
+            <button type="button" class="refresh-btn history-status-link" data-testid="history-witness-tx-btn" @click.stop="emit('select-tx', tx.tx_id)">{{ t('bridge.viewWitnessRequestTx') }}</button>
           </div>
           <div v-if="tx.tx_type === 'FrostWithdrawRequest' && !isFailedStatus(tx.status)" class="history-actions" @click.stop>
             <button type="button" class="refresh-btn" @click="resumeWithdrawal(tx.tx_id)">{{ historyWithdrawalActionLabel(tx) }}</button>
@@ -1718,7 +1732,8 @@ async function submitWithdraw() {
 @media(max-width:540px){.submitted-summary>div{grid-template-columns:1fr;gap:2px}}
 .saved-withdraw-id{display:block;width:100%;text-align:left;background:transparent;border:0;border-bottom:1px solid rgba(148,163,184,.1);color:#a5b4fc;padding:8px;overflow-wrap:anywhere;cursor:pointer}
 .withdrawal-pager{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:18px;font-size:12px}
-.bp-header { display: flex; align-items: center; margin-bottom: 28px; }
+.bp-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 28px; flex-wrap: wrap; }
+.bp-status-entry { text-decoration: none; white-space: nowrap; }
 .bp-title-group { display: flex; align-items: center; gap: 16px; }
 .icon-orb { width: 48px; height: 48px; border-radius: 14px; display: flex; align-items: center; justify-content: center; }
 .icon-orb.indigo { background: rgba(99,102,241,0.12); border: 1px solid rgba(99,102,241,0.3); color: #818cf8; }
@@ -1827,6 +1842,9 @@ async function submitWithdraw() {
 .copy-btn.green { border-color: rgba(16,185,129,0.4); background: rgba(16,185,129,0.1); color: #34d399; }
 .copy-btn.green:hover { background: rgba(16,185,129,0.2); }
 .vault-hint { font-size: 0.75rem; color: #64748b; margin: 10px 0 0; }
+.btc-status-link { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; color: #7dd3fc; font-size: 0.8rem; font-weight: 600; text-decoration: none; }
+.btc-status-link:hover { text-decoration: underline; }
+.history-status-link { display: inline-flex; margin-top: 6px; text-decoration: none; }
 .derivation-proof { margin-top: 14px; padding: 12px 14px; border-radius: 10px; background: rgba(15,23,42,0.65); border: 1px solid rgba(99,102,241,0.22); color: #94a3b8; }
 .derivation-proof strong { display: block; margin-bottom: 8px; color: #c7d2fe; font-size: 0.78rem; }
 .derivation-proof code { display: block; overflow-wrap: anywhere; color: #a5b4fc; font-size: 0.72rem; line-height: 1.65; }

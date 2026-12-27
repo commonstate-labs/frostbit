@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fetchMinerLifecycle, fetchMinerList, formatMinerVersion, resolveProbationDeadline } from './minerLifecycle'
+import { fetchMinerDistribution, fetchMinerLifecycle, fetchMinerList, formatMinerVersion, resolveProbationDeadline } from './minerLifecycle'
 import { explorerStore } from './explorerStore'
 
 const address = `0x${'12'.repeat(20)}`
@@ -60,6 +60,59 @@ describe('miner lifecycle client', () => {
     expect(result.consistent).toBe(false)
     expect(result.error).toBe(unknown.error)
     expect(result.receipt).toBeUndefined()
+  })
+
+  it('requests just the selected node’s bounded, complete network distribution', async () => {
+    const distribution = { observed_height: '9007199254740993123', total: 3200, unknown: 2, countries: { DE: 3197, JP: 1 } }
+    const controller = new AbortController()
+    fetchMock.mockResolvedValueOnce(Response.json(distribution))
+    expect(await fetchMinerDistribution('node-a:6000', { signal: controller.signal })).toEqual(distribution)
+    expect(fetchMock).toHaveBeenCalledWith('https://explorer.example/api/miner/distribution?node=node-a%3A6000', { signal: controller.signal, cache: 'no-store' })
+    for (const invalid of [
+      { observed_height: 3 }, { observed_height: '0' }, { observed_height: '18446744073709551616' },
+      { total: 3201, unknown: 3 }, { unknown: -1 }, { unknown: 3 },
+      { countries: [] }, { countries: { de: 3198 } }, { countries: { USA: 3198 } }, { countries: { ZZ: 3198 } },
+      { countries: { US: 0, DE: 3198 } }, { countries: { DE: 1.5, US: 3196.5 } },
+    ]) {
+      fetchMock.mockResolvedValueOnce(Response.json({ ...distribution, ...invalid }))
+      await expect(fetchMinerDistribution('node-a')).rejects.toThrow('Invalid miner distribution')
+    }
+    fetchMock.mockResolvedValueOnce(Response.json({ ...distribution, padding: '市'.repeat(350_000) }))
+    await expect(fetchMinerDistribution('node-a')).rejects.toThrow('too large')
+    fetchMock.mockResolvedValueOnce(Response.json(distribution, { status: 503 }))
+    await expect(fetchMinerDistribution('node-a')).rejects.toThrow('503')
+  })
+
+  it('accepts up to 3200 city points and limits the decoded distribution to 1 MiB', async () => {
+    const cities = Array.from({ length: 3200 }, (_, index) => ({
+      country_code: 'DE', city: '市'.repeat(40) + String(index).padStart(8, '0'),
+      lat: 50.5, lon: 12.3, count: 1,
+    }))
+    const data = { observed_height: '100', total: 3200, countries: { DE: 3200 }, unknown: 0, cities }
+    const raw = JSON.stringify(data)
+    const atLimit = raw + ' '.repeat(1024 * 1024 - new TextEncoder().encode(raw).length)
+    fetchMock.mockResolvedValueOnce(new Response(atLimit))
+    expect((await fetchMinerDistribution('node-a')).cities).toHaveLength(3200)
+    fetchMock.mockResolvedValueOnce(new Response(atLimit + ' '))
+    await expect(fetchMinerDistribution('node-a')).rejects.toThrow('too large')
+  })
+
+  it('retains valid countries if city coordinates, names or per-country totals are invalid', async () => {
+    const data = { observed_height: '100', total: 4, countries: { DE: 2, JP: 1 }, unknown: 1 }
+    const point = { country_code: 'DE', city: 'Berlin', lat: 52.5, lon: 13.4, count: 1 }
+    fetchMock.mockResolvedValueOnce(Response.json({ ...data, cities: [point] }))
+    expect((await fetchMinerDistribution('node-a')).cities).toEqual([point])
+    const badCities = [
+      null, {}, [null], Array(5).fill(point), [point, { ...point, city: 'Bonn', count: 2 }],
+      ...[{ city: ' ' }, { city: '市'.repeat(43) }, { city: 'unknown' }, { city: 'Ber\nlin' },
+        { country_code: 'NO' }, { country_code: 'toString' },
+        { lat: 90.1 }, { lat: '1' }, { lon: -180.1 }, { lon: 12.34 }, { lat: 0, lon: 0 },
+        { count: 0 }, { count: 3 }, { count: 0.5 }].map(overrides => [{ ...point, ...overrides }]),
+    ]
+    for (const cities of badCities) {
+      fetchMock.mockResolvedValueOnce(Response.json({ ...data, cities }))
+      expect(await fetchMinerDistribution('node-a')).toEqual(data)
+    }
   })
 
   it('validates miner list responses and forwards filter/cursor parameters', async () => {

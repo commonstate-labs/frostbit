@@ -57,7 +57,7 @@ export const zhDocs = [
       },
       {
         heading: '共识维护奖励',
-        body: '节点矿工锁定质押、维持节点在线并参与共识。区块最终化后，协议将按区块高度增发的基础 FB 奖励和本块可分配的运行手续费合并。约一半给出块者，另一半由其他符合资格的活跃矿工按人数均分，取整余数归出块者。若无其他合格矿工，出块者获得全部。总量上限与释放节奏见 [代币分配](#docs_center/token-allocation)。',
+        body: '节点矿工锁定质押、维持节点在线并参与共识。区块最终化后，协议将按区块高度增发的基础 FB 奖励和本块可分配的运行手续费合并：主网 #245,000 起 10% 给出块者、90% 由其他符合资格的活跃矿工按人数均分（此前为 50%/50%），取整余数归出块者，罚没分红采用相同规则。若无其他合格矿工，出块者获得全部。总量上限与释放节奏见 [代币分配](#docs_center/token-allocation)。',
         bullets: [
           '收益进入矿工绑定的奖励地址。现货成交手续费中 0.01% 矿工份额（吃单费扣除挂单返佣后的余数，吃单费非零时至少 1 最小单位）另按成交资产支付给出块者。矿工还需承担设备、带宽和运维成本，长期离线可能损失质押。[共识、出块与奖励](#docs_center/node-mining-consensus-rewards)',
         ],
@@ -342,6 +342,13 @@ export const zhDocs = [
     sections: [
       {
         heading: '下单前检查',
+        images: [
+          {
+            src: '/docs-images/zh/spot-order.png',
+            alt: '现货下单步骤示意图：STEP 1 切到顶部现货/合约 Tab，STEP 2 选现货并选交易对，STEP 3 选限价/市价与 BUY/SELL，STEP 4 填价格数量，STEP 5 核对返佣并下单',
+            caption: '现货下单五步操作：先从顶部「现货 / 合约」Tab 进入，再选择交易对、方向、价格数量并核对 Maker 返佣（+0.04%）。',
+          },
+        ],
         bullets: [
           'BTC / ETH.USDT 中，BTC 是买卖数量对应的资产，ETH.USDT 是报价和支付资产；BNB.USDT 等其他链资产不能当作同一余额使用。',
           '选择买卖方向，填写限价与数量，核对名义成交额、费用、可用余额和 FB 运行费。',
@@ -359,6 +366,13 @@ export const zhDocs = [
       },
       {
         heading: '提交成功后看哪里',
+        images: [
+          {
+            src: '/docs-images/zh/spot-verify.png',
+            alt: '现货下单后核对示意图：STEP 1 切到顶部现货/合约 Tab，STEP 2 查看盘口流动性，STEP 3 检查可用余额与挂单冻结，STEP 4 切换未成交/已成交/全部，STEP 5 按订单 ID 或下单 TX 核对成交与撤单',
+            caption: '提交后核对路径：冻结余额不等于丢失，撤单与最终成交以「我的订单」记录为准。',
+          },
+        ],
         bullets: [
           '交易详情用于确认请求最终成功或失败；订单详情用于确认累计成交量、剩余量和状态。',
           '余额减少但未全部成交时，先看挂单冻结；不要把冻结当作丢失，也不要通过重复下单尝试刷新。',
@@ -380,6 +394,13 @@ export const zhDocs = [
     sections: [
       {
         heading: '下单与挂单',
+        images: [
+          {
+            src: '/docs-images/zh/futures-order.png',
+            alt: '永续合约下单步骤示意图：STEP 1 切到顶部现货/合约 Tab，STEP 2 选永续合约并选 BTC / ETH.DAI，STEP 3 选 BUY/SELL，STEP 4 填价格、数量与杠杆，STEP 5 核对保证金并提交',
+            caption: '永续下单五步操作：从顶部「现货 / 合约」Tab 切入永续合约，再设方向、价格数量与杠杆并核对可用保证金。',
+          },
+        ],
         bullets: [
           '选择交易对与 BUY / SELL 方向，填写价格、数量和杠杆，核对报价资产可用保证金与全部费用。',
           '未成交的开仓委托占用挂单冻结资金；成交部分进入仓位保证金。撤销剩余挂单不会自动关闭已经成交形成的仓位。',
@@ -396,6 +417,13 @@ export const zhDocs = [
       },
       {
         heading: '平仓、部分成交与剩余仓位',
+        images: [
+          {
+            src: '/docs-images/zh/futures-positions.png',
+            alt: '永续仓位与订单核对示意图：STEP 1 切到顶部现货/合约 Tab，STEP 2 切到永续合约，STEP 3 区分可用保证金与挂单冻结，STEP 4 当前仓位与已平仓，STEP 5 我的订单管理未成交挂单',
+            caption: '仓位与未成交挂单分开查看：撤掉剩余挂单不会自动关闭已开仓位。',
+          },
+        ],
         bullets: [
           '当前仓位卡片的“平仓”按该仓位全部剩余数量提交市价平仓；“一键平仓”对多个仓位依次提交，不保证同一时刻或同一价格全部成交。',
           '例如请求平掉 0.01 BTC，但本次实际只成交 0.004 BTC，应继续检查剩余 0.006 BTC 的仓位与订单。提交平仓不等于仓位已经归零。',
@@ -419,6 +447,13 @@ export const zhDocs = [
     sections: [
       {
         heading: '用户需要知道',
+        images: [
+          {
+            src: '/docs-images/zh/futures-funding.png',
+            alt: '永续资金费率界面示意图：STEP 1 切到顶部现货/合约 Tab，STEP 2 标记价格与现货价格，STEP 3 上次结算费率与高度，STEP 4 预测下次费率与结算高度，STEP 5 保险基金',
+            caption: '永续完整页面资金费率栏：从顶部「现货 / 合约」Tab 进入永续合约，标记与现货偏离驱动费率方向（默认 10 块结算）。',
+          },
+        ],
         bullets: [
           '资金费率不是固定手续费，会随市场偏离程度变化。',
           '持仓跨过结算周期时，资金费率可能改变保证金水平。',
@@ -446,6 +481,13 @@ export const zhDocs = [
     sections: [
       {
         heading: '用户提示',
+        images: [
+          {
+            src: '/docs-images/zh/futures-risk.png',
+            alt: '永续强平风险监控示意图：STEP 1 切到顶部现货/合约 Tab，STEP 2 盯紧标记价格，STEP 3 关注保险基金与 ADL，STEP 4 控制杠杆与维持保证金 0.5%，STEP 5 在已平仓核对 ADL 未兑付利润',
+            caption: '强平与 ADL 风险关键位置：关注标记价格、保险基金与杠杆倍数，及时补保或减仓。',
+          },
+        ],
         bullets: [
           '强平价只是估算风险边界，市场快速变化时可能来不及手动处理。',
           '高杠杆仓位对价格波动更敏感。',
@@ -481,6 +523,18 @@ export const zhDocs = [
     sections: [
       {
         heading: '用户核对',
+        images: [
+          {
+            src: '/docs-images/zh/fees-referral.png',
+            alt: '邀请返佣与手续费明细示意图：STEP 1 切到顶部账户中心 Tab，STEP 2 复制专属邀请链接享 20% 返佣，STEP 3 绑定邀请人享 10% 折扣，STEP 4 切换查看手续费明细与返佣明细',
+            caption: '从顶部「账户中心」Tab 进入管理邀请关系，并逐笔核对实际手续费明细与返佣明细。',
+          },
+          {
+            src: '/docs-images/zh/futures-fee-detail.png',
+            alt: '永续手续费拆分示意图：在现货/合约 → 永续合约展开手续费说明，核对 Runtime fee、Taker 0.05%、Maker 返佣 +0.03% 与邀请拆分',
+            caption: '在「现货 / 合约 → 永续合约」委托框展开「手续费说明」，可逐项核对 Runtime Fee、Maker 返佣与邀请拆分。',
+          },
+        ],
         bullets: [
           '提交前看清预计费用和最终到账数量。',
           '成交后通过订单详情和资产流水确认实际费用。',
@@ -515,6 +569,13 @@ export const zhDocs = [
       },
       {
         heading: 'BTC：先获取当前地址，再付款',
+        images: [
+          {
+            src: '/docs-images/zh/deposit-btc.png',
+            alt: 'BTC 充值完整流程示意图：STEP 1 切到顶部跨链 Tab，STEP 2 选中跨入 Deposit，STEP 3 下拉选择 BTC，STEP 4 核对本链接收地址，STEP 5 获取专属 BTC 充值地址后再转账，STEP 6 可选顺带购入 FB',
+            caption: 'BTC 充值完整页面：从顶部「跨链」Tab 进入「跨入」，选 BTC 并核对 0x 接收地址后再获取专属充值地址（若页面提示规则读取中/FROST result unavailable，请等待确认后再转账）。',
+          },
+        ],
         bullets: [
           '选择 BTC，填写本链接收地址后点击“获取充值地址”；使用本次返回的完整 BTC 地址，不能直接转向页面中的 Vault 公钥或旧地址。',
           '如果页面显示“监听已登记”，核对有效期并预留确认时间，确保交易在到期前上链；监听器确认对应 UTXO 后由 operator 自动发起本链入账请求、支付费用并锁押金，无需手填 TxHash。提交者奖励归 operator，不归 BTC 付款者。',
@@ -525,6 +586,13 @@ export const zhDocs = [
       },
       {
         heading: '账户链：通过充值按钮调用合约',
+        images: [
+          {
+            src: '/docs-images/zh/deposit-account.png',
+            alt: '账户链充值完整流程示意图：STEP 1 切到顶部跨链 Tab，STEP 2 选中跨入 Deposit，STEP 3 选择资产或合约地址，STEP 4 核对本链接收地址，STEP 5 连接外链钱包并合约充值，STEP 6 异常时展开手动兜底申报',
+            caption: '账户链合约充值完整页面：从顶部「跨链」Tab 进入「跨入」，切勿直接向金库普通转账。',
+          },
+        ],
         bullets: [
           'ETH / BNB / Base / Arbitrum / TRON：选择来源链和资产；目录外代币选择“合约地址”并填写准确合约。点击“准备安全充值”。',
           '填写数量，选择对应外链钱包。合约代币先使用“连接外链钱包并识别代币”，核对符号、精度和原始数量；读不到精度或精度变化时，应恢复读取并重新核对，不手工猜 8 位或 18 位。',
@@ -587,6 +655,18 @@ export const zhDocs = [
       },
       {
         heading: '步骤一：DEX 申请与签名',
+        images: [
+          {
+            src: '/docs-images/zh/withdraw-step1.png',
+            alt: '提现完整一图到底示意图：STEP 1 切到顶部跨链 Tab，STEP 2 切到跨出 Withdraw，STEP 3 选资产，STEP 4 核对可提现数量，STEP 5 填目标地址，STEP 6 填金额与广播奖励，STEP 7 提交提现申请，STEP 8 等待 SIGNED 解锁外链领取，STEP 9 凭 ID 继续已有提现',
+            caption: '提现完整页面（一图到底，点击可放大）：从顶部「跨链 → 跨出」完成步骤一申请、步骤二外链领取及「继续已有提现」。',
+          },
+          {
+            src: '/docs-images/zh/withdraw-monitor.png',
+            alt: '提现监控完整页面示意图：STEP 1 切到顶部提现监控 Tab，STEP 2 按链筛选或刷新，STEP 3 待处理 QUEUED，STEP 4 签名任务 SIGNING，STEP 5 DEX 已签名后继续领取或广播',
+            caption: '从顶部「提现监控」Tab 查看队列与签名进度；DEX 已签名不等于外链已到账。',
+          },
+        ],
         bullets: [
           '提交申请后先等 DEX 最终执行成功。成功才扣除申请金额并生成提现记录；保存 DEX 请求交易 ID 与提现 ID。',
           'QUEUED 表示排队；等待可用金库、金库余额或 BTC UTXO 时，查看提现监控中的原因与进度。',
@@ -648,6 +728,13 @@ export const zhDocs = [
     sections: [
       {
         heading: '什么是金库',
+        images: [
+          {
+            src: '/docs-images/zh/vault-overview.png',
+            alt: 'DKG 金库总览完整示意图：STEP 1 切到顶部金库 DKG Tab，STEP 2 左侧选择 6 链金库，STEP 3 查看金库资金余额，STEP 4 查看 DKG 流程可视化',
+            caption: '从顶部「金库 DKG」Tab 进入，查看 6 链活跃金库、实时资产余额与 DKG 状态流转。',
+          },
+        ],
         bullets: [
           'BTC 金库通过 Taproot 脚本校验运营组和守门员两份签名。ETH、BNB、Base、Arbitrum 与 TRON 的金库合约分别校验两方签名。',
           '用户充值的外链真实资产进入金库；充值最终化后，DEX 才记录对应的跨链余额。用户提现时，外链资产再从合适的金库支付到目标地址。',
@@ -657,6 +744,13 @@ export const zhDocs = [
       },
       {
         heading: '运营委员会和守门员各负责什么',
+        images: [
+          {
+            src: '/docs-images/zh/vault-keys.png',
+            alt: '金库双签公钥与请求完整示意图：STEP 1 切到顶部金库 DKG Tab，STEP 2 选中 BTC 金库 #0，STEP 3 当前运营委员会门限公钥，STEP 4 固定守门员 Guardian 公钥，STEP 5 点击查看详情跳转原始请求',
+            caption: '完整金库详情页（点击可放大）：提现和交接需运营委员会门限与固定守门员（Guardian）两方独立授权。',
+          },
+        ],
         body: '运营委员会成员各持一份密钥份额，达到门限后合成运营签名。固定守门员使用独立密钥核验并签署同一请求。两份授权都通过才可执行提现或交接。可在「协议 → 金库 DKG」查看两方公钥。',
       },
       {
@@ -710,6 +804,18 @@ export const zhDocs = [
     sections: [
       {
         heading: '按阶段判断下一步',
+        images: [
+          {
+            src: '/docs-images/zh/bridge-history.png',
+            alt: '跨链历史查询完整示意图：STEP 1 切到顶部跨链 Tab，STEP 2 切到历史 History，STEP 3 点击刷新同步状态，STEP 4 核对请求 ID、高度与 SUCCEED 状态，STEP 5 翻页查询',
+            caption: '从顶部「跨链」Tab 切到「历史」，核对当前钱包的跨入 / 跨出记录与状态。',
+          },
+          {
+            src: '/docs-images/zh/recharge-track.png',
+            alt: '充值见证证据轨迹完整示意图：STEP 1 切到顶部充值见证 Tab，STEP 2 按链与状态筛选，STEP 3 展开单笔充值详情，STEP 4 查看链上证据轨迹 4 阶段，STEP 5 复制原链交易哈希',
+            caption: '从顶部「充值见证」Tab 进入并展开任一请求，查看提交、投票、公示与入账四阶段高度。',
+          },
+        ],
         body: '| 当前显示 | 表示什么 | 下一步 |\n| --- | --- | --- |\n| 外链充值完成 / 已定位充值事件 | 外链付款已完成或凭据已定位，尚不保证本链入账 | 确认见证请求已提交，查看原请求 |\n| 等待抽签 / 投票中 / 公示期 | 充值仍在验证 | 查看截止高度与是否有挑战 |\n| 充值已完成 / RECHARGE_FINALIZED | 本链充值最终入账 | 核对账户与资产流水 |\n| QUEUED / SIGNING | 提现仍在 DEX 排队或签名 | 查看金库、规划或签名进度 |\n| SIGNED | 提现签名已生成 | 账户链继续领取；BTC 检查广播与确认 |\n| 外链状态未检查 / RPC 不可用 | 尚无足够执行证据 | 连接正确钱包并检查，保留原哈希 |\n| 外链待执行 / 处理中 | 尚未观察到完成 | 核对其他设备是否已提交，不重复请求 |\n| 外链 Vault 已确认执行成功 | 目标合约确认该请求已执行 | 查看外链记录与固定收款地址 |\n| CANCELLED | DEX 取消已成功 | 核对本链退款，不再领取 |',
       },
       {
@@ -722,6 +828,13 @@ export const zhDocs = [
       },
       {
         heading: '从金库查看原请求和 BTC 输出',
+        images: [
+          {
+            src: '/docs-images/zh/btc-utxos.png',
+            alt: 'BTC 金库 UTXO 查询完整示意图：STEP 1 切到顶部金库 DKG Tab，STEP 2 左侧选中 BTC 金库 #0，STEP 3 查看 DEX 登记未消费 UTXO，STEP 4 展开 Outpoint 查看完整 txid:vout',
+            caption: '从顶部「金库 DKG」Tab 进入 BTC 金库 #0，展开 Outpoint 查看 txid:vout。',
+          },
+        ],
         bullets: [
           '在「协议 → 金库 DKG」选择网络与金库，展开「金库请求」。在「见证请求」或「提现请求」点击「查看详情」，会在新标签页打开对应请求，并带上当前选择的矿工节点。此处 ID 是 DEX 请求 ID。',
           '选择 BTC 金库后，可在「DEX 登记 UTXO」查看托管地址、金额、来源和占用状态。展开 Outpoint 查看 txid:vout。地址可复制，支持的网络可点地址到 mempool.space 核对外链记录。',
@@ -1029,6 +1142,13 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
       },
       {
         heading: '挑战募资与立案',
+        images: [
+          {
+            src: '/docs-images/zh/recharge-arbitration.png',
+            alt: '充值挑战与仲裁规则完整示意图：STEP 1 切到顶部充值见证 Tab，STEP 2 见证者名册与总质押量，STEP 3 展开三轮普通仲裁与固定四人终审规则，STEP 4 对比拒绝与完成票数',
+            caption: '从顶部「充值见证」Tab 展开「仲裁规则」，查看三轮普通仲裁、四人终审与票数结果。',
+          },
+        ],
         bullets: [
           '仅在充值公示期内发起挑战或给同案的 CHALLENGE_FUNDING 募资补款。资金达标后募资关闭，不能因为案件仍在仲裁就继续追加本金。',
           '在“充值见证”找到公示中的请求，连接本链钱包并查看挑战金额。点击挑战时页面会重新读取本案报价，使用内置理由提交出资交易；当前按钮没有自定义理由或证据附件输入框。签名前核对实际扣款，并自行保留可复核的外链证据。',
@@ -1341,8 +1461,8 @@ MINER_ENDPOINT='YOUR_PUBLIC_IPV4:19000'
     title: '共识、出块与奖励',
     summary: '成为有效矿工后，节点按协议参与共识并在获得资格时提出区块。没有轮到出块不代表故障，关键是持续在线并正确响应。',
     params: [
-      { name: '出块者奖励', value: '当前区块奖励的 50% 分配给该区块出块者' },
-      { name: '活跃矿工奖励', value: '其余 50% 由其他活跃矿工平分' },
+      { name: '出块者奖励', value: '当前区块奖励（含可分配运行费）的 10% 及取整余数归出块者（主网 #245,000 起生效，此前为 50%）' },
+      { name: '活跃矿工奖励', value: '其余 90% 由其他活跃矿工平分（主网 #245,000 起生效，此前为 50%；罚没分红同规则）' },
       { name: '最终结果', value: '以区块奖励记录和账户活动中的链上数据为准' },
     ],
     sections: [

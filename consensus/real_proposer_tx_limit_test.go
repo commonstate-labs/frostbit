@@ -92,6 +92,18 @@ func TestProposalTxPriorityTreatsCertSignAsProtocolTx(t *testing.T) {
 	if got := proposalTxPriority(tx); got != 0 {
 		t.Fatalf("CertSignTx proposal priority = %d, want 0", got)
 	}
+	rep := &pb.AnyTx{Content: &pb.AnyTx_OracleReportTx{OracleReportTx: &pb.OracleReportTx{
+		Base: &pb.BaseMessage{TxId: "oracle-report"},
+	}}}
+	if got := proposalTxPriority(rep); got != 1 {
+		t.Fatalf("OracleReportTx proposal priority = %d, want 1", got)
+	}
+	normal := &pb.AnyTx{Content: &pb.AnyTx_Transaction{Transaction: &pb.Transaction{
+		Base: &pb.BaseMessage{TxId: "normal"},
+	}}}
+	if got := proposalTxPriority(normal); got != 100 {
+		t.Fatalf("Transaction proposal priority = %d, want 100", got)
+	}
 }
 
 func TestRealBlockProposerPrunesV11BeforeActivation(t *testing.T) {

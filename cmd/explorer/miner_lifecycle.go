@@ -59,7 +59,25 @@ type minerListEarningsAvailable struct {
 	Totals         map[string]string `json:"totals"`
 }
 
+type minerListPage struct {
+	ChainID         string             `json:"chain_id"`
+	NodeAddress     string             `json:"node_address"`
+	ObservedHeight  string             `json:"observed_height"`
+	ObservedBlockID string             `json:"observed_block_id"`
+	Consistent      bool               `json:"consistent"`
+	Error           string             `json:"error"`
+	State           string             `json:"state"`
+	HasMore         *bool              `json:"has_more"`
+	ScanTruncated   *bool              `json:"scan_truncated"`
+	NextCursor      string             `json:"next_cursor"`
+	Items           []minerListItemRef `json:"items"`
+	Network         *struct {
+		ProcessedHeight string `json:"processed_height"`
+	} `json:"network"`
+}
+
 type minerListItemRef struct {
+	State    string `json:"state"`
 	Address  string `json:"address"`
 	Endpoint string `json:"endpoint"`
 }
@@ -392,13 +410,12 @@ func (s *server) handleMinerList(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil, 0, 0, &minerListFetchError{status: status, msg: "configured node unavailable"}
 		}
-		var parsed struct {
-			Consistent bool               `json:"consistent"`
-			Error      string             `json:"error"`
-			Items      []minerListItemRef `json:"items"`
-		}
+		var parsed minerListPage
 		ttl := time.Duration(0)
 		if json.Unmarshal(raw, &parsed) == nil && parsed.Consistent && parsed.Error == "" {
+			if len(parsed.Items) > limit {
+				return nil, 0, 0, &minerListFetchError{status: http.StatusBadGateway, msg: "node response exceeds miner page limit"}
+			}
 			raw = s.enrichMinerListPayload(loadCtx, raw, parsed.Items)
 			ttl = minerListCacheTTL
 		}

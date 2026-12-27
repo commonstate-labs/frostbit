@@ -40,6 +40,7 @@ async function mount(hash: string) {
 beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset()
   localStorage.clear()
+  sessionStorage.clear()
   mocks.nodes.mockResolvedValue({ nodes: ['node-1'], count: 1, base_port: 19000 })
   mocks.tx.mockImplementation(async ({ tx_id }) => ({ transaction: { tx_id, tx_type: 'Transaction', status: 'SUCCEED', details: { token_address: FB_ASSET_ID }, value: '1' } }))
   mocks.block.mockResolvedValue({ block: { height: 12, block_hash: 'block-12', block_reward: '1000000000', transactions: [], txs: [] } })
@@ -123,25 +124,67 @@ describe('detail request and subscription budgets', () => {
     expect(mocks.tx).not.toHaveBeenCalled()
   })
 
-  it('offers manual recovery from stale lazy assets without replacing the current detail or URL', async () => {
-    await mount(`#tx/${txID}?node=node-1`)
-    await vi.waitFor(() => expect(root.querySelector('.tx-view')).not.toBeNull())
-    const originalHash = window.location.hash
-    window.dispatchEvent(new Event('vite:preloadError'))
-    await flush()
-    expect(root.querySelector('[role="alert"]')?.textContent).toContain('Reload page')
-    expect(root.querySelector('.tx-view')).not.toBeNull()
-    expect(window.location.hash).toBe(originalHash)
-    expect(mocks.tx).toHaveBeenCalledTimes(1)
-    route('#search')
-    await flush()
-    expect(root.querySelector('.detail-resource-error')).toBeNull()
-    window.dispatchEvent(new Event('vite:preloadError'))
-    await flush()
-    expect(root.querySelector('.detail-resource-error')).toBeNull()
-    const remove = vi.spyOn(window, 'removeEventListener')
-    app!.unmount(); app = undefined
-    expect(remove).toHaveBeenCalledWith('vite:preloadError', expect.any(Function))
-    remove.mockRestore()
+  it('auto-reloads once per window on stale lazy assets across all routes and falls back to manual reload on repeat failure', async () => {
+    const reload = vi.fn()
+    const reloadSpy = vi.spyOn(window.location, 'reload').mockImplementation(reload)
+    try {
+      await mount('#search')
+      const firstEvent = new Event('vite:preloadError', { cancelable: true })
+      window.dispatchEvent(firstEvent)
+      const concurrentEvent = new Event('vite:preloadError', { cancelable: true })
+      window.dispatchEvent(concurrentEvent)
+      await flush()
+      expect(firstEvent.defaultPrevented).toBe(true)
+      expect(concurrentEvent.defaultPrevented).toBe(true)
+      expect(reload).toHaveBeenCalledTimes(1)
+      expect(root.querySelector('.detail-resource-error')).toBeNull()
+      expect(Number(sessionStorage.getItem('dex_explorer_preload_reload_at'))).toBeGreaterThan(0)
+
+                                                                                     
+      app!.unmount(); app = undefined; root.remove()
+      await mount(`#tx/${txID}?node=node-1`)
+      await vi.waitFor(() => expect(root.querySelector('.tx-view')).not.toBeNull())
+      const originalHash = window.location.hash
+      window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
+      await flush()
+      expect(reload).toHaveBeenCalledTimes(1)
+      expect(root.querySelector('[role="alert"]')?.textContent).toContain('Reload page')
+      expect(root.querySelector('.tx-view')).not.toBeNull()
+      expect(window.location.hash).toBe(originalHash)
+      expect(mocks.tx).toHaveBeenCalledTimes(1)
+
+                                                                     
+      route('#search')
+      await flush()
+      expect(root.querySelector('.detail-resource-error')).not.toBeNull()
+
+                                                                         
+      sessionStorage.setItem('dex_explorer_preload_reload_at', String(Date.now() - 16_000))
+      app!.unmount(); app = undefined; root.remove()
+      await mount('#search')
+      window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
+      await flush()
+      expect(reload).toHaveBeenCalledTimes(2)
+
+                                                                                     
+      app!.unmount(); app = undefined; root.remove()
+      const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked') })
+      try {
+        await mount('#search')
+        window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
+        await flush()
+        expect(reload).toHaveBeenCalledTimes(2)
+        expect(root.querySelector('.detail-resource-error')).not.toBeNull()
+      } finally {
+        getItem.mockRestore()
+      }
+
+      const remove = vi.spyOn(window, 'removeEventListener')
+      app!.unmount(); app = undefined
+      expect(remove).toHaveBeenCalledWith('vite:preloadError', expect.any(Function))
+      remove.mockRestore()
+    } finally {
+      reloadSpy.mockRestore()
+    }
   })
 })

@@ -4,6 +4,7 @@ import (
 	"dex/assetid"
 	iface "dex/interfaces"
 	"dex/pb"
+	"dex/protocol"
 	"fmt"
 	"math/big"
 	"testing"
@@ -115,5 +116,62 @@ func TestDistributeSlashedFBOddTotalConservesFunds(t *testing.T) {
 	}
 	if distributed.Cmp(slashedTotal) != 0 {
 		t.Fatalf("distributed total=%s, want %s", distributed, slashedTotal)
+	}
+}
+
+func TestDistributeSlashedFB1090ActivationBoundary(t *testing.T) {
+	const proposer = "proposer"
+	makeExec := func(n int) (*Executor, []string, map[string]struct{}) {
+		miners := []string{proposer}
+		active := map[string]bool{proposer: true}
+		others := make([]string, 0, n)
+		for i := 0; i < n; i++ {
+			addr := fmt.Sprintf("eligible-%02d", i)
+			miners = append(miners, addr)
+			active[addr] = true
+			others = append(others, addr)
+		}
+		slashedAddr := "slashed-00"
+		miners = append(miners, slashedAddr)
+		active[slashedAddr] = true
+		return &Executor{LivenessTracker: &staticActiveLivenessTracker{miners: miners, active: active}}, others, map[string]struct{}{slashedAddr: {}}
+	}
+	bal := func(sv StateView, addr string) int64 {
+		v, _ := new(big.Int).SetString(GetBalance(sv, addr, assetid.FB).Balance, 10)
+		return v.Int64()
+	}
+	cases := []struct {
+		name            string
+		chainID, height uint64
+		others          int
+		total           int64
+		wantP, wantEach int64
+	}{
+		{"prod_pre_244999", protocol.ProductionChainID, 244999, 10, 45, 25, 2},
+		{"prod_at_245000_even", protocol.ProductionChainID, 245000, 4, 45, 5, 10},
+		{"prod_at_245000_rem", protocol.ProductionChainID, 245000, 4, 47, 7, 10},
+		{"prod_at_245000_per_zero", protocol.ProductionChainID, 245000, 10, 11, 11, 0},
+		{"local20_h1", protocol.Local20ChainID, 1, 4, 45, 5, 10},
+		{"dev_51520_iso", 51520, 245000, 10, 45, 25, 2},
+	}
+	for _, tc := range cases {
+		exec, others, slashed := makeExec(tc.others)
+		exec.networkChainID = tc.chainID
+		sv := newMemStateView()
+		exec.distributeSlashedFB(&pb.Block{Header: &pb.BlockHeader{Height: tc.height, Miner: proposer}}, big.NewInt(tc.total), slashed, sv)
+		if got := bal(sv, proposer); got != tc.wantP {
+			t.Fatalf("%s: proposer=%d want %d", tc.name, got, tc.wantP)
+		}
+		sum := tc.wantP
+		for _, a := range others {
+			got := bal(sv, a)
+			if got != tc.wantEach {
+				t.Fatalf("%s: other %s=%d want %d", tc.name, a, got, tc.wantEach)
+			}
+			sum += got
+		}
+		if bal(sv, "slashed-00") != 0 || sum != tc.total {
+			t.Fatalf("%s: conservation failed sum=%d total=%d", tc.name, sum, tc.total)
+		}
 	}
 }

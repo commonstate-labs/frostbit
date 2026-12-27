@@ -367,19 +367,25 @@ export function validateWithdrawResult(result: WithdrawResult): ValidatedWithdra
 }
 
                                                                                     
-export function withdrawalExplorerURL(result: WithdrawResult, hash: string): string {
+const ACCOUNT_TX_EXPLORERS: Record<string, Record<string, string>> = {
+  ETH: { '1': 'https://etherscan.io/tx/', '11155111': 'https://sepolia.etherscan.io/tx/' },
+  BNB: { '56': 'https://bscscan.com/tx/', '97': 'https://testnet.bscscan.org/tx/' },
+  BASE: { '8453': 'https://basescan.org/tx/', '84532': 'https://sepolia.basescan.org/tx/' },
+  ARB: { '42161': 'https://arbiscan.io/tx/', '421614': 'https://sepolia.arbiscan.io/tx/' },
+  TRX: { '728126428': 'https://tronscan.org/#/transaction/', '2494104990': 'https://shasta.tronscan.org/#/transaction/', '3448148188': 'https://nile.tronscan.org/#/transaction/' },
+}
+
+export function externalTxExplorerURL(chain: string, hash: string, opts: { chainId?: string; btcNetwork?: string } = {}): string {
   if (!/^(?:0x)?[a-fA-F0-9]{64}$/.test(hash)) return ''
-  if (result.chain.toUpperCase() === 'BTC') {
-    const base = btcMempoolBaseURL(result.btc_network)
-    return base ? `${base}/tx/${hash}` : ''
+  const upper = chain.toUpperCase()
+  if (upper === 'BTC') {
+    const base = btcMempoolBaseURL(opts.btcNetwork)
+    return base ? `${base}/tx/${hash.replace(/^0x/i, '').toLowerCase()}` : ''
   }
-  const explorers: Record<string, Record<string, string>> = {
-    ETH: { '1': 'https://etherscan.io/tx/', '11155111': 'https://sepolia.etherscan.io/tx/' },
-    BNB: { '56': 'https://bscscan.com/tx/', '97': 'https://testnet.bscscan.com/tx/' },
-    BASE: { '8453': 'https://basescan.org/tx/', '84532': 'https://sepolia.basescan.org/tx/' },
-    ARB: { '42161': 'https://arbiscan.io/tx/', '421614': 'https://sepolia.arbiscan.io/tx/' },
-    TRX: { '728126428': 'https://tronscan.org/#/transaction/', '2494104990': 'https://shasta.tronscan.org/#/transaction/', '3448148188': 'https://nile.tronscan.org/#/transaction/' },
-  }
-  const base = explorers[result.chain.toUpperCase()]?.[result.chain_id || '']
-  return base ? base + (result.chain.toUpperCase() === 'TRX' ? hash.replace(/^0x/, '') : hash) : ''
+  const base = opts.chainId ? ACCOUNT_TX_EXPLORERS[upper]?.[opts.chainId] : ''
+  return base ? base + (upper === 'TRX' ? hash.replace(/^0x/i, '') : hash) : ''
+}
+
+export function withdrawalExplorerURL(result: WithdrawResult, hash: string): string {
+  return externalTxExplorerURL(result.chain, hash, { chainId: result.chain_id, btcNetwork: result.btc_network })
 }

@@ -404,4 +404,31 @@ describe('deposit configuration selection isolation', () => {
     expect(stages[0]?.textContent).toContain('Witnesses scheduled at block #5152 (current #5146, 6 blocks left)')
     expect(root.textContent).toContain(en.bridge.rewardPending)
   })
+
+  it('opens deposit status page on history WitnessRequest row click and opens tx modal from the witness tx button', async () => {
+    const selected: string[] = []
+    mocks.history.mockResolvedValue({
+      total_count: 1,
+      txs: [{ tx_id: 'req-click-1', tx_type: 'WitnessRequest', status: 'SUCCESS', height: 100 }],
+    })
+    mocks.requests.mockResolvedValue([{ request_id: 'req-click-1', native_chain: 'ETH', status: 'RECHARGE_VOTING', amount: '1000', gross_amount: '1000', token_address: 'ETH', receiver_address: mocks.address }])
+    mocks.rewards.mockResolvedValue({ owner: mocks.address, items: [], missing_request_ids: ['req-click-1'] })
+    history.replaceState(null, '', '/bridge')
+    const root = document.createElement('div')
+    app = createApp({ render: () => h(BridgePanel, { node: 'node-1', onSelectTx: (id: string) => selected.push(id) }) })
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en } })); app.mount(root)
+    await flush()
+    Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent?.includes('History'))!.click()
+    await flush()
+
+    const witnessBtn = root.querySelector<HTMLButtonElement>('[data-testid="history-witness-tx-btn"]')!
+    expect(witnessBtn.textContent?.trim()).toBe('View witness request tx')
+    witnessBtn.click(); await flush()
+    expect(selected).toEqual(['req-click-1'])
+    expect(window.location.pathname).toBe('/bridge')
+
+    root.querySelector<HTMLElement>('.history-row')!.click(); await flush()
+    expect(window.location.pathname + window.location.search).toBe('/bridge/deposit?request_id=req-click-1&node=node-1')
+    expect(selected).toEqual(['req-click-1'])
+  })
 })

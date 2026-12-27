@@ -1175,6 +1175,7 @@ function refreshFutures() {
   loading.value = true
   futuresSubscriptionTimeout.restart()
   refreshSubscription('futures', depthParams(), onFuturesPush)
+  void loadOracleStatus(node, true)
   if (currentOracleFeedId.value) void loadOracleFeedHistory(node, currentOracleFeedId.value)
 }
 
@@ -1453,20 +1454,35 @@ const ethDaiToken: TokenInfo = { address: ethDaiGenesis.address, type: 'bridged'
 function oracleBaseTokenInfo(code: string): TokenInfo {
   return { address: code, type: 'oracle', symbol: code, name: code, decimals: 8, metadata: { version: 1, name: code, symbol: code, decimals: 8 } }
 }
+const ORACLE_STATUS_POLL_MS = 10_000
 let oracleStatusController: AbortController | undefined
+let oracleStatusReqSeq = 0
+let oracleStatusInFlightNode = ''
+let lastOracleStatusFetchAt = 0
+const oracleStatusSettled = ref(false)
+let oracleStatusTimer: ReturnType<typeof setInterval> | null = null
 
-async function loadOracleStatus(node: string) {
-  oracleStatusController?.abort()
+async function loadOracleStatus(node: string, force = false) {
   const loadMarkets = Object.prototype.hasOwnProperty.call(api, 'fetchOracleMarkets') ? api.fetchOracleMarkets : undefined
   if (!node || typeof loadMarkets !== 'function') {
+    oracleStatusController?.abort()
+    oracleStatusController = undefined
+    oracleStatusInFlightNode = ''
+    oracleStatusReqSeq++
     oracleMarketsByPair.value = {}
+    oracleStatusSettled.value = Boolean(node)
     return
   }
+  if (!force && oracleStatusController && oracleStatusInFlightNode === node) return
+  oracleStatusController?.abort()
   const controller = new AbortController()
   oracleStatusController = controller
+  oracleStatusInFlightNode = node
+  const seq = ++oracleStatusReqSeq
+  lastOracleStatusFetchAt = Date.now()
   try {
     const mkts = await loadMarkets(node, controller.signal).catch(() => null)
-    if (controller.signal.aborted) return
+    if (controller.signal.aborted || seq !== oracleStatusReqSeq || node !== selectedNode.value) return
     if (mkts && Array.isArray(mkts.markets)) {
       const map: Record<string, OracleMarketView> = {}
       for (const m of mkts.markets) {
@@ -1476,20 +1492,44 @@ async function loadOracleStatus(node: string) {
         }
       }
       oracleMarketsByPair.value = map
-                                                                                                                     
-      const fbDaiPair = `${FB_ASSET_ID}_${ethDaiGenesis.address}`
+                                                                                                                                                    
       const active = mkts.markets.filter(m => m?.pair && !String(m.status || '').includes('DELISTED'))
-      if (active.length > 0 && (!selectedPair.value || selectedPair.value === fbDaiPair)) {
+      if (active.length > 0 && (!selectedPair.value || selectedPair.value.startsWith(`${FB_ASSET_ID}_`))) {
         const preferred = active.find(m => m.base_code === 'BTC') || active[0]
         selectMarket({ pair: preferred.pair, base_token: preferred.base_code, quote_token: preferred.quote_token }, [oracleBaseTokenInfo(preferred.base_code), ethDaiToken])
       }
     }
-  } catch {                                         }
+  } catch {                                         } finally {
+    if (seq === oracleStatusReqSeq) {
+      oracleStatusController = undefined
+      oracleStatusInFlightNode = ''
+      if (!controller.signal.aborted && node === selectedNode.value) oracleStatusSettled.value = true
+    }
+  }
 }
 
-watch(selectedNode, node => { void loadOracleStatus(node) }, { immediate: true })
+watch(selectedNode, (node, prev) => {
+  if (prev && prev !== node) {
+    oracleMarketsByPair.value = {}
+    lastOracleStatusFetchAt = 0
+    oracleStatusSettled.value = false
+  }
+  void loadOracleStatus(node, true)
+}, { immediate: true })
+onMounted(() => {
+  oracleStatusTimer = setInterval(() => {
+    if (document.hidden || !selectedNode.value) return
+    void loadOracleStatus(selectedNode.value, false)
+  }, ORACLE_STATUS_POLL_MS)
+})
 onUnmounted(() => {
+  if (oracleStatusTimer !== null) {
+    clearInterval(oracleStatusTimer)
+    oracleStatusTimer = null
+  }
   oracleStatusController?.abort()
+  oracleStatusController = undefined
+  oracleStatusInFlightNode = ''
   oracleHistoryController?.abort()
 })
 
@@ -1798,6 +1838,9 @@ function handleVisibilityChange() {
     }, VISIBILITY_UNSUB_DELAY_MS)
   } else {
     clearVisibilityTimer()
+    if (selectedNode.value && Date.now() - lastOracleStatusFetchAt >= ORACLE_STATUS_POLL_MS) {
+      void loadOracleStatus(selectedNode.value, false)
+    }
     if (!pausedByVisibility) return
     pausedByVisibility = false
     const node = selectedNode.value
@@ -2502,7 +2545,7 @@ async function executeOrderSubmit() {
       </button>
     </header>
 
-    <MarketDiscovery kind="future" id="future-market-discovery" :auto-select="!restoringPair" v-show="marketDiscoveryOpen" :key="selectedNode" v-model="marketView" :node="selectedNode" :selected-pair="selectedPair" :selected-tokens="marketTokens" :oracle-markets="oracleMarketList"
+    <MarketDiscovery kind="future" id="future-market-discovery" :auto-select="!restoringPair && oracleStatusSettled" v-show="marketDiscoveryOpen" :key="selectedNode" v-model="marketView" :node="selectedNode" :selected-pair="selectedPair" :selected-tokens="marketTokens" :oracle-markets="oracleMarketList"
       @listed="listedAssets = $event" @select="selectMarket">
       <div class="custom-pair-builder">
         <p class="custom-pair-hint">{{ ui('选择已上线的永续市场。v1.1 起已关闭无许可永续建市，新增市场须经链上治理批准。', 'Select a listed perpetual market. Permissionless perpetual market creation is disabled in v1.1; new markets require on-chain governance approval.') }}</p>

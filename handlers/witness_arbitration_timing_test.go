@@ -27,8 +27,12 @@ func TestWitnessConfigReportsExplicitArbitrationTiming(t *testing.T) {
 			Profile   string `json:"arbitration_timing_profile"`
 			Period    uint64 `json:"arbitration_period_blocks"`
 			Threshold uint32 `json:"consensus_threshold"`
+			Voting    uint64 `json:"voting_period_blocks"`
+			Challenge uint64 `json:"challenge_period_blocks"`
+			Depth     uint64 `json:"selection_beacon_depth"`
+			Mix       uint64 `json:"beacon_mix_blocks"`
 		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != http.StatusOK || result.Profile != tc.profile || result.Period != tc.period || result.Threshold != hm.cfg.Witness.ConsensusThreshold {
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != http.StatusOK || result.Profile != tc.profile || result.Period != tc.period || result.Threshold != hm.cfg.Witness.ConsensusThreshold || result.Voting != hm.cfg.Witness.VotingPeriodBlocks || result.Challenge != hm.cfg.Witness.ChallengePeriodBlocks || result.Depth != hm.cfg.Witness.SelectionBeaconDepth || result.Mix != hm.cfg.Witness.BeaconMixBlocks {
 			t.Fatalf("effective timing differs from API: profile=%q period=%d response=%s err=%v", tc.profile, tc.period, rec.Body, err)
 		}
 	}

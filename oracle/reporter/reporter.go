@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -586,6 +587,13 @@ func (r *Reporter) submitTx(ctx context.Context, cur roundCursor, tx *pb.AnyTx) 
 	r.pendingTx = tx
 	r.mu.Unlock()
 	if err := r.cfg.TxSubmitter(ctx, tx); err != nil {
+		if msg := err.Error(); strings.Contains(msg, "stale oracle report") || strings.Contains(msg, "already pending") || strings.Contains(msg, "duplicate oracle report") {
+			r.mu.Lock()
+			if r.pendingTx == tx {
+				r.pendingTx = nil
+			}
+			r.mu.Unlock()
+		}
 		return nil, fmt.Errorf("submit OracleReportTx: %w", err)
 	}
 	r.mu.Lock()

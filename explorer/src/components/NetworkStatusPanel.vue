@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { subscribe, unsubscribe } from '../useWebSocket'
 import { explorerStore } from '../explorerStore'
 import { detailRouteHref } from '../detailRoutes'
-import { fetchMinerLifecycle, type MinerLifecycleStatus } from '../minerLifecycle'
+import { fetchMinerDistribution, fetchMinerLifecycle, type MinerDistribution, type MinerLifecycleStatus } from '../minerLifecycle'
+import MinerDistributionMap from './MinerDistributionMap.vue'
 import type { PublicNodeSummary } from '../types'
 
 const props = defineProps<{ nodes: string[]; loading?: boolean }>()
@@ -26,6 +27,38 @@ let disposed = false
 const trusted = computed(() => status.value?.consistent && !status.value.error && status.value?.network
   && status.value.network.processed_height === status.value.observed_height)
 const accepted = computed(() => status.value?.consistent && !status.value.error ? status.value.observed_height : '—')
+
+                                                                                             
+const distribution = shallowRef<MinerDistribution | null>(null)
+const distributionLoading = ref(false)
+let distributionDue = 0
+watch([() => explorerStore.current, () => props.nodes[0], visible], ([base, node, shown], [lastBase, lastNode], onCleanup) => {
+  if (base !== lastBase || node !== lastNode) {
+    distribution.value = null
+    distributionDue = 0
+  }
+  distributionLoading.value = false
+  if (!node || !shown) return
+  const request = new AbortController()
+  let next: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => {
+    request.abort()
+    clearTimeout(next)
+  })
+  async function refreshDistribution() {
+    distributionLoading.value = true
+    const result = await fetchMinerDistribution(node, { signal: request.signal }).catch(() => null)
+    if (request.signal.aborted) return
+    distribution.value = result
+    distributionLoading.value = false
+    const delay = result ? 180_000 : 30_000
+    distributionDue = Date.now() + delay
+    next = setTimeout(refreshDistribution, delay)
+  }
+  const remaining = distributionDue - Date.now()
+  if (remaining > 0) next = setTimeout(refreshDistribution, remaining)
+  else void refreshDistribution()
+}, { immediate: true, flush: 'sync' })
 
 function onSummary(data: { nodes?: PublicNodeSummary[] } | undefined) {
   if (!visible.value || disposed) return
@@ -120,6 +153,8 @@ onUnmounted(() => { disposed = true; cancelStatus(); unsubscribe('summary', onSu
     <p v-if="error" class="network-notice" role="status">{{ en ? 'Chain metrics unavailable: ' : '链上指标暂不可确认：' }}{{ error }}</p>
     <p v-else-if="status && !trusted" class="network-notice">{{ en ? 'The reference node has not returned matching on-chain miner counts.' : '参考节点尚未返回与观察高度一致的链上矿工人数。' }}</p>
 
+    <MinerDistributionMap class="network-distribution" :distribution="distribution" :loading="distributionLoading || !!(props.loading && !props.nodes.length)" />
+
     <section class="sources-panel">
       <header class="sources-heading"><div><h2>{{ en ? 'Observed nodes' : '观测节点' }}</h2><p>{{ en ? 'These are configured query endpoints, not a directory of every miner. A running process may already have exited mining.' : '这里列出配置的查询节点，并非全网矿工名册。进程仍在运行，也可能已经退出挖矿。' }}</p></div><span class="refresh-note">{{ receivedAt ? `${en ? 'Updated' : '更新于'} ${receivedAt}` : (props.loading ? (en ? 'Loading sources…' : '加载数据源…') : (en ? 'Waiting for observations' : '等待观测数据')) }}</span></header>
       <div class="table-scroll">
@@ -136,9 +171,11 @@ onUnmounted(() => { disposed = true; cancelStatus(); unsubscribe('summary', onSu
 </template>
 
 <style scoped>
+.network-distribution{margin:26px 0}
 .network-status{max-width:1440px;margin:0 auto;padding:30px 32px 38px;color:#e2e8f0}.network-heading,.sources-heading,.source-pagination,.network-footer{display:flex;justify-content:space-between;align-items:center;gap:24px}.eyebrow{font-size:11px;letter-spacing:.15em;font-weight:700;color:#94a3b8}.network-heading h1{font-size:30px;letter-spacing:-.04em;margin:10px 0 8px}.network-heading p,.sources-heading p{color:#94a3b8;font-size:13px;line-height:1.7;margin:0}.console-link{display:flex;gap:24px;align-items:center;border:1px solid #334155;border-radius:10px;padding:11px 16px;font-size:13px;font-weight:650;white-space:nowrap;color:#c7d2fe;background:#101a2c}.network-metrics{display:grid;grid-template-columns:1.35fr 1fr 1fr 1.25fr;gap:14px;margin:26px 0}.metric{min-width:0;display:flex;flex-direction:column;gap:12px;padding:24px;background:#0f1a2c;border:1px solid #243246;border-radius:14px}.metric>span{font-size:12px;color:#94a3b8;font-weight:600}.metric strong{font-size:34px;font-weight:650;letter-spacing:-.04em;color:#f1f5f9;overflow-wrap:anywhere;line-height:1.2}.metric small{font-size:11px;color:#94a3b8;overflow-wrap:anywhere}.main-metric{background:#111f36;border-color:#284160}.main-metric strong{color:#93c5fd}.sources-panel{background:#0f1a2c;border:1px solid #243246;border-radius:16px;overflow:hidden}.sources-heading{padding:22px 24px;border-bottom:1px solid #223047}.sources-heading h2{font-size:17px;margin:0 0 7px;font-weight:650}.sources-heading p{font-size:12px;max-width:740px}.refresh-note{font-size:11px;color:#94a3b8;white-space:nowrap}.table-scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left;font-size:13px;white-space:nowrap}th{font-size:11px;letter-spacing:.02em;font-weight:600;color:#94a3b8;background:#0b1525;padding:14px 24px}td{padding:22px 24px;border-top:1px solid #1f2d42}.endpoint{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}a{color:#a5b4fc;text-decoration:none}a:hover{text-decoration:underline}.response-state{display:inline-flex;align-items:center;gap:7px;color:#94a3b8;font-size:12px}.response-state:before{content:'';width:6px;height:6px;border-radius:100%;background:#a9b5c5}.responding{color:#7cc5aa}.responding:before{background:#53a78b}.unavailable{color:#deb475}.unavailable:before{background:#cf995d}.row-error{display:block;font-size:10px;white-space:normal;max-width:210px;color:#deb475;margin-top:6px}.source-pagination{padding:16px 24px;border-top:1px solid #223047;color:#94a3b8;font-size:11px}.source-pagination>div{display:flex;align-items:center;gap:16px}.source-pagination button{border:1px solid #334155;background:#0f1a2c;padding:6px 11px;border-radius:6px;color:#cbd5e1;font-size:12px;cursor:pointer}.source-pagination button:disabled{opacity:.4;cursor:default}.empty-sources{padding:50px 24px;text-align:center;color:#7e8b9e}.network-notice{padding:12px 16px;border:1px solid #76552f;background:#251e16;border-radius:10px;font-size:12px;color:#e6c48c}.network-footer{font-size:12px;padding:20px 3px;color:#94a3b8}.network-footer a{white-space:nowrap}@media(max-width:1000px){.network-metrics{grid-template-columns:repeat(2,1fr)}.sources-heading{align-items:flex-start}.refresh-note{display:none}}
 @media(max-width:768px){
   .network-status{padding:10px 10px 14px;box-sizing:border-box}
+  .network-distribution{margin:10px 0}
   .network-heading{align-items:center;gap:8px}
   .network-heading .eyebrow,.network-heading p{display:none}
   .network-heading h1{font-size:18px;margin:0;line-height:1.2}

@@ -15,8 +15,8 @@ const makeT = (messages: typeof en) => (key: string) => {
 }
 
 describe('pageTitle', () => {
-  it('resolves initial tab from hash only and defaults to docs_center', () => {
-    expect(DEFAULT_TAB).toBe('docs_center')
+  it('resolves initial tab from hash only and defaults to trading', () => {
+    expect(DEFAULT_TAB).toBe('trading')
     expect(parseTabHash('')).toBeNull()
     expect(parseTabHash('#')).toBeNull()
     expect(parseTabHash('#unknown')).toBeNull()
@@ -34,10 +34,10 @@ describe('pageTitle', () => {
     expect(parseProtocolSectionHash('#protocol/governance')).toBe('governance')
     expect(parseProtocolSectionHash('#protocol/invalid')).toBe('buyback')
 
-    expect(resolveInitialTab('')).toBe('docs_center')
-    expect(resolveInitialTab('#')).toBe('docs_center')
-    expect(resolveInitialTab('#unknown')).toBe('docs_center')
-    expect(resolveInitialTab('#tx/0xabc')).toBe('docs_center')
+    expect(resolveInitialTab('')).toBe('trading')
+    expect(resolveInitialTab('#')).toBe('trading')
+    expect(resolveInitialTab('#unknown')).toBe('trading')
+    expect(resolveInitialTab('#tx/0xabc')).toBe('trading')
     expect(resolveInitialTab('#assets')).toBe('assets')
     expect(resolveInitialTab('#docs_center/wallet-setup')).toBe('docs_center')
     expect(resolveInitialTab('#bridge/withdraw/FB')).toBe('bridge')
@@ -66,6 +66,8 @@ describe('pageTitle', () => {
     expect(formatPageTitle({ tab: 'protocol', tradingSubTab: 'spot', protocolSection: 'governance', detailRoute: null, locale: 'zh', t: makeT(zh) })).toBe('链上治理 · FrostBit')
     expect(formatPageTitle({ tab: 'docs_center', tradingSubTab: 'spot', detailRoute: null, locale: 'zh', t: makeT(zh) })).toBe('文档中心 · FrostBit')
     expect(formatPageTitle({ tab: 'docs_center', tradingSubTab: 'spot', detailRoute: null, docTitle: 'Wallet Setup & Connection', locale: 'en', t: makeT(en) })).toBe('Wallet Setup & Connection · Docs · FrostBit')
+    expect(formatPageTitle({ tab: 'bridge', tradingSubTab: 'spot', detailRoute: null, depositStatus: true, locale: 'zh', t: makeT(zh) })).toBe('充值状态 · FrostBit')
+    expect(formatPageTitle({ tab: 'bridge', tradingSubTab: 'spot', detailRoute: null, depositStatus: true, locale: 'en', t: makeT(en) })).toBe('Deposit Status · FrostBit')
     expect(formatPageTitle({ tab: 'docs_center', tradingSubTab: 'spot', detailRoute: null, docTitle: '钱包与连接', locale: 'zh', t: makeT(zh) })).toBe('钱包与连接 · 文档中心 · FrostBit')
   })
 

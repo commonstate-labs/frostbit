@@ -525,4 +525,38 @@ func TestReporterEndToEndSecp256k1AndPQ1Miners(t *testing.T) {
 			t.Fatalf("expired prefetch cache must not submit, got tx=%v err=%v", tx, err)
 		}
 	})
+
+	t.Run("stale or already pending submit clears pendingTx", func(t *testing.T) {
+		km := utils.NewKeyManager()
+		if err := km.InitKeyRandom(); err != nil {
+			t.Fatal(err)
+		}
+		for _, errMsg := range []string{"stale oracle report round 1 < expected 2", "oracle report round already pending", "duplicate oracle report"} {
+			var subCalls int
+			rep, err := NewReporter(Config{
+				SnapshotProvider: func(_ context.Context) (*RegistrySnapshot, error) { return nil, nil },
+				TxSubmitter: func(_ context.Context, _ *pb.AnyTx) error {
+					subCalls++
+					return fmt.Errorf("%s", errMsg)
+				},
+				Signer:  NewSecp256k1Signer(km.GetAddress(), km),
+				Fetcher: fetch.NewFetcher(fetch.Config{AllowInsecureTestEndpoints: true}),
+				Sandbox: sb,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cur := roundCursor{configVersion: 1, interval: 1, round: 99}
+			tx := &pb.AnyTx{Content: &pb.AnyTx_OracleReportTx{OracleReportTx: &pb.OracleReportTx{Round: 99}}}
+			if _, err := rep.submitTx(ctx, cur, tx); err == nil {
+				t.Fatalf("expected error for %q", errMsg)
+			}
+			rep.mu.Lock()
+			rem := rep.pendingTx
+			rep.mu.Unlock()
+			if rem != nil || subCalls != 1 {
+				t.Fatalf("err=%q must clear pendingTx, rem=%v calls=%d", errMsg, rem, subCalls)
+			}
+		}
+	})
 }

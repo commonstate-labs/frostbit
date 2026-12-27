@@ -330,7 +330,7 @@ func explorerBudgetForRoute(path string) explorerRouteBudget {
 		"/api/witness/requests", "/api/witness/rewards", "/api/witness/history", "/api/witness/history/detail", "/api/witness/my_requests", "/api/witness/list",
 		"/api/frost/dkg/list", "/api/frost/dkg/progress", "/api/frost/vault/list", "/api/frost/vault/activity", "/api/frost/vault/utxos",
 		"/api/frost/vault/migration/detail", "/api/frost/vault/migration/download",
-		"/api/user/activity", "/api/miner/list", "/api/miner/earnings", "/api/cert/summary", "/api/referral/rebates",
+		"/api/user/activity", "/api/miner/list", "/api/miner/distribution", "/api/miner/earnings", "/api/cert/summary", "/api/referral/rebates",
 		"/api/tokens", "/api/token/holders":
 		return heavy
 	case "/api/wallet/submittx", "/api/session/submittx":

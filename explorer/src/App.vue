@@ -21,6 +21,7 @@ const Local20WalletConnector = defineAsyncComponent(() => import('./components/L
 const MyAssetsPanel = defineAsyncComponent(() => import('./components/MyAssetsPanel.vue'))
 const WitnessMinerPanel = defineAsyncComponent(() => import('./components/WitnessMinerPanel.vue'))
 const BridgePanel = defineAsyncComponent(() => import('./components/BridgePanel.vue'))
+const DepositStatusPage = defineAsyncComponent(() => import('./components/DepositStatusPage.vue'))
 const TokenPanel = defineAsyncComponent(() => import('./components/TokenPanel.vue'))
 const DocsCenterPanel = defineAsyncComponent(() => import('./components/DocsCenterPanel.vue'))
 const BuybackOraclePanel = defineAsyncComponent(() => import('./components/BuybackOraclePanel.vue'))
@@ -38,7 +39,7 @@ import { parseDetailRoute, setDetailNodeContext, recordRouteTrail, resolveDetail
 import { currentRoutePath, handleSpaLinkClick, migrateLegacyHashRoute, navigateTo, onRouteChange } from './route'
 import { DEFAULT_TAB, VALID_TABS, formatPageTitle, parseProtocolSectionHash, parseTabHash, resolveHtmlLang, resolveInitialTab, type AppTab, type ProtocolSection } from './pageTitle'
 import { txModal, openTxModal, closeTxModal, handleTxLinkClick } from './txModal'
-import { readBridgeAssetRoute } from './bridgeRechargeRoute'
+import { isBridgeDepositStatusRoute, parseDepositStatusQuery, readBridgeAssetRoute, type DepositStatusQuery } from './bridgeRechargeRoute'
 import { parseCampaignRoute } from './campaigns'
 import { useMessageHistory } from './userMessageHistory'
 
@@ -67,16 +68,36 @@ if (typeof window !== 'undefined') migrateLegacyHashRoute(window)
 const initialRoutePath = typeof window !== 'undefined' ? currentRoutePath() : '/'
 const activeTab = ref<TabType>(resolveInitialTab(initialRoutePath))
 const bridgeRoute = ref(readBridgeAssetRoute(initialRoutePath))
+const depositStatusQuery = ref<DepositStatusQuery | null>(isBridgeDepositStatusRoute(initialRoutePath) ? parseDepositStatusQuery(initialRoutePath) : null)
 const campaignRouteId = ref(parseCampaignRoute(initialRoutePath).campaignId)
 const detailRoute = ref(parseDetailRoute(initialRoutePath))
 const routeTrail = ref<string[]>([])
 const detailBackHash = computed(() => resolveDetailBackHash(routeTrail.value, ''))
+const PRELOAD_RELOAD_KEY = 'dex_explorer_preload_reload_at'
+const PRELOAD_RELOAD_WINDOW_MS = 15_000
 const detailResourceFailed = ref(false)
-function onDetailResourceFailure() {
-  if (parseDetailRoute(currentRoutePath()) || txModal.open) detailResourceFailed.value = true
+let reloadingForPreload = false
+function onDetailResourceFailure(event?: Event) {
+  if (reloadingForPreload) { event?.preventDefault?.(); return }
+  let canReload = false
+  try {
+    const now = Date.now()
+    const last = Number(sessionStorage.getItem(PRELOAD_RELOAD_KEY) || 0)
+    if (!Number.isFinite(last) || last <= 0 || now < last || now - last >= PRELOAD_RELOAD_WINDOW_MS) {
+      sessionStorage.setItem(PRELOAD_RELOAD_KEY, String(now))
+      canReload = true
+    }
+  } catch { canReload = false }
+  if (canReload) {
+    reloadingForPreload = true
+    event?.preventDefault?.()
+    window.location.reload()
+    return
+  }
+  detailResourceFailed.value = true
 }
 function reloadDetail() { window.location.reload() }
-const tradingSubTab = ref<'spot' | 'futures'>('spot')
+const tradingSubTab = ref<'spot' | 'futures'>('futures')
 const protocolSection = ref<ProtocolSection>(parseProtocolSectionHash(initialRoutePath))
 const activeDocTitle = ref('')
 
@@ -169,6 +190,7 @@ function selectTab(tab: TabType) {
   closeTxModal()
   detailRoute.value = null
   bridgeRoute.value = undefined
+  depositStatusQuery.value = null
   if (tab !== 'campaigns') campaignRouteId.value = ''
   if (tab === 'protocol') protocolSection.value = 'buyback'
   activeTab.value = tab
@@ -227,12 +249,9 @@ watch(activeTab, tab => {
     lastHandledRoute = currentRoutePath()
   }
 })
-watch(() => [detailRoute.value, txModal.open] as const, ([route, open]) => {
-  if (!route && !open) detailResourceFailed.value = false
-})
-watch(() => [activeTab.value, tradingSubTab.value, protocolSection.value, detailRoute.value, activeDocTitle.value, locale.value] as const, ([tab, subTab, pSec, route, docTitle, lang]) => {
+watch(() => [activeTab.value, tradingSubTab.value, protocolSection.value, detailRoute.value, depositStatusQuery.value, activeDocTitle.value, locale.value] as const, ([tab, subTab, pSec, route, depStatus, docTitle, lang]) => {
   if (typeof document === 'undefined') return
-  document.title = formatPageTitle({ tab, tradingSubTab: subTab, protocolSection: pSec, detailRoute: route, docTitle, locale: lang, t })
+  document.title = formatPageTitle({ tab, tradingSubTab: subTab, protocolSection: pSec, detailRoute: route, depositStatus: Boolean(depStatus), docTitle, locale: lang, t })
   document.documentElement.lang = resolveHtmlLang(lang)
 }, { immediate: true })
 let lastHandledRoute = ''
@@ -248,6 +267,7 @@ function onRouteUpdate() {
   const bRoute = readBridgeAssetRoute(route)
   if (bRoute && (bRoute.mode !== bridgeRoute.value?.mode || bRoute.assetId !== bridgeRoute.value.assetId)) window.scrollTo(0, 0)
   bridgeRoute.value = bRoute
+  depositStatusQuery.value = isBridgeDepositStatusRoute(route) ? parseDepositStatusQuery(route) : null
   campaignRouteId.value = parseCampaignRoute(route).campaignId
   detailRoute.value = parseDetailRoute(route)
   if (detailRoute.value) return
@@ -257,6 +277,7 @@ function onRouteUpdate() {
     if (h !== activeTab.value) activeTab.value = h
   } else if (route === '/' || route === '/index.html') {
     activeTab.value = DEFAULT_TAB
+    tradingSubTab.value = 'futures'
     const nextPath = '/' + DEFAULT_TAB
     navigateTo(nextPath, { replace: true, notify: false })
     lastHandledRoute = nextPath
@@ -458,7 +479,7 @@ onUnmounted(() => {
     </header>
 
     <div class="view-transition">
-      <div v-if="(detailRoute || txModal.open) && detailResourceFailed" class="detail-resource-error" role="alert">
+      <div v-if="detailResourceFailed" class="detail-resource-error" role="alert">
         <span>{{ locale === 'en' ? 'Page resources could not be loaded after an update or network interruption. Reload this page to recover.' : '页面资源加载失败，可能是版本更新或网络问题。请重新加载当前页面。' }}</span>
         <button type="button" @click="reloadDetail">{{ locale === 'en' ? 'Reload page' : '重新加载' }}</button>
       </div>
@@ -526,7 +547,8 @@ onUnmounted(() => {
 
       <main v-else-if="activeTab === 'bridge'" class="p-layout protocol-mode animate-fade-in">
         <div class="protocol-wrap">
-          <BridgePanel :node="selectedProtocolNode"
+          <DepositStatusPage v-if="depositStatusQuery" :query="depositStatusQuery" :node="selectedProtocolNode" />
+          <BridgePanel v-else :node="selectedProtocolNode"
             :initial-recharge-asset="bridgeRoute?.mode === 'recharge' ? bridgeRoute.assetId : undefined"
             :initial-withdraw-asset="bridgeRoute?.mode === 'withdraw' ? bridgeRoute.assetId : undefined" @select-tx="handleSelectTx" />
         </div>

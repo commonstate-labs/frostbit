@@ -1609,7 +1609,7 @@ func (x *Executor) buildSpecResultWithView(b *pb.Block, useCache bool, retainVie
 			}
 
 			                                                                                    
-			proposerReward, otherMinersTotal, perMiner := SplitBlockReward(totalReward, len(otherMiners), DefaultBlockRewardParams.OtherMinersRatio)
+			proposerReward, otherMinersTotal, perMiner := SplitBlockRewardAt(totalReward, len(otherMiners), x.networkChainID, b.Header.Height)
 			if err := SpendRuntimeFeePool(sv, totalFees); err != nil {
 				return nil, fmt.Errorf("spend runtime fee pool for block reward: %w", err)
 			}

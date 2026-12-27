@@ -10,7 +10,11 @@ export const DEPOSIT_INTERFACE = new Interface([
   'function depositToken(address token,uint256 amount,string receiver)',
   'event Deposited(uint256 indexed dexChainId,address indexed vault,address indexed token,string receiver,uint256 amount)',
 ])
-const TOKEN_INTERFACE = new Interface(['function allowance(address owner,address spender) view returns (uint256)', 'function approve(address spender,uint256 amount) returns (bool)'])
+const TOKEN_INTERFACE = new Interface([
+  'function balanceOf(address owner) view returns (uint256)',
+  'function allowance(address owner,address spender) view returns (uint256)',
+  'function approve(address spender,uint256 amount) returns (bool)',
+])
 const TOKEN_METADATA_INTERFACE = new Interface([
   'function decimals() view returns (uint8)',
   'function symbol() view returns (string)',
@@ -38,8 +42,19 @@ export interface DepositIntent {
   receiver: string
   amount: string
 }
-export interface DepositProof { intent: DepositIntent; hash: string; eventIndex: number; amount: string }
-export interface PendingDeposit { intent: DepositIntent; hash: string; eventIndex?: number; dexRequestID?: string }
+export interface DepositProof { intent: DepositIntent; hash: string; eventIndex: number; amount: string; blockNumber?: number }
+export interface PendingDeposit { intent: DepositIntent; hash: string; eventIndex?: number; dexRequestID?: string; blockNumber?: number }
+export interface ExternalFinalityProgress {
+  chain: string
+  tag: 'finalized' | 'safe'
+  txBlock?: number
+  latestBlock?: number
+  frontierBlock?: number
+  confirmations?: number
+  remainingToFrontier?: number
+  reachedFrontier?: boolean
+  checkedAtMs: number
+}
 
 export class DepositReceiptPendingError extends Error {
   constructor() {
@@ -186,7 +201,8 @@ export function canonicalDepositHash(hash: string, tron: boolean): string {
 export function validateDepositReceipt(intent: DepositIntent, hash: string, receipt: unknown): DepositProof {
   requireUnifiedDeposit(intent)
   if (!receipt || typeof receipt !== 'object') throw new DepositReceiptPendingError()
-  const data = receipt as { transactionHash?: string; status?: string; logs?: { address?: string; topics?: string[]; data?: string; removed?: boolean }[] }
+  const data = receipt as { transactionHash?: string; status?: string; blockNumber?: string; logs?: { address?: string; topics?: string[]; data?: string; removed?: boolean }[] }
+  const blockNumber = parseHexBlockNumber(data.blockNumber)
   const tron = intent.chain === 'TRX'
   if (!data.transactionHash || canonicalDepositHash(data.transactionHash, tron) !== canonicalDepositHash(hash, tron)) throw new Error('Receipt transaction mismatch')
   if (data.status !== '0x1' && data.status !== '0x01') throw new DepositTransactionFailedError()
@@ -201,10 +217,54 @@ export function validateDepositReceipt(intent: DepositIntent, hash: string, rece
     const received = unsignedInteger(event.args.amount.toString(), 'received amount', true)
                                                                                    
     if (received !== BigInt(intent.amount)) throw new Error('Deposit event amount does not match requested amount')
-    found.push({ intent, hash: canonicalDepositHash(hash, tron), eventIndex: index, amount: received.toString() })
+    found.push({ intent, hash: canonicalDepositHash(hash, tron), eventIndex: index, amount: received.toString(), ...(blockNumber !== undefined ? { blockNumber } : {}) })
   })
   if (found.length !== 1) throw new Error('Receipt must contain exactly one matching deposit event')
   return found[0]!
+}
+
+function parseHexBlockNumber(raw: unknown): number | undefined {
+  if (typeof raw !== 'string' || !/^0x[0-9a-fA-F]+$/.test(raw)) return undefined
+  const num = Number(BigInt(raw))
+  return Number.isSafeInteger(num) && num > 0 ? num : undefined
+}
+
+async function readBlockTagNumber(connection: ExternalWalletConnection, chainID: string, tag: 'latest' | 'finalized' | 'safe'): Promise<number | undefined> {
+  try {
+    const block = await externalWalletRPC(connection, chainID, 'eth_getBlockByNumber', [tag, false]) as { number?: string } | null
+    return parseHexBlockNumber(block?.number)
+  } catch { return undefined }
+}
+
+                                                                      
+                                                                                   
+export async function readExternalFinalityProgress(
+  connection: ExternalWalletConnection,
+  chain: string,
+  chainID: string,
+  txHash: string,
+  knownTxBlock?: number,
+): Promise<ExternalFinalityProgress | null> {
+  const upper = chain.toUpperCase()
+  if (connection.kind !== 'evm' || !['ETH', 'ARB', 'BNB', 'BASE'].includes(upper)) return null
+  await selectExternalWalletNetwork(connection, chainID)
+  const tag: 'finalized' | 'safe' = upper === 'BASE' ? 'safe' : 'finalized'
+  let txBlock = knownTxBlock && Number.isSafeInteger(knownTxBlock) && knownTxBlock > 0 ? knownTxBlock : undefined
+  if (txBlock === undefined && txHash) {
+    try {
+      const r = await externalWalletRPC(connection, chainID, 'eth_getTransactionReceipt', [`0x${canonicalDepositHash(txHash, true)}`]) as { blockNumber?: string } | null
+      txBlock = parseHexBlockNumber(r?.blockNumber)
+    } catch {                    }
+  }
+  const [latestBlock, frontierBlock] = await Promise.all([
+    readBlockTagNumber(connection, chainID, 'latest'),
+    readBlockTagNumber(connection, chainID, tag),
+  ])
+  if (txBlock === undefined && latestBlock === undefined && frontierBlock === undefined) return null
+  const confirmations = txBlock !== undefined && latestBlock !== undefined && latestBlock >= txBlock ? latestBlock - txBlock + 1 : undefined
+  const remainingToFrontier = txBlock !== undefined && frontierBlock !== undefined ? Math.max(0, txBlock - frontierBlock) : undefined
+  const reachedFrontier = txBlock !== undefined && frontierBlock !== undefined ? frontierBlock >= txBlock : undefined
+  return { chain: upper, tag, txBlock, latestBlock, frontierBlock, confirmations, remainingToFrontier, reachedFrontier, checkedAtMs: Date.now() }
 }
 
 async function receipt(connection: ExternalWalletConnection, intent: DepositIntent, hash: string): Promise<unknown> {
