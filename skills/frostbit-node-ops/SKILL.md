@@ -66,6 +66,13 @@ Remove plaintext key files only after verifying the encrypted keystore and backi
 ## 3. Run / Restart a `latejoin` Node
 
 - First join: `--bootstrap-mode=latejoin --resume=false`
+- **Important (`v1.1.1` fresh Linux sync from height `0`)**: Two historical endpoints in the signed `config/runtime/peers.json` (`52.128.238.74:19000`, `84.32.49.226:19000`) migrated on-chain to `119.42.150.2:19000` and `78.17.93.160:19000`. Do **not** edit `peers.json`. Before first boot on Linux, add temporary outbound DNAT rules so initial sync reaches ≥ 3 live validators (all cryptographic proofs and `CertChain` checks remain enforced), then remove them (`-D`) once caught up to the network tip:
+  ```bash
+  sudo iptables -t nat -A OUTPUT -p tcp -d 52.128.238.74 --dport 19000 -j DNAT --to-destination 119.42.150.2:19000
+  sudo iptables -t nat -A OUTPUT -p udp -d 52.128.238.74 --dport 19000 -j DNAT --to-destination 119.42.150.2:19000
+  sudo iptables -t nat -A OUTPUT -p tcp -d 84.32.49.226 --dport 19000 -j DNAT --to-destination 78.17.93.160:19000
+  sudo iptables -t nat -A OUTPUT -p udp -d 84.32.49.226 --dport 19000 -j DNAT --to-destination 78.17.93.160:19000
+  ```
 - Subsequent restarts: `--bootstrap-mode=latejoin --resume=true`
 - Key options: `--base-port`, `--listen-addr`, `--advertise-addr`, `--keystore`, `--keystore-password-fd`, `--private-key-fd`, `--auto-update=true|false`
 - Note: When using `dex-node-v1.1.1-linux-amd64` with `--resume=true`, back up the previous binary first and keep existing `config/runtime/` and data directory intact.
