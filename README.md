@@ -57,16 +57,18 @@ For non-interactive / service startup, pass the passphrase via a dedicated file 
 
 Allow inbound TCP and UDP on the node port configured in `config/runtime/config.json` (`BasePort`, e.g. `19000`; to listen on another port, also pass `--base-port=<PORT>`). Advertise a directly reachable public IPv4 endpoint, and run at most one public service peer per public IP.
 
-> **`v1.1.1` fresh-sync workaround (Linux hosts, required until the next bootstrap patch):** Two historical genesis endpoints in the signed `config/runtime/peers.json` (`52.128.238.74:19000` and `84.32.49.226:19000`) have migrated on-chain to `119.42.150.2:19000` and `78.17.93.160:19000`. **Do not edit `peers.json`** (it is bound to the signed genesis manifest and height-0 state root). On a fresh Linux `latejoin` start from height `0`, add these temporary outbound NAT redirects before starting `./dex` so initial discovery can reach ≥ 3 live genesis validators (all chain signatures, `CertChain`, and state roots remain fully verified):
+> **`v1.1.1` fresh-sync workaround (Linux hosts, required until the next bootstrap patch):** Three historical genesis endpoints in the signed `config/runtime/peers.json` (`52.128.238.74:19000`, `84.32.49.226:19000`, and `52.128.238.102:19000`) have migrated on-chain to `119.42.150.2:19000`, `78.17.93.160:19000`, and `82.158.200.171:19000`. **Do not edit `peers.json`** (it is bound to the signed genesis manifest and height-0 state root). On a fresh Linux `latejoin` start from height `0`, add these temporary outbound NAT redirects before starting `./dex` so initial discovery can reach ≥ 3 live genesis validators (all chain signatures, `CertChain`, and state roots remain fully verified):
 >
 > ```bash
 > sudo iptables -t nat -A OUTPUT -p tcp -d 52.128.238.74 --dport 19000 -j DNAT --to-destination 119.42.150.2:19000
 > sudo iptables -t nat -A OUTPUT -p udp -d 52.128.238.74 --dport 19000 -j DNAT --to-destination 119.42.150.2:19000
 > sudo iptables -t nat -A OUTPUT -p tcp -d 84.32.49.226 --dport 19000 -j DNAT --to-destination 78.17.93.160:19000
 > sudo iptables -t nat -A OUTPUT -p udp -d 84.32.49.226 --dport 19000 -j DNAT --to-destination 78.17.93.160:19000
+> sudo iptables -t nat -A OUTPUT -p tcp -d 52.128.238.102 --dport 19000 -j DNAT --to-destination 82.158.200.171:19000
+> sudo iptables -t nat -A OUTPUT -p udp -d 52.128.238.102 --dport 19000 -j DNAT --to-destination 82.158.200.171:19000
 > ```
 >
-> Once your node has caught up to the network tip (check `LastAccepted` in `./logs/node.log`), its local StateDB already has the live endpoints and you can remove those 4 rules by replacing `-A` with `-D` (note: check current live endpoints anytime via `https://frostbit.io/api/nodes`).
+> Once your node has caught up to the network tip (check `LastAccepted` in `./logs/node.log`), its local StateDB already has the live endpoints and you can remove those 6 rules by replacing `-A` with `-D` (note: check current live endpoints anytime via `https://frostbit.io/api/nodes`).
 
 ```bash
 DEX_LOG_FILE=./logs/node.log \

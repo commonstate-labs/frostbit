@@ -57,16 +57,18 @@ umask 077 && python3 -c 'import secrets; print(secrets.token_hex(32))' > miner.k
 
 开放 `config/runtime/config.json` 中配置的节点端口（`BasePort`，例如 `19000`）的入站 TCP 和 UDP（如需改用其他端口，须同时传入 `--base-port=<PORT>`），并通告公网可达 IPv4 端点（每个公网 IP 至多运行一个对外服务节点）。
 
-> **`v1.1.1` 首次同步临时引导说明（Linux 宿主机，从高度 `0` 起步必看）：** 创世签名清单 `config/runtime/peers.json` 中有两个历史地址（`52.128.238.74:19000` 和 `84.32.49.226:19000`）已在链上迁移至 `119.42.150.2:19000` 和 `78.17.93.160:19000`。**切勿修改 `peers.json`**（它绑定创世部署签名和高度 0 状态根）。在首次以 `latejoin` 启动前，请先在 Linux 宿主机添加以下 4 条临时出站转发规则，以便凑够 ≥ 3 个在线创世验证者响应（链上公钥签名、`CertChain` 与状态根校验不受影响）：
+> **`v1.1.1` 首次同步临时引导说明（Linux 宿主机，从高度 `0` 起步必看）：** 创世签名清单 `config/runtime/peers.json` 中有三个历史地址（`52.128.238.74:19000`、`84.32.49.226:19000` 和 `52.128.238.102:19000`）已在链上迁移至 `119.42.150.2:19000`、`78.17.93.160:19000` 和 `82.158.200.171:19000`。**切勿修改 `peers.json`**（它绑定创世部署签名和高度 0 状态根）。在首次以 `latejoin` 启动前，请先在 Linux 宿主机添加以下 6 条临时出站转发规则，以便凑够 ≥ 3 个在线创世验证者响应（链上公钥签名、`CertChain` 与状态根校验不受影响）：
 >
 > ```bash
 > sudo iptables -t nat -A OUTPUT -p tcp -d 52.128.238.74 --dport 19000 -j DNAT --to-destination 119.42.150.2:19000
 > sudo iptables -t nat -A OUTPUT -p udp -d 52.128.238.74 --dport 19000 -j DNAT --to-destination 119.42.150.2:19000
 > sudo iptables -t nat -A OUTPUT -p tcp -d 84.32.49.226 --dport 19000 -j DNAT --to-destination 78.17.93.160:19000
 > sudo iptables -t nat -A OUTPUT -p udp -d 84.32.49.226 --dport 19000 -j DNAT --to-destination 78.17.93.160:19000
+> sudo iptables -t nat -A OUTPUT -p tcp -d 52.128.238.102 --dport 19000 -j DNAT --to-destination 82.158.200.171:19000
+> sudo iptables -t nat -A OUTPUT -p udp -d 52.128.238.102 --dport 19000 -j DNAT --to-destination 82.158.200.171:19000
 > ```
 >
-> 等节点同步追平主网高度后（在 `./logs/node.log` 中确认 `LastAccepted` 持续推进），本地 StateDB 中已记录最新链上地址，可将上面 4 条命令中的 `-A` 改为 `-D` 执行撤掉（当前在线观察节点列表可随时查看 `https://frostbit.io/api/nodes`）。
+> 等节点同步追平主网高度后（在 `./logs/node.log` 中确认 `LastAccepted` 持续推进），本地 StateDB 中已记录最新链上地址，可将上面 6 条命令中的 `-A` 改为 `-D` 执行撤掉（当前在线观察节点列表可随时查看 `https://frostbit.io/api/nodes`）。
 
 ```bash
 DEX_LOG_FILE=./logs/node.log \
