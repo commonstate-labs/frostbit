@@ -7,6 +7,7 @@ import {
   DOC_PUBLIC_ADDRESSES,
   HOME_LAST_UPDATED,
   codeLanguage,
+  docToMarkdown,
   findDocTrail,
   getCanonicalDocOrder,
   getLocalizedDocs,
@@ -17,6 +18,7 @@ import {
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url))
 const EXPLORER_ROOT = path.resolve(SCRIPT_DIR, '..')
 const DEFAULT_OUT_DIR = path.join(EXPLORER_ROOT, 'dist')
+const DEFAULT_SKILLS_DIR = path.resolve(EXPLORER_ROOT, '..', 'skills')
 const PUBLIC_SITEMAP_PATH = path.join(EXPLORER_ROOT, 'public', 'sitemap.xml')
 
 const SITE = {
@@ -383,6 +385,9 @@ function renderPageShell({
   <meta name="theme-color" content="#020617">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="canonical" href="${escHtml(canonical)}">
+  <link rel="alternate" type="text/plain" href="/llms.txt" title="LLMs.txt">
+  <link rel="service-desc" type="application/json" href="/openapi.json" title="OpenAPI 3.1 Specification">
+  <link rel="alternate" type="application/json" href="/.well-known/skills/index.json" title="Agent Skills Index">
   <link rel="alternate" hreflang="en" href="${escHtml(enUrl)}">
   <link rel="alternate" hreflang="zh-CN" href="${escHtml(zhUrl)}">
   <link rel="alternate" hreflang="x-default" href="${escHtml(enUrl)}">
@@ -405,6 +410,7 @@ function renderPageShell({
   <meta name="twitter:image" content="${SITE.ogImage}">
   <meta name="twitter:image:alt" content="${escHtml(SITE.ogImageAlt)}">
   <script type="application/ld+json">${safeJsonLd(jsonLd)}</script>
+  <script defer src="/u/s.js" data-website-id="a184736e-3aff-491f-a36e-26c3f6a2136e" data-host-url="/u" data-domains="frostbit.io"></script>
   <style>${INLINE_CSS}</style>
 </head>
 <body>
@@ -807,8 +813,114 @@ function writeFileEnsureDir(filePath, content) {
   fs.writeFileSync(filePath, content, 'utf8')
 }
 
-export function generateDocsSite({ outDir = DEFAULT_OUT_DIR } = {}) {
+export function parseSkillFrontmatter(raw, skillPath) {
+  const text = String(raw).replace(/\r\n/g, '\n')
+  const match = text.match(/^---\n([\s\S]*?)\n---\n/)
+  if (!match) throw new Error(`Missing YAML frontmatter in ${skillPath}`)
+  const lines = match[1].split('\n')
+  const meta = {}
+  for (let i = 0; i < lines.length; i++) {
+    const kv = lines[i].match(/^([a-zA-Z0-9_-]+):\s*(.*)$/)
+    if (!kv) continue
+    const [, key, rest] = kv
+    if (rest === '>-' || rest === '>' || rest === '|-' || rest === '|') {
+      const block = []
+      while (i + 1 < lines.length && (/^\s+/.test(lines[i + 1]) || lines[i + 1] === '')) {
+        block.push(lines[++i].trim())
+      }
+      meta[key] = block.filter(Boolean).join(rest.startsWith('>') ? ' ' : '\n')
+    } else {
+      meta[key] = rest.trim().replace(/^["']|["']$/g, '')
+    }
+  }
+  if (!meta.name || !meta.description) {
+    throw new Error(`Skill frontmatter must declare name and description: ${skillPath}`)
+  }
+  return { name: meta.name, description: meta.description, body: text }
+}
+
+function loadAgentSkills(skillsDir) {
+  if (!fs.existsSync(skillsDir) || !fs.statSync(skillsDir).isDirectory()) {
+    throw new Error(`Skills directory not found: ${skillsDir}`)
+  }
+  const skills = []
+  for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory()) continue
+    const srcPath = path.join(skillsDir, entry.name, 'SKILL.md')
+    if (!fs.existsSync(srcPath) || !fs.statSync(srcPath).isFile()) continue
+    const parsed = parseSkillFrontmatter(fs.readFileSync(srcPath, 'utf8'), srcPath)
+    skills.push({
+      dirName: entry.name,
+      name: parsed.name,
+      description: parsed.description,
+      raw: parsed.body,
+      url: `${SITE.origin}/skills/${encodeURIComponent(entry.name)}/SKILL.md`,
+      path: `/skills/${entry.name}/SKILL.md`,
+    })
+  }
+  if (!skills.length) throw new Error(`No SKILL.md files found under ${skillsDir}`)
+  return skills
+}
+
+function renderLlmsTxt(skills, order, docsById) {
+  const skillLines = skills.map((s) => `- [${s.name}](${s.url}): ${s.description}`)
+  const docLines = order.map((id) => {
+    const doc = docsById.get(id)
+    return `- [${doc.title}](${SITE.origin}${staticDocPath('en', id)}): ${doc.summary}`
+  })
+  return [
+    '# FrostBit DEX',
+    '',
+    '> Open-source Go Layer-1 decentralized exchange (Mainnet Chain ID 51025) with verifiable on-chain spot and perpetual order books, 6-chain native FROST+ROAST threshold custody, per-block balance conservation, native ML-DSA-65 (pq1...) post-quantum accounts, and restricted escrowed Session Keys (session:<32-hex>).',
+    '',
+    '## Machine-Readable Entrypoints',
+    `- [Full Documentation Bundle](${SITE.origin}/llms-full.txt): All English docs and SKILL.md files in one text file.`,
+    `- [Agent Skills Index](${SITE.origin}/.well-known/skills/index.json): JSON index of available SKILL.md guides.`,
+    `- [OpenAPI 3.1 Specification](${SITE.origin}/openapi.json): Public Explorer, market, oracle, bridge, wallet, and Session Key APIs.`,
+    `- [Security Policy](${SITE.origin}/.well-known/security.txt): Vulnerability reporting policy (no email currently advertised).`,
+    '',
+    '## Agent Skills',
+    ...skillLines,
+    '',
+    '## Key API Notes for Agents',
+    '- POST-only JSON endpoints (GET returns 405): /api/address, /api/recentblocks, /api/recenttxs, /api/wallet/nonce, /api/wallet/receipt, /api/wallet/deposit-address, /api/wallet/action/prepare, /api/wallet/action/submit, /api/wallet/submittx, /api/session/submittx.',
+    '- Wallet and POST query routes may return HTTP 200 with {"error":"..."}; always check !resp.error (and resp.ok === true on submit routes).',
+    '- Orderbook/trade/kline pair parameters must use canonical 32-byte AssetID keys returned by /api/tradingpairs or /api/oracle/markets.',
+    '- frostbit.io returns 404 for native node /tx and /getaccountbalances; pq-wallet without a local node uses --offline --format base64 + POST /api/wallet/submittx.',
+    '',
+    '## Documentation (English)',
+    ...docLines,
+    '',
+    '## Links',
+    `- [Explorer & Trading Terminal](${SITE.origin}/)`,
+    `- [Chinese Docs](${SITE.origin}/zh/docs/)`,
+    `- [Engineering Blog](${SITE.blog})`,
+    `- [Source Repository](${SITE.repo})`,
+    '',
+  ].join('\n')
+}
+
+function renderLlmsFullTxt(skills, order, docsById) {
+  const parts = [
+    renderLlmsTxt(skills, order, docsById),
+    '---',
+    '# Full Agent Skills',
+    '',
+    ...skills.flatMap((s) => [`## Skill: ${s.name} (${s.url})`, '', s.raw.trim(), '']),
+    '---',
+    '# Full English Documentation',
+    '',
+    ...order.flatMap((id) => {
+      const doc = docsById.get(id)
+      return [`<!-- ${SITE.origin}${staticDocPath('en', id)} -->`, docToMarkdown(doc, 'en').trim(), '']
+    }),
+  ]
+  return parts.join('\n')
+}
+
+export function generateDocsSite({ outDir = DEFAULT_OUT_DIR, skillsDir = DEFAULT_SKILLS_DIR } = {}) {
   const { order, validIds } = validateDocCatalog()
+  const skills = loadAgentSkills(skillsDir)
   const written = []
 
   for (const lang of ['en', 'zh']) {
@@ -833,6 +945,26 @@ export function generateDocsSite({ outDir = DEFAULT_OUT_DIR } = {}) {
     }
   }
 
+  for (const skill of skills) {
+    const rel = `skills/${skill.dirName}/SKILL.md`
+    writeFileEnsureDir(path.join(outDir, rel), skill.raw)
+    written.push(rel)
+  }
+
+  const skillsIndex = {
+    version: 1,
+    origin: SITE.origin,
+    updated: DOCS_LAST_UPDATED,
+    skills: skills.map(({ name, description, url, path: relPath }) => ({ name, description, url, path: relPath })),
+  }
+  writeFileEnsureDir(path.join(outDir, '.well-known/skills/index.json'), JSON.stringify(skillsIndex, null, 2) + '\n')
+  written.push('.well-known/skills/index.json')
+
+  const enDocsById = new Map(getLocalizedDocs('en').map((d) => [d.id, d]))
+  writeFileEnsureDir(path.join(outDir, 'llms.txt'), renderLlmsTxt(skills, order, enDocsById))
+  writeFileEnsureDir(path.join(outDir, 'llms-full.txt'), renderLlmsFullTxt(skills, order, enDocsById))
+  written.push('llms.txt', 'llms-full.txt')
+
   writeFileEnsureDir(path.join(outDir, 'zh/index.html'), renderZhRedirectPage())
   written.push('zh/index.html')
 
@@ -840,15 +972,17 @@ export function generateDocsSite({ outDir = DEFAULT_OUT_DIR } = {}) {
   writeFileEnsureDir(path.join(outDir, 'sitemap.xml'), sitemapXml)
   written.push('sitemap.xml')
 
-  return { written, articleCount: order.length, sitemapXml }
+  return { written, articleCount: order.length, skillCount: skills.length, sitemapXml }
 }
 
 function runCli(argv) {
   let outDir = DEFAULT_OUT_DIR
+  let skillsDir = DEFAULT_SKILLS_DIR
   let syncSitemap = false
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--sync-sitemap') syncSitemap = true
     else if (argv[i] === '--out' && argv[i + 1]) outDir = path.resolve(argv[++i])
+    else if (argv[i] === '--skills-dir' && argv[i + 1]) skillsDir = path.resolve(argv[++i])
   }
   if (syncSitemap) {
     const xml = renderSitemapXml()
@@ -857,8 +991,8 @@ function runCli(argv) {
     return
   }
   const t0 = Date.now()
-  const { written, articleCount } = generateDocsSite({ outDir })
-  console.log(`[docs-seo] generated ${written.length} files (${articleCount} EN + ${articleCount} ZH docs) in ${Date.now() - t0}ms`)
+  const { written, articleCount, skillCount } = generateDocsSite({ outDir, skillsDir })
+  console.log(`[docs-seo] generated ${written.length} files (${articleCount} EN + ${articleCount} ZH docs, ${skillCount} skills) in ${Date.now() - t0}ms`)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

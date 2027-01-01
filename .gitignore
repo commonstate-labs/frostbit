@@ -23,6 +23,7 @@ logs/log.txt
 !vendor/modules.txt
 !vendor/**/*.txt
 !explorer/public/robots.txt
+!explorer/public/.well-known/security.txt
 
 # Solidity (Hardhat)
 solidity/artifacts/

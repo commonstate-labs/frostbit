@@ -900,6 +900,73 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
     ],
   },
   {
+    id: 'agent-api',
+    title: 'API 与 AI Agent 接入',
+    summary: '提供机器可读发现入口（llms.txt、SKILL.md、OpenAPI 3.1）、Explorer 公开查询 API、0x EIP-712 通用动作、托管 Session Key 与抗量子 pq-wallet CLI 完整接入说明。',
+    params: [
+      { name: '主网 Chain ID', value: '51025' },
+      { name: '发现索引', value: 'https://frostbit.io/llms.txt · /llms-full.txt · /openapi.json · /.well-known/skills/index.json' },
+      { name: '交易技能', value: 'https://frostbit.io/skills/frostbit-agent-trading/SKILL.md' },
+      { name: '节点运维技能', value: 'https://frostbit.io/skills/frostbit-node-ops/SKILL.md' },
+      { name: '参考签名脚本', value: 'explorer/scripts/agent-sign.mjs（零新增依赖，复用 ethers 与仓库 EIP-712 动作 schema）' },
+    ],
+    sections: [
+      {
+        heading: '爬虫与 SKILL.md 发现入口',
+        body: 'FrostBit 在站点根路径直接提供静态、免 JS 的 AI Agent 发现文件，爬虫与编码代理无需猜测接口即可拉取最新规范：',
+        bullets: [
+          '`/llms.txt`：站点架构、技能包、OpenAPI 与文档中心的精简索引。',
+          '`/llms-full.txt`：全量英文文档与两份 `SKILL.md` 合并后的纯文本。',
+          '`/.well-known/skills/index.json`：结构化技能清单（`frostbit-agent-trading`、`frostbit-node-ops`）。',
+          '`/openapi.json`：覆盖行情、预言机、回购、治理、跨链、钱包与 Session Key 的 OpenAPI 3.1.0 描述文件。',
+        ],
+      },
+      {
+        heading: 'API 方法、交易对格式与错误语义',
+        body: '接入 `https://frostbit.io/api` 的自动化脚本或 AI Agent 必须留意以下约定：',
+        bullets: [
+          '仅支持 `POST` JSON 的查询与提交接口（`GET` 返回 `405`）：`/api/address`、`/api/recentblocks`、`/api/recenttxs`、`/api/wallet/nonce`、`/api/wallet/receipt`、`/api/wallet/deposit-address`、`/api/wallet/action/prepare`、`/api/wallet/action/submit`、`/api/wallet/submittx`、`/api/session/submittx`。',
+          'HTTP 200 错误包：`/api/wallet/submittx`、`/api/session/submittx`、`/api/wallet/nonce`、`/api/wallet/receipt`、`/api/wallet/deposit-address`、`/api/address`、`/api/recentblocks`、`/api/recenttxs` 在失败时仍返回 HTTP `200` 与 `{"error":"..."}`，调用方必须检查 `!resp.error`（提交类还须校验 `resp.ok === true`）。',
+          '规范 32 字节 AssetID 交易对：调用 `/api/orderbook`、`/api/trades`、`/api/klines` 和 `/api/future/*` 时，必须使用 `/api/tradingpairs` 或 `/api/oracle/markets` 返回的完整 `pair` 字符串；直接传 `FB_ETH.DAI` 可能静默返回空盘口。',
+          '必填参数：`/api/tokens` 必须在 `type=all`、`type=bridged`、`addresses=<CSV>` 中三选一；`/api/market/orientation` 必须精确传入 `node`、`asset_a`、`asset_b`；`/api/btc/deposit_status` 必须传入 64 位小写 hex `tx_hash`。',
+        ],
+      },
+      {
+        heading: '三条交易通路：Session Key、0x EIP-712 与 pq-wallet',
+        body: '请勿把主账户私钥交给自动化交易代理，按账户类型选择最小权限执行通路：',
+        bullets: [
+          '受限托管 Session Key（`session:<32-hex>`，推荐量化/Agent 交易）：共识层硬限制 5 类交易白名单（现货 `order` 下单/撤单、永续 `future_order`、`future_order_cancel`、`future_add_margin`、`future_remove_margin`），仅动用显式托管资金；撤销或到期有持仓自动转入 `CLOSING`。通过 `POST /api/session/submittx` 广播（返回 `ok`、`tx_id`、`preview_ticket`）。',
+          '0x EIP-712 通用动作：非浏览器客户端可不带 `Origin` 头直接调用 `POST /api/wallet/action/prepare` 与 `POST /api/wallet/action/submit`（仍强校验 `Host: frostbit.io`），覆盖 24 类动作（含挂单/撤单、`frost_withdraw`、`frost_withdraw_cancel`、`recharge_request`、`set_referrer`、代币管理、见证操作与 `session_*`）。',
+          '抗量子 CLI（`pq-wallet`，`ML-DSA-65` / `pq1...`）：支持交易、撤单、保证金、提现、`frost-withdraw-cancel`、`recharge-request`、`miner-add-stake`、`gov-*` 与 `session-*`。因 `frostbit.io` 不代理节点 `/tx` 和 `/getaccountbalances`（`404`），无自建节点时请加 `--offline --format base64` 再 POST `/api/wallet/submittx`（返回 `ok` 与 `tx_id`）。',
+          'Nonce 说明：`POST /api/wallet/nonce` 始终返回已最终化 `nonce`；配置钱包部署服务 token 后，`0x` 查询额外返回原子 `pending_nonce`（含 txpool 待打包交易）。`pq1...` 与 `session:<32-hex>` 暂省略 `pending_nonce`，连续发单请在本地递增并在冲突时查收据对账。',
+        ],
+      },
+      {
+        heading: '跨链充值、提现与限流边界',
+        bullets: [
+          '调用 `POST /api/wallet/deposit-address` 获取充值地址/金库入口（限流：单客户端 15 秒 1 次，burst 5）。BTC 务必确认 `watch_registered: true` 后再打款，并用 `GET /api/btc/deposit_status?tx_hash=<64_HEX_LOWER>` 轮询确认进度；账户链须通过外部钱包调用 `depositNative` 或 `approve` + `depositToken`。',
+          '发起提现前先查 `GET /api/frost/withdraw/availability`。处于 `QUEUED` 且尚未归属任务的提现可用 `frost_withdraw_cancel`（EIP-712 或 `pq-wallet frost-withdraw-cancel`）取消。',
+          '提现进入 `SIGNED` 后，请读取 `GET /api/frost/withdraw/detail` 或 `/api/frost/withdraw/result` 中的 `raw_tx_hex`（而非内部调试字段 `raw_tx`）用于 BTC 广播或 EVM/TRON 合约领取。',
+        ],
+      },
+      {
+        heading: '使用 agent-sign.mjs 快速体验',
+        codeLabel: 'Bash',
+        code: `cd explorer
+# 查询钱包部署元数据与规范交易对
+curl -sS https://frostbit.io/api/wallet/network
+curl -sS https://frostbit.io/api/tradingpairs
+
+# 0x EIP-712 现货撤单示例（私钥仅走环境变量，不放命令行参数）
+AGENT_SIGN_KEY="0x<YOUR_KEY>" node scripts/agent-sign.mjs eip712 \\
+  --base https://frostbit.io \\
+  --account 0x<YOUR_0X_ADDR> \\
+  --action order \\
+  --fields '{"op":"REMOVE","baseToken":"","quoteToken":"","side":"BUY","amount":"0","price":"0","opTargetId":"<ORDER_ID>","isMarket":"false","maxSlippageBps":"0"}'`,
+      },
+    ],
+  },
+  {
     id: 'search-records',
     title: '查询交易、区块和账户',
     summary: 'Explorer 可以用于查询交易结果、区块状态、账户资产、订单历史和跨链记录。',

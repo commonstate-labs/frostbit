@@ -194,9 +194,14 @@ func TestExplorerStaticTieredCacheControl(t *testing.T) {
 		"zh/index.html":                   "<!doctype html><h1>ZH</h1>",
 		"zh/docs/index.html":              "<!doctype html><h1>文档</h1>",
 		"zh/docs/wallet-setup/index.html": "<!doctype html><h1>钱包</h1>",
-		"robots.txt":                      "User-agent: *\nAllow: /\n",
-		"sitemap.xml":                     `<?xml version="1.0" encoding="UTF-8"?><urlset/>`,
-		".well-known/security.txt":        "Contact: mailto:security@frostbit.io\n",
+		"robots.txt":                        "User-agent: *\nAllow: /\n",
+		"sitemap.xml":                       `<?xml version="1.0" encoding="UTF-8"?><urlset/>`,
+		"llms.txt":                          "# FrostBit\n",
+		"llms-full.txt":                     "# FrostBit Full\n",
+		"openapi.json":                      `{"openapi":"3.1.0"}`,
+		"skills/frostbit-agent-trading/SKILL.md": "---\nname: frostbit-agent-trading\n---\n",
+		".well-known/security.txt":          "Contact: https://github.com/commonstate-labs/frostbit/blob/main/SECURITY.md\n",
+		".well-known/skills/index.json":     `{"version":1,"skills":[]}`,
 		"favicon.svg":                     `<svg xmlns="http://www.w3.org/2000/svg"/>`,
 		"og-image.png":                    "\x89PNG\r\n\x1a\n",
 	}
@@ -233,7 +238,13 @@ func TestExplorerStaticTieredCacheControl(t *testing.T) {
 		{"/zh/docs/wallet-setup/", http.StatusOK, docsCC},
 		{"/robots.txt", http.StatusOK, docsCC},
 		{"/sitemap.xml", http.StatusOK, docsCC},
+		{"/llms.txt", http.StatusOK, docsCC},
+		{"/llms-full.txt", http.StatusOK, docsCC},
+		{"/openapi.json", http.StatusOK, docsCC},
+		{"/skills/frostbit-agent-trading/SKILL.md", http.StatusOK, docsCC},
+		{"/skills/missing/SKILL.md", http.StatusNotFound, ""},
 		{"/.well-known/security.txt", http.StatusOK, docsCC},
+		{"/.well-known/skills/index.json", http.StatusOK, docsCC},
 		{"/favicon.svg", http.StatusOK, mediaCC},
 		{"/og-image.png", http.StatusOK, mediaCC},
 		{"/docs", http.StatusMovedPermanently, ""},
@@ -252,6 +263,10 @@ func TestExplorerStaticTieredCacheControl(t *testing.T) {
 				}
 				if tc.wantCC != assetCC && strings.Contains(gotCC, "immutable") {
 					t.Fatalf("%s %s must not contain immutable: %q", method, tc.path, gotCC)
+				}
+				if strings.HasSuffix(tc.path, ".md") && tc.wantStatus == http.StatusOK &&
+					!strings.HasPrefix(rec.Header().Get("Content-Type"), "text/markdown") {
+					t.Fatalf("%s %s Content-Type = %q, want text/markdown", method, tc.path, rec.Header().Get("Content-Type"))
 				}
 			})
 		}
@@ -286,7 +301,7 @@ func TestExplorerStaticSPARouteAllowlist(t *testing.T) {
 	spaPaths := []string{
 		"/overview", "/miner_status", "/miner_status/0xabc?tx_id=0xdef",
 		"/search", "/search/tx/0xabc",
-		"/trading", "/campaigns", "/campaigns/genesis",
+		"/trading", "/spot", "/futures", "/campaigns", "/campaigns/genesis",
 		"/withdrawals", "/recharges", "/dkg", "/dkg/btc/1",
 		"/witness_miner", "/bridge", "/bridge/deposit", "/bridge/recharge/ETH.USDT", "/bridge/withdraw/BTC",
 		"/recent_txs", "/tokens", "/referral", "/activity",

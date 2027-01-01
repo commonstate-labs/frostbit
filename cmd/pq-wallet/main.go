@@ -43,7 +43,10 @@ const usageText = `FrostBit v1.1 原生抗量子命令行钱包（ML-DSA-65 / pq
   future-add-margin   永续仓位追加保证金
   future-remove-margin 永续仓位提取保证金
   withdraw            跨链 FROST 提现请求
+  frost-withdraw-cancel 取消尚处于 QUEUED 状态的跨链提现
+  recharge-request    手动申报 BTC / 账户链跨链充值入账见证
   miner-register      pq1 矿工首次注册（生成/加载 secp256k1 传输密钥，自动签双 PoP）
+  miner-add-stake     已注册 pq1 矿工追加质押（FB raw）
   miner-exit          pq1 矿工主动退出
   witness-stake       见证者质押 (--op add) / 解质押 (--op remove)
   gov-propose         提交 PoS 参数 / 预言机 / 回购治理提案
@@ -610,6 +613,94 @@ func run(args []string, stdout, stderr io.Writer) error {
 			Chain: *chain, Asset: *asset, To: *to, Amount: *amount,
 			BtcProtocolVersion: uint32(*btcVer), BtcMaxTotalFee: *btcMaxFee, BtcMaxParts: uint32(*btcMaxParts),
 		})
+		if err != nil {
+			return err
+		}
+		return emitSignedTx(stdout, c, tx, txID, nil)
+
+	case "frost-withdraw-cancel":
+		fs := newFS("frost-withdraw-cancel")
+		c := bindCommonTxFlags(fs)
+		withdrawID := fs.String("withdraw-id", "", "待取消提现 ID（必填）")
+		origFile := fs.String("original-request-tx-file", "", "可选：历史无 requester 提现的原始 AnyTx protobuf 文件路径")
+		if err := fs.Parse(subArgs); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		var origBytes []byte
+		if strings.TrimSpace(*origFile) != "" {
+			var err error
+			origBytes, err = os.ReadFile(*origFile)
+			if err != nil {
+				return err
+			}
+		}
+		priv, base, err := c.loadKey()
+		if err != nil {
+			return err
+		}
+		tx, txID, err := BuildFrostWithdrawCancelTx(priv, base, *withdrawID, origBytes)
+		if err != nil {
+			return err
+		}
+		return emitSignedTx(stdout, c, tx, txID, nil)
+
+	case "recharge-request":
+		fs := newFS("recharge-request")
+		c := bindCommonTxFlags(fs)
+		chain := fs.String("chain", "", "来源链: btc | eth | bnb | base | arb | trx")
+		nativeHash := fs.String("native-tx-hash", "", "外链充值交易哈希（BTC 须 64 位小写 hex）")
+		nativeVout := fs.Uint("native-vout", 0, "BTC 输出索引 vout")
+		nativeScript := fs.String("native-script", "", "BTC Taproot scriptPubKey hex（BTC 必填）")
+		nativeContract := fs.String("native-contract", "", "账户链代币合约地址（原生币留空）")
+		receiver := fs.String("receiver", "", "收款 DEX 地址（默认自身 pq1 地址）")
+		amount := fs.String("amount", "", "充值金额（raw 整数）")
+		rechargeFee := fs.String("recharge-fee", strconv.FormatInt(protocol.MinWitnessRechargeFeeRaw, 10), "见证费用（FB raw，主网默认 1000000 = 0.01 FB）")
+		memo := fs.String("memo", "", "可选备注")
+		vaultID := fs.Uint("vault-id", 0, "账户链目标 Vault ID")
+		eventIdx := fs.Uint("deposit-event-index", 0, "账户链交易回执日志内 0-based Deposited 事件序号")
+		depositProto := fs.Uint("deposit-protocol", 0, "账户链充值协议版本（默认 2）")
+		if err := fs.Parse(subArgs); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		seen := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { seen[f.Name] = true })
+		priv, base, err := c.loadKey()
+		if err != nil {
+			return err
+		}
+		tx, txID, err := BuildRechargeRequestTx(priv, base, RechargeRequestParams{
+			Chain: *chain, NativeTxHash: *nativeHash, NativeVout: uint32(*nativeVout),
+			NativeScriptHex: *nativeScript, NativeContract: *nativeContract,
+			Receiver: *receiver, Amount: *amount, RechargeFee: *rechargeFee, Memo: *memo,
+			VaultID: uint32(*vaultID), DepositEventIndex: uint32(*eventIdx), DepositProtocol: uint32(*depositProto),
+			HasVaultID: seen["vault-id"], HasEventIndex: seen["deposit-event-index"], HasProtocol: seen["deposit-protocol"],
+		})
+		if err != nil {
+			return err
+		}
+		return emitSignedTx(stdout, c, tx, txID, nil)
+
+	case "miner-add-stake":
+		fs := newFS("miner-add-stake")
+		c := bindCommonTxFlags(fs)
+		amount := fs.String("amount", "", "追加质押金额（FB raw，正整数）")
+		if err := fs.Parse(subArgs); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		priv, base, err := c.loadKey()
+		if err != nil {
+			return err
+		}
+		tx, txID, err := BuildMinerAddStakeTx(priv, base, *amount)
 		if err != nil {
 			return err
 		}

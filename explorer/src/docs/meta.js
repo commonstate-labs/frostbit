@@ -1,4 +1,4 @@
-export const DOCS_LAST_UPDATED = '2026-12-27'
+export const DOCS_LAST_UPDATED = '2027-01-01'
 export const HOME_LAST_UPDATED = '2026-12-04'
 
 export const DOC_PUBLIC_ADDRESSES = Object.freeze({
@@ -85,6 +85,7 @@ export const zhDocTree = [
     title: '浏览器使用',
     children: [
       { id: 'explorer-backend-node', title: '安装与运行 Explorer 后端', docId: 'explorer-backend' },
+      { id: 'agent-api-node', title: 'API 与 AI Agent 接入', docId: 'agent-api' },
       { id: 'search-records-node', title: '查询交易、区块和账户', docId: 'search-records' },
       { id: 'node-health-node', title: '节点健康', docId: 'node-health' },
       { id: 'activity-history-node', title: '活动与历史', docId: 'activity-history' },
@@ -161,6 +162,7 @@ export const englishTreeTitles = {
   'cross-chain-challenge-node': 'Deposit Challenges and Arbitration',
   'explorer-use': 'Using the Explorer',
   'explorer-backend-node': 'Install and Run the Explorer Backend',
+  'agent-api-node': 'API & AI Agent Integration',
   'search-records-node': 'Search Transactions, Blocks, and Accounts',
   'node-health-node': 'Node Health',
   'activity-history-node': 'Activity and History',

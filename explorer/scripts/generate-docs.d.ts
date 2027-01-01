@@ -6,8 +6,9 @@ export declare function renderInline(text: string, lang: 'en' | 'zh', validIds: 
 export declare function renderZhRedirectPage(): string
 export declare function validateDocCatalog(): { order: string[]; validIds: Set<string> }
 export declare function renderSitemapXml(): string
-export declare function generateDocsSite(options?: { outDir?: string }): {
+export declare function generateDocsSite(options?: { outDir?: string; skillsDir?: string }): {
   written: string[]
   articleCount: number
+  skillCount: number
   sitemapXml: string
 }

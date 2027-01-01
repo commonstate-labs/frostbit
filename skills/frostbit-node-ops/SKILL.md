@@ -12,6 +12,12 @@ description: >-
 
 Use this skill for all FrostBit mainnet (`Chain ID 51025`) node setup, upgrades, miner lifecycle, and PoS governance tasks.
 
+Discovery endpoints on `https://frostbit.io`:
+- `https://frostbit.io/llms.txt` and `https://frostbit.io/llms-full.txt`
+- `https://frostbit.io/.well-known/skills/index.json`
+- `https://frostbit.io/openapi.json`
+- `https://frostbit.io/docs/agent-api/` (ZH: `https://frostbit.io/zh/docs/agent-api/`)
+
 ## Hard Safety Rules
 
 - **Never** ask for, read, print, log, upload, or pass plaintext private keys, mnemonics, or keystore passphrases in argv, environment logs, chat output, or repo files.
@@ -24,9 +30,9 @@ Use this skill for all FrostBit mainnet (`Chain ID 51025`) node setup, upgrades,
 
 - **Chain ID**: `51025` (`FB` base unit: `10^8` raw; minimum miner stake: `32 FB = 3200000000 raw`)
 - **Official repo & releases**: `https://github.com/commonstate-labs/frostbit/releases`
-- **Explorer & docs**: `https://frostbit.io/` · `https://frostbit.io/#docs_center/docs-home`
+- **Explorer & docs**: `https://frostbit.io/` · `https://frostbit.io/docs/`
 - **Active release (`v1.1.1`)**: Required before mainnet height **`H = 245,000`**, where block rewards (base reward + distributable runtime fees) and slashing dividends switch from `50%/50%` to **`10%` proposer / `90%` shared equally by other active miners** (rounding remainder to proposer). Earlier milestones: `H = 100,000` (EVM/TVM V4 vaults), `H = 103,680` (churn quota `2 -> 4`, BLS12-381 Phase A), `H = 120,000` (BLS12-381 cutover), `H = 200,000` (v1.1 PQ/Session/Oracle/Buyback).
-- **Hardware floor**: 4 vCPU, 8 GB RAM, **200 GB SSD (mandatory; do not use HDD)**, Linux `x86_64`, reachable public IPv4 with `19000/TCP` and `19000/UDP` open.
+- **Hardware floor**: 4 vCPU, 8 GB RAM, **200 GB SSD (mandatory; do not use HDD)**, Linux `x86_64`, reachable public IPv4 (e.g. `203.0.113.10`) with `19000/TCP` and `19000/UDP` open.
 
 ## 1. Download, Verify & Preflight
 
@@ -122,6 +128,8 @@ Run from the node data directory (reads `miner-cli.json` or `DEX_MINER_CONFIG`),
 
 If a transaction submission returns an unresolved status, re-run with `--resubmit-unresolved` (and the recorded `--state-file`) rather than signing a new nonce blindly.
 
+For `pq1...` (`ML-DSA-65`) miners, use `pq-wallet miner-register`, `pq-wallet miner-add-stake`, and `pq-wallet miner-exit` (keep the companion `secp256k1` transport key backed up). When relaying without your own node, pass `--offline --format base64` and `POST` to `https://frostbit.io/api/wallet/submittx`.
+
 ## 5. On-Chain PoS Governance (`miner-register` or Explorer API)
 
 ```bash
@@ -143,7 +151,7 @@ If a transaction submission returns an unresolved status, re-run with `--resubmi
 
 Public read-only equivalents:
 - `GET https://frostbit.io/api/gov/params`
-- `GET https://frostbit.io/api/gov/proposals`
+- `GET https://frostbit.io/api/gov/proposals?status=open&limit=20&after=0`
 - `GET https://frostbit.io/api/gov/proposal?id=<PROPOSAL_ID>`
 
 ## 6. Public Health & Monitoring APIs (`https://frostbit.io`)
@@ -156,10 +164,14 @@ Public read-only equivalents:
 - `GET /api/miner/earnings` — miner earnings read model
 - `GET /api/frost/withdraw/availability` — `current_height` and per-chain vault status (`arb`, `base`, `bnb`, `btc`, `eth`, `trx`)
 - `GET /api/cert/summary` — checkpoint certificate summary
-- `GET /api/recentblocks`, `GET /api/recenttxs`, `GET /api/block`, `GET /api/tx`, `GET /api/address`
+- `GET /api/block?height=<H>` (or `?hash=<HASH>`) · `GET /api/tx?tx_id=<TX_ID>`
+- **`POST`-only JSON endpoints** (`GET` returns `405`; always check `!resp.error` even on HTTP `200`):
+  - `POST /api/recentblocks` — `{ "node": "auto", "count": 20 }`
+  - `POST /api/recenttxs` — `{ "node": "auto", "tx_type": "all", "count": 50 }`
+  - `POST /api/address` — `{ "node": "auto", "address": "<0x_or_pq1_or_session>" }`
 
 ## 7. Quick Checks When Debugging
 
 - Miner shows `dev` version in Explorer: confirm the binary was built with release ldflags (`version=v1.1.1`) or replace with the official `dex-node-v1.1.1-linux-amd64` asset; wait 3–5 minutes for the Explorer version prober cache to refresh.
 - Before any protocol activation height (e.g., `H = 245,000`), verify `current_height` leaves safe rolling headroom and confirm every validator upgraded cleanly and advances finalized height.
-- For `pq1...` (`ML-DSA-65`) miners, use `pq-wallet miner-register` and `pq-wallet miner-exit` (keep the companion `secp256k1` transport key backed up).
+- For trading, cross-chain deposits/withdrawals, Session Keys, and `pq-wallet` workflows, load `frostbit-agent-trading`.

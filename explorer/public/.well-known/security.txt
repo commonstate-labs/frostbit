@@ -1,0 +1,8 @@
+# FrostBit does not currently advertise a personal email, chat account, or operator identity.
+# Do not post exploit details, credentials, or infrastructure identifiers in a public issue.
+# Check SECURITY.md before reporting until repository private vulnerability reporting is enabled.
+Contact: https://github.com/commonstate-labs/frostbit/blob/main/SECURITY.md
+Policy: https://github.com/commonstate-labs/frostbit/blob/main/SECURITY.md
+Canonical: https://frostbit.io/.well-known/security.txt
+Preferred-Languages: en, zh
+Expires: 2027-12-31T00:00:00Z

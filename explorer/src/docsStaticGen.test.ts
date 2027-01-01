@@ -31,10 +31,10 @@ function extractJsonLd(html: string) {
 describe('static SEO documentation generator', () => {
   it('validates bilingual catalog parity and rejects broken internal doc links', () => {
     const { order, validIds } = validateDocCatalog()
-    expect(order.length).toBe(39)
-    expect(getLocalizedDocs('en').length).toBe(39)
-    expect(getLocalizedDocs('zh').length).toBe(39)
-    expect(getCanonicalDocOrder().length).toBe(39)
+    expect(order.length).toBe(40)
+    expect(getLocalizedDocs('en').length).toBe(40)
+    expect(getLocalizedDocs('zh').length).toBe(40)
+    expect(getCanonicalDocOrder().length).toBe(40)
 
     expect(rewriteDocHref('#docs_center', 'en', validIds)).toBe('/docs/')
     expect(rewriteDocHref('#docs_center', 'zh', validIds)).toBe('/zh/docs/')
@@ -44,13 +44,21 @@ describe('static SEO documentation generator', () => {
     expect(() => rewriteDocHref('#docs_center/does-not-exist', 'en', validIds)).toThrow(/Broken internal documentation link/)
   })
 
-  it('generates 82 deterministic static SEO files with valid metadata, JSON-LD, FAQPage, and public addresses', () => {
+  it('generates 89 deterministic static SEO & AI discovery files with valid metadata, JSON-LD, FAQPage, and skills', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'frostbit-docs-seo-'))
     tempDirs.push(tmp)
 
     const result = generateDocsSite({ outDir: tmp })
-    expect(result.articleCount).toBe(39)
-    expect(result.written.length).toBe(82)
+    expect(result.articleCount).toBe(40)
+    expect(result.skillCount).toBe(2)
+    expect(result.written.length).toBe(89)
+    expect(fs.existsSync(path.join(tmp, 'skills/frostbit-agent-trading/SKILL.md'))).toBe(true)
+    expect(fs.existsSync(path.join(tmp, 'skills/frostbit-node-ops/SKILL.md'))).toBe(true)
+    const skillsIdx = JSON.parse(fs.readFileSync(path.join(tmp, '.well-known/skills/index.json'), 'utf8'))
+    expect(skillsIdx.skills.map((s: { name: string }) => s.name)).toEqual(['frostbit-agent-trading', 'frostbit-node-ops'])
+    expect(fs.readFileSync(path.join(tmp, 'llms.txt'), 'utf8')).toContain('/skills/frostbit-agent-trading/SKILL.md')
+    expect(fs.readFileSync(path.join(tmp, 'llms-full.txt'), 'utf8')).toContain('FrostBit Node & Miner Operations')
+    expect(() => generateDocsSite({ outDir: tmp, skillsDir: path.join(tmp, 'missing-skills') })).toThrow(/Skills directory not found/)
 
     const order = getCanonicalDocOrder()
     const checkPages: { rel: string; lang: 'en' | 'zh'; canonical: string; alt: string; isIndex: boolean }[] = [
@@ -71,6 +79,9 @@ describe('static SEO documentation generator', () => {
       expect(html).toContain(`<link rel="alternate" hreflang="en" href="${enUrl}">`)
       expect(html).toContain(`<link rel="alternate" hreflang="zh-CN" href="${zhUrl}">`)
       expect(html).toContain(`<link rel="alternate" hreflang="x-default" href="${enUrl}">`)
+      expect(html).toContain('<link rel="alternate" type="text/plain" href="/llms.txt" title="LLMs.txt">')
+      expect(html).toContain('<link rel="service-desc" type="application/json" href="/openapi.json" title="OpenAPI 3.1 Specification">')
+      expect(html).toContain('<link rel="alternate" type="application/json" href="/.well-known/skills/index.json" title="Agent Skills Index">')
       expect(html).toContain('<meta property="og:image" content="https://frostbit.io/og-image.png">')
       expect(html).toContain('<meta name="twitter:card" content="summary_large_image">')
       expect(html).not.toContain('href="#docs_center')
@@ -136,14 +147,14 @@ describe('static SEO documentation generator', () => {
     expect(zhIndex).toContain('url=/zh/docs/')
   })
 
-  it('keeps public/sitemap.xml byte-identical to renderSitemapXml with 81 clean URLs', () => {
+  it('keeps public/sitemap.xml byte-identical to renderSitemapXml with 83 clean URLs', () => {
     const generated = renderSitemapXml()
     const committed = fs.readFileSync(PUBLIC_SITEMAP, 'utf8').replace(/\r\n/g, '\n')
     expect(committed).toBe(generated)
 
     const locs = [...generated.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1])
-    expect(locs.length).toBe(81)
-    expect(new Set(locs).size).toBe(81)
+    expect(locs.length).toBe(83)
+    expect(new Set(locs).size).toBe(83)
     expect(locs).toContain('https://frostbit.io/')
     expect(locs).toContain('https://frostbit.io/docs/')
     expect(locs).toContain('https://frostbit.io/zh/docs/')

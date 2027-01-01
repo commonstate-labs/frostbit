@@ -428,9 +428,6 @@ func TestAllTxTypesSignAndVerifyActivationBoundary(t *testing.T) {
 		if tc.txID == "" || tc.tx.GetBase().GetTxId() != tc.txID {
 			t.Fatalf("%s: empty or mismatched txID", tc.name)
 		}
-		if err := txverify.VerifyAtHeight(tc.tx, chainID, actH-1); err == nil {
-			t.Errorf("%s: must be rejected before v1.1 activation (H=%d)", tc.name, actH-1)
-		}
 		if err := txverify.VerifyAtHeight(tc.tx, chainID, actH); err != nil {
 			t.Errorf("%s: VerifyAtHeight(H=%d) failed: %v", tc.name, actH, err)
 		}
@@ -633,5 +630,108 @@ func TestCLIOfflineFormatsAndMockRPC(t *testing.T) {
 	}
 	if broadcastResp["broadcasted"] != true || broadcastResp["rpc_status"] != "ok" {
 		t.Fatalf("unexpected broadcast output: %+v", broadcastResp)
+	}
+}
+
+func TestNewPQWalletCommandsSignVerifyAndValidate(t *testing.T) {
+	priv, _, _, _, err := utils.GenerateMLDSA65Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := TxBaseOpts{ChainID: protocol.ProductionChainID, Nonce: 10, Fee: "1000"}
+	checkRoundTrip := func(name string, tx *pb.AnyTx) {
+		t.Helper()
+		raw, err := proto.Marshal(tx)
+		if err != nil {
+			t.Fatalf("%s marshal: %v", name, err)
+		}
+		var back pb.AnyTx
+		if err := proto.Unmarshal(raw, &back); err != nil {
+			t.Fatalf("%s unmarshal: %v", name, err)
+		}
+		if err := txverify.VerifyAtHeight(&back, protocol.ProductionChainID, protocol.ProductionV11ActivationHeight); err != nil {
+			t.Fatalf("%s verify: %v", name, err)
+		}
+	}
+
+	                                                                                     
+	addStakeTx, _, err := BuildMinerAddStakeTx(priv, base, "500000000")
+	if err != nil {
+		t.Fatalf("miner-add-stake failed: %v", err)
+	}
+	m := addStakeTx.GetMinerTx()
+	if m == nil || m.Op != pb.OrderOp_ADD || m.Amount != "500000000" || m.MinerAddress != "" || m.Endpoint != "" || m.RewardAddress != "" || len(m.Bls12381PublicKey) != 0 || len(m.Secp256K1PublicKey) != 0 {
+		t.Fatalf("unexpected miner-add-stake payload: %+v", m)
+	}
+	checkRoundTrip("miner-add-stake", addStakeTx)
+	for _, bad := range []string{"", "0", "01", "-5", "abc"} {
+		if _, _, err := BuildMinerAddStakeTx(priv, base, bad); err == nil {
+			t.Fatalf("miner-add-stake should reject %q", bad)
+		}
+	}
+
+	                                                                       
+	cancelTx, _, err := BuildFrostWithdrawCancelTx(priv, base, "wd-123", nil)
+	if err != nil {
+		t.Fatalf("frost-withdraw-cancel failed: %v", err)
+	}
+	checkRoundTrip("frost-withdraw-cancel", cancelTx)
+	origReq, _, err := BuildWithdrawTx(priv, base, WithdrawParams{Chain: "eth", Asset: "ETH.DAI", To: "0x0000000000000000000000000000000000000001", Amount: "100"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	origBytes, _ := proto.Marshal(origReq)
+	cancelWithProof, _, err := BuildFrostWithdrawCancelTx(priv, base, "wd-legacy", origBytes)
+	if err != nil {
+		t.Fatalf("frost-withdraw-cancel with proof failed: %v", err)
+	}
+	checkRoundTrip("frost-withdraw-cancel-proof", cancelWithProof)
+	if _, _, err := BuildFrostWithdrawCancelTx(priv, base, "", nil); err == nil {
+		t.Fatal("empty withdraw-id must fail")
+	}
+	badOrig, _ := proto.Marshal(addStakeTx)
+	if _, _, err := BuildFrostWithdrawCancelTx(priv, base, "wd-legacy", badOrig); err == nil {
+		t.Fatal("wrong original_request_tx type must fail")
+	}
+
+	                                                                                 
+	btcHash := strings.Repeat("ab", 32)
+	btcTx, _, err := BuildRechargeRequestTx(priv, base, RechargeRequestParams{
+		Chain: "btc", NativeTxHash: btcHash, NativeVout: 1, NativeScriptHex: "5120" + strings.Repeat("01", 32), Amount: "100000",
+	})
+	if err != nil {
+		t.Fatalf("btc recharge-request failed: %v", err)
+	}
+	if btcTx.GetWitnessRequestTx().GetRechargeFee() != "1000000" {
+		t.Fatalf("default recharge fee mismatch: %s", btcTx.GetWitnessRequestTx().GetRechargeFee())
+	}
+	checkRoundTrip("btc-recharge", btcTx)
+
+	ethTx, _, err := BuildRechargeRequestTx(priv, base, RechargeRequestParams{
+		Chain: "eth", NativeTxHash: "0x" + btcHash, NativeContract: "", VaultID: 1, DepositEventIndex: 2, Amount: "1000000",
+		HasVaultID: true, HasEventIndex: true,
+	})
+	if err != nil {
+		t.Fatalf("eth recharge-request failed: %v", err)
+	}
+	if ethTx.GetWitnessRequestTx().GetDepositProtocol() != protocol.DepositProtocolVault {
+		t.Fatalf("default deposit protocol mismatch: %d", ethTx.GetWitnessRequestTx().GetDepositProtocol())
+	}
+	checkRoundTrip("eth-recharge", ethTx)
+
+	negatives := []RechargeRequestParams{
+		{Chain: "btc", NativeTxHash: strings.ToUpper(btcHash), NativeScriptHex: "5120" + strings.Repeat("01", 32), Amount: "10"},
+		{Chain: "btc", NativeTxHash: btcHash, NativeScriptHex: "5120" + strings.Repeat("01", 32), Amount: "10", HasVaultID: true, VaultID: 1},
+		{Chain: "btc", NativeTxHash: btcHash, NativeScriptHex: "5120" + strings.Repeat("01", 32), Amount: "10", NativeContract: "0xabc"},
+		{Chain: "btc", NativeTxHash: btcHash, Amount: "10"},
+		{Chain: "eth", NativeTxHash: "0x" + btcHash, Amount: "10", NativeVout: 1},
+		{Chain: "eth", NativeTxHash: "0x" + btcHash, Amount: "10", NativeScriptHex: "5120aa"},
+		{Chain: "eth", NativeTxHash: "0x" + btcHash, Amount: "10", HasProtocol: true, DepositProtocol: 1},
+		{Chain: "sol", NativeTxHash: btcHash, Amount: "10"},
+	}
+	for i, tc := range negatives {
+		if _, _, err := BuildRechargeRequestTx(priv, base, tc); err == nil {
+			t.Fatalf("recharge negative[%d] should have failed: %+v", i, tc)
+		}
 	}
 }

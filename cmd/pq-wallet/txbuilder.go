@@ -14,6 +14,7 @@ import (
 	"dex/utils"
 
 	"github.com/btcsuite/btcd/btcec/v2"
+	"google.golang.org/protobuf/proto"
 )
 
                                                               
@@ -287,7 +288,7 @@ func BuildTransferTx(priv *mldsa.PrivateKey, opts TxBaseOpts, to, token, amount 
 		return nil, "", err
 	}
 	to = strings.TrimSpace(to)
-	if !protocol.IsCanonicalUserAddress(to, true) {
+	if !protocol.IsCanonicalAccountAddress(to) {
 		return nil, "", fmt.Errorf("transfer destination must be canonical 0x or pq1 address")
 	}
 	if strings.TrimSpace(amount) == "" {
@@ -514,7 +515,7 @@ func BuildMinerRegisterTx(priv *mldsa.PrivateKey, opts TxBaseOpts, p MinerRegist
 		return nil, fmt.Errorf("miner-register requires amount and endpoint")
 	}
 	reward := strings.TrimSpace(p.RewardAddress)
-	if reward != "" && !protocol.IsCanonicalUserAddress(reward, true) {
+	if reward != "" && !protocol.IsCanonicalAccountAddress(reward) {
 		return nil, fmt.Errorf("reward_address must be canonical 0x or pq1 address")
 	}
 
@@ -565,6 +566,151 @@ func BuildMinerRegisterTx(priv *mldsa.PrivateKey, opts TxBaseOpts, p MinerRegist
 }
 
                                                                                        
+func BuildMinerAddStakeTx(priv *mldsa.PrivateKey, opts TxBaseOpts, amount string) (*pb.AnyTx, string, error) {
+	base, _, err := makeBaseMessage(priv, opts)
+	if err != nil {
+		return nil, "", err
+	}
+	amount = strings.TrimSpace(amount)
+	if amount == "" || amount[0] < '1' || amount[0] > '9' {
+		return nil, "", fmt.Errorf("miner-add-stake amount must be a positive canonical uint64")
+	}
+	if n, err := strconv.ParseUint(amount, 10, 64); err != nil || strconv.FormatUint(n, 10) != amount {
+		return nil, "", fmt.Errorf("miner-add-stake amount must be a positive canonical uint64")
+	}
+	tx := &pb.AnyTx{Content: &pb.AnyTx_MinerTx{MinerTx: &pb.MinerTx{
+		Base:   base,
+		Op:     pb.OrderOp_ADD,
+		Amount: amount,
+	}}}
+	return signPQTx(tx, priv)
+}
+
+func BuildFrostWithdrawCancelTx(priv *mldsa.PrivateKey, opts TxBaseOpts, withdrawID string, originalRequestTx []byte) (*pb.AnyTx, string, error) {
+	base, _, err := makeBaseMessage(priv, opts)
+	if err != nil {
+		return nil, "", err
+	}
+	withdrawID = strings.TrimSpace(withdrawID)
+	if withdrawID == "" {
+		return nil, "", fmt.Errorf("withdraw_id is required")
+	}
+	if len(originalRequestTx) > 0 {
+		var orig pb.AnyTx
+		if err := proto.Unmarshal(originalRequestTx, &orig); err != nil || orig.GetFrostWithdrawRequestTx() == nil {
+			return nil, "", fmt.Errorf("original_request_tx must be a valid AnyTx_FrostWithdrawRequestTx protobuf")
+		}
+	}
+	tx := &pb.AnyTx{Content: &pb.AnyTx_FrostWithdrawCancelTx{FrostWithdrawCancelTx: &pb.FrostWithdrawCancelTx{
+		Base:              base,
+		WithdrawId:        withdrawID,
+		OriginalRequestTx: append([]byte(nil), originalRequestTx...),
+	}}}
+	return signPQTx(tx, priv)
+}
+
+type RechargeRequestParams struct {
+	Chain             string
+	NativeTxHash      string
+	NativeVout        uint32
+	NativeScriptHex   string
+	NativeContract    string
+	Receiver          string
+	Amount            string
+	RechargeFee       string
+	Memo              string
+	VaultID           uint32
+	DepositEventIndex uint32
+	DepositProtocol   uint32
+	HasVaultID        bool
+	HasEventIndex     bool
+	HasProtocol       bool
+}
+
+func BuildRechargeRequestTx(priv *mldsa.PrivateKey, opts TxBaseOpts, p RechargeRequestParams) (*pb.AnyTx, string, error) {
+	base, selfAddr, err := makeBaseMessage(priv, opts)
+	if err != nil {
+		return nil, "", err
+	}
+	chain := strings.ToLower(strings.TrimSpace(p.Chain))
+	txHash := strings.TrimSpace(p.NativeTxHash)
+	amount := strings.TrimSpace(p.Amount)
+	fee := strings.TrimSpace(p.RechargeFee)
+	receiver := strings.TrimSpace(p.Receiver)
+	if receiver == "" {
+		receiver = selfAddr
+	}
+	if !protocol.IsCanonicalAccountAddress(receiver) {
+		return nil, "", fmt.Errorf("receiver must be canonical 0x or pq1 address")
+	}
+	if txHash == "" || amount == "" || amount[0] < '1' || amount[0] > '9' {
+		return nil, "", fmt.Errorf("native_tx_hash and positive canonical amount are required")
+	}
+	for i := 0; i < len(amount); i++ {
+		if amount[i] < '0' || amount[i] > '9' {
+			return nil, "", fmt.Errorf("amount must be digits only")
+		}
+	}
+	if fee == "" {
+		fee = strconv.FormatInt(protocol.MinWitnessRechargeFeeRaw, 10)
+	}
+	if len(fee) == 0 || (len(fee) > 1 && fee[0] == '0') {
+		return nil, "", fmt.Errorf("recharge_fee must be a canonical non-negative integer")
+	}
+	for i := 0; i < len(fee); i++ {
+		if fee[i] < '0' || fee[i] > '9' {
+			return nil, "", fmt.Errorf("recharge_fee must be digits only")
+		}
+	}
+	req := &pb.WitnessRequestTx{
+		Base:            base,
+		NativeChain:     chain,
+		NativeTxHash:    txHash,
+		Amount:          amount,
+		ReceiverAddress: receiver,
+		Memo:            strings.TrimSpace(p.Memo),
+		RechargeFee:     fee,
+	}
+	switch chain {
+	case "btc":
+		if p.NativeContract != "" || p.HasVaultID || p.HasEventIndex || p.HasProtocol || p.VaultID != 0 || p.DepositEventIndex != 0 || p.DepositProtocol != 0 {
+			return nil, "", fmt.Errorf("btc recharge must not set native_contract, vault_id, deposit_event_index, or deposit_protocol")
+		}
+		if len(txHash) != 64 || strings.ToLower(txHash) != txHash {
+			return nil, "", fmt.Errorf("btc native_tx_hash must be 64-char lowercase hex")
+		}
+		if _, err := hex.DecodeString(txHash); err != nil {
+			return nil, "", fmt.Errorf("btc native_tx_hash must be valid hex")
+		}
+		scriptHex := strings.TrimPrefix(strings.TrimSpace(p.NativeScriptHex), "0x")
+		script, err := hex.DecodeString(scriptHex)
+		if err != nil || len(script) == 0 {
+			return nil, "", fmt.Errorf("btc recharge requires non-empty hex native_script")
+		}
+		req.NativeVout = p.NativeVout
+		req.NativeScript = script
+	case "eth", "bnb", "base", "arb", "trx":
+		if p.NativeVout != 0 || strings.TrimSpace(p.NativeScriptHex) != "" {
+			return nil, "", fmt.Errorf("account-chain recharge must not set native_vout or native_script")
+		}
+		protoVer := p.DepositProtocol
+		if !p.HasProtocol {
+			protoVer = protocol.DepositProtocolVault
+		}
+		if protoVer != protocol.DepositProtocolVault {
+			return nil, "", fmt.Errorf("account-chain deposit_protocol must be %d", protocol.DepositProtocolVault)
+		}
+		req.NativeContract = strings.TrimSpace(p.NativeContract)
+		req.VaultId = p.VaultID
+		req.DepositEventIndex = p.DepositEventIndex
+		req.DepositProtocol = protoVer
+	default:
+		return nil, "", fmt.Errorf("unsupported recharge chain %q (want btc, eth, bnb, base, arb, or trx)", chain)
+	}
+	tx := &pb.AnyTx{Content: &pb.AnyTx_WitnessRequestTx{WitnessRequestTx: req}}
+	return signPQTx(tx, priv)
+}
+
 func BuildMinerExitTx(priv *mldsa.PrivateKey, opts TxBaseOpts) (*pb.AnyTx, string, error) {
 	base, hotAddr, err := makeBaseMessage(priv, opts)
 	if err != nil {

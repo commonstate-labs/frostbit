@@ -49,7 +49,8 @@ func staticCacheControl(p string) string {
 	case p == "/docs" || strings.HasPrefix(p, "/docs/") ||
 		p == "/zh/docs" || strings.HasPrefix(p, "/zh/docs/") ||
 		p == "/zh/" || p == "/robots.txt" || p == "/sitemap.xml" ||
-		strings.HasPrefix(p, "/.well-known/"):
+		p == "/llms.txt" || p == "/llms-full.txt" || p == "/openapi.json" ||
+		strings.HasPrefix(p, "/skills/") || strings.HasPrefix(p, "/.well-known/"):
 		return "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400"
 	default:
 		return ""
@@ -58,7 +59,7 @@ func staticCacheControl(p string) string {
 
 var (
 	exactSPATabs = map[string]struct{}{
-		"overview": {}, "trading": {}, "withdrawals": {}, "recharges": {}, "witness_miner": {},
+		"overview": {}, "trading": {}, "spot": {}, "futures": {}, "withdrawals": {}, "recharges": {}, "witness_miner": {},
 		"recent_txs": {}, "tokens": {}, "referral": {}, "activity": {}, "assets": {},
 	}
 	singleSubSPATabs = map[string]struct{}{
@@ -118,6 +119,9 @@ func explorerStaticHandler(webDir string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" && r.URL.Path != "/index.html" && !isExplorerSPARoute(r.URL.Path) {
 			if r.Method == http.MethodGet || r.Method == http.MethodHead {
+				if strings.HasSuffix(strings.ToLower(r.URL.Path), ".md") {
+					w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+				}
 				if cc := staticCacheControl(r.URL.Path); cc != "" {
 					files.ServeHTTP(&statusAwareHeaderWriter{ResponseWriter: w, cacheControl: cc}, r)
 					return

@@ -44,6 +44,7 @@ type walletSubmitTxRequest struct {
 
 type walletSubmitTxResponse struct {
 	Ok    bool   `json:"ok"`
+	TxID  string `json:"tx_id,omitempty"`
 	Error string `json:"error,omitempty"`
 }
 
@@ -91,7 +92,7 @@ func (s *server) handleWalletSubmitTx(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, walletSubmitTxResponse{Error: err.Error()})
 		return
 	}
-	writeJSON(w, walletSubmitTxResponse{Ok: true})
+	writeJSON(w, walletSubmitTxResponse{Ok: true, TxID: anyTx.GetTxId()})
 }
 
 func (s *server) relayWalletTx(ctx context.Context, node string, txBytes []byte) error {
@@ -147,10 +148,11 @@ type walletNonceRequest struct {
 }
 
 type walletNonceResponse struct {
-	Address string `json:"address"`
-	Nonce   uint64 `json:"nonce"`
-	ChainID uint64 `json:"chain_id,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Address      string  `json:"address"`
+	Nonce        uint64  `json:"nonce"`
+	PendingNonce *uint64 `json:"pending_nonce,omitempty"`
+	ChainID      uint64  `json:"chain_id,omitempty"`
+	Error        string  `json:"error,omitempty"`
 }
 
 func (s *server) walletChainID() uint64 {
@@ -201,6 +203,20 @@ func (s *server) handleWalletNonce(w http.ResponseWriter, r *http.Request) {
 
 	var nonce uint64
 	if node != "" {
+		if s.walletDeployment != nil && node == s.walletDeployment.WalletNode && s.serviceToken != "" && protocol.IsCanonicalEVMAddress(req.Address) {
+			var evmNonce struct {
+				Latest  string `json:"latest"`
+				Pending string `json:"pending"`
+			}
+			if err := s.readWalletWitnessNodeJSON(ctx, node, "/local20/evm/nonce", url.Values{"address": {req.Address}}, &evmNonce); err == nil {
+				latest, ok1 := parseCanonicalUint64(evmNonce.Latest)
+				pending, ok2 := parseCanonicalUint64(evmNonce.Pending)
+				if ok1 && ok2 && pending >= latest {
+					writeJSON(w, walletNonceResponse{Address: req.Address, Nonce: latest, PendingNonce: &pending, ChainID: s.walletChainID()})
+					return
+				}
+			}
+		}
 		protoReq := &pb.GetAccountRequest{Address: req.Address}
 		var protoResp pb.GetAccountResponse
 		if err := s.fetchProto(ctx, node, "/getaccount", protoReq, &protoResp); err == nil {
@@ -755,6 +771,11 @@ func uniqueNonEmptyStrings(values ...string) []string {
 		out = append(out, value)
 	}
 	return out
+}
+
+func parseCanonicalUint64(raw string) (uint64, bool) {
+	v, err := strconv.ParseUint(raw, 10, 64)
+	return v, err == nil && strconv.FormatUint(v, 10) == raw
 }
 
 func btcNetParams(network string) (*chaincfg.Params, error) {

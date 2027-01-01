@@ -1,0 +1,419 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "FrostBit Explorer & Wallet Relay API",
+    "version": "1.1.1",
+    "summary": "Public read-only market, oracle, governance, cross-chain, and transaction relay API for FrostBit Mainnet (Chain ID 51025).",
+    "description": "IMPORTANT FOR AGENTS: Several query endpoints (/api/recentblocks, /api/recenttxs, /api/address, /api/wallet/nonce, /api/wallet/receipt) are POST JSON only. Wallet/POST query endpoints may return HTTP 200 with {\"error\":\"...\"}. Spot and perpetual pair parameters must use canonical 32-byte AssetID keys returned by /api/tradingpairs and /api/oracle/markets."
+  },
+  "servers": [{ "url": "https://frostbit.io" }],
+  "paths": {
+    "/api/summary": { "get": { "tags": ["chain"], "summary": "Network overview and node heights", "responses": { "200": { "description": "OK" } } } },
+    "/api/nodes": { "get": { "tags": ["chain"], "summary": "Configured node snapshot", "responses": { "200": { "description": "OK" } } } },
+    "/api/sync/status": { "get": { "tags": ["chain"], "summary": "Explorer index sync status", "responses": { "200": { "description": "OK" } } } },
+    "/api/block": {
+      "get": {
+        "tags": ["chain"], "summary": "Get block by height or hash",
+        "parameters": [
+          { "name": "node", "in": "query", "schema": { "type": "string" } },
+          { "name": "height", "in": "query", "schema": { "type": "integer", "minimum": 1 } },
+          { "name": "hash", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/tx": {
+      "get": {
+        "tags": ["chain"], "summary": "Get transaction detail",
+        "parameters": [
+          { "name": "tx_id", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "node", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/recentblocks": {
+      "post": {
+        "tags": ["chain"], "summary": "Recent finalized blocks (POST only; errors return HTTP 200 with error field)",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "properties": { "node": { "type": "string", "default": "auto" }, "count": { "type": "integer", "minimum": 1, "maximum": 200 } } } } } },
+        "responses": { "200": { "description": "OK or error envelope" } }
+      }
+    },
+    "/api/recenttxs": {
+      "post": {
+        "tags": ["chain"], "summary": "Recent transactions (POST only; errors return HTTP 200 with error field)",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "properties": { "node": { "type": "string", "default": "auto" }, "tx_type": { "type": "string", "default": "all" }, "count": { "type": "integer", "minimum": 1, "maximum": 200 } } } } } },
+        "responses": { "200": { "description": "OK or error envelope" } }
+      }
+    },
+    "/api/address": {
+      "post": {
+        "tags": ["account"], "summary": "Account state and balances (POST only; errors return HTTP 200 with error field)",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["address"], "properties": { "node": { "type": "string", "default": "auto" }, "address": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "OK or error envelope" } }
+      }
+    },
+    "/api/txhistory": {
+      "get": {
+        "tags": ["account"], "summary": "Paginated account transaction history",
+        "parameters": [
+          { "name": "address", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "maximum": 500 } },
+          { "name": "offset", "in": "query", "schema": { "type": "integer", "maximum": 5000 } },
+          { "name": "types", "in": "query", "schema": { "type": "string" }, "description": "Comma-separated tx types (max 8)" }
+        ],
+        "responses": { "200": { "description": "OK" }, "400": { "description": "Invalid params" } }
+      }
+    },
+    "/api/tokens": {
+      "get": {
+        "tags": ["asset"], "summary": "List tokens (provide exactly one of type or addresses)",
+        "parameters": [
+          { "name": "type", "in": "query", "schema": { "type": "string", "enum": ["all", "bridged"] } },
+          { "name": "addresses", "in": "query", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer" } },
+          { "name": "cursor", "in": "query", "schema": { "type": "string" } },
+          { "name": "node", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "OK" }, "400": { "description": "Invalid params" } }
+      }
+    },
+    "/api/token": {
+      "get": {
+        "tags": ["asset"], "summary": "Query single token metadata",
+        "parameters": [
+          { "name": "addr", "in": "query", "schema": { "type": "string" } },
+          { "name": "native_chain", "in": "query", "schema": { "type": "string" } },
+          { "name": "native_contract", "in": "query", "schema": { "type": "string" } },
+          { "name": "include_network", "in": "query", "schema": { "type": "integer", "enum": [0, 1] } },
+          { "name": "node", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/tradingpairs": { "get": { "tags": ["spot"], "summary": "Authoritative canonical spot pair keys", "responses": { "200": { "description": "OK" } } } },
+    "/api/market/orientation": {
+      "get": {
+        "tags": ["spot"], "summary": "Resolve canonical base/quote order for two AssetIDs (requires exact 3 params)",
+        "parameters": [
+          { "name": "node", "in": "query", "required": true, "schema": { "type": "string", "default": "auto" } },
+          { "name": "asset_a", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "asset_b", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "OK" }, "400": { "description": "Invalid params" }, "404": { "description": "Assets not registered" } }
+      }
+    },
+    "/api/spot/markets/hot": { "get": { "tags": ["spot"], "summary": "Hot spot markets", "responses": { "200": { "description": "OK" } } } },
+    "/api/spot/markets/search": {
+      "get": {
+        "tags": ["spot"], "summary": "Search spot markets",
+        "parameters": [{ "name": "q", "in": "query", "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/orderbook": {
+      "get": {
+        "tags": ["spot"], "summary": "Spot orderbook (pair must be canonical 32-byte AssetIDs)",
+        "parameters": [
+          { "name": "pair", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "depth", "in": "query", "schema": { "type": "integer", "maximum": 200 } },
+          { "name": "node", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "OK" }, "400": { "description": "Missing pair" } }
+      }
+    },
+    "/api/trades": {
+      "get": {
+        "tags": ["spot"], "summary": "Recent spot trades",
+        "parameters": [
+          { "name": "pair", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "maximum": 500 } },
+          { "name": "node", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/klines": {
+      "get": {
+        "tags": ["spot"], "summary": "Spot block-height klines",
+        "parameters": [
+          { "name": "pair", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "buckets", "in": "query", "schema": { "type": "string", "default": "1,5,20,100" } },
+          { "name": "count", "in": "query", "schema": { "type": "integer" } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/myorders": {
+      "get": {
+        "tags": ["spot"], "summary": "Account spot orders (finalized read model)",
+        "parameters": [
+          { "name": "address", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "pair", "in": "query", "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["all", "open", "filled", "cancelled"] } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "maximum": 500 } },
+          { "name": "include_sessions", "in": "query", "schema": { "type": "integer", "enum": [0, 1] } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/future/markets/hot": { "get": { "tags": ["futures"], "summary": "Hot perpetual markets", "responses": { "200": { "description": "OK" } } } },
+    "/api/future/markets/search": {
+      "get": {
+        "tags": ["futures"], "summary": "Search perpetual markets",
+        "parameters": [{ "name": "q", "in": "query", "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/future/market": {
+      "get": {
+        "tags": ["futures"], "summary": "Perpetual market stats",
+        "parameters": [{ "name": "pair", "in": "query", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/future/orderbook": {
+      "get": {
+        "tags": ["futures"], "summary": "Aggregated perpetual orderbook (canonical pair)",
+        "parameters": [
+          { "name": "pair", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "depth", "in": "query", "schema": { "type": "integer", "maximum": 200 } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/future/trades": {
+      "get": {
+        "tags": ["futures"], "summary": "Recent perpetual trades",
+        "parameters": [
+          { "name": "pair", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "maximum": 500 } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/future/klines": {
+      "get": {
+        "tags": ["futures"], "summary": "Perpetual block-height klines",
+        "parameters": [
+          { "name": "pair", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "buckets", "in": "query", "schema": { "type": "string", "default": "1,5,20,100" } },
+          { "name": "count", "in": "query", "schema": { "type": "integer" } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/future/myorders": {
+      "get": {
+        "tags": ["futures"], "summary": "Account perpetual orders (finalized read model)",
+        "parameters": [
+          { "name": "address", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "pair", "in": "query", "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "maximum": 500 } },
+          { "name": "include_sessions", "in": "query", "schema": { "type": "integer", "enum": [0, 1] } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/future/positions": {
+      "get": {
+        "tags": ["futures"], "summary": "Account perpetual positions",
+        "parameters": [{ "name": "address", "in": "query", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/oracle/markets": { "get": { "tags": ["oracle"], "summary": "All oracle-backed perpetual markets", "responses": { "200": { "description": "OK" } } } },
+    "/api/oracle/feeds": { "get": { "tags": ["oracle"], "summary": "Oracle feeds and source configurations", "responses": { "200": { "description": "OK" } } } },
+    "/api/oracle/feed-history": {
+      "get": {
+        "tags": ["oracle"], "summary": "Historical feed points",
+        "parameters": [
+          { "name": "feed_id", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer" } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/buyback/summary": { "get": { "tags": ["buyback"], "summary": "FB buyback-and-burn summary", "responses": { "200": { "description": "OK" } } } },
+    "/api/buyback/history": {
+      "get": {
+        "tags": ["buyback"], "summary": "Recent buyback-and-burn records",
+        "parameters": [{ "name": "limit", "in": "query", "schema": { "type": "integer" } }],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/gov/params": { "get": { "tags": ["governance"], "summary": "Active governance parameters", "responses": { "200": { "description": "OK" } } } },
+    "/api/gov/proposals": {
+      "get": {
+        "tags": ["governance"], "summary": "Paginated governance proposals",
+        "parameters": [
+          { "name": "status", "in": "query", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer" } },
+          { "name": "after", "in": "query", "schema": { "type": "integer" } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/gov/proposal": {
+      "get": {
+        "tags": ["governance"], "summary": "Governance proposal detail",
+        "parameters": [{ "name": "id", "in": "query", "required": true, "schema": { "type": "integer" } }],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/miner/list": { "get": { "tags": ["miner"], "summary": "Registered miner list", "responses": { "200": { "description": "OK" } } } },
+    "/api/miner/status": { "get": { "tags": ["miner"], "summary": "Miner lifecycle status", "responses": { "200": { "description": "OK" } } } },
+    "/api/miner/distribution": { "get": { "tags": ["miner"], "summary": "Geographic distribution", "responses": { "200": { "description": "OK" } } } },
+    "/api/miner/earnings": { "get": { "tags": ["miner"], "summary": "Miner earnings summary", "responses": { "200": { "description": "OK" } } } },
+    "/api/cert/summary": { "get": { "tags": ["chain"], "summary": "Checkpoint certificate summary", "responses": { "200": { "description": "OK" } } } },
+    "/api/session/list": {
+      "get": {
+        "tags": ["session"], "summary": "List active/closing Session Keys for an owner",
+        "parameters": [{ "name": "owner", "in": "query", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/session/get": {
+      "get": {
+        "tags": ["session"], "summary": "Get one Session Key record by 32-hex ID",
+        "parameters": [{ "name": "id", "in": "query", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/session/submittx": {
+      "post": {
+        "tags": ["session"], "summary": "Relay a signed Session Key AnyTx (5-kind allowlist; errors may return HTTP 200)",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object", "required": ["tx"], "additionalProperties": false, "properties": { "node": { "type": "string" }, "tx": { "type": "string", "description": "Base64 canonical AnyTx protobuf signed by session:<32-hex>" } } } } }
+        },
+        "responses": { "200": { "description": "Result envelope with ok, tx_id, preview_ticket, or error" } }
+      }
+    },
+    "/api/frost/withdraw/availability": { "get": { "tags": ["bridge"], "summary": "Per-chain withdrawal availability and current height", "responses": { "200": { "description": "OK" } } } },
+    "/api/frost/withdraw/queue": { "get": { "tags": ["bridge"], "summary": "Withdrawal queue", "responses": { "200": { "description": "OK" } } } },
+    "/api/frost/withdraw/detail": {
+      "get": {
+        "tags": ["bridge"], "summary": "Withdrawal detail (broadcast/claim raw_tx_hex when SIGNED)",
+        "parameters": [
+          { "name": "withdraw_id", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "job_id", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "OK" }, "404": { "description": "Not found" } }
+      }
+    },
+    "/api/frost/withdraw/result": {
+      "get": {
+        "tags": ["bridge"], "summary": "Signed withdrawal result",
+        "parameters": [
+          { "name": "withdraw_id", "in": "query", "schema": { "type": "string" } },
+          { "name": "request_tx_id", "in": "query", "schema": { "type": "string" } },
+          { "name": "summary_only", "in": "query", "schema": { "type": "integer", "enum": [0, 1] } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/frost/vault/list": { "get": { "tags": ["bridge"], "summary": "Active FROST vault overview", "responses": { "200": { "description": "OK" } } } },
+    "/api/witness/config": { "get": { "tags": ["bridge"], "summary": "Witness timing and threshold configuration", "responses": { "200": { "description": "OK" } } } },
+    "/api/witness/requests": {
+      "get": {
+        "tags": ["bridge"], "summary": "Deposit witness requests (optional point lookup)",
+        "parameters": [
+          { "name": "request_id", "in": "query", "schema": { "type": "string" } },
+          { "name": "chain", "in": "query", "schema": { "type": "string" } },
+          { "name": "native_tx_hash", "in": "query", "schema": { "type": "string" } },
+          { "name": "native_vout", "in": "query", "schema": { "type": "integer" } },
+          { "name": "deposit_event_index", "in": "query", "schema": { "type": "integer" } }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/api/btc/deposit_status": {
+      "get": {
+        "tags": ["bridge"], "summary": "BTC deposit confirmation progress",
+        "parameters": [
+          { "name": "tx_hash", "in": "query", "required": true, "schema": { "type": "string", "pattern": "^[0-9a-f]{64}$" } },
+          { "name": "vout", "in": "query", "schema": { "type": "integer", "minimum": 0 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "status": { "type": "string", "enum": ["not_found", "mempool", "confirming", "ready"] }, "block_height": { "type": "integer" }, "tip_height": { "type": "integer" }, "confirmations": { "type": "integer" }, "required_confirmations": { "type": "integer" } } } } }
+          },
+          "400": { "description": "Invalid tx_hash or vout" }
+        }
+      }
+    },
+    "/api/wallet/network": { "get": { "tags": ["wallet"], "summary": "Active wallet deployment metadata", "responses": { "200": { "description": "OK" } } } },
+    "/api/wallet/nonce": {
+      "post": {
+        "tags": ["wallet"], "summary": "Account finalized nonce (plus atomic pending_nonce for 0x when configured; POST only)",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["address"], "properties": { "node": { "type": "string" }, "address": { "type": "string" }, "require_remote": { "type": "boolean" } } } } } },
+        "responses": {
+          "200": {
+            "description": "Nonce envelope (check error field)",
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "address": { "type": "string" }, "nonce": { "type": "integer" }, "pending_nonce": { "type": "integer" }, "chain_id": { "type": "integer" }, "error": { "type": "string" } } } } }
+          }
+        }
+      }
+    },
+    "/api/wallet/receipt": {
+      "post": {
+        "tags": ["wallet"], "summary": "Finalized transaction receipt (POST only; errors return HTTP 200)",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["tx_id"], "properties": { "node": { "type": "string" }, "tx_id": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "Receipt envelope (check error field)" } }
+      }
+    },
+    "/api/wallet/submittx": {
+      "post": {
+        "tags": ["wallet"], "summary": "Relay a signed AnyTx protobuf (returns ok + tx_id; errors return HTTP 200)",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["tx"], "properties": { "node": { "type": "string" }, "tx": { "type": "string", "description": "Base64 AnyTx protobuf" } } } } } },
+        "responses": {
+          "200": {
+            "description": "Result envelope (check ok and error fields)",
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "ok": { "type": "boolean" }, "tx_id": { "type": "string" }, "error": { "type": "string" } } } } }
+          }
+        }
+      }
+    },
+    "/api/wallet/deposit-address": {
+      "post": {
+        "tags": ["wallet"], "summary": "Derive BTC Taproot deposit address (registers monitoring) or account-chain Vault entry (1 req / 15s, burst 5)",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["chain"], "properties": { "node": { "type": "string" }, "chain": { "type": "string" }, "receiver_address": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "Deposit entry envelope (check error field)" }, "429": { "description": "Rate limited" } }
+      }
+    },
+    "/api/wallet/action/prepare": {
+      "post": {
+        "tags": ["wallet"], "summary": "Quote authoritative nonce and valid_until_height for a 0x EIP-712 action (allows omitted Origin)",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object", "required": ["account", "action", "fields"], "properties": { "node": { "type": "string" }, "account": { "type": "string" }, "action": { "type": "string" }, "fields": { "type": "object", "additionalProperties": { "type": "string" } } } } } }
+        },
+        "responses": { "200": { "description": "Quote with nonce and valid_until_height" }, "400": { "description": "Invalid action or params" } }
+      }
+    },
+    "/api/wallet/action/submit": {
+      "post": {
+        "tags": ["wallet"], "summary": "Submit a signed 0x EIP-712 action (allows omitted Origin)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object", "required": ["intent", "signature"],
+                "properties": {
+                  "node": { "type": "string" },
+                  "intent": { "type": "object", "required": ["account", "action", "fields", "nonce", "valid_until_height"], "properties": { "account": { "type": "string" }, "action": { "type": "string" }, "fields": { "type": "object", "additionalProperties": { "type": "string" } }, "nonce": { "type": "string" }, "valid_until_height": { "type": "string" } } },
+                  "signature": { "type": "string", "pattern": "^0x[0-9a-fA-F]{130}$" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Submitted with tx_id and optional preview_ticket" }, "400": { "description": "Invalid signature or intent" }, "409": { "description": "Expired or rejected" } }
+      }
+    }
+  }
+}

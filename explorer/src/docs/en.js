@@ -840,6 +840,73 @@ go build -mod=readonly -trimpath -o ./frostbit-explorer ./cmd/explorer`,
     ],
   },
   {
+    id: 'agent-api',
+    title: 'API & AI Agent Integration',
+    summary: 'Machine-readable discovery files (llms.txt, SKILL.md, OpenAPI 3.1), public Explorer query APIs, 0x EIP-712 actions, escrowed Session Keys, and the native post-quantum pq-wallet CLI.',
+    params: [
+      { name: 'Chain ID', value: '51025 (FrostBit Mainnet)' },
+      { name: 'Discovery index', value: 'https://frostbit.io/llms.txt · /llms-full.txt · /openapi.json · /.well-known/skills/index.json' },
+      { name: 'Trading skill', value: 'https://frostbit.io/skills/frostbit-agent-trading/SKILL.md' },
+      { name: 'Node ops skill', value: 'https://frostbit.io/skills/frostbit-node-ops/SKILL.md' },
+      { name: 'Reference signer', value: 'explorer/scripts/agent-sign.mjs (reuses ethers and the repository EIP-712 action schema)' },
+    ],
+    sections: [
+      {
+        heading: 'Crawler & Skill Discovery',
+        body: 'FrostBit publishes static, JavaScript-free agent entrypoints directly under the site origin so crawlers and coding agents can load accurate instructions without guessing:',
+        bullets: [
+          '`/llms.txt`: concise index of FrostBit architecture, skills, OpenAPI schema, and docs.',
+          '`/llms-full.txt`: full English documentation and all `SKILL.md` contents in one plain-text bundle.',
+          '`/.well-known/skills/index.json`: structured list of `SKILL.md` files (`frostbit-agent-trading` and `frostbit-node-ops`).',
+          '`/openapi.json`: OpenAPI 3.1.0 specification for public Explorer, market, oracle, governance, bridge, wallet, and Session Key APIs.',
+        ],
+      },
+      {
+        heading: 'API Methods, Pair Format, and Error Handling',
+        body: 'Before wiring an automated client or AI agent, account for three strict conventions on `https://frostbit.io/api`:',
+        bullets: [
+          'POST-only query endpoints (`GET` returns `405`): `/api/address`, `/api/recentblocks`, `/api/recenttxs`, `/api/wallet/nonce`, `/api/wallet/receipt`, `/api/wallet/deposit-address`, `/api/wallet/action/prepare`, `/api/wallet/action/submit`, `/api/wallet/submittx`, and `/api/session/submittx`.',
+          'HTTP 200 error envelope: `/api/wallet/submittx`, `/api/session/submittx`, `/api/wallet/nonce`, `/api/wallet/receipt`, `/api/wallet/deposit-address`, `/api/address`, `/api/recentblocks`, and `/api/recenttxs` return HTTP `200` with `{"error":"..."}` on failure. Always verify `!resp.error` (and `resp.ok === true` on submit routes).',
+          'Canonical 32-byte AssetID pairs: pass the exact `pair` string returned by `/api/tradingpairs` or `/api/oracle/markets` into `/api/orderbook`, `/api/trades`, `/api/klines`, and `/api/future/*`. Aliases like `FB_ETH.DAI` can silently return an empty book.',
+          'Required query parameters: `/api/tokens` requires exactly one of `type=all`, `type=bridged`, or `addresses=<CSV>`; `/api/market/orientation` requires all three of `node`, `asset_a`, and `asset_b`; `/api/btc/deposit_status` requires lowercase 64-hex `tx_hash`.',
+        ],
+      },
+      {
+        heading: 'Three Execution Paths: Session Key, 0x EIP-712, and pq-wallet',
+        body: 'Never share a main account private key with an autonomous bot. Pick the least-privilege execution path for your account type:',
+        bullets: [
+          'Escrowed Session Keys (`session:<32-hex>`, recommended for trading bots): protocol-enforced 5-kind allowlist (`order` ADD/REMOVE, `future_order`, `future_order_cancel`, `future_add_margin`, `future_remove_margin`), explicit escrow funding, and `CLOSING` wind-down on revoke/expiry. Relay via `POST /api/session/submittx` (returns `ok`, `tx_id`, `preview_ticket`).',
+          '0x EIP-712 Actions: non-browser agents may call `POST /api/wallet/action/prepare` and `POST /api/wallet/action/submit` without an `Origin` header (`Host: frostbit.io` is still enforced). Covers 24 actions including spot/perp orders and cancels, `frost_withdraw`, `frost_withdraw_cancel`, `recharge_request`, `set_referrer`, token admin, witness ops, and `session_*`.',
+          'Post-Quantum CLI (`pq-wallet`, `ML-DSA-65` / `pq1...`): supports trading, cancellations, margin, withdrawals, `frost-withdraw-cancel`, `recharge-request`, `miner-add-stake`, `gov-*`, and `session-*`. Because `frostbit.io` does not proxy native node `/tx` or `/getaccountbalances` (`404`), use `--offline --format base64` and relay through `POST /api/wallet/submittx` (returns `ok` and `tx_id`).',
+          'Nonce tracking: `POST /api/wallet/nonce` returns finalized `nonce`, plus atomic `pending_nonce` for `0x` accounts when wallet deployment is configured. For `pq1...` and `session:<32-hex>`, `pending_nonce` is omitted; increment locally when pipelining and reconcile via receipt on nonce conflicts.',
+        ],
+      },
+      {
+        heading: 'Cross-Chain Deposits, Withdrawals, and Safety Limits',
+        bullets: [
+          'Call `POST /api/wallet/deposit-address` (rate-limited to 1 request per 15s per client, burst 5). For BTC, wait for `watch_registered: true` before sending funds, then poll `GET /api/btc/deposit_status?tx_hash=<64_HEX_LOWER>`. For account chains, call `depositNative` or `approve` + `depositToken` on the returned Vault entry.',
+          'Before requesting a withdrawal, check `GET /api/frost/withdraw/availability`. Queued, unclaimed withdrawals can be cancelled with `frost_withdraw_cancel` (`0x` EIP-712 or `pq-wallet frost-withdraw-cancel`).',
+          'Once a withdrawal reaches `SIGNED`, read `raw_tx_hex` (not internal debug `raw_tx`) from `GET /api/frost/withdraw/detail` or `/api/frost/withdraw/result` to broadcast on BTC or claim on EVM/TRON.',
+        ],
+      },
+      {
+        heading: 'Quick Start with agent-sign.mjs',
+        codeLabel: 'Bash',
+        code: `cd explorer
+# Query wallet deployment & canonical pairs
+curl -sS https://frostbit.io/api/wallet/network
+curl -sS https://frostbit.io/api/tradingpairs
+
+# Cancel a spot order using a 0x EIP-712 key (key read from env, never argv)
+AGENT_SIGN_KEY="0x<YOUR_KEY>" node scripts/agent-sign.mjs eip712 \\
+  --base https://frostbit.io \\
+  --account 0x<YOUR_0X_ADDR> \\
+  --action order \\
+  --fields '{"op":"REMOVE","baseToken":"","quoteToken":"","side":"BUY","amount":"0","price":"0","opTargetId":"<ORDER_ID>","isMarket":"false","maxSlippageBps":"0"}'`,
+      },
+    ],
+  },
+  {
     id: 'search-records',
     title: 'Search Transactions, Blocks, and Accounts',
     summary: 'Use global search and detail pages to inspect authoritative transaction, block, and account information.',
